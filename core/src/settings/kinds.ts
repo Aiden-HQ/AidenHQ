@@ -1,4 +1,5 @@
 import { teammateNameProblem } from "../../sdk/src/setting-checks.ts";
+import { revokePolicies } from "../policy/index.ts";
 import { cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
@@ -208,6 +209,8 @@ const agent: SubjectKind = {
   async write(tx, ws, s, v) {
     if (s.kind !== "agent") return;
     await tx.query(`update core.agents set ${AGENT_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.agent, s.field === "models" ? JSON.stringify(v) : v]);
+    // An agent turned off ends the services it was giving, in this transaction.
+    if (s.field === "enabled" && v === false) await revokePolicies(tx, ws, { agent: s.agent });
   },
 };
 
@@ -243,7 +246,8 @@ const grant: SubjectKind = {
   async write(tx, ws, s, v) {
     if (s.kind !== "grant") return;
     const tools = ToolList.parse(v);
-    await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and not (tool = any($4))", [ws, s.agent, s.connection, tools]);
+    const removed = await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and not (tool = any($4)) returning tool", [ws, s.agent, s.connection, tools]);
+    for (const r of removed.rows) await revokePolicies(tx, ws, { agent: s.agent, connection: s.connection, tool: String(r.tool) });
     await tx.query(
       "insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, t from unnest($4::text[]) t on conflict do nothing",
       [ws, s.agent, s.connection, tools],

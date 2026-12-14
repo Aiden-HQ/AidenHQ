@@ -37,7 +37,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   implying read, `code.push` gone, `notify.send`) are listed in `docs/design/module-api-3.md`. Moving a module to the new major:
   `bun core/scripts/codemod-api3.ts <module dir | modules dir>` rewrites its manifests in place (`--check` reports only), and
   `build_kit` hands a local module down already moved. Helpers only official modules and the
-  kernel use sit at `@aidenhq/core-sdk/official`, outside the module API. The published JSON Schema is `core/sdk/manifest.schema.json`. A module name is lowercase
+  kernel use sit at `@aidenhq/core-sdk/official`, outside the module API. The published JSON Schema is `core/sdk/manifest.schema.json`. Module API 3.6 adds the agent services' keys (`docs/design/work.md`, request policies): `agents.<key>.offers` (an offer's `version`, `when`, `to`, `brief`, `gate`, `context` and the `uses` cells, none wider than `to`; one agent per manifest may offer `when: owner_addressed`), `connections.<c>.outside` (per tool: `version`, `max`, `credential`, `release`, `consequential` with `transitions`, `args`, `releases`, `result`; official and local modules only), `sends.<tool>.visibility` (`workspace` honoured from official modules only, else `external`), `tools.egress` and `connections.<c>.identity` (both product-only), the source `summon.audience` and `SourceEvent.principal`. A module name is lowercase
   letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name until
   it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`
   (ADR 0026).

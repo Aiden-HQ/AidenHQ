@@ -23,3 +23,4 @@ export { IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncid
 export { unarmedSql } from "./unarmed-sql.ts";
 export { blocksAgentWork } from "./blocking.ts";
 export { startDeliveryHealth } from "./delivery-health.ts";
+export { askSeams } from "./asks.ts";

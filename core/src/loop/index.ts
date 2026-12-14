@@ -7,3 +7,4 @@ export { createLoop, type HostPorts } from "./loop.ts";
 export { createStream, type StreamBus } from "./stream.ts";
 export { coreTools } from "./tools/index.ts";
 export { MALICE_CODES } from "@aidenhq/core-sdk/reviewer";
+export { loadOutsiderContext, type OutsiderContext } from "./outsider-context.ts"; // test seam: Lane 0 contract; a bound run's context (L5)

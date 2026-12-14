@@ -1,4 +1,4 @@
-import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerRequest, type Bound } from "@aidenhq/core-sdk";
+import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerRequest, type Bound, type Outside } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -22,7 +22,8 @@ export type CallBy = { module: string; agent: string; app?: string };
 export const OWNER_CALL = "@owner";
 // `read`: the op is a tool call authorized as a read.
 // `dbOnly`: a module's event delivery: only a host function marked `db` may be called, and the first other call fails the whole invoke.
-type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean; dbOnly?: boolean };
+// `outside`: the host-derived request facts of a call that answers someone other than the owner, passed to the worker as is.
+type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; outside?: Outside; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean; dbOnly?: boolean };
 const readIn = (m: LoadedModule, op: string) => {
   const [conn = "", tool = ""] = op.startsWith("tool:") ? op.slice(5).split(".") : [];
   const c = m.manifest.connections?.[conn];
@@ -40,6 +41,7 @@ export type LiveCall = {
   ref?: AttemptRef;
   by?: CallBy;
   bound?: Bound;
+  outside?: Outside;
   // Set when the executor runs the module's own write tool.
   execute?: { effectKey: string };
   renewable: boolean;
@@ -421,6 +423,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           ...(o.ref ? { ref: o.ref } : {}),
           ...(o.by ? { by: o.by } : {}),
           ...(o.bound ? { bound: o.bound } : {}),
+          ...(o.outside ? { outside: o.outside } : {}),
           ...(o.execute ? { execute: o.execute } : {}),
           renewable: Boolean(o.renew),
           preReview: PRE_REVIEW.has(op) || op.startsWith("plan:"),
@@ -461,7 +464,7 @@ export function startWorkers(d: WorkersDeps): Workers {
             arm();
           }, r.everyMs);
         }
-        const params = { call: id, deadline, module, op, input, ...(o.ref ? { ref: o.ref } : {}), ...(o.bound ? { bound: o.bound } : {}), ...(o.execute ? { execute: o.execute } : {}) };
+        const params = { call: id, deadline, module, op, input, ...(o.ref ? { ref: o.ref } : {}), ...(o.bound ? { bound: o.bound } : {}), ...(o.outside ? { outside: o.outside } : {}), ...(o.execute ? { execute: o.execute } : {}) };
         // An invoke that ends unanswered drops its pending request, and its frame if it never left the queue.
         const forget = (rpc: number) =>
           c.cleanup.push(() => {

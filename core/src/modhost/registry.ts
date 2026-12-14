@@ -1,11 +1,12 @@
 import { parseManifest, toolsOf, withLegacyLocalHeader, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
+import { revokePolicies } from "../policy/index.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { AgentId, type WorkspaceId } from "../kinds/index.ts";
 import type { Channel } from "../notify/index.ts";
 import { lockDeclarations, type Store, type Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
@@ -305,6 +306,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
       if (up.rows[0]?.created === true) {
         await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
         await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [ws, name]);
+        await revokePolicies(tx, ws, { connection: name });
       }
       await upsertTools(tx, ws, name, c, toolsOf(c));
     }
@@ -340,8 +342,10 @@ export async function dropUndeclared(store: Store, ws: WorkspaceId, m: LoadedMod
     }
     const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, declared.map(([n]) => n)]);
     if (stale.rows.length) await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, stale.rows.map((r) => String(r.name))]);
+    for (const r of stale.rows) await revokePolicies(tx, ws, { connection: String(r.name) });
     // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
-    await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null", [ws, m.name, Object.keys(m.manifest.agents ?? {})]);
+    const stopped = await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null returning id", [ws, m.name, Object.keys(m.manifest.agents ?? {})]);
+    for (const r of stopped.rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
   });
 }
 
@@ -352,9 +356,11 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
   const rows = [...new Map(tools.map((t) => [t.tool, t])).values()];
   if (!rows.length) return;
   await tx.query(
-    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced, owner_actions)
-     select $1, $2, t.tool, t.access, t.signs, t.review, t.sends::jsonb, $8, t.owner_actions::jsonb from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $9::text[]) as t(tool, access, signs, review, sends, owner_actions)
-     on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends, fenced = excluded.fenced, owner_actions = excluded.owner_actions`,
+    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced, owner_actions, visibility, egress, outside)
+     select $1, $2, t.tool, t.access, t.signs, t.review, t.sends::jsonb, $8, t.owner_actions::jsonb, t.visibility, t.egress, t.outside::jsonb
+     from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $9::text[], $10::text[], $11::boolean[], $12::text[]) as t(tool, access, signs, review, sends, owner_actions, visibility, egress, outside)
+     on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends, fenced = excluded.fenced,
+       owner_actions = excluded.owner_actions, visibility = excluded.visibility, egress = excluded.egress, outside = excluded.outside`,
     [
       ws,
       connection,
@@ -366,6 +372,10 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
       rows.map((t) => (Object.hasOwn(c.sends, t.tool) ? JSON.stringify(c.sends[t.tool]) : null)),
       c.returns === "untrusted",
       rows.map((t) => JSON.stringify(c.tools.owner_actions?.[t.tool] ?? [])),
+      // Where a write can be seen: a message to a person, else as declared; undeclared reads as external.
+      rows.map((t) => (t.access === "read" ? null : c.sends[t.tool]?.to_person ? "person" : (c.sends[t.tool]?.visibility ?? "external"))),
+      rows.map((t) => c.tools.egress?.includes(t.tool) === true),
+      rows.map((t) => (c.outside?.[t.tool] ? JSON.stringify(c.outside[t.tool]) : null)),
     ],
   );
 }

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { holds, scopeOf } from "../policy/index.ts";
+import { holds, releaseResult, requestStep, scopeOf } from "../policy/index.ts";
+import { isBound, type RequestPolicy } from "../kinds/index.ts";
 import { isWebTool, WEB, WEB_TOOLS, type WebTool } from "../tool-rows/index.ts";
 import { error, ok, refOf, type CoreResult, type ToolEnv } from "./core-kit.ts";
 import { isPdf, pdfText } from "./pdf.ts";
@@ -43,20 +44,24 @@ function withSources(text: string, output: Record<string, unknown>[]): string {
  * Whether the run may use the tool now: it still holds its task, its agent holds the grant, and a recipe's scope names
  * the tool. Checked before the call and again before its answer is released, so a revocation while it runs withholds it.
  */
-async function allowed(e: ToolEnv, tool: WebTool): Promise<boolean> {
+// The request step too (an egress read): its refusal, or the policy the answer is released under.
+async function allowed(e: ToolEnv, name: string, tool: WebTool, raw: unknown): Promise<{ refused: CoreResult } | { policy: RequestPolicy | null }> {
   const { a } = e;
   return e.store.tx(async (tx) => {
-    if (!(await holds(tx, refOf(a)))) return false;
+    if (!(await holds(tx, refOf(a)))) return { refused: notAllowed(tool) };
     const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [a.ws, a.agent, WEB, tool]);
     const scope = await scopeOf(tx, a.ws, a.item);
-    return Boolean(grant.rowCount) && (scope === null || scope.includes(`${WEB}.${tool}`));
+    if (!grant.rowCount || (scope !== null && !scope.includes(`${WEB}.${tool}`))) return { refused: notAllowed(tool) };
+    const step = await requestStep(tx, refOf(a), { connection: WEB, tool, args: raw, access: "read", effect: `${a.item}:${name}` });
+    return step.kind === "refused" ? { refused: error(step.code, step.why) } : { policy: step.policy };
   });
 }
 const notAllowed = (tool: WebTool) => error("not_granted", `web.${tool} is not one of your tools on this task`);
 
 export async function runWeb(e: ToolEnv, name: string, tool: string, raw: unknown): Promise<CoreResult> {
   if (!isWebTool(tool)) return error("unknown_tool", `no web tool ${tool}`);
-  if (!(await allowed(e, tool))) return notAllowed(tool);
+  const before = await allowed(e, name, tool, raw);
+  if ("refused" in before) return before.refused;
   let out: CoreResult;
   switch (tool) {
     case "search": {
@@ -95,7 +100,12 @@ export async function runWeb(e: ToolEnv, name: string, tool: string, raw: unknow
       return never;
     }
   }
-  return (await allowed(e, tool)) ? out : notAllowed(tool);
+  const after = await allowed(e, name, tool, raw);
+  if ("refused" in after) return after.refused;
+  const policy = after.policy;
+  if (!isBound(policy)) return out;
+  const r = await e.store.tx((tx) => releaseResult(tx, e.a.ws, { policy, attempt: e.a.attempt, capability: { name: `${WEB}.${tool}`, version: 1 }, effect: `${e.a.item}:${name}` }, out.error ? { ok: false, error: out.text } : { ok: true, result: out.text }));
+  return r.ok ? { ...out, text: z.string().parse(r.result) } : error(r.code, r.why);
 }
 
 // GET with each redirect followed by hand, so every hop passes the net policy's address check.

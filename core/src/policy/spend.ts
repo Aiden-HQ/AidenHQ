@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { refuse, WorkspaceId, type AttemptRef, type Refusal, FAILED, OPEN_TASK, STANDING } from "../kinds/index.ts";
+import { refuse, WorkspaceId, type AttemptRef, type Refusal, type RequestPolicy, FAILED, OPEN_TASK, STANDING } from "../kinds/index.ts";
 import { afterCommit, type Store, type Tx, lockSpendKey } from "../store/index.ts";
+import { outsideBudget } from "./limits.ts";
+import { policyFor } from "./request.ts";
 import { held, holds, runOf } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
 import { staleWhy, type PolicyInput } from "./decide.ts";
@@ -41,8 +43,8 @@ type BillingDeps = { store: Store; limits: LimitsOf; trueUp?: TrueUp; effectKey(
 
 // A model call policy refused: the attempt ends with this code, never retried.
 export class PolicyRefused extends Error {
-  readonly code: "spend_limit" | "task_limit" | "stale_authority";
-  constructor(code: "spend_limit" | "task_limit" | "stale_authority", why: string) {
+  readonly code: "spend_limit" | "task_limit" | "stale_authority" | "request_limit";
+  constructor(code: "spend_limit" | "task_limit" | "stale_authority" | "request_limit", why: string) {
     super(why);
     this.code = code;
   }
@@ -148,6 +150,19 @@ async function close(store: Store, rows: z.infer<typeof Reserved>[], trueUp: Tru
   }
 }
 
+// The request policy spend is attributed to: an attempt's own (null for every attempt the owner's work makes), checked against
+// the shared outsider share with what it adds to the day and month totals before it is reserved. `delta` null: the caller
+// checks once it knows what it adds (an envelope's child adds only the raise it needs).
+async function attributed(tx: Tx, ws: WorkspaceId, o: { attempt: string | null } | { policy: string | null }, delta: Delta | null): Promise<{ policy: RequestPolicy | null } | Refusal> {
+  const id = "policy" in o ? o.policy : o.attempt === null ? null : z.uuid().nullable().parse((await tx.query("select policy_id from core.attempts where workspace_id = $1 and id = $2", [ws, o.attempt])).rows[0]?.policy_id ?? null);
+  const policy = await policyFor(tx, { ws, policy: id });
+  if (policy === null || delta === null) return { policy };
+  const v = await outsideBudget(tx, ws, policy, delta);
+  return v.ok ? { policy } : refuse("request_limit", v.why);
+}
+type Delta = { day: number; month: number };
+const both = (usd: number): Delta => ({ day: usd, month: usd });
+
 async function reserve(store: Store, ref: AttemptRef, name: string, key: string, o: { estimateUsd: number; taskSince?: Date }, limitsOf: LimitsOf): Promise<{ id: string; meter?: SpendMeter }> {
   const usd = o.estimateUsd;
   checkUsd(usd);
@@ -158,10 +173,12 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
     if (!fits(await totalsFor(tx, limits, usd), usd, limits)) throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
     const over = await taskOver(tx, ref.ws, ref.task, usd, limits, o.taskSince);
     if (over) throw new PolicyRefused("task_limit", over.why);
+    const by = await attributed(tx, ref.ws, { attempt: ref.attempt }, both(usd));
+    if ("kind" in by) throw new PolicyRefused("request_limit", by.why);
     const { rows } = await tx.query(
-      `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd)
-       values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and effect_key = $3), 'reserved', $5) returning id`,
-      [ref.ws, ref.attempt, key, name, usd],
+      `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, policy_id)
+       values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and effect_key = $3), 'reserved', $5, $6) returning id`,
+      [ref.ws, ref.attempt, key, name, usd, by.policy?.id ?? null],
     );
     return { id: z.string().parse(rows[0]?.id), ...(limits.meter ? { meter: limits.meter } : {}) };
   });
@@ -337,7 +354,8 @@ export type KeyedStatus = "reserved" | "settled" | "interrupted" | "estimated";
 export async function reserveKeyed(
   tx: Tx,
   ws: WorkspaceId,
-  o: { key: string; component: string; estimateUsd: number },
+  // `policy`: the request policy the call is for (the routing step's, an outsider's item's triage), counted toward the outsider share.
+  o: { key: string; component: string; estimateUsd: number; policy?: string | null },
   limits: Limits | LimitsOf,
 ): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal> {
   checkUsd(o.estimateUsd);
@@ -346,9 +364,11 @@ export async function reserveKeyed(
   const { rows: had } = await tx.query("select id, status from core.spend where workspace_id = $1 and effect_key = $2 and attempt_id is null", [ws, o.key]);
   if (had[0]) return { id: z.string().parse(had[0].id), fresh: false, status: z.enum(["reserved", "settled", "interrupted", "estimated"]).parse(had[0].status) };
   if (!fits(await totalsFor(tx, l, o.estimateUsd), o.estimateUsd, l)) return refuse("spend_limit", "the install's spend limit would be exceeded by this call");
+  const by = await attributed(tx, ws, { policy: o.policy ?? null }, both(o.estimateUsd));
+  if ("kind" in by) return by;
   const { rows } = await tx.query(
-    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component) values ($1, $2, $3, 1, 'reserved', $4, $3) returning id",
-    [ws, o.key, o.component, o.estimateUsd],
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component, policy_id) values ($1, $2, $3, 1, 'reserved', $4, $3, $5) returning id",
+    [ws, o.key, o.component, o.estimateUsd, by.policy?.id ?? null],
   );
   const meter = l.meter;
   if (meter) afterCommit(tx, () => meter.add(o.estimateUsd));
@@ -440,9 +460,11 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
   // The envelope holds what is left under the day, month and task limits when that is less than its size, as the
   // per-call check let a run start with any spend left; each call is still checked as it is charged.
   const left = await headroom(tx, t, limits, "check" in owner ? undefined : { ws, task: owner.attempt.task, since: owner.since });
+  const by = await attributed(tx, ws, { attempt: "check" in owner ? null : owner.attempt.attempt }, both(usd));
+  if ("kind" in by) return by;
   const { rows } = await tx.query(
-    "insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, component, since) values ($1, $2, $3, $4, 1, 'reserved', least($5::numeric, $7::numeric), 'sandbox', $6) returning id, reserved_usd",
-    [ws, "check" in owner ? null : owner.attempt.attempt, key, step, usd, "check" in owner ? null : (owner.since ?? null), left],
+    "insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, component, since, policy_id) values ($1, $2, $3, $4, 1, 'reserved', least($5::numeric, $7::numeric), 'sandbox', $6, $8) returning id, reserved_usd",
+    [ws, "check" in owner ? null : owner.attempt.attempt, key, step, usd, "check" in owner ? null : (owner.since ?? null), left, by.policy?.id ?? null],
   );
   const meter = limits.meter;
   const hold = z.coerce.number().parse(rows[0]?.reserved_usd);
@@ -492,10 +514,12 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
       // raise this charge needs would pass is read again first.
       const least = adds(Math.max(0, e.used + estimateUsd - e.reserved_usd));
       const t = await totalsFor(tx, limits, Math.max(least.day, least.month));
+      const by = await attributed(tx, env.ws, { attempt: e.attempt_id }, null);
+      if ("kind" in by) return by;
       const { rows: child } = await tx.query(
-        `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component)
-         values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox') returning id`,
-        [env.ws, e.attempt_id, `${e.effect_key}:call`, e.step, env.id, estimateUsd, model],
+        `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component, policy_id)
+         values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox', $8) returning id`,
+        [env.ws, e.attempt_id, `${e.effect_key}:call`, e.step, env.id, estimateUsd, model, by.policy?.id ?? null],
       );
       // A full step first, so a long session raises rarely; just the shortfall when a step would pass a limit, so the
       // step size never acts as a second cap. Amounts stay in numeric: the shortfall is exact to the cent.
@@ -519,6 +543,11 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
       }
       if (refusal) throw new OverLimit(refusal);
       const added = adds(raised);
+      // The outsider share sees what this charge adds: nothing for a call its envelope already covers, the raise otherwise.
+      if (by.policy) {
+        const v = await outsideBudget(tx, env.ws, by.policy, added);
+        if (!v.ok) throw new OverLimit(refuse("request_limit", v.why));
+      }
       // The meter counts one amount toward both windows: the larger keeps neither short (an over-count only reads again first).
       return { id: z.string().parse(child[0]?.id), added: Math.max(added.day, added.month), meter: limits.meter };
     });
@@ -537,9 +566,9 @@ export async function recordPlanCost(tx: Tx, env: SpendRef, costUsd: number, mod
   // A zero or unreported cost still leaves its outcome row (one per CLI invocation); a call with neither says nothing.
   if (!Number.isFinite(costUsd) || costUsd < 0 || (costUsd === 0 && !call)) return;
   await tx.query(
-    `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens, latency_ms, first_token_ms, outcome, http_status, provider)
+    `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens, latency_ms, first_token_ms, outcome, http_status, provider, policy_id)
      select e.workspace_id, e.attempt_id, e.effect_key || ':plan', e.step, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $2),
-            'settled', $3, $3, $4, e.id, 'sandbox', '{}', $5, $6, $7, $8, $9
+            'settled', $3, $3, $4, e.id, 'sandbox', '{}', $5, $6, $7, $8, $9, e.policy_id
      from core.spend e where e.workspace_id = $1 and e.id = $2 and e.parent_id is null and e.status = 'reserved'`,
     [env.ws, env.id, costUsd, model, ...recordArgs(call)],
   );

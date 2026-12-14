@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { OFFER_ONLY } from "../tool-rows/index.ts";
+import { revokePolicies } from "../policy/index.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
@@ -599,7 +601,8 @@ async function toolsOn({ tx, ws, all }: Load, connection: string, dropping = fal
   }
   const { rows } = await tx.query("select t.tool, t.access from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2 and not coalesce(c.module = any($3), false)", [ws, connection, dropping ? [...all.keys()] : []]);
   if (!rows.length) return undefined;
-  return rows.map((r) => ({ ...z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]) }).parse(r), named: false }));
+  // A service's own kernel tools come only by name, never with a broad `core: read` or `core: write`.
+  return rows.map((r) => { const t = z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]) }).parse(r); return { ...t, named: connection === "core" && OFFER_ONLY.includes(t.tool) }; });
 }
 
 /** Why an agent of `m` is granted a required connection that no admitted module declares, once admission is final. */
@@ -622,7 +625,8 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
     for (const t of g) if (!have.has(t)) refuse(`${connection} has no tool ${t}`);
     return [...new Set(g)];
   }
-  return tools.filter((t) => (t.access === "read" && !t.named) || (g === "write" && t.access === "write")).map((t) => t.tool);
+  // A named tool (a read listed once, or a service's own kernel tool) comes only by name.
+  return tools.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
 }
 
 const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });
@@ -720,6 +724,7 @@ export async function retractGrants(tx: Tx, ws: WorkspaceId, connection: string,
   await tx.query("insert into core.subject_revs (workspace_id, subject_key) select $1, k from unnest($2::text[]) k on conflict do nothing", [ws, keys]);
   await tx.query("select 1 from core.subject_revs where workspace_id = $1 and subject_key = any($2::text[]) order by subject_key for update", [ws, keys]);
   await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [ws, connection, tools]);
+  for (const tool of tools) await revokePolicies(tx, ws, { connection, tool });
   await tx.query("update core.subject_revs set rev = rev + 1 where workspace_id = $1 and subject_key = any($2::text[])", [ws, keys]);
 }
 
@@ -821,6 +826,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     const allowed = new Set(await ceilingFor(tx, ws, owners.get(a.id), held, loaded));
     const above = held.filter((t) => !allowed.has(t));
     if (above.length) await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection || '.' || tool = any($3)", [ws, a.id, above]);
+    for (const t of above) await revokePolicies(tx, ws, { agent: AgentId.parse(a.id), connection: t.slice(0, t.indexOf(".")), tool: t.slice(t.indexOf(".") + 1) });
   }
   // Team members (the `teams` setting) copy their templates as every grant pass leaves them.
   await syncTeams(tx, ws, seed);
@@ -878,7 +884,8 @@ export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: strin
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, module]);
-  await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2", [ws, module]);
+  const off = await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 returning id", [ws, module]);
+  for (const r of off.rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
 }
 
 // ---- Teams
@@ -951,7 +958,8 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
       const held = (await tx.query("select distinct connection from core.grants where workspace_id = $1 and agent_id = $2", [ws, id])).rows.map((r) => String(r.connection));
       for (const c of held.filter((x) => !grants.some((g) => g.connection === x))) await seed(tx, ws, { kind: "grant", agent: id, connection: c }, []);
       // Whatever was saved on it before, a member holds no more than its template: an adopted agent's other grants go now.
-      await tx.query("delete from core.grants g where g.workspace_id = $1 and g.agent_id = $2 and not exists (select 1 from core.grants t where t.workspace_id = $1 and t.agent_id = $3 and t.connection = g.connection and t.tool = g.tool)", [ws, id, tpl.id]);
+      const removed = await tx.query("delete from core.grants g where g.workspace_id = $1 and g.agent_id = $2 and not exists (select 1 from core.grants t where t.workspace_id = $1 and t.agent_id = $3 and t.connection = g.connection and t.tool = g.tool) returning connection, tool", [ws, id, tpl.id]);
+      for (const g of removed.rows) await revokePolicies(tx, ws, { agent: AgentId.parse(id), connection: String(g.connection), tool: String(g.tool) });
     }
   }
   // A member of a team that no longer lists it, or of a team that is gone, stops (it keeps its key and history).
@@ -961,5 +969,6 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
     // Off whatever was saved on it: a member gone from its team takes no more work.
     await seed(tx, ws, { kind: "agent", agent: r.id, field: "enabled" }, false);
     await tx.query("update core.agents set enabled = false where workspace_id = $1 and id = $2", [ws, r.id]);
+    await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
   }
 }

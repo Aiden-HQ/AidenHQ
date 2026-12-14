@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor, type AttemptRef, type Authority } from "../../src/kinds/index.ts";
-import { admit, authorityOf, authorize, isOwnerPrincipal, lowest } from "../../src/policy/index.ts";
+import { admit, authorityOf, authorize, authorizeAgent, isOwnerPrincipal, lowest, recordPolicy, revokePolicies, type NewPolicy } from "../../src/policy/index.ts";
 import type { Store } from "../../src/store/index.ts";
 import { withDb } from "../harness.ts";
 
@@ -118,6 +118,39 @@ test("authority to act is read fresh: fence, assignee, grant and unknown tools",
     expect(await authorized(f.ref)).toMatchObject({ code: "not_granted" });
     await db.store.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $2 where workspace_id = $1", [f.ws, f.other]));
     expect(await authorized(f.ref)).toMatchObject({ code: "stale_authority" });
+  } finally {
+    await db.drop();
+  }
+});
+
+// The request step: no policy decides as before; under a bound policy only the bound reply passes (Lane 0's
+// stub), a revoked one refuses, and a write's claim decides on the policy stored with the write, never the run's.
+async function withPolicy(store: Store, f: Awaited<ReturnType<typeof fixture>>, kind: NewPolicy["kind"]) {
+  return store.tx(async (tx) => {
+    const p = await recordPolicy(tx, f.ws, { kind, provenance: kind === "background" ? "filing" : "claim", principal: { subject: { issuer: "slack:T1", id: "U9" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null }, agent: f.agent, offer: kind === "background" ? null : { name: "help", version: 1 }, uses: [], gate: "none", context: "conversation", conversation: `c:${kind}`, budget: { sender: "slack:T1:U9", conversation: `c:${kind}` } });
+    await tx.query("update core.attempts set policy_id = $2 where workspace_id = $1 and id = $3", [f.ws, p.id, f.attempt]);
+    return p;
+  });
+}
+
+test("with no policy every check decides as before", async () => {
+  const db = await withDb();
+  try {
+    const f = await fixture(db.store);
+    const authorized = (call: { connection: string; tool: string; write?: { policy: string | null; ask: string | null; capabilityVersion: number | null } } = send) => db.store.tx((tx) => authorize(tx, f.ref, call, limits));
+    expect(await authorized()).toMatchObject({ kind: "allow", review: "none", access: "write" });
+    expect(await db.store.tx((tx) => authorizeAgent(tx, f.ws, { module: "m", agent: "a", of: ["1"] }, send, "owner", limits))).toMatchObject({ code: "not_granted" });
+    // Background work keeps today's rules (Lane 0); a bound run is offered nothing but its reply.
+    const bg = await withPolicy(db.store, f, "background");
+    expect(await authorized()).toMatchObject({ kind: "allow" });
+    const bound = await withPolicy(db.store, f, "service");
+    expect(await authorized()).toMatchObject({ kind: "refused", code: "not_offered" });
+    // A write's claim reads the policy stored with the write: one recorded under background work still holds.
+    expect(await authorized({ ...send, write: { policy: bg.id, ask: null, capabilityVersion: null } })).toMatchObject({ kind: "allow" });
+    expect(await authorized({ ...send, write: { policy: null, ask: null, capabilityVersion: null } })).toMatchObject({ kind: "allow" });
+    // Revoked between intent and claim: the claim refuses.
+    await db.store.tx((tx) => revokePolicies(tx, f.ws, { agent: f.agent }));
+    expect(await authorized({ ...send, write: { policy: bound.id, ask: null, capabilityVersion: null } })).toMatchObject({ kind: "refused", code: "request_revoked" });
   } finally {
     await db.drop();
   }

@@ -1,4 +1,5 @@
 import { MODULE_API, parseManifest, type Connection } from "@aidenhq/core-sdk";
+import { revokePolicies } from "../policy/index.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -280,6 +281,7 @@ export function addedConnections(d: Deps): Added {
           // Its grants go with it, so an agent holds nothing on a name another connection may take later.
           await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [d.ws, name]);
           await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [d.ws, name]);
+          await revokePolicies(tx, d.ws, { connection: name });
           return true;
         });
         if (!gone) return refuse("changed_since", `no connection ${name} at revision ${revision}: reload it`);

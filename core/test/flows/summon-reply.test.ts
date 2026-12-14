@@ -114,6 +114,8 @@ test("Telegram: the owner's `cc Ada` in their own chat is answered there, from t
   expect(replyOf(rows)).toEqual({ conversation: "telegram_account|acct|-1001|", message: "-1001:42", text: signed("The plan is to ship on Friday.") });
   // Reviewed as the destructive send it is, and only the kernel's composed write went out.
   expect(z.object({ review: z.string() }).parse(rows[0]?.["rules"]).review).toBe("destructive");
+  // The conversation it posts to is stored, so a claim's request step decides on the real destination.
+  expect(z.object({ destination: z.string() }).parse(rows[0]?.["rules"]).destination).toBe("telegram_account|acct|-1001|");
   expect(s.reviewed).toEqual(["telegram_account.telegram_summon_reply"]);
   expect(s.sent.map((x) => `${x.connection}.${x.tool}`)).toEqual(["telegram_account.telegram_summon_reply"]);
   // The task says, in code, where the answer goes; the reply stays on it as its record.

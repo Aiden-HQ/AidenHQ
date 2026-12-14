@@ -436,3 +436,5 @@ export function readyState(status: number, body: string): ReadyState {
   return { state: "unknown" };
 }
 export type { RunEndCode, ToolFailure } from "./telemetry.ts";
+export { AnswerVerdict, Capability, EligibleOffer, isBound, Principal, RequestPolicy, Visibility, ToolOutside, type Delivery, type PolicyCall, type Provenance, type Release, type RequestCode, type RequestFacts, type RequestRefusal, UNBOUND } from "./request.ts";
+export { AskAudience, Cell, PrincipalFacts, POLICY_KINDS, REQUEST_CODES, Tier } from "./request.ts"; // test seam: Lane 0 contract; the services card (L3) and the decision log (L1, L8) read them; L4 writes ask_audiences and principal_facts, L5 reads them

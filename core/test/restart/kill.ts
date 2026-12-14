@@ -6,7 +6,7 @@ import pg from "pg";
 import { startEngine, type Engine } from "../../src/engine/index.ts";
 import { AgentId, TaskId, UserId, WorkspaceId, type Actor } from "../../src/kinds/index.ts";
 import type { Store } from "../../src/store/index.ts";
-import { createTask, taskWaits, type W } from "../../src/work/index.ts";
+import { askSeams, createTask, taskWaits, type W } from "../../src/work/index.ts";
 import { createWrites } from "../../src/writes/index.ts";
 import { dropModuleRoles, withDb } from "../harness.ts";
 import { until } from "../until.ts";
@@ -44,6 +44,7 @@ export async function gate() {
     taskWaits: taskWaits(work),
     executor: { execute: async () => ({ outcome: "failed", error: "the test process never sends" }) },
     review: async () => ({ decision: "escalate", reason: "test" }),
+    asks: askSeams,
     authorize: async () => ({ kind: "refused", code: "stale_authority", why: "the test process never acts as an attempt" }),
     signature: () => "",
     decisionExpiry: 3600,

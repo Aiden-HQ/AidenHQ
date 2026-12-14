@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
-import { admit, boxHolds, holds, holdsUnderTaskLock, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, isBound, type Refusal, type RequestPolicy, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
+import { admit, boundStart, boxHolds, holds, holdsUnderTaskLock, lowest, policyFor, PolicyRefused, releaseResult, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
@@ -82,7 +82,8 @@ export type AttemptCtx = {
   // `answered`: the words went into an owner chat's own conversation (or may have, or a self-task holds them for the owner's word).
   // `held`: nothing went out, as work the task handed out is still open (`replyHeld`); `closing`: this run asked to close its task,
   // so no later run would answer, and its words go out now.
-  conversationReply(name: string, text: string, o?: { closing?: boolean }): Promise<(ToolResult & { answered?: true }) | "held" | undefined>;
+  // `gatedReply`: the reply `core.answer` posts after its usefulness gate passed, which the reply's write records.
+  conversationReply(name: string, text: string, o?: { closing?: boolean; gatedReply?: true }): Promise<(ToolResult & { answered?: true }) | "held" | undefined>;
   // Whether this run's answer on a summoned task waits for the work it handed out (`replyHeld`): a report `finish` would relay asks too.
   replyHeld(name: string, o?: { closing?: boolean }): Promise<boolean>;
   // A summoned answer that did not go out: the note on the task, and the owner told once per task (the people who summoned saw nothing).
@@ -296,11 +297,13 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         );
         const up = await w.tx.query(
           // woke_at: when the newest input the item answers arrived, so wake -> start is measured (core.wake_overhead).
-          `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence, woke_at)
+          // The attempt answers under its work item's request policy and ask.
+          `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence, woke_at, policy_id, ask_id)
            values ($1, $2, $3, $4, $5, $6, $7, $8, (select max(n.at) from core.work_items wi join core.inputs n on n.workspace_id = wi.workspace_id
-             and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev where wi.workspace_id = $1 and wi.id = $6))
+             and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev where wi.workspace_id = $1 and wi.id = $6),
+             (select policy_id from core.work_items where workspace_id = $1 and id = $6), (select ask_id from core.work_items where workspace_id = $1 and id = $6))
            on conflict (workspace_id, id) do update set fence = greatest(core.attempts.fence, excluded.fence) where core.attempts.state = 'running'
-           returning (xmax = 0) as inserted, authority`,
+           returning (xmax = 0) as inserted, authority, policy_id`,
           [w.ws, ref.attempt, i.agent, i.task, spec.key, i.item, lowest(sent.rows.map((r) => Authority.parse(r.authority))), ctx.attempt],
         );
         if (!up.rowCount) {
@@ -315,6 +318,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         );
         const verdict = admit({ task: { assignee: rows[0]?.assignee_agent_id ?? null, status: String(rows[0]?.status) }, agent: i.agent, enabled: rows[0]?.enabled === true });
         if (verdict.kind === "refused") return { done: await end(w, ref, { state: "refused", why: verdict.code, actor }) };
+        // A bound attempt starts only within the outsider concurrency limits.
+        const policy = up.rows[0]?.inserted ? await policyFor(w.tx, { ws: w.ws, policy: z.uuid().nullable().parse(up.rows[0]?.policy_id ?? null) }) : null;
+        if (isBound(policy) && !(await boundStart(w.tx, w.ws, policy)).ok) return { done: await end(w, ref, { state: "refused", why: "request_limit", actor }) };
         const gen = z.number().parse((await w.tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [w.ws, i.item])).rows[0]?.exec_gen);
         if (up.rows[0]?.inserted) {
           // A retried execution of the same work item gets its own unarmed report. Release the module's previous episode claim; a
@@ -426,6 +432,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
       } catch (err) {
         if (isEngineControl(err)) throw err;
         if (err instanceof PolicyRefused && err.code === "spend_limit") return tx((w) => end(w, ref, { state: "refused", why: "spend_limit", actor }));
+        // Work for someone other than the owner over its automatic limits goes quiet.
+        if (err instanceof PolicyRefused && err.code === "request_limit") return tx((w) => end(w, ref, { state: "refused", why: "request_limit", actor }));
         // The task's own cap fails the attempt at once (a retry would be refused the same): P4 tells the requester why.
         if (err instanceof PolicyRefused && err.code === "task_limit") return tx((w) => end(w, ref, { state: "failed", why: err.message, actor, code: "task_limit" }));
         // Lost authority mid-run: superseded (closed, moved, stopped) is the new owner's to report; an agent turned off keeps its input owed.
@@ -493,18 +501,55 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   // The second leg's account (`=<account>`), `none` (it signs in and has none: that leg sends nothing) or `free` (it signs nobody in).
   const pin = (step: string, connection: string, named?: unknown) =>
     ctx.step(step, async () => (typeof named === "string" ? `=${named}` : await deps.accountOf?.(connection).then((a) => (a === null ? "none" : a === undefined ? "free" : `=${a}`)) ?? "free")).then((v) => z.string().parse(v));
-  const tool: ToolStep = async (name, call) => {
+  // A bound run reads a write's answer (a vendor's failure too) only as its release gives it, under the write that actually ran:
+  // the last of this call's legs (the step names `legs` and `conversationReply` use), or the resumed write. A read has no write
+  // here: the host released it with its capability. The run's policy is fixed when it starts.
+  let runPolicy: Promise<RequestPolicy | null> | undefined;
+  // A reply's own steps (`conversationReply`), each of which a routed send splits into its legs (`legs`).
+  const LEGS = ["", ":owner", ":retarget", ":retarget:owner", ":pace", ":pace:2"].flatMap((o) => ["", ":history", ":owner"].map((l) => `${o}${l}`));
+  const released = async (name: string, call: Parameters<ToolStep>[1], out: ToolResult): Promise<ToolResult> => {
+    if (out.kind !== "ok" && out.kind !== "failed") return out;
+    const policy = await (runPolicy ??= tx(async (w) => policyFor(w.tx, { ws: w.ws, policy: z.uuid().nullable().parse((await w.tx.query("select policy_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.policy_id ?? null) })));
+    if (!isBound(policy)) return out;
+    const ran = z
+      .object({ connection: z.string(), tool: z.string(), capability_version: z.number().nullable(), effect_key: z.string() })
+      .optional()
+      .parse(
+        (
+          await tx((w) =>
+            "resume" in call
+              ? // A resumed send's owner leg (its own step) ran after the approved first leg, when it went on.
+                w.tx.query(
+                  "select connection, tool, capability_version, effect_key from core.writes where workspace_id = $1 and (id = $2 or effect_key = $3) order by updated_at desc limit 1",
+                  [w.ws, call.resume, effectKey(i.item, `${name}:owner`)],
+                )
+              : // A step a later epoch replays maps to the earlier write through `write_ops`.
+                w.tx.query(
+                  `select connection, tool, capability_version, effect_key from core.writes w where w.workspace_id = $1 and (w.effect_key = any($2)
+                     or w.id in (select o.write_id from core.write_ops o where o.workspace_id = $1 and o.step_key = any($2))) order by w.updated_at desc limit 1`,
+                  [w.ws, LEGS.map((l) => effectKey(i.item, `${name}${l}`))],
+                ),
+          )
+        ).rows[0],
+      );
+    if (!ran) return out;
+    const capability = ran.capability_version ? { name: `${ran.connection}.${ran.tool}`, version: ran.capability_version } : null;
+    const r = await tx((w) => releaseResult(w.tx, w.ws, { policy, attempt: ref.attempt, capability, effect: ran.effect_key }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
+    return r.ok ? { kind: "ok", result: r.result } : { kind: "refused", code: r.code, why: r.why };
+  };
+  const tool: ToolStep = async (name, call) => released(name, call, await legs(name, call));
+  const legs: ToolStep = async (name, call) => {
     if ("resume" in call) {
       // A first leg the owner approved, then refused for reach: the route goes on to its second leg, as it would have at once.
       const sent = await raw(name, call);
       if (!unreached(sent)) return sent;
-      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable(), pin: z.string().nullable() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via, rules->>'pin' as pin from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
+      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable(), pin: z.string().nullable(), gated: z.boolean(), destination: z.string().nullable() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via, rules->>'pin' as pin, rules->>'destination' as destination, coalesce((rules->>'gated')::boolean, false) as gated from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
       const route = w.via ? await routeOf(legOf(w.via)) : null;
       if (!w.via || route?.first !== `${w.connection}.${w.tool}`) return sent;
       // The account pinned when the call was made, recorded with its first leg; none recorded sends nothing.
       if (w.pin === null || w.pin === "none") return sent;
       // The stored arguments carry the signature already; signing them again leaves them as they are.
-      return raw(`${name}:owner`, { ...legOf(route.then), args: w.args, via: w.via, ...(w.pin.startsWith("=") ? { account: w.pin.slice(1) } : {}), detachDecision: true });
+      return raw(`${name}:owner`, { ...legOf(route.then), args: w.args, via: w.via, ...(w.pin.startsWith("=") ? { account: w.pin.slice(1) } : {}), detachDecision: true, ...(w.gated ? { gatedReply: true as const } : {}), ...(w.destination ? { destination: w.destination } : {}) });
     }
     if (call.via !== undefined) return raw(name, call);
     const route = await routeOf(call);
@@ -516,7 +561,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     const pinned = await pin(`${name}:account`, then.connection, named);
     const bind = pinned.startsWith("=") ? { account: pinned.slice(1) } : {};
     const leg = (step: string, at: { connection: string; tool: string }, o: { account?: string; reuse?: true; pin?: string; op?: string } = {}) =>
-      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...o, ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
+      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...o, ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}), ...(call.gatedReply ? { gatedReply: true as const } : {}), ...(call.destination ? { destination: call.destination } : {}) });
     // The first leg records the pin, so a resume after the owner's approval sends its second leg as this same account.
     const first = (step: string, reuse?: true) => leg(reuse ? `${step}:history` : step, legOf(route.first), { pin: pinned, ...(reuse ? { reuse, op: step } : {}) });
     const second = (step: string, p = pinned) => (p === "none" ? Promise.resolve<ToolResult>({ kind: "refused", code: "no_account", why: `${then.connection} had no account to send as when this call was made` }) : leg(step, then, p.startsWith("=") ? { account: p.slice(1) } : {}));
@@ -576,11 +621,14 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if (!to) return undefined;
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
+      // A reply to someone other than the owner (a bound run's) carries no private enrichment: no task statuses, no link previews.
+      const bound = await tx(async (w) => isBound(await policyFor(w.tx, { ws: w.ws, policy: z.uuid().nullable().parse((await w.tx.query("select policy_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.policy_id ?? null) })));
       // A closed task the words name carries its status now.
-      const text = await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
+      const text = bound ? said : await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
-      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text }, account: on.account, ...(on.chat ? { detachDecision: true } : {}) });
+      // The kernel's delivery (retarget, pacing) reads the raw outcome; the run gets the final one as its release gives it.
+      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => legs(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text, ...(bound ? { preview: false } : {}) }, account: on.account, destination: on.conversation, ...(on.chat ? { detachDecision: true } : {}), ...(o?.gatedReply ? { gatedReply: true as const } : {}) });
       // The source's app answers where it can post; where it could not reach the conversation (`unreached`), the owner's own account does.
       let sent = to.first ? await send(name, to.first) : undefined;
       let last = name;
@@ -629,7 +677,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       }
       // A refused or failed write left the conversation unanswered, so the channel still hears it.
       const held = sent.kind === "refused" && (sent.code === "delivery_unknown" || sent.code === "awaiting_owner");
-      return to.chat && (sent.kind === "ok" || sent.kind === "unknown" || held) ? { ...sent, answered: true } : sent;
+      const final = await released(name, { connection: leg.connection, tool: leg.tool, args: null }, sent);
+      return to.chat && (final.kind === "ok" || final.kind === "unknown" || held) ? { ...final, answered: true } : final;
     },
     comment: (name, text, on) =>
       local(`comment:${name}`, async (w) => {

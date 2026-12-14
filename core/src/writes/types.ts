@@ -11,12 +11,17 @@ export type WriteRecord = {
   digest: string;
   effectKey: string;
   authority: Authority;
+  // The request policy the write was recorded under (null for the owner's own work): the reviewer reads it as a host fact.
+  policy: string | null;
 };
 // `account`: the account the kernel binds a call it composes to (a summoned reply goes as the account the summons came in on); a
 // model's call never names one here.
 // `via`: the routed tool (`<connection>.<tool>`) this call is a leg of (`sends.route`): its grant and scope authorize the leg. Set
 // only by the attempt's router, never from a model's or a box's call.
-export type ToolCall = { connection: string; tool: string; args: unknown; account?: string; via?: string };
+// `effect`: the call's effect key (its work item and step), set by the write record for the request step and a read's release.
+// `gatedReply`: a reply `core.answer` recorded after its usefulness gate passed; set only by the kernel, never from a model's call.
+// `destination`: the conversation or channel a send posts to (the request step binds it), absent for every other write.
+export type ToolCall = { connection: string; tool: string; args: unknown; account?: string; via?: string; effect?: string; gatedReply?: true; destination?: string };
 // `unauthorized`: a read that failed because the connection holds no usable credential for the account (or the vendor answered 401):
 // the owner must connect again, so a source reading it is waiting on authorization, not failing.
 // `retryAt`: the module threw `RetryAt`: the read cannot succeed before then (epoch ms; a spent vendor budget with a known reset).
@@ -57,6 +62,12 @@ export type TaskWaits = {
   report(tx: Tx, ws: WorkspaceId, task: TaskId, o: { body: string; by: Actor; key: string }): Promise<void>;
 };
 // `ref` is the current, fenced attempt running the review step, not the write row's original attempt.
+/** The ask seams a write record calls (`work/asks.ts`): one reply and one action per ask, owned by the write's effect key. */
+export type AskSeams = {
+  reserveReply(tx: Tx, ws: WorkspaceId, ask: string, effect: string): Promise<"owned" | "lost">;
+  reserveAction(tx: Tx, ws: WorkspaceId, ask: string, effect: string, action: { capability: string; version: number; resource: string; transition: string; argsDigest: string }): Promise<"owned" | "lost">;
+  settleAskOfWrite(tx: Tx, ws: WorkspaceId, write: { id: string; state: string }): Promise<void>;
+};
 export type ReviewHook = (r: { write: WriteRecord; authority: Authority; inputs: Input[]; ref: AttemptRef }) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string }>;
 // The recheck before `sending` for a write the owner did not approve; `escalate` makes it an owner decision.
 export type SendGate = (tx: Tx, ws: WorkspaceId, write: WriteRecord) => Promise<"proceed" | "escalate">;
