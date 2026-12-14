@@ -4,7 +4,7 @@ import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
 import type { AppsPart, AppsStart } from "../apps/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
-import { createIdentity, type Identity, type KeyWrapper } from "../identity/index.ts";
+import { createIdentity, ownerId, type Identity, type KeyWrapper } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import { localToolRows, upsertToolRows, webToolRows } from "../tool-rows/index.ts";
 import { CODE, onceEvery, OWNER_REPOS_SETTING, ownerRepoList, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId, log } from "../kinds/index.ts";
@@ -217,7 +217,15 @@ export async function startCore(
   const identity = createIdentity(store, deps.secret, boardHttps !== undefined, deps.wrapKey);
   // Absent an explicit port, settings read the module host started below (none: the core alone).
   let loadedHost: ModuleHost | undefined;
-  const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
+  const settingsBase = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
+  const ports: SettingsPorts = {
+    ...settingsBase,
+    // Only the owner's own save reaches this: an agent's save never guesses at the password.
+    ownerNameGuess: async (tx, w, user, name) => {
+      const owner = await ownerId(tx, w);
+      return owner === user ? identity.ownerNameGuess(owner, name, tx) : "other";
+    },
+  };
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
   // Every built-in tool's row in one statement.
   await store.tx((tx) => upsertToolRows(tx, [...coreToolRows(), fleetToolRow(), sourceReplayToolRow(), ...localToolRows(), ...webToolRows()]));

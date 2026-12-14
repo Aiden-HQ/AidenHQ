@@ -83,6 +83,9 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
   // A name check costs a password hash; the credential hash it was made against keys it, so a password change rechecks rather than
   // serving an answer about the old password.
   const nameChecks = new Map<string, Promise<boolean>>();
+  // A "Your name" save that checks the password is a guess: its own per-process budget, keyed by the owner, so those tries never
+  // lock sign-in and a sign-in success never clears them.
+  const nameGuesses = new Map<UserId, number[]>();
   // A revocation bumps the epoch, so a read in flight across one is served once but never cached and cannot revive a revoked session.
   let epoch = 0;
   const forget = () => {
@@ -186,10 +189,43 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     });
   };
 
+  // The password, just proved, is also what the account row holds as its name (first-run autofill once did that): the row takes
+  // `fallback` (the "Your name" setting) when that isn't the password too, else "Owner". Plain comparison: the plaintext is in hand.
+  const scrubName = async (user: UserId, pw: string, fallback: unknown): Promise<boolean> => {
+    const same = (n: string) => n.trim().normalize("NFKC") === pw.trim().normalize("NFKC");
+    const chosen = typeof fallback === "string" && fallback.trim() !== "" && !same(fallback) ? fallback.trim().slice(0, 500) : "Owner";
+    const { rows } = await store.pool.query("select name from core.users where id = $1", [user]);
+    const stored: unknown = rows[0]?.name;
+    if (typeof stored !== "string" || !same(stored)) return false;
+    const done = await store.pool.query("update core.users set name = $3 where id = $1 and name = $2", [user, stored, chosen]);
+    return done.rowCount === 1;
+  };
+
+  /** Whether `name` is this account's password: first-run autofill once put the credential in the name box. */
+  const nameIsCredential = async (user: UserId, name: string, q: { query: typeof store.pool.query } = store.pool): Promise<boolean> => {
+    const { rows } = await q.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential'`, [user]);
+    const hash: unknown = rows[0]?.password;
+    if (typeof hash !== "string") return false;
+    // Key the cache with a secret-keyed digest of the candidate, so a candidate that is the password is not recoverable from it.
+    const key = JSON.stringify([sha256(hash), createHmac("sha256", secret("auth_secret")).update(name).digest("hex")]);
+    let check = nameChecks.get(key);
+    if (!check) {
+      if (nameChecks.size >= NAME_CHECKS_MAX) nameChecks.clear();
+      const made = Promise.resolve(auth.$context).then((ctx) => ctx.password.verify({ hash, password: name }));
+      const guarded = made.catch((e: unknown) => {
+        if (nameChecks.get(key) === guarded) nameChecks.delete(key);
+        throw e;
+      });
+      nameChecks.set(key, guarded);
+      check = guarded;
+    }
+    return check;
+  };
+
   // Password checks in flight across every email: each costs a password hash, so a flood of addresses can't take the core.
   const MAX_CHECKS = 4;
   let checking = 0;
-  const signInOnce = async (key: string, b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined>): Promise<{ cookie: string } | Refusal> => {
+  const signInOnce = async (key: string, b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined>, ownerName: ((ws: WorkspaceId) => unknown) | undefined): Promise<{ cookie: string; nameReplaced?: { ws: WorkspaceId; user: UserId } } | Refusal> => {
     const p = await password(b.email, b.password);
     if (!p) return bad();
     // The account's workspace and the login policy are checked before the second step, so a refused sign-in never spends
@@ -227,7 +263,9 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     }
     fails.delete(key);
     await settleCredential(row.workspace, row.user, b.password, row.role === "owner");
-    return { cookie };
+    // The owner's name only: the "Your name" setting is no stand-in for a member's.
+    const nameReplaced = row.role === "owner" && ownerName ? await scrubName(row.user, b.password, ownerName(row.workspace)) : false;
+    return nameReplaced ? { cookie, nameReplaced: { ws: row.workspace, user: row.user } } : { cookie };
   };
 
   const bounded = async <T>(fn: () => Promise<T | Refusal>): Promise<T | Refusal> => {
@@ -352,25 +390,16 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return { enrolled: p.enrolled };
     }),
 
-    /** Whether `name` is this account's password: first-run autofill once put the credential in the name box. */
-    async nameIsCredential(user: UserId, name: string): Promise<boolean> {
-      const { rows } = await store.pool.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential'`, [user]);
-      const hash: unknown = rows[0]?.password;
-      if (typeof hash !== "string") return false;
-      // Key the cache with a secret-keyed digest of the candidate, so a candidate that is the password is not recoverable from it.
-      const key = JSON.stringify([sha256(hash), createHmac("sha256", secret("auth_secret")).update(name).digest("hex")]);
-      let check = nameChecks.get(key);
-      if (!check) {
-        if (nameChecks.size >= NAME_CHECKS_MAX) nameChecks.clear();
-        const made = Promise.resolve(auth.$context).then((ctx) => ctx.password.verify({ hash, password: name }));
-        const guarded = made.catch((e: unknown) => {
-          if (nameChecks.get(key) === guarded) nameChecks.delete(key);
-          throw e;
-        });
-        nameChecks.set(key, guarded);
-        check = guarded;
-      }
-      return check;
+    nameIsCredential,
+
+    /** Whether `name` is the owner's password, under a guess budget: `limited` once it is spent, without checking the candidate. */
+    async ownerNameGuess(user: UserId, name: string, q: { query: typeof store.pool.query } = store.pool): Promise<"password" | "other" | "limited"> {
+      const tries = (nameGuesses.get(user) ?? []).filter((t) => Date.now() - t < TRIES.windowMs);
+      if (tries.length >= TRIES.max) return "limited";
+      nameGuesses.set(user, [...tries, Date.now()]);
+      // A padded spelling reads as the password too, as the Board's greeting does.
+      for (const form of new Set([name, name.trim()])) if (await nameIsCredential(user, form, q)) return "password";
+      return "other";
     },
 
     /** A portable backup's enrolment (`aidenhq key-wraps`): the owner's password, checked against the stored hash, wraps the data key
@@ -535,8 +564,9 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     // The second step is a TOTP code or one of the owner's single-use backup codes. `admit` runs once the session exists
     // and before it is handed out, with the account's workspace: a refusal there signs it out (the account is another
     // workspace's, or the login policy changed since the request was routed).
-    signIn: (b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ cookie: string } | Refusal> =>
-      passwordGate(b.email, b.password, bad(), (key) => signInOnce(key, b, admit)),
+    // `ownerName` reads the "Your name" setting, the stand-in for a stored name that is the password (`nameReplaced` says it was replaced).
+    signIn: (b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined, ownerName?: (ws: WorkspaceId) => unknown) =>
+      passwordGate(b.email, b.password, bad(), (key) => signInOnce(key, b, admit, ownerName)),
 
 
     // `renew`: the read may extend the session (at most once per `updateAge`), and `fresh` is then the cookie pairs Better Auth set,

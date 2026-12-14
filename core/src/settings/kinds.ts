@@ -2,7 +2,7 @@ import { teammateNameProblem } from "../../sdk/src/setting-checks.ts";
 import { offersProblem, offersSaved, revokePolicies } from "../policy/index.ts";
 import { cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 import { z } from "zod";
-import { AgentId, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { AppIdentity, MyApps, TestUser } from "../modhost/index.ts";
 import { AgentModels, ModelPicksSetting } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -25,9 +25,13 @@ export type SettingsPorts = {
   // The module's own check (`hook:validate`): setting values, or a secret's name and operation, never its value.
   // The fetch a module's declared secret probe goes through (the global one when unset).
   fetch?: typeof fetch;
+  // How `name` compares with the owner's password, under a guess budget, for the owner's own save only: it reaches every agent's prompt.
+  ownerNameGuess?(tx: Tx, ws: WorkspaceId, user: UserId, name: string): Promise<"password" | "other" | "limited">;
   validate?(ws: WorkspaceId, module: string, input: { settings: Record<string, unknown> } | { secret: { name: string; key?: string; op: "set" | "clear" } }): Promise<{ ok: true } | { ok: false; errors: { field: string; message: string }[] }>;
 };
-export type KindCtx = { catalog: Catalog; ports: SettingsPorts; now: Date };
+type SaveAct = { by: Actor; via: string };
+// `save` is set only while a save's checks run, so a check can tell the owner's own save from an agent's or the system's.
+export type KindCtx = { catalog: Catalog; ports: SettingsPorts; now: Date; save?: SaveAct };
 
 /**
  * How one subject kind stores its value. `row` kinds (settings) inherit by having no row; `home` kinds inherit while
@@ -64,6 +68,14 @@ const testUser = shaped(TestUser, "test_user must be { email, apps }: an email a
 // The rules a core setting needs beyond its declared type, by key: shapes the gateway or the apps platform read, and the checks that need the database.
 const CORE_CHECKS = new Map<string, CoreCheck>(Object.entries<CoreCheck>({
   teams: (tx, ws, after) => teamsProblem(tx, ws, after),
+  async owner_name(tx, ws, after, ctx) {
+    // Only the owner's own save may check a candidate: an agent's change_settings must not become a password oracle.
+    const act = ctx.save;
+    if (typeof after !== "string" || !act || act.by.kind !== "user" || (act.via !== "board" && act.via !== "mcp" && act.via !== "page")) return undefined;
+    const guess = await ctx.ports.ownerNameGuess?.(tx, ws, act.by.user, after);
+    if (guess === "limited") return refuse("rate_limited", "too many name checks; try again in a few minutes");
+    return guess === "password" ? refuse("invalid", "That looks like your password. Enter your name.") : undefined;
+  },
   async agent_offers(tx, ws, after) {
     const why = await offersProblem(tx, ws, after);
     return why ? refuse("invalid", why) : undefined;
