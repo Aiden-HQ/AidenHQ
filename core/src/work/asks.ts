@@ -12,17 +12,19 @@ type Reservation = "owned" | "lost";
 type ActionClaim = { capability: string; version: number; resource: string; transition: string; argsDigest: string };
 
 /** How long a reservation may stand with no write recorded under its key before another sender may take it. */
-export const REPLY_LEASE_MS = 15 * 60_000;
+const REPLY_LEASE_MS = 15 * 60_000;
 
-const AskRow = z.object({ state: z.enum(["open", "reserved", "sent", "unknown", "dropped"]), holds: z.string().nullable(), reserved_at: z.date().nullable(), holder: z.string().nullable(), mine: z.string().nullable(), now: z.date() });
+const AskRow = z.object({ state: z.enum(["open", "reserved", "sent", "unknown", "dropped"]), holds: z.string().nullable(), reserved_at: z.date().nullable(), holder: z.string().nullable(), mine: z.string().nullable(), gated: z.boolean(), now: z.date() });
 
 /**
  * `open → reserved` for this write's effect key, in the transaction recording the reply's intent and again at every leg's claim:
- * its own key (a retry or replay) keeps it, another sender's live reservation refuses it.
+ * its own key (a retry or replay) keeps it, another sender's live reservation refuses it. A gated reply about to be claimed reads
+ * the thread again: a person who answered since its gate passed drops the ask, and the reply with it.
  */
 async function reserveReply(tx: Tx, ws: WorkspaceId, ask: string, effect: string): Promise<Reservation> {
   const { rows } = await tx.query(
-    `select a.reply_state as state, a.reply_effect as holds, a.reserved_at, h.state as holder, m.state as mine, now() as now
+    `select a.reply_state as state, a.reply_effect as holds, a.reserved_at, h.state as holder, m.state as mine,
+            coalesce(m.state = 'intent' and m.rules->>'gated' = 'true', false) as gated, now() as now
        from core.asks a
        left join core.writes h on h.workspace_id = a.workspace_id and h.effect_key = a.reply_effect
        left join core.writes m on m.workspace_id = a.workspace_id and m.effect_key = $3
@@ -32,8 +34,13 @@ async function reserveReply(tx: Tx, ws: WorkspaceId, ask: string, effect: string
   if (!rows[0]) throw new Error(`ask ${ask} is missing`);
   const f = AskRow.parse(rows[0]);
   const r = replyReservation({ state: f.state, holds: f.holds, reservedAt: f.reserved_at, holder: f.holder, mine: f.mine }, effect, f.now, REPLY_LEASE_MS);
+  if (r === "lost") return "lost";
+  if (f.gated && f.state !== "sent" && f.state !== "unknown" && (await threadSince(tx, ws, ask)) === "answered") {
+    await tx.query("update core.asks set reply_state = 'dropped' where workspace_id = $1 and id = $2", [ws, ask]);
+    return "lost";
+  }
   if (r === "take") await tx.query("update core.asks set reply_state = 'reserved', reply_effect = $3, reserved_at = now() where workspace_id = $1 and id = $2", [ws, ask, effect]);
-  return r === "lost" ? "lost" : "owned";
+  return "owned";
 }
 
 /** The ask's one consequential action, owned by this effect key; a replay with the same key and digest reuses it, anything else is refused. */
@@ -70,14 +77,18 @@ async function settleAskOfWrite(tx: Tx, ws: WorkspaceId, write: { id: string; st
 /** The seams the write record calls (`WriteDeps.asks`). */
 export const askSeams: AskSeams = { reserveReply, reserveAction, settleAskOfWrite };
 
-const Logged = z.object({ connection: z.string(), body: z.looseObject({ id: z.string().optional(), object: z.string().optional(), ns: z.string().optional(), account: z.string().optional(), resource: z.string().optional(), thread: z.string().optional(), addressing: z.looseObject({ conversation: z.string().nullable().optional() }).optional() }) });
+const Logged = z.object({
+  connection: z.string(),
+  body: z.looseObject({ id: z.string().optional(), object: z.string().optional(), ns: z.string().optional(), account: z.string().optional(), resource: z.string().optional(), thread: z.string().optional(), data: z.looseObject({ thread: z.unknown().optional() }).optional(), addressing: z.looseObject({ conversation: z.string().nullable().optional() }).optional() }),
+});
 
 /**
  * Whether a person other than the asker posted in the ask's conversation since the ask: in its thread (or the thread its message
- * started), or, in a direct conversation, anywhere in it. The owner counts; bots, deletions and the asker do not. `unknown` when
- * the ask's own event is no longer in the log.
+ * started: a source names a thread by its root's id, or by the id's last part, as Slack's ts and Telegram's message id; a source's
+ * own thread may sit in `data.thread`), or, in a direct conversation, anywhere in it. The owner counts; bots, deletions, edits of
+ * earlier messages (a revision) and the asker do not. `unknown` when the ask's own event is no longer in the log.
  */
-export async function threadSince(db: Pick<Tx, "query">, ws: WorkspaceId, ask: string): Promise<"quiet" | "answered" | "unknown"> {
+async function threadSince(db: Pick<Tx, "query">, ws: WorkspaceId, ask: string): Promise<"quiet" | "answered" | "unknown"> {
   const { rows } = await db.query(
     `select a.first_position, a.principal->'subject'->>'id' as asker, l.actor->>'connection' as connection, l.body
        from core.asks a left join events.log l on l.workspace_id = a.workspace_id and l.position = a.first_position
@@ -89,14 +100,15 @@ export async function threadSince(db: Pick<Tx, "query">, ws: WorkspaceId, ask: s
   const e = Logged.safeParse({ connection: r.connection, body: r.body });
   if (!e.success || e.data.body.resource === undefined) return "unknown";
   const b = e.data.body;
-  const roots = [b.thread, b.id, b.object].filter((x): x is string => typeof x === "string" && x !== "");
-  const direct = b.thread === undefined && b.addressing?.conversation === "direct";
+  const own = b.thread ?? (typeof b.data?.thread === "string" || typeof b.data?.thread === "number" ? String(b.data.thread) : undefined);
+  const roots = [own, b.id, b.object, b.id?.slice(b.id.lastIndexOf(":") + 1)].filter((x): x is string => typeof x === "string" && x !== "");
+  const direct = own === undefined && b.addressing?.conversation === "direct";
   const { rowCount } = await db.query(
     `select 1 from events.log l
       where l.workspace_id = $1 and l.position > $2 and l.kind = 'message' and l.actor->>'kind' = 'connector' and l.actor->>'connection' = $3
         and coalesce(l.body->>'ns', l.body->>'account', '') = $4 and l.body->>'resource' = $5
-        and (l.body->>'thread' = any($6::text[]) or ($7::boolean and l.body->>'thread' is null))
-        and coalesce(l.body->>'bot', 'false') <> 'true' and coalesce(l.body->>'deleted', 'false') <> 'true'
+        and (coalesce(l.body->>'thread', l.body->'data'->>'thread') = any($6::text[]) or ($7::boolean and coalesce(l.body->>'thread', l.body->'data'->>'thread') is null))
+        and coalesce(l.body->>'bot', 'false') <> 'true' and coalesce(l.body->>'deleted', 'false') <> 'true' and not l.body ? 'revision'
         and coalesce(l.body->>'author', '') <> $8
       limit 1`,
     [ws, String(r.first_position), e.data.connection, b.ns ?? b.account ?? "", b.resource, roots, direct, String(r.asker ?? "")],
@@ -118,11 +130,12 @@ export function askReview(store: Store, ws: WorkspaceId): Review {
   };
 }
 
-export type GateOutcome = { pass: true } | { pass: false; field: GateField | "unavailable"; why: string; ask?: string; number?: number; name?: string };
+type GateOutcome = { pass: true } | { pass: false; field: GateField | "unavailable"; why: string; ask?: string; number?: number; name?: string };
 /**
  * The usefulness gate on a run's `core.answer`, from host facts only: its policy and ask, the evidence refs that are this policy's
- * (`rel:` its releases, `msg:` its admitted lines), and the thread since the ask. A failure is recorded as a `gate` decision, and
- * an ask someone else answered is dropped: no later run answers it.
+ * (`rel:` its releases; `msg:` an admitted line of it this run was given, one its task's inputs carried up to what the run
+ * handled), and the thread since the ask. A failure is recorded as a `gate` decision, and an ask someone else answered is
+ * dropped: no later run answers it. Run in the attempt's fenced, journaled `act`.
  */
 export async function gateAnswer(tx: Tx, ws: WorkspaceId, run: { attempt: string; task: TaskId; agent: AgentId }, verdict: AnswerVerdict): Promise<GateOutcome> {
   const at = z.object({ policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable() }).parse((await tx.query("select policy_id, ask_id from core.attempts where workspace_id = $1 and id = $2", [ws, run.attempt])).rows[0]);
@@ -132,8 +145,12 @@ export async function gateAnswer(tx: Tx, ws: WorkspaceId, run: { attempt: string
   const refs = (p: string) => verdict.evidence.filter((r) => r.startsWith(p)).map((r) => r.slice(p.length));
   const found = await tx.query(
     `select 'rel:' || id as ref from core.request_releases where workspace_id = $1 and policy_id = $2 and id = any($3::text[])
-     union select 'msg:' || message from core.asks where workspace_id = $1 and policy_id = $4 and message = any($5::text[])`,
-    [ws, policy.id, refs("rel:"), policy.root, refs("msg:")],
+     union select 'msg:' || k.message from core.asks k
+       join core.attempts a on a.workspace_id = k.workspace_id and a.id = $6
+       join core.work_items wi on wi.workspace_id = a.workspace_id and wi.id = a.work_item
+      where k.workspace_id = $1 and k.policy_id = $4 and k.message = any($5::text[])
+        and exists (select 1 from core.inputs n where n.workspace_id = k.workspace_id and n.task_id = a.task_id and n.ask_id = k.id and n.revision <= coalesce(a.handled, wi.to_rev))`,
+    [ws, policy.id, refs("rel:"), policy.root, refs("msg:"), run.attempt],
   );
   const v = gateVerdict({ verdict, refs: new Set(found.rows.map((r) => String(r.ref))), own: `msg:${ask.message}`, thread: await threadSince(tx, ws, at.ask_id) });
   if (v.pass) return v;

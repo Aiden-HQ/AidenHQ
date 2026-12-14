@@ -275,7 +275,7 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
 // One reply per ask (`work/asks.ts`): who holds an ask's reply, as the reservation reads it under the ask's row lock.
 // `holder`: the state of the write whose effect key holds the reservation (null when no such write is recorded); `mine`: the
 // state of this effect key's own write, if one is recorded (its own replay).
-export type ReplyFacts = { state: "open" | "reserved" | "sent" | "unknown" | "dropped"; holds: string | null; reservedAt: Date | null; holder: string | null; mine: string | null };
+type ReplyFacts = { state: "open" | "reserved" | "sent" | "unknown" | "dropped"; holds: string | null; reservedAt: Date | null; holder: string | null; mine: string | null };
 /** Writes that ended with nothing delivered: their reservation is free again. */
 export const NO_EFFECT: readonly string[] = ["failed", "refused", "cancelled"];
 const ENDED: readonly string[] = ["delivered", "unknown", ...NO_EFFECT];
@@ -296,9 +296,9 @@ export function replyReservation(f: ReplyFacts, effect: string, now: Date, lease
 // The usefulness gate (`gate: useful`): what code checks before it posts a representative's words.
 // `refs`: the evidence refs the host found as this policy's (`rel:` a release of it, `msg:` an admitted line of it); `own`: the
 // ask's own message ref, which shows what was asked, never what answers it; `thread`: whether a person other than the asker
-// posted in the conversation since the ask (`unknown`: the thread could not be read again).
-export type GateFacts = { verdict: AnswerVerdict; refs: ReadonlySet<string>; own: string; thread: "quiet" | "answered" | "unknown" };
-export type GateField = "kind" | "confidence" | "new" | "evidence" | "text" | "thread";
+// posted in the conversation since the ask (`unknown`: the thread could not be read again: held back, the ask stays open).
+type GateFacts = { verdict: AnswerVerdict; refs: ReadonlySet<string>; own: string; thread: "quiet" | "answered" | "unknown" };
+export type GateField = "kind" | "confidence" | "new" | "evidence" | "text" | "thread" | "unread";
 /** Every field passes, or the first that fails and why (for the task note and the owner's digest line). */
 export function gateVerdict(f: GateFacts): { pass: true } | { pass: false; field: GateField; why: string } {
   const v = f.verdict;
@@ -307,9 +307,10 @@ export function gateVerdict(f: GateFacts): { pass: true } | { pass: false; field
   if (!v.new) return { pass: false, field: "new", why: "it would say nothing new to them" };
   if (!v.text.trim()) return { pass: false, field: "text", why: "the reply was empty" };
   const unknown = v.evidence.filter((r) => !f.refs.has(r));
-  if (unknown.length) return { pass: false, field: "evidence", why: `it cited evidence it was not given (${unknown.slice(0, 3).join(", ")})` };
+  // Counted, never quoted: the refs are the run's own words, and the reason reaches the owner's digest.
+  if (unknown.length) return { pass: false, field: "evidence", why: `it cited ${unknown.length === 1 ? "a source" : `${unknown.length} sources`} it was not given` };
   if (!v.evidence.some((r) => r !== f.own)) return { pass: false, field: "evidence", why: "it cited nothing beyond the question itself" };
   if (f.thread === "answered") return { pass: false, field: "thread", why: "someone else answered in the conversation first" };
-  if (f.thread === "unknown") return { pass: false, field: "thread", why: "the conversation could not be read again" };
+  if (f.thread === "unknown") return { pass: false, field: "unread", why: "the conversation could not be read again" };
   return { pass: true };
 }

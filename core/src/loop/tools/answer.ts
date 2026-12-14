@@ -12,8 +12,8 @@ import { error, ok, type Handlers } from "../core-kit.ts";
 const Gate = z.union([z.object({ pass: z.literal(true) }), z.object({ pass: z.literal(false), field: z.string(), why: z.string(), ask: z.uuid().optional(), number: z.number().optional(), name: z.string().optional() })]);
 
 export const ANSWER_HANDLERS = {
-  answer: async ({ a, store, ws, name }, verdict) => {
-    const g = Gate.parse(await a.step(`${name}:gate`, () => store.tx((tx) => gateAnswer(tx, ws, a, verdict))));
+  answer: async ({ a, ws, name }, verdict) => {
+    const g = Gate.parse(await a.act(`${name}:gate`, (w) => gateAnswer(w.tx, ws, a, verdict)));
     if (!g.pass && g.field === "unavailable") return error("unavailable", g.why);
     if (g.pass) {
       const sent = await a.conversationReply(name, verdict.text, { gatedReply: true });

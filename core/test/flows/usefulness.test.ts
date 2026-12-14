@@ -70,9 +70,10 @@ test("each failing field of the gate holds the reply back, and a deferral citing
   expect(await field({ evidence: ["rel:f1", "https://example.com"] })).toBe("evidence");
   // "I've asked the owner" dressed as a confident answer rests on nothing but the ask itself.
   expect(await field({ kind: "progress", evidence: [`msg:${r.line.id}`], text: "I've asked the owner and will get back to you." })).toBe("evidence");
-  // A conversation that can no longer be read again is not a quiet one.
+  // A conversation that can no longer be read again is not a quiet one, but nobody is known to have answered: the ask stays open.
   await l.q("update core.asks set first_position = 999999999 where id = $1", [r.ask]);
-  expect(await field({})).toBe("thread");
+  expect(await field({})).toBe("unread");
+  expect((await l.q("select reply_state from core.asks where id = $1", [r.ask]))[0]?.reply_state).toBe("open");
 }, 60_000);
 
 test("the gate reads its evidence and the thread from the host", async () => {
@@ -84,15 +85,17 @@ test("the gate reads its evidence and the thread from the host", async () => {
   const other = await l.tx((w) => recordPolicy(w.tx, w.ws, { ...r.policy, conversation: "chat|acct|C9|", principal: asker }));
   await r.release("r-other", other.id);
   expect(await r.gate({ ...good, evidence: ["rel:r-other"] })).toMatchObject({ pass: false, field: "evidence" });
-  // An earlier admitted line of the same policy is evidence; another policy's line is not.
+  // An admitted line of the same policy is evidence once the run was given it (its task's input); another policy's line is not.
   const earlier = await post();
-  await askOf(earlier, r.policy.id);
+  const earlierAsk = await askOf(earlier, r.policy.id);
+  expect(await r.gate({ ...good, evidence: [`msg:${earlier.id}`] })).toMatchObject({ pass: false, field: "evidence" });
+  await l.q("update core.inputs set ask_id = $2 where task_id = $1 and revision = (select min(revision) from core.inputs where task_id = $1)", [r.task, earlierAsk]);
   expect(await r.gate({ ...good, evidence: [`msg:${earlier.id}`] })).toEqual({ pass: true });
   const stranger = await post({ author: "U-other" });
   await askOf(stranger);
   expect(await r.gate({ ...good, evidence: [`msg:${stranger.id}`] })).toMatchObject({ pass: false, field: "evidence" });
   // Each refusal is a gate decision.
-  expect((await l.q("select count(*)::int as n from core.request_decisions where ask_id = $1 and stage = 'gate' and outcome = 'refused'", [r.ask]))[0]?.n).toBe(3);
+  expect((await l.q("select count(*)::int as n from core.request_decisions where ask_id = $1 and stage = 'gate' and outcome = 'refused'", [r.ask]))[0]?.n).toBe(4);
   // Unbound, or a service with no gate, has no `core.answer`.
   await l.q("update core.attempts set policy_id = null where id = $1", [r.attempt]);
   expect(await r.gate(good)).toMatchObject({ pass: false, field: "unavailable" });
@@ -111,6 +114,41 @@ test("a person answering in the thread first holds the reply and settles the ask
   expect((await l.q("select reply_state from core.asks where id = $1", [r.ask]))[0]?.reply_state).toBe("dropped");
   // No later run answers a settled ask.
   expect(await l.tx((w) => askSeams.reserveReply(w.tx, w.ws, r.ask, "late-reply"))).toBe("lost");
+}, 60_000);
+
+test("connector-shaped threads: a Slack DM's thread reply, a Telegram thread in data, and an edit of an older message", async () => {
+  const review = askReview(l.core.store, ws());
+  const held = (ask: string) => ({ subject: null, source: `core:ask:${ask}`, text: "line" });
+  const raw = async (body: Record<string, unknown>) => {
+    const r = await l.tx((w) => append(w.tx, w.ws, { source: "chat", sourceId: `${String(body.id)}:${++n}`, kind: "message", actor: { kind: "connector", connection: "chat", externalId: String(body.author), attestedOwner: false }, body: { kind: "message", account: "acct", text: "x", ...body } }));
+    if (!("position" in r)) throw new Error("duplicate event");
+    return { id: String(body.id), position: r.position };
+  };
+  // Slack: a DM's top-level message is `D1:1700.1`; a reply in its thread names only the ts.
+  const dm = await askOf(await raw({ id: "D1:1700.1", resource: "D1", author: ASKER, addressing: { conversation: "direct" } }));
+  await raw({ id: "D1:1700.2", resource: "D1", author: "U-owner", thread: "1700.1" });
+  expect(await review(held(dm))).toEqual({ drop: true });
+  // Telegram: a group's reply chain sits in `data.thread`, the root's message id.
+  const tg = await askOf(await raw({ id: "-100:42", resource: "-100", author: ASKER, data: { thread: "42" } }));
+  expect(await review(held(tg))).toEqual({ text: "line" });
+  await raw({ id: "-100:43", resource: "-100", author: "U-other", data: { thread: "42" } });
+  expect(await review(held(tg))).toEqual({ drop: true });
+  // An edit of a message written before the ask is no answer.
+  const ch = await askOf(await raw({ id: "C5:1.0", resource: "C5", author: ASKER, thread: "1.0" }));
+  await raw({ id: "C5:0.5", resource: "C5", author: "U-other", thread: "1.0", revision: "2.0" });
+  expect(await review(held(ch))).toEqual({ text: "line" });
+}, 60_000);
+
+test("a gated reply about to be claimed reads the thread again", async () => {
+  const ask = await askOf(await post());
+  expect(await reserve(ask, "g1")).toBe("owned");
+  await l.q(`insert into core.writes (workspace_id, connection, tool, args, digest, effect_key, authority, state, origin, ask_id, rules) values ($1, 'chat', 'reply', '{}', 'd', 'g1', 'external', 'intent', '{"kind":"system"}', $2, '{"access":"destructive","review":"none","signs":"text","boundReply":true,"gated":true}')`, [l.ws, ask]);
+  // Quiet: the claim keeps it.
+  expect(await reserve(ask, "g1")).toBe("owned");
+  const line = await l.q("select message from core.asks where id = $1", [ask]);
+  await post({ thread: String(line[0]?.message), author: "U-owner" });
+  expect(await reserve(ask, "g1")).toBe("lost");
+  expect((await stateOf(ask))?.reply_state).toBe("dropped");
 }, 60_000);
 
 test("in a direct conversation any later line from another person is an answer", async () => {
