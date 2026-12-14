@@ -93,8 +93,10 @@ type WorkersDeps = {
   verify(token: string): { worker: string; gen: number } | undefined;
   hostFns: Map<string, HostFn>;
   ops: Map<string, z.ZodType>;
-  // Told when a module's calls were in flight in a worker killed for hanging, with how many such kills in 5 minutes.
-  hung(module: string, kills: number): void;
+  // Told when a module's call timed out before its worker was killed for hanging, with when it was killed and the kills in 5 minutes.
+  hung(module: string, kills: number, at: number): void;
+  // Told when a module answers one of its calls successfully, at the instant it answered.
+  answered(module: string, at: number): void;
 };
 
 type Worker = {
@@ -236,11 +238,11 @@ export function startWorkers(d: WorkersDeps): Workers {
   };
 
   const down = (w: Worker, why: string) => {
+    // Only a call that exceeded its own deadline implicates its module: silence on a shared worker cannot attribute the block.
     const suspects = new Set<string>(w.stuck);
     w.stuck.clear();
     for (const c of [...live.values()]) {
       if (c.worker !== w.key) continue;
-      suspects.add(c.module.name);
       end(c.id, { error: "worker_restarted", why: `the worker restarted: ${why}` });
     }
     w.waiting.clear();
@@ -253,7 +255,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     for (const m of suspects) {
       const recent = [...(kills.get(m) ?? []), now].filter((t) => now - t < HUNG_WINDOW_MS);
       kills.set(m, recent);
-      d.hung(m, recent.length);
+      d.hung(m, recent.length, now);
     }
   };
 
@@ -472,8 +474,12 @@ export function startWorkers(d: WorkersDeps): Workers {
             w.queue = w.queue.filter((q) => q.rpc !== rpc);
           });
         void request(w, "invoke", params, forget).then((res) => {
-          if ("result" in res) end(id, { ok: true, value: res.result });
-          else {
+          if ("result" in res) {
+            const completed = !c.ended && !c.violation;
+            const at = Date.now();
+            end(id, { ok: true, value: res.result });
+            if (completed) d.answered(m.name, at);
+          } else {
             const data: unknown = res.error.code === ERR.later ? res.error.data : undefined;
             const at = typeof data === "object" && data !== null && "at" in data && typeof data.at === "number" && Number.isFinite(data.at) ? data.at : undefined;
             end(id, { error: errorOf(res.error.code), why: res.error.message, ...(at === undefined ? {} : { retryAt: at }) });

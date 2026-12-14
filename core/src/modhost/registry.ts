@@ -12,7 +12,7 @@ import { lockDeclarations, type Store, type Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { TIER, type LoadedModule } from "./module.ts";
 import { byTrust, contested, ownersOf } from "./claims.ts";
-import { authOf, resolveConnections, signsIn, type ResolvedConnection } from "./connection.ts";
+import { resolveConnections, transportStatus, type ResolvedConnection } from "./connection.ts";
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
@@ -222,14 +222,6 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier; pin?: string; ref
     ...(dirs.thirdParty ?? []).map((dir) => ({ dir, tier: "third-party" as const })),
   ];
 }
-
-// A worker connection is served by the module's own code: declared without a worker, it stays visibly unavailable.
-// A secret map's entries are the accounts, held in the vault already: there is nothing to connect.
-const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" | "needs_connect" | "problem"; problem: string | null } => {
-  if (t.transport.kind === "worker") return m.manifest.worker ? { status: "connected", problem: null } : { status: "problem", problem: `module ${m.name} has no worker yet: these tools are not implemented` };
-  const auth = authOf(t);
-  return signsIn(auth) || auth.kind === "pairing" ? { status: "needs_connect", problem: null } : { status: "connected", problem: null };
-};
 
 // One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
 // module owns refuses it), then this revision's module, connection, tool and declaration rows, then the retraction of
