@@ -1,4 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hostWorld } from "../../../test/modhost-world.ts";
 import { forgetAll } from "../src/cache.ts";
 import { conversationAudience, factsOf, FACTS_TTL_MS, userIdentity } from "../src/identity.ts";
 import type { Host } from "../src/live.ts";
@@ -39,7 +43,7 @@ test("a deleted user, a bot or nobody is no member", () => {
 });
 
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: JSON.stringify(v) });
-function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { malformed?: boolean } = {}) {
+function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { malformed?: boolean; me?: Record<string, unknown>; dm?: Record<string, unknown>; botTeam?: string; channel?: Record<string, unknown> } = {}) {
   const calls: string[] = [];
   const tokens: string[] = [];
   const ctx: Host = {
@@ -49,11 +53,18 @@ function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { m
         const method = u.pathname.split("/").pop() ?? "";
         calls.push(`${method}${u.searchParams.get("user") ? `:${u.searchParams.get("user")}` : ""}`);
         tokens.push("secret_key" in r && r.secret_key ? String(r.secret_key) : "bot");
-        if (method === "auth.test") return reply({ ok: true, team_id: "T1", user_id: "UBOT" });
+        // The owner's own sign-in (the call's credential) is the paired owner in the bot's workspace unless a test says otherwise.
+        if ("credential" in r && r.credential) {
+          if (method === "auth.test") return reply({ ok: true, team_id: "T1", user_id: "UOWNER", ...o.me });
+          if (method === "conversations.info") return reply({ ok: true, channel: { id: u.searchParams.get("channel"), is_im: true, user: "UCOLL", ...o.dm } });
+          return reply({ ok: false, error: "unknown_method" });
+        }
+        if (method === "auth.test") return reply({ ok: true, team_id: o.botTeam ?? "T1", user_id: "UBOT" });
         if (method === "users.info") {
           const user = users[u.searchParams.get("user") ?? ""];
           return reply(user === undefined ? { ok: false, error: "user_not_found" } : user === "down" ? { ok: false, error: "internal_error" } : { ok: true, user });
         }
+        if (method === "conversations.info") return reply({ ok: true, channel: { id: u.searchParams.get("channel"), is_channel: true, is_private: false, is_ext_shared: false, is_pending_ext_shared: false, ...o.channel } });
         if (method === "conversations.members") {
           const page = Number(u.searchParams.get("cursor") || 0);
           if (o.malformed) return reply({ ok: true });
@@ -63,7 +74,7 @@ function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { m
       },
     },
     db: { query: async (text: string) => ({ rows: [text.includes("app_id") ? { agent: "aria" } : { bot_user: "UAPP" }], rowCount: 1 }) },
-    host: async () => ({}),
+    host: async (fn: string) => (fn === "pairing.owner" ? { identity: "UOWNER" } : {}),
   };
   return { ctx, calls, tokens };
 }
@@ -136,4 +147,61 @@ test("a reply with preview false unfurls nothing", () => {
   expect(body(slackPost({ channel: "C0123ABCD", text: "See https://x.test" }, undefined, { preview: false }))).toMatchObject({ unfurl_links: false, unfurl_media: false });
   // The owner's own replies are as today: no link previews, media as Slack shows it.
   expect(body(slackPost({ channel: "C0123ABCD", text: "See https://x.test" }))).not.toHaveProperty("unfurl_media");
+});
+
+test("the owner's own direct message is the owner and the one person Slack names as its other side", async () => {
+  const s = slack({ UCOLL: person({ id: "UCOLL" }), UOWNER: person({ id: "UOWNER" }) });
+  const got = await conversationAudience({ conversation: "slack|T1|D9|1.0" }, s.ctx, "acme");
+  expect(got.complete).toBe(true);
+  expect(got.members.map((m) => [m.subject, m.agent, m.member])).toEqual([["UOWNER", false, true], ["UCOLL", false, true]]);
+  // Asked as the owner (the bot is not in it), never read from the bot's member list.
+  expect(s.calls).toContain("conversations.info");
+  expect(s.calls).not.toContain("conversations.members");
+});
+
+test("an owner DM Slack can't vouch for has no audience", async () => {
+  const dm = (o: Parameters<typeof slack>[2]) => conversationAudience({ conversation: "slack|T1|D9|1.0" }, slack({ UCOLL: person({ id: "UCOLL" }) }, [], o).ctx);
+  // The sign-in is someone else, or in another workspace.
+  await expect(dm({ me: { user_id: "UOTHER" } })).rejects.toThrow("not the paired owner");
+  await expect(dm({ me: { team_id: "T2" } })).rejects.toThrow("not the paired owner");
+  // The bot has moved to another workspace since its home (T1, cached above) was read: the pairing is not this workspace's.
+  await expect(dm({ botTeam: "T2" })).rejects.toThrow("not the paired owner");
+  // Not a one-to-one DM, another conversation, no other side, the owner on both sides, or an id that is no user.
+  await expect(dm({ dm: { is_im: false } })).rejects.toThrow("not a direct message");
+  await expect(dm({ dm: { id: "D7" } })).rejects.toThrow("not a direct message");
+  await expect(dm({ dm: { user: undefined } })).rejects.toThrow("not a direct message");
+  await expect(dm({ dm: { user: "UOWNER" } })).rejects.toThrow("not a direct message");
+  await expect(dm({ dm: { user: "B-odd" } })).rejects.toThrow("not a direct message");
+});
+
+test("the kernel's audience read reaches the module's answer on the owner's sign-in connection", async () => {
+  const official = mkdtempSync(join(tmpdir(), "ahq-slack-aud-"));
+  cpSync(new URL("..", import.meta.url).pathname, join(official, "slack"), { recursive: true, filter: (from) => !from.includes("/slack/test") });
+  const h = await hostWorld({ dirs: { official } });
+  try {
+    expect((await h.q("select state, why from core.modules where name = 'slack'"))[0]).toMatchObject({ state: "loaded" });
+    await h.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_user'", [h.ws]);
+    await h.host.refresh();
+    expect(await h.q("select tool from core.tools where workspace_id = $1 and connection = 'slack_user' and tool = 'conversation_audience'", [h.ws])).toEqual([{ tool: "conversation_audience" }]);
+    // The module answers (here: a key that names no Slack conversation is refused in its own words), Slack is never asked.
+    const r = await h.host.readOwner({ connection: "slack_user", tool: "conversation_audience", args: { conversation: "nope" } });
+    expect(JSON.stringify(r)).toContain("summoned Slack conversation's key");
+  } finally {
+    await h.close();
+  }
+});
+
+test("only a conversation nobody outside it can read is whole", async () => {
+  // A public channel with only the asker and our bot in it: anyone in the workspace can still read it.
+  const open = await conversationAudience({ conversation: "slack|T1|C1|1.0" }, slack({ UANN: person() }, [["UANN", "UBOT"]]).ctx);
+  expect(open).toMatchObject({ complete: true, whole: false });
+  // A private channel's members are its readers.
+  expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN", "UBOT"]], { channel: { is_private: true } }).ctx)).toMatchObject({ whole: true });
+  // A private channel shared with another organisation (or about to be) may be public on their side.
+  expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN"]], { channel: { is_private: true, is_ext_shared: true } }).ctx)).toMatchObject({ whole: false });
+  expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN"]], { channel: { is_private: true, is_pending_ext_shared: undefined } }).ctx)).toMatchObject({ whole: false });
+  // A conversation Slack won't describe, or describes as another one, is not.
+  expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN"]], { channel: { is_private: true, id: "G2" } }).ctx)).toMatchObject({ whole: false });
+  // The owner's own DM is whole.
+  expect(await conversationAudience({ conversation: "slack|T1|D9|1.0" }, slack({ UCOLL: person({ id: "UCOLL" }), UOWNER: person({ id: "UOWNER" }) }).ctx)).toMatchObject({ complete: true, whole: true });
 });

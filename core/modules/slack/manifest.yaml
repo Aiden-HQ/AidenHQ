@@ -171,9 +171,8 @@ connections:
         - slack_owner
         - pair_link
         - pair_stalled
-        # The kernel's identity source and a summons' audience (src/identity.ts): who is a member of the bot's organisation.
+        # The kernel's identity source (src/identity.ts): who is a member of the bot's organisation.
         - user_identity
-        - conversation_audience
       write: []
       # The agents' one post tool: the instance's bot posts where Slack lets it; where Slack proves the bot can't reach the
       # conversation (not in it, no such conversation for it, a DM it can't open) or its token is dead, or the bot isn't connected, the owner's own
@@ -206,7 +205,11 @@ connections:
         error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|message_not_found|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|no_permission|not_allowed_token_type)"'
         doc: https://docs.slack.dev/reference/methods/reactions.add/#errors
     tools:
-      read: []
+      # A summons' audience (src/identity.ts), answered by the module: the owner's own DM is asked of Slack with this sign-in.
+      read:
+        - conversation_audience
+      answer:
+        - conversation_audience
       write:
         - add_reaction
       destructive:
@@ -575,7 +578,7 @@ sources:
         "slack:bot": slack_bot.summon_reply
         "slack:app:*": slack_app.summon_reply
       # Who is in a summoned conversation, with what Slack says of each (the audience a reply to someone else is checked against).
-      audience: slack_live.conversation_audience
+      audience: slack_user.conversation_audience
     webhook:
       path: /slack/events
       verify:
