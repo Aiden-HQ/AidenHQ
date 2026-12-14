@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { LaunchSpec } from "../../launcher/protocol.ts";
+import { LaunchSpec, RunView } from "../../launcher/protocol.ts";
 import { launchInputs, PKG_CACHE, PKG_CACHE_VOLUME, runArgs } from "../../launcher/kinds.ts";
 import { codePart } from "../../src/code/index.ts";
 import { SandboxId, TaskId, type AgentId } from "../../src/kinds/index.ts";
@@ -32,13 +32,15 @@ async function setup() {
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const results = new Map<string, unknown>();
   const puts: { id: string; gen: number; spec: LaunchSpec }[] = [];
+  // What the launcher reports for `/runs`: a container already running from before a kernel restart, in the replacement test.
+  const views = new Map<string, z.infer<typeof RunView>>();
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
       const u = new URL(req.url);
       const m = /^\/runs\/([^/]+)\/result$/.exec(u.pathname);
       if (m) return Response.json({ result: results.get(m[1] ?? "") ?? null, checkpoint: null });
-      if (u.pathname === "/runs") return Response.json([]);
+      if (u.pathname === "/runs") return Response.json([...views.values()]);
       if (req.method === "PUT" && u.pathname.endsWith("/context")) return Response.json({ ok: true });
       if (req.method === "PUT" && /^\/runs\/[^/]+$/.test(u.pathname)) {
         const body = z.object({ gen: z.number(), spec: LaunchSpec }).parse(await req.json());
@@ -96,7 +98,7 @@ async function setup() {
     );
   const boundTask = (policyId: string): Promise<TaskId> =>
     x.tx((t) => createTask(t, { title: "A request", body: "Answer it.", assignee: { agent: boundAgent }, by: { kind: "system" }, authority: "external", provenance: { policy: policyId, ask: null } }));
-  return { x, dir, results, puts, policy, boundTask, ownerAgent };
+  return { x, dir, results, puts, views, policy, boundTask, ownerAgent };
 }
 
 test("a bound run gets its own package cache, and an owner run keeps the shared one", async () => {
@@ -130,4 +132,28 @@ test("a bound run gets its own package cache, and an owner run keeps the shared 
   results.set(ownerRow.id, done);
   await x.settled(boundRun);
   await x.settled(ownerRun);
+}, 60_000);
+
+test("a bound run still running from before the upgrade is replaced with its own cache", async () => {
+  const { x, results, puts, views, policy, boundTask } = await setup();
+  const run = await boundTask((await policy("restart|1")).id);
+  const row = await until("a run's row", async () => (await x.q("select id, gen, volume from core.sandboxes where task_id = $1", [run]))[0], 30_000);
+  await until("the first launch", async () => puts.find((p) => p.id === row.id && p.gen === 1), 30_000);
+  // The container the old release launched is still running after the kernel came back, at the row's own generation.
+  views.set(row.id, { id: row.id, gen: 1, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: new Date(Date.now() - 3_600_000).toISOString(), finishedAt: null });
+  await x.q("update core.sandboxes set state = 'running', queued_at = now() - interval '1 hour' where id = $1", [row.id]);
+  // The kernel replaces it at once: generation 2 is launched with its own cache, on the same volume.
+  const replaced = await until("the replacement launch", async () => puts.find((p) => p.id === row.id && p.gen === 2), 30_000);
+  expect(replaced.spec).toMatchObject({ kind: "session", ownCache: true, volume: row.volume });
+  // A relaunch resets `queued_at`, so this kernel does not replace it again.
+  const after = await until("the replacement row", async () => {
+    const r = (await x.q("select gen, queued_at from core.sandboxes where id = $1", [row.id]))[0];
+    return r?.gen === 2 ? r : undefined;
+  }, 30_000);
+  expect(new Date(after.queued_at).getTime()).toBeGreaterThan(Date.now() - 60_000);
+  expect(puts.some((p) => p.id === row.id && p.gen === 3)).toBe(false);
+  // End the replacement, so the body's wait releases.
+  results.set(row.id, { exit: "done", final: "ok", harnessSession: null, steered: [] });
+  views.set(row.id, { ...(views.get(row.id) ?? {}), gen: 2, state: "exited", hasResult: true, finishedAt: new Date().toISOString() } as z.infer<typeof RunView>);
+  await x.settled(run);
 }, 60_000);

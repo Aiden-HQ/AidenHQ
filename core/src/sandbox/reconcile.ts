@@ -244,11 +244,21 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     };
     const want = desiredRun({ kind: r.kind, stopReason: r.stop_reason, deadlineAt: r.deadline_at }, owner, now);
     apply({ kind: "desired", run: want.run, why: want.why });
-    // A finished or vanished run is read once for its result.
-    // A session launching with no container may have run and been removed by Docker: its generation's result is read too.
-    const ended = view ? view.gen === s.gen && view.state !== "running" : s.state !== "launching" || r.kind === "session";
-    const read = ended ? await d.launcher.result(r.id, r.kind === "session" ? s.gen : undefined) : undefined;
-    apply({ kind: "observed", view, result: completion(r.kind, read?.result) });
+    // A bound session still running when this kernel took over may have been started by the release before it, which gave it the
+    // shared package cache; `ownCache` shapes only a new container, never one already running. Replace it once, so it relaunches
+    // under this code with its own cache (its volume keeps its thread). A relaunch resets `queued_at`, so this kernel replaces it
+    // only once; a later restart replaces it again, as it may have started on older code too.
+    const replaceCache =
+      want.run && r.kind === "session" && r.bound && r.stop_reason === null && r.queued_at.getTime() < started.getTime() &&
+      (s.state === "running" || s.state === "launching") && view?.state === "running" && view.gen === s.gen;
+    if (replaceCache) apply({ kind: "replace" });
+    else {
+      // A finished or vanished run is read once for its result.
+      // A session launching with no container may have run and been removed by Docker: its generation's result is read too.
+      const ended = view ? view.gen === s.gen && view.state !== "running" : s.state !== "launching" || r.kind === "session";
+      const read = ended ? await d.launcher.result(r.id, r.kind === "session" ? s.gen : undefined) : undefined;
+      apply({ kind: "observed", view, result: completion(r.kind, read?.result) });
+    }
     if (s.state === "launching" && !view && now.getTime() - r.queued_at.getTime() > queuedExpiryMs) apply({ kind: "queued_expired" });
 
     const exit = effects.find((e) => e.kind === "exited");

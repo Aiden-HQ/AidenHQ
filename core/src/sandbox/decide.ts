@@ -30,6 +30,8 @@ type SandboxEvent =
   // completion record).
   | { kind: "observed"; view: RunView | undefined; result?: Completion | null }
   | { kind: "desired"; run: boolean; why: StopReason }
+  // The box must start again (a launch setting that only shapes a new container changed): a relaunch that spends no failure budget.
+  | { kind: "replace" }
   | { kind: "deadline" }
   | { kind: "queued_expired" }
   | { kind: "collected" };
@@ -66,6 +68,8 @@ export function sandboxStep(s: SandboxState, e: SandboxEvent): Step {
       return stopping(s, "deadline");
     case "desired":
       return e.run ? none(s) : stopping(s, e.why ?? "stopped");
+    case "replace":
+      return { state: { ...s, state: "launching", gen: s.gen + 1 }, effects: [{ kind: "relaunch", gen: s.gen + 1 }, { kind: "event", event: "sandbox.relaunched" }] };
     case "observed":
       // Another generation's view, and whatever result came with it, says nothing about this one; neither does "missing".
       if (e.view && (e.view.gen !== s.gen || e.view.state === "missing")) return observed(s, undefined, null);
