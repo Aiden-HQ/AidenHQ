@@ -38,7 +38,7 @@ const cases: [string, (tx: Q) => Promise<unknown>, string, unknown[]][] = [
   ["lockSpendKey", (tx) => lockSpendKey(tx, W, "task:1"), "hashtextextended('core.spend.key:' || $1 || ':' || $2, 0)", [W, "task:1"]],
   ["lockOutsideAdmit", (tx) => lockOutsideAdmit(tx, W), "hashtext('core.outside.admit:' || $1)", [W]],
   ["lockOutsideSpend", (tx) => lockOutsideSpend(tx), "hashtext('core.outside.spend')", []],
-  ["lockBoundStart", (tx) => lockBoundStart(tx, W), "hashtext('core.outside.start:' || $1)", [W]],
+  ["lockBoundStart", (tx) => lockBoundStart(tx), "hashtext('core.outside.start')", []],
   ["lockMemory", (tx) => lockMemory(tx, W, A), "hashtextextended('memory:' || $1 || ':' || $2, 0)", [W, A]],
   ["lockAgentsRead", (tx) => lockAgentsRead(tx), "hashtext('core.agents-read')", []],
   ["lockAppRole", (tx) => lockAppRole(tx, W, "dash", "a@b.c"), "hashtextextended($1, 0)", [`app-role:${W}:dash:a@b.c`]],

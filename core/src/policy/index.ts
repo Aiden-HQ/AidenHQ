@@ -5,7 +5,8 @@ export { readTotals, billedCall, cappedTasks, CAP_REFUSAL, chargeChild, closeEnv
 export { scopeOf } from "./scope.ts";
 export { spendMeter } from "./meter.ts";
 export { outsideOf, policyFor, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
-export { boundStart, outsideBudget, reserveCall, pruneUsage, BOUND_CALLS, USAGE_DAYS, SPEND_DEFAULTS, SENDER_ASKS, CONVERSATION_TURNS_DAY, OUTSIDE_SHARE, BOUND_ATTEMPTS } from "./limits.ts";
+export { boundStart, pruneUsage } from "./limits.ts";
+export { outsideBudget, reserveCall, BOUND_CALLS, USAGE_DAYS, SPEND_DEFAULTS, SENDER_ASKS, CONVERSATION_TURNS_DAY, OUTSIDE_SHARE, BOUND_ATTEMPTS } from "./limits.ts"; // test seam: the limits' bounds and counters, pinned by request-limits.test.ts (BOUND_CALLS is L2's cap)
 export { releaseResult } from "./release.ts";
 export { actionOf, normalizedArgs } from "./decide-bound.ts";
 // The request policy's contracts whose callers land with their lanes (admission, offers, identity, audience, limits); the

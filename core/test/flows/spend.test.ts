@@ -14,6 +14,7 @@ import {
   reconcileSpend,
   reserveEnvelope,
   releaseUnstarted,
+  recordPolicy,
   reserveKeyed,
   settle,
   settleEstimates,
@@ -802,4 +803,23 @@ test("two reservations racing for the last spend overshoot by at most one call (
   } finally {
     await Promise.all([a.close(), b.close()]);
   }
+});
+
+test("an outsider's envelope raise falls back to the exact shortfall when a full step passes the share", async () => {
+  const x = await fresh();
+  const limits: Limits = { dayUsd: 100, monthUsd: 1000 };
+  const principal = { subject: { issuer: "slack:T1", id: "U1" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null };
+  const p = await x.db.store.tx((tx) =>
+    recordPolicy(tx, x.ws, { kind: "background", provenance: "filing", principal, agent: x.agent, offer: null, uses: [], gate: "none", context: "conversation", conversation: null, budget: { sender: "slack:T1:U1", conversation: null } }),
+  );
+  await x.q("update core.attempts set policy_id = $2 where workspace_id = $1", [x.ws, p.id]);
+  // The share is 20% of the default $50 day: $10. $8.90 is spent and a $0.10 envelope held, so $1.00 is left.
+  await x.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, policy_id) values ($1, 'o', 'o', 1, 'settled', 8.9, 8.9, $2)", [x.ws, p.id]);
+  const env = await x.envelope(0.1, limits);
+  // A $0.20 call needs a $0.10 raise: a full $5 step would pass the share, so the raise is the shortfall and the call is allowed.
+  const r = await chargeChild(x.db.store, env, 0.2, "m", limits);
+  expect("id" in r).toBe(true);
+  // A call needing more than the $1.00 left is refused.
+  const no = await chargeChild(x.db.store, env, 1.5, "m", limits);
+  expect(no).toMatchObject({ kind: "refused", code: "request_limit" });
 });

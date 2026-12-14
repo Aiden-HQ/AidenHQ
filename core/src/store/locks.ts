@@ -68,7 +68,7 @@ export const lockOutsideAdmit = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext('
 /** Every reservation of outsider spend, install-wide. Taken last in a reservation: after the spend key's lock, held to the transaction's end. */
 export const lockOutsideSpend = (tx: Q) => tx.query("select pg_advisory_xact_lock(hashtext('core.outside.spend'))");
 /** The start of a bound attempt (its install-wide and per-principal concurrency count). Held alone. */
-export const lockBoundStart = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext('core.outside.start:' || $1)", [ws]);
+export const lockBoundStart = (tx: Q) => tx.query("select pg_advisory_xact_lock(hashtext('core.outside.start'))");
 /** One agent's memory. */
 export const lockMemory = (tx: Q, ws: WorkspaceId, agent: AgentId) => xactExt(tx, "'memory:' || $1 || ':' || $2", [ws, agent]);
 /** The grants the agents' read roles are made from. */

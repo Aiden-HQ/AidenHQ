@@ -78,8 +78,9 @@ async function installLimits(tx: Tx): Promise<z.infer<typeof Limits>> {
   const { rows } = await tx.query(
     `select (select min(coalesce((s.value #>> '{}')::numeric, $1)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_day_usd') as day,
             (select min(coalesce((s.value #>> '{}')::numeric, $2)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_month_usd') as month,
-            coalesce((select z.name from core.workspaces w join core.settings s on s.workspace_id = w.id and s.key = 'timezone'
-                      join pg_timezone_names z on lower(z.name) = lower(s.value #>> '{}') order by w.created_at, w.id limit 1), 'UTC') as tz`,
+            coalesce((select z.name from (select w.id from core.workspaces w order by w.created_at, w.id limit 1) f
+                      join core.settings s on s.workspace_id = f.id and s.key = 'timezone'
+                      join pg_timezone_names z on lower(z.name) = lower(s.value #>> '{}')), 'UTC') as tz`,
     [SPEND_DEFAULTS.dayUsd, SPEND_DEFAULTS.monthUsd],
   );
   return Limits.parse(rows[0]);
@@ -120,13 +121,13 @@ export async function outsideBudget(tx: Tx, _ws: WorkspaceId, policy: RequestPol
   return OK;
 }
 
-/** A bound attempt's start (its row is already recorded): install-wide and per-principal concurrency, counting itself. */
-export async function boundStart(tx: Tx, ws: WorkspaceId, policy: RequestPolicy): Promise<LimitVerdict> {
+/** A bound attempt's start (its row is already recorded): install-wide, across every workspace, and per-principal concurrency, counting itself. */
+export async function boundStart(tx: Tx, _ws: WorkspaceId, policy: RequestPolicy): Promise<LimitVerdict> {
   if (!isBound(policy)) return OK;
-  await lockBoundStart(tx, ws);
+  await lockBoundStart(tx);
   const running = `from core.attempts a join core.request_policies p on p.workspace_id = a.workspace_id and p.id = a.policy_id
-                   where a.workspace_id = $1 and a.state = 'running' and p.kind <> 'background'`;
-  if ((await count(tx, `select count(*) as n ${running}`, [ws])) > BOUND_ATTEMPTS.install) return over(`${BOUND_ATTEMPTS.install} requests from other people are already being answered`);
-  if ((await count(tx, `select count(*) as n ${running} and p.principal->'subject' = $2::jsonb`, [ws, JSON.stringify(policy.principal.subject)])) > BOUND_ATTEMPTS.principal) return over("this person's earlier request is still being answered");
+                   where a.state = 'running' and p.kind <> 'background'`;
+  if ((await count(tx, `select count(*) as n ${running}`, [])) > BOUND_ATTEMPTS.install) return over(`${BOUND_ATTEMPTS.install} requests from other people are already being answered`);
+  if ((await count(tx, `select count(*) as n ${running} and p.principal->'subject' = $1::jsonb`, [JSON.stringify(policy.principal.subject)])) > BOUND_ATTEMPTS.principal) return over("this person's earlier request is still being answered");
   return OK;
 }
