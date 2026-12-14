@@ -4,7 +4,7 @@ export { boxHolds, holds, holdsUnderTaskLock } from "./held.ts";
 export { readTotals, billedCall, cappedTasks, CAP_REFUSAL, chargeChild, closeEnvelope, envelopeUsd, interruptChildren, isEnvelope, leaveUnpriced, noteCall, modelStep, COUNTED, openTaskSpend, PolicyRefused, reconcileSpend, recordPlanCost, settleEstimates, releaseUnstarted, reserveEnvelope, reserveKeyed, settle, spent, taskSpentUsd, stampGeneration, TASK_USD, type BilledOpts, type CallRecord, type GenerationLookup, type KeyedBilling, type SpendRef, type SpendRow, type KeyedStatus, type Limits, type LimitsOf, type ModelAttempt, type ModelStep, type TrueUp } from "./spend.ts";
 export { scopeOf } from "./scope.ts";
 export { spendMeter } from "./meter.ts";
-export { outsideOf, policyFor, principalNow, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
+export { openAskThread, outsideOf, policyFor, principalNow, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
 export { boundStart, OUTSIDE_ROUTE, pruneUsage } from "./limits.ts";
 export { outsideBudget, reserveCall, BOUND_CALLS, USAGE_DAYS, SPEND_DEFAULTS, SENDER_ASKS, CONVERSATION_TURNS_DAY, OUTSIDE_SHARE, BOUND_ATTEMPTS } from "./limits.ts"; // test seam: the limits' bounds and counters, pinned by request-limits.test.ts (BOUND_CALLS is L2's cap)
 export { askKeyOf, freshAsk, inputMismatch, isOutsiderMessage } from "./decide-background.ts";

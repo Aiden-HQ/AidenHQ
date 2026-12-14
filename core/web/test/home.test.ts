@@ -242,7 +242,7 @@ describe("Home", () => {
   });
 
   it("shows Get started while setup is open, with Finish setup posting once", async () => {
-    const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "todo" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: false, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, tips: { hidden: false, dismissed: [] as string[] } };
+    const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "todo" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: false, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } };
     const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
     expect([...el.querySelectorAll(".gs-title")].map((t) => t.textContent)).toEqual(["Connect a model", "Connect your mail and calendar", "Choose where we reach you"]);
     expect(el.querySelector(".gs-count")?.textContent).toBe("0 of 3 done");
@@ -250,11 +250,19 @@ describe("Home", () => {
     expect(post(sent, "/api/get-started")).toHaveLength(1);
   });
 
+  it("offers Let Aiden answer for you only while the setting is off", async () => {
+    const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "done" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: true, transports: [] as string[], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } };
+    const { el } = await mount(undefined, () => ({ ...base, getStarted: gs }));
+    const names = [...el.querySelectorAll("[aria-label=Tips] .gs-tip-text b")].map((b) => b.textContent);
+    expect(names).toContain("cc an agent");
+    expect(names).not.toContain("Let Aiden answer for you");
+  });
+
   it("shows the six Tips, dismisses one at once and hides them all, each as the owner's own choice", async () => {
-    const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "done" as const }], model: { ready: true, state: "ready" as const }, teammate: { key: "rhea", name: "Rhea", look: "done" as const }, reach: { set: true, transports: ["channel-telegram"], channels: [{ connection: "channel-telegram", title: "channel-telegram" }] }, tips: { hidden: false, dismissed: ["hire"] } };
+    const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "done" as const }], model: { ready: true, state: "ready" as const }, teammate: { key: "rhea", name: "Rhea", look: "done" as const }, reach: { set: true, transports: ["channel-telegram"], channels: [{ connection: "channel-telegram", title: "channel-telegram" }] }, represent: false, tips: { hidden: false, dismissed: ["hire"] } };
     const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
     const tips = el.querySelector("[aria-label=Tips]")!;
-    expect([...tips.querySelectorAll(".gs-tip-text b")].map((b) => b.textContent)).toEqual(["Talk to Aiden", "cc an agent", "Others can reach your agents too", "Decide from your phone", "Search everything"]);
+    expect([...tips.querySelectorAll(".gs-tip-text b")].map((b) => b.textContent)).toEqual(["Talk to Aiden", "cc an agent", "Others can reach your agents too", "Let Aiden answer for you", "Decide from your phone", "Search everything"]);
     // The top-bar button always opens Ask Aiden; a browser extension can claim the chord before the page does.
     const talk = [...tips.querySelectorAll(".gs-tip")].find((tip) => tip.querySelector("b")?.textContent === "Talk to Aiden")!;
     expect(talk.textContent).toContain("Ask Aiden");
@@ -262,6 +270,8 @@ describe("Home", () => {
     // Only a channel the owner chose is named, and the teammate is named in the cc tip.
     expect(tips.textContent).toContain("message them on Telegram");
     expect(tips.textContent).toContain("cc Rhea");
+    // The represent tip points at its setting while it is off, and is gone once it is on.
+    expect([...tips.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["Turn on"]);
     await act(async () => (tips.querySelector("[aria-label='Dismiss: cc an agent']") as HTMLButtonElement).click());
     expect(post(sent, "/api/get-started/tips").at(-1)?.body).toEqual({ dismiss: "cc" });
     await act(async () => [...tips.querySelectorAll("button")].find((b) => b.textContent === "Hide tips")!.click());
@@ -269,7 +279,7 @@ describe("Home", () => {
   });
 
   it("keeps a model pause on Home after setup, with where to fix it, until the cause is fixed", async () => {
-    const done = (model: { ready: boolean; state: "ready" | "quota" | "auth" }) => ({ phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "done" as const }], model, teammate: null, reach: { set: true, transports: ["slack"], channels: [{ connection: "slack", title: "slack" }] }, tips: { hidden: false, dismissed: [] as string[] } });
+    const done = (model: { ready: boolean; state: "ready" | "quota" | "auth" }) => ({ phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "done" as const }], model, teammate: null, reach: { set: true, transports: ["slack"], channels: [{ connection: "slack", title: "slack" }] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } });
     const paused = await mount(undefined, () => ({ ...base, getStarted: done({ ready: true, state: "quota" }) }));
     const card = paused.el.querySelector(".gs-pause")!;
     expect(card.textContent).toContain("Paused:");
@@ -287,7 +297,7 @@ describe("Home", () => {
 
   it("the finished summary names what was skipped, and Set up takes the skip back and opens the step", async () => {
     localStorage.removeItem("aidenhq.gs-dismissed");
-    const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "skipped" as const }, { id: "reach" as const, state: "done" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: true, transports: [] as string[], channels: [] }, tips: { hidden: false, dismissed: [] as string[] } };
+    const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "skipped" as const }, { id: "reach" as const, state: "done" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: true, transports: [] as string[], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } };
     const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
     expect(el.querySelector(".gs-done")?.textContent).toContain("Board only");
     await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-done button")].find((b) => b.textContent?.startsWith("Set up:"))!.click());
@@ -325,7 +335,7 @@ describe("Home", () => {
 
   it("with nothing connected, the one primary step starts a chat with Aiden and opens it in Ask Aiden; with no model yet it waits", async () => {
     const steps = [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }];
-    const gs = (ready: boolean) => ({ phase: "open" as const, steps, model: { ready, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, tips: { hidden: false, dismissed: [] as string[] } });
+    const gs = (ready: boolean) => ({ phase: "open" as const, steps, model: { ready, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } });
     const waiting = await mount(undefined, () => ({ ...base, getStarted: gs(false) }));
     expect(waiting.el.textContent).toContain("Connect a model first");
     expect([...waiting.el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")?.disabled).toBe(true);
@@ -343,7 +353,7 @@ describe("Home", () => {
   });
 
   it("when Aiden's chat can't start, the error shows and Open Connections becomes the one primary action", async () => {
-    const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, tips: { hidden: false, dismissed: [] as string[] } };
+    const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } };
     const { el } = await mount((path, method) => (path === "/api/chats" && method === "POST" ? answer({ code: "not_found", why: "no such teammate" }, 404) : undefined), () => ({ ...base, getStarted: gs }));
     await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")!.click());
     await settle();
@@ -556,7 +566,7 @@ describe("Home", () => {
     });
 
     describe("Get started", () => {
-      const gs = (o: object = {}) => ({ phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: { key: "rhea", name: "Rhea", look: "none" as const }, reach: { set: false, transports: [], channels: [] }, tips: { hidden: false, dismissed: [] as string[] }, ...o });
+      const gs = (o: object = {}) => ({ phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: { key: "rhea", name: "Rhea", look: "none" as const }, reach: { set: false, transports: [], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] }, ...o });
 
       it("skips the teammate step and says it is skipped, and Set it up takes the skip back", async () => {
         let state = gs();

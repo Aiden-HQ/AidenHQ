@@ -13,7 +13,7 @@ import { errText } from "./util.js";
 
 
 export function AutonomyPage({ settings: { data, error, reload } }: { settings: SettingsHook }) {
-  const rows = pick(data?.rows ?? [], ["autonomy"]);
+  const rows = pick(data?.rows ?? [], ["autonomy", "represent"]);
   const waiting = useHome().count;
   return (
     <Page title="Autonomy" sub="Every write (a push, merge, apply, deploy or outbound message) is checked before it happens. Autonomy says how much of that the AI reviewer decides and how much waits for you.">
@@ -38,7 +38,10 @@ export function AutonomyPage({ settings: { data, error, reload } }: { settings: 
           rows={rows}
           reload={reload}
          
-          opts={{ autonomy: { sub: "Off sends every write to you. Safe writes only runs the safe ones at once. Full lets the reviewer decide the rest.", labels: { off: "Off", tier0: "Safe writes only", full: "Full" } } }}
+          opts={{
+            autonomy: { sub: "Off sends every write to you. Safe writes only runs the safe ones at once. Full lets the reviewer decide the rest.", labels: { off: "Off", tier0: "Safe writes only", full: "Full" } },
+            represent: { sub: "Aiden replies for you only when it has a confident, useful answer; otherwise it leaves the message for you. Needs Summon agents on, in Notifications.", labels: { on: "On", off: "Off" } },
+          }}
         />
       ) : <p className="muted">Loading…</p>}
       {data && <History rows={rows} revisions={data.revisions} reload={reload} />}

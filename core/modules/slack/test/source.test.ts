@@ -56,6 +56,7 @@ function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?
       calls.push(`bot ${method}`);
       return { ok: true, channel: { id: params.channel } };
     },
+    openAsk: async () => false,
     async read(name, params) {
       return o.stored?.(name, params) ?? [];
     },
@@ -213,7 +214,7 @@ function socketEnvelope(name: string): { type: string; payload: unknown } {
   return { type: e.socket.type, payload: e.socket.payload as Json };
 }
 
-function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, string][]; held?: { key: string; code: string; user: string; channel: string }[]; home?: string | undefined; account?: string | undefined; signedIn?: string | undefined; ask?: ReturnType<Push["ask"]> } = {}): Push {
+function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, string][]; held?: { key: string; code: string; user: string; channel: string }[]; home?: string | undefined; account?: string | undefined; signedIn?: string | undefined; ask?: ReturnType<Push["ask"]>; openAsk?: Push["openAsk"] } = {}): Push {
   return {
     account: async () => ("account" in o ? o.account : "default"),
     home: async () => ("home" in o ? o.home : "T1"),
@@ -221,6 +222,7 @@ function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, strin
     owner: async () => o.owner ?? { user: "UOWNER", channel: "D0" },
     ask: () => o.ask ?? (async (_reader, method) => Promise.reject(new SlackError(method, "channel_not_found"))),
     read: o.read ?? (async () => []),
+    openAsk: async (...a) => o.openAsk?.(...a) ?? false,
     appOf: async (agent) => (o.owner?.apps ?? []).find((a) => a.agent === agent),
     hold: async (p) => void o.held?.push(p),
     saveResponse: async (t, u) => void o.saved?.push([t, u]),
@@ -788,6 +790,10 @@ test("a reply in a thread the owner answered in is needed whoever wrote it and w
   const quiet = await fetchScope({ ...env, async api(m, p) { return m === "conversations.history" ? { ok: true, messages: [{ ...root, reply_users: ["UY"] }] } : { ok: true, messages: [{ ...root, reply_users: ["UY"] }, { ts: "1701000400.000100", user: "UY", text: "thanks, done", thread_ts: root.ts }] }; } }, "C9", from("C9"), { type: ["public"] });
   if (!("page" in quiet)) throw new Error("no page");
   expect(quiet.page.items.map((i) => i.requiredBy?.join() ?? "")).toEqual(["", ""]);
+  // The same chatter is kept when the kernel holds an open ask in that thread (a reply the live feed missed, recovered by a poll).
+  const asked = await fetchScope({ ...env, openAsk: async () => true, async api(m, p) { return m === "conversations.history" ? { ok: true, messages: [{ ...root, reply_users: ["UY"] }] } : { ok: true, messages: [{ ...root, reply_users: ["UY"] }, { ts: "1701000400.000100", user: "UY", text: "thanks, done", thread_ts: root.ts }] }; } }, "C9", from("C9"), { type: ["public"] });
+  if (!("page" in asked)) throw new Error("no page");
+  expect(asked.page.items.map((i) => i.requiredBy?.join() ?? "")).toEqual(["", "intake"]);
 });
 
 test("a live reply in a thread the warehouse knows the owner is in is needed; another is chatter", async () => {
@@ -813,6 +819,19 @@ test("a third person's reply in a big-channel thread with an open ask is logged,
     expect(r.items[0]?.requiredBy).toEqual(["intake"]);
     expect(r.items[0]?.events?.[0]).toMatchObject({ author: "UCOLLEAGUE", thread: "1701000900.000100" });
   }));
+
+test("a reply in a big-channel thread the kernel holds an open ask in is logged, however the thread named its agent", async () => {
+  const reply = { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C7", channel_type: "channel", user: "UCOLLEAGUE", text: "Thursday 3pm works", ts: "1701000900.000200", thread_ts: "1701000900.000100" } };
+  const asked: string[][] = [];
+  const live = async (open: boolean) => {
+    const r = await webhook(pushOf({ openAsk: async (...a) => (asked.push(a), open) }), { type: "events_api", payload: reply });
+    if (!("items" in r)) throw new Error("refused");
+    return r.items[0]?.requiredBy;
+  };
+  expect(await live(true)).toEqual(["intake"]);
+  expect(await live(false)).toEqual([]);
+  expect(asked[0]).toEqual(["T1", "C7", "1701000900.000100"]);
+});
 
 const MENTIONS = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C1", channel_type: "channel", user: "UOTHER", text: "<@UBOT2> please file this", ts: "1701000900.000100" } } };
 
@@ -1267,7 +1286,7 @@ test("a thread read resumed after a long rate limit leaves the history position 
     }
     return { ok: true, members: [], channel: { id: "C9", num_members: 3 } };
   };
-  const env: Env = { api, botApi: api, entryApi: async () => { throw new Error("unexpected entry"); }, read: async () => [], identity: async () => ({ team: "T1", domain: "test.slack.com", user: "U1" }), owner: async () => ({ user: "U1" }), home: async () => "T0", now: () => now };
+  const env: Env = { api, botApi: api, entryApi: async () => { throw new Error("unexpected entry"); }, read: async () => [], openAsk: async () => false, identity: async () => ({ team: "T1", domain: "test.slack.com", user: "U1" }), owner: async () => ({ user: "U1" }), home: async () => "T0", now: () => now };
   const since = new Date(began - 2 * 3600000).toISOString();
   const first = await fetchScope(env, "C9", { since }, { type: ["public"] });
   if (!("page" in first)) throw new Error("expected a paused page");

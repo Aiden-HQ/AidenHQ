@@ -393,6 +393,8 @@ export const GetStarted = z.object({
   /** `look`: the recommended teammate's first look (its latest run). */
   teammate: FaceRef.extend({ look: z.enum(["none", "running", "done", "failed"]) }).nullable(),
   reach: z.object({ set: z.boolean(), transports: z.array(z.string()), channels: z.array(z.object({ connection: z.string(), title: z.string() })) }),
+  /** The setting `represent` (Aiden answers when the owner is tagged or messaged): the tip that offers it shows only while it is off. */
+  represent: z.boolean(),
   /** Home's Tips: all hidden, or single tips dismissed (by id). */
   tips: z.object({ hidden: z.boolean(), dismissed: z.array(z.string()) }),
 });

@@ -7,6 +7,7 @@ from your routines and from tasks you file yourself:
 - **Meet documents or sources are due** ("Meeting notes from Google Meet documents"): skill `meeting-notes`.
 - **A meeting the owner must name** (a task you filed with the marker `meeting-review:<source_id>`): skill `meeting-notes`,
   "Asking the owner".
+- **An unmatched batch needs the owner's decision** (a task you filed with a `meeting-review:<source_id>` marker for each source in the batch): skill `meeting-notes`, "Asking the owner"; while it is open, or once it is answered, do not ask again.
 
 Meetings' code makes every matching, dedupe and filing decision; you supply the calendar events and the extraction.
 

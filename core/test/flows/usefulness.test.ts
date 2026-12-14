@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { append } from "../../src/events/index.ts";
 import { SandboxId, WorkspaceId, type AgentId, type AnswerVerdict, type Principal } from "../../src/kinds/index.ts";
-import { recordAsk, recordPolicy } from "../../src/policy/index.ts";
+import { openAskThread, recordAsk, recordPolicy } from "../../src/policy/index.ts";
 import { askReview, askSeams, gateAnswer, itemOwner } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -307,4 +307,25 @@ test("one consequential action per ask: a replay reuses it, other arguments or a
   expect((await l.q("select state from core.request_actions where ask_id = $1", [ask]))[0]?.state).toBe("done");
   // The action's write never touches the reply.
   expect(await stateOf(ask)).toEqual({ reply_state: "open", reply_effect: null });
+}, 60_000);
+
+test("a source asks whether a thread holds an open ask, so it keeps that thread's replies in the log", async () => {
+  const line = await post({ resource: "C5" });
+  const key = { workspace_id: l.ws, key: `chat|${line.id}` };
+  const id = (await l.tx((w) => recordAsk(w.tx, w.ws, { key: key.key, position: line.position, principal: asker, conversation: "chat|acct|C5|", message: `C5:${line.id}`, at: new Date() }))).id;
+  const open = (resource: string, thread: string, connection = "chat") => l.tx((w) => openAskThread(w.tx, w.ws, { connection, ns: "acct", resource, thread }));
+  // The thread an ask's own message started, and a thread the ask was made in.
+  expect(await open("C5", line.id)).toBe(true);
+  expect(await open("C5", "other")).toBe(false);
+  expect(await open("C6", line.id)).toBe(false);
+  expect(await open("C5", line.id, "other-chat")).toBe(false);
+  const inThread = await post({ resource: "C5", thread: "t9" });
+  await l.tx((w) => recordAsk(w.tx, w.ws, { key: `chat|${inThread.id}`, position: inThread.position, principal: asker, conversation: "chat|acct|C5|t9", message: `C5:${inThread.id}`, at: new Date() }));
+  expect(await open("C5", "t9")).toBe(true);
+  // A thread id is matched literally: `_` and `%` are not wildcards.
+  expect(await open("C5", "t_")).toBe(false);
+  expect(await open("C_", line.id)).toBe(false);
+  // An ask that has its reply, or was dropped, no longer holds the thread.
+  await l.q("update core.asks set reply_state = 'dropped' where id = $1", [id]);
+  expect(await open("C5", line.id)).toBe(false);
 }, 60_000);

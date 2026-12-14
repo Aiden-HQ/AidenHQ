@@ -101,6 +101,25 @@ export async function recordAsk(
   return { id: z.uuid().parse(rows[0]?.id), first: false };
 }
 
+/**
+ * Whether a conversation's thread holds an ask still waiting for its reply (open, or its reply in flight): a source asks it before
+ * it drops a reply it would otherwise keep out of the log, because the usefulness gate re-reads the log for someone else's answer.
+ * `resource` is the channel or chat and `thread` the thread's root id; the ask is the root itself (its message ends in that id) or
+ * was made inside the thread.
+ */
+export async function openAskThread(db: Pick<Tx, "query">, ws: WorkspaceId, a: { connection: string; ns: string; resource: string; thread: string }): Promise<boolean> {
+  const like = (x: string) => x.replace(/[\\%_]/g, "\\$&");
+  const base = `${a.connection}|${a.ns}|${a.resource}|`;
+  const { rowCount } = await db.query(
+    `select 1 from core.asks
+      where workspace_id = $1 and reply_state in ('open', 'reserved') and conversation like $2 || '%'
+        and (conversation = $3 or conversation like $5 || '|%' or regexp_replace(message, '^.*:', '') = $4)
+      limit 1`,
+    [ws, like(base), base + a.thread, a.thread, like(base + a.thread)],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
 export type Decision = { policy: string | null; ask: string | null; stage: "admit" | "call" | "deliver" | "gate" | "limit"; outcome: "allowed" | "refused"; code?: RequestCode | "not_granted"; detail?: string };
 /** One admission, call, delivery, gate or limit decision: every refusal leaves one. */
 export async function recordDecision(tx: Tx, ws: WorkspaceId, d: Decision): Promise<void> {
@@ -111,15 +130,15 @@ export async function recordDecision(tx: Tx, ws: WorkspaceId, d: Decision): Prom
  * Revokes the live bound policies the change touches, in the caller's transaction: an agent (disabled, or one offer's
  * `agent_offers` save), a connection (disabled) or one tool of it (a grant removed). Every check reads `revoked` fresh.
  */
-export async function revokePolicies(tx: Tx, ws: WorkspaceId, where: { agent?: AgentId; offer?: string; connection?: string; tool?: string }): Promise<number> {
+export async function revokePolicies(tx: Tx, ws: WorkspaceId, where: { agent?: AgentId; offer?: string; kind?: string; connection?: string; tool?: string }): Promise<number> {
   if (where.agent === undefined && where.connection === undefined) throw new Error("revokePolicies needs an agent or a connection");
   const { rowCount } = await tx.query(
     `update core.request_policies p set revoked_at = now()
      where p.workspace_id = $1 and p.revoked_at is null and p.kind <> 'background'
-       and ($2::uuid is null or p.agent_id = $2) and ($3::text is null or p.offer = $3)
+       and ($2::uuid is null or p.agent_id = $2) and ($3::text is null or p.offer = $3) and ($6::text is null or p.kind = $6)
        and ($4::text is null or exists (select 1 from jsonb_array_elements(p.uses) u
              where split_part(u->>'name', '.', 1) = $4 and ($5::text is null or u->>'name' = $4 || '.' || $5)))`,
-    [ws, where.agent ?? null, where.offer ?? null, where.connection ?? null, where.tool ?? null],
+    [ws, where.agent ?? null, where.offer ?? null, where.connection ?? null, where.tool ?? null, where.kind ?? null],
   );
   return rowCount ?? 0;
 }

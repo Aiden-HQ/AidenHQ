@@ -91,6 +91,10 @@ async function readOf(ctx: Host, name: string, params: unknown[]): Promise<Obj[]
   return isObj(r) && Array.isArray(r.rows) ? r.rows.filter(isObj) : [];
 }
 
+async function openAskOf(ctx: Host, team: string, channel: string, thread: string): Promise<boolean> {
+  return field(await ctx.host("sources.open_ask_thread", { ns: team, resource: channel, thread }), "open") === true;
+}
+
 export function envFor(ctx: Host, account: string): Env {
   return {
     api: (method, params = {}) => call(ctx, account, method, params, { credential: true }),
@@ -101,6 +105,7 @@ export function envFor(ctx: Host, account: string): Env {
       return appApi(ctx, agent, method, params);
     },
     read: (name, params) => readOf(ctx, name, params),
+    openAsk: (team, channel, thread) => openAskOf(ctx, team, channel, thread),
     async identity(refresh = false) {
       const known = recall<{ team: string; domain: string; user: string }>(`identity:${account}`);
       if (known && !refresh) return known;
@@ -178,6 +183,7 @@ export const pushFor = (ctx: Host): Push => ({
   async read(name, params) {
     return readOf(ctx, name, params);
   },
+  openAsk: (team, channel, thread) => openAskOf(ctx, team, channel, thread),
   async appOf(agent) {
     const r = (await ctx.db.query("select agent, app_id, bot_user from mod_slack.agent_apps where agent = $1 and state = 'connected'", [agent])).rows[0];
     return r ? { agent: String(r.agent), app_id: String(r.app_id), bot_user: String(r.bot_user) } : undefined;

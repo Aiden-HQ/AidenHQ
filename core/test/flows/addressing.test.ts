@@ -78,6 +78,7 @@ test("the Marc thread: triage files the bug, the engineer's work is background, 
 test("the owner addressed: the representative's claim holds no line, takes no reaction and closes until it is admitted", async () => {
   const s = await setup();
   const aiden = await s.agent("aiden", "Aiden");
+  await s.w.q("insert into core.settings (workspace_id, key, value) values ($1, 'represent', '\"on\"') on conflict (workspace_id, key) do update set value = excluded.value", [s.w.ws]);
   await s.w.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'represent', 1, 'cos', 'owner_addressed', 'team', 'b', 'useful', 'conversation')", [s.w.ws, aiden]);
   const seen: string[] = [];
   s.ref.handle = async (events) => (seen.push(...events.map((e) => e.position)), []);
@@ -95,6 +96,7 @@ test("the owner addressed: the representative's claim holds no line, takes no re
 test("an admitted representative files on the person's own line, its input bound to their ask, the line still triage's", async () => {
   const s = await setup();
   const aiden = await s.agent("aiden", "Aiden");
+  await s.w.q("insert into core.settings (workspace_id, key, value) values ($1, 'represent', '\"on\"') on conflict (workspace_id, key) do update set value = excluded.value", [s.w.ws]);
   await s.w.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'represent', 1, 'cos', 'owner_addressed', 'anyone', 'b', 'none', 'conversation')", [s.w.ws, aiden]);
   const seen: string[] = [];
   s.ref.handle = async (events) => (seen.push(...events.map((e) => e.position)), []);
@@ -250,4 +252,21 @@ test("someone who names two agents is answered by the first one named; the other
   await s.w.core.pass();
   expect(await s.w.q("select 1 from core.comments where task_id = any($1) and body like '%any news%'", [[held?.task_id, cyClaim.task_id]])).toEqual([]);
   expect(await s.w.q("select count(*)::int as n from core.comments c join core.summon_claims k on k.task_id = c.task_id where k.agent_id = $1 and c.body like '%any news%'", [s.ada])).toEqual([{ n: 1 }]);
+});
+
+test("with the setting `represent` off (the default) an owner-addressed message gets no representative claim", async () => {
+  const s = await setup();
+  const aiden = await s.agent("aiden", "Aiden");
+  await s.w.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'represent', 1, 'cos', 'owner_addressed', 'team', 'b', 'useful', 'conversation')", [s.w.ws, aiden]);
+  const seen: string[] = [];
+  s.ref.handle = async (events) => (seen.push(...events.map((e) => e.position)), []);
+  await s.send({ id: "m1", author: "UMARC", text: "<@UOWNER> the export is broken" }, channel);
+  await s.send({ id: "d1", author: "UMARC", resource: "D9", text: "quick one" }, { addressing: { conversation: "direct", mentions_owner: null } });
+  await s.w.core.pass();
+  // Triage still has both lines; nobody claimed them or replied.
+  await until("triage read both", async () => seen.length === 2 || undefined);
+  expect(await s.claims()).toEqual([]);
+  expect(s.reacts).toEqual([]);
+  // A fresh install has no saved value: off.
+  expect(await s.w.q("select value from core.settings where workspace_id = $1 and key = 'represent'", [s.w.ws])).toEqual([]);
 });

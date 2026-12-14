@@ -119,3 +119,9 @@ pgTest("the catalog is built once per module set", async () => {
     await h.close();
   }
 }, 60_000);
+
+test("`represent` (Aiden answering when the owner is tagged) is off by default, so a fresh and an existing install start without it", () => {
+  const { catalog } = catalogOf([]);
+  expect(catalog.decl("represent")?.decl.default).toBe("off");
+  expect(catalog.decl("represent")?.decl.values).toEqual(["on", "off"]);
+});

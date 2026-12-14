@@ -2,7 +2,7 @@ import { teammateNameProblem } from "../../sdk/src/setting-checks.ts";
 import { offersProblem, offersSaved, revokePolicies } from "../policy/index.ts";
 import { cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 import { z } from "zod";
-import { refuse, type Actor, type AgentId, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { AppIdentity, MyApps, TestUser } from "../modhost/index.ts";
 import { AgentModels, ModelPicksSetting } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -122,6 +122,11 @@ const setting: SubjectKind = {
   // A narrowed or switched-off service ends the conversations it was giving, in the save's transaction.
   async effect(tx, ws, s, before, after) {
     if (s.kind === "setting" && s.key === "agent_offers") await offersSaved(tx, ws, before, after);
+    // Representing the owner switched off ends what the representative was answering, so no reply of it is sent.
+    if (s.kind === "setting" && s.key === "represent" && before === "on" && after !== "on") {
+      const { rows } = await tx.query("select agent_id from core.offers where workspace_id = $1 and when_ = 'owner_addressed'", [ws]);
+      for (const r of rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.agent_id), kind: "represent" });
+    }
   },
   async write(tx, ws, s, v) {
     if (s.kind !== "setting") return;
