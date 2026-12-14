@@ -54,6 +54,8 @@ Then steps 4 and 5 for that source, and close the task.
 
 A batch of `unmatched` items that needs the owner's decision — for example, whether to set off-calendar documents aside as no-note — is filed as one task. For each item, `core__task_search` its `meeting-review:<source_id>` marker (open first, then `closed: true`): a source whose marker is already on a task has been asked; match it again on later ticks as usual, but do not ask again. If some have no task, `core__task_create` assigned to yourself (`{ agent: "meetings" }`) with `markers` naming every such source's `meeting-review:<source_id>`, titled "What should I do with <count> unmatched documents?", its body the count and each item's `source_id`, `label` and `date_hint`. On that task, `core__ask` the owner whether to set the batch aside as no-note or keep it queued. With their answer, call `source_set_aside` with their reason for each source they set aside; the rest stay queued. Then close the task. This question is never a comment on a routine task.
 
+When more than ten sources need a marker, file them as several batch tasks of at most ten sources each: `core__task_create` takes at most ten `markers`.
+
 ## Extraction
 
 ```json
