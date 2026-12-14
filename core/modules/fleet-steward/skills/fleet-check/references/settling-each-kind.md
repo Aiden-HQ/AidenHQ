@@ -5,6 +5,9 @@
   with `task_assign`.
 - `asked` (a child waiting an hour on its delegating agent's answer): only that agent's own task can answer it, so
   `task_comment` its `requester_task` with the question and, when `owner_profile` or the brief settles it, the answer to give.
+- "Unarmed tasks need settling": one digest per settler whose body lists every task with nothing armed and no asking agent. Settle each
+  listed task (retry, `task_assign`, or `task_close` cancelled with why); a later pass appends new items to the same open digest. A notice
+  task's own failed run is recorded on that notice, never as another notice task.
 - `failing_agents` / "A delegated task failed": read the last runs' `why` (`fleet_status` with `agent`). A shared cause
   (a key or credits refusal across agents) is one incident. Transient: comment the task to retry once. Repeating: a product bug for the code, tool or check fix.
   A failed task whose requester is gone: settle it (retry, `task_assign`, or `task_close` cancelled with why).
