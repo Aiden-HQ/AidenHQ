@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z, isMap } from "@aidenhq/core-sdk";
+import { deliverBatch, z, isMap } from "@aidenhq/core-sdk";
 import { Refused, parse, who } from "./util.ts";
 
 // The build record: one row per app (or new teammate) being built or changed, the Studio's single source of stages. The App
@@ -73,6 +73,15 @@ const APP_WRITERS = ["app-maintainer", "ui-designer"];
 // The owner's own call (the kernel's OWNER_CALL; no agent key holds an @): the owner's Claude, building in Claude Code.
 const OWNER = "@owner";
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The advisory lock a build under `task` and a cancellation of that task share: its uuid or its trailing number. */
+function taskLock(task: string): string | undefined {
+  const t = task.trim().toLowerCase();
+  if (UUID.test(t)) return `task:uuid:${t}`;
+  const digits = /([0-9]+)$/.exec(t)?.[1];
+  return digits ? `task:num:${digits.replace(/^0+(?=\d)/, "")}` : undefined;
+}
+
 /**
  * Creates or updates a build record (a merge). Who may: the Agent Architect for a teammate's; for an app's, the app builder, the
  * UI designer and the app's owner; and the owner's own Claude (the owner MCP's app_build_update) for either, always as builder `claude`.
@@ -89,6 +98,9 @@ export async function buildUpdate(input: unknown, ctx: HostApi): Promise<unknown
   if (!owned && !allowed) throw new Refused(teammate ? `${me.key} can't change ${u.name}'s build record: the Agent Architect writes a teammate's` : `${me.key} can't change ${u.name}'s build record: the app builder, the UI designer and the app's owner write it`);
   const key = keyOf(u.name, u.kind ?? "app");
   return ctx.db.tx(async ({ query }) => {
+    // A cancellation of the task takes the same lock, so a first update cannot land after its cleanup.
+    const taskKey = u.task ? taskLock(u.task) : undefined;
+    if (taskKey) await query("select pg_advisory_xact_lock(hashtext($1))", [taskKey]);
     // Two first updates of one name wait for each other here (a row lock cannot: there is no row yet).
     await query("select pg_advisory_xact_lock(hashtext($1))", [`build:${key}`]);
     const prev = (await query("select body from builds where key = $1", [key])).rows[0];
@@ -101,3 +113,46 @@ export async function buildUpdate(input: unknown, ctx: HostApi): Promise<unknown
     return b;
   });
 }
+
+const CoreEvent = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.unknown() });
+const Changed = z.object({ position: z.string(), kind: z.literal("emit"), event: z.literal("app.changed"), body: z.object({ app: z.string() }) });
+
+/**
+ * `subscriber:apps-platform.on_core` (database only): a cancelled task's unfinished build records go, so the app is no longer
+ * shown as building and another task can start one; a finished (`live`) record stays as history. Each removed record emits
+ * `app.changed` for the pages that show builds.
+ */
+export const onCore = (input: unknown, ctx: HostApi): Promise<z.infer<typeof Changed>[]> => {
+  const events = z.object({ events: z.array(z.unknown()) }).catch({ events: [] }).parse(input).events.flatMap((v) => {
+    const e = CoreEvent.safeParse(v);
+    return e.success ? [e.data] : [];
+  });
+  return deliverBatch(ctx, events, (effects) => z.array(Changed).parse(effects), async (e, { query: q }) => {
+    if (e.kind !== "task.cancelled") return [];
+    const number = z.object({ number: z.coerce.number().int().positive() }).safeParse(e.body);
+    const num = number.success ? String(number.data.number) : null;
+    // A task id is its uuid or an identifier ending in its number (for example T-42); a uuid's own tail must never match a number.
+    const taskLocks = [...(e.taskId ? [`task:uuid:${e.taskId.toLowerCase()}`] : []), ...(num ? [`task:num:${num}`] : [])].sort();
+    for (const lock of taskLocks) await q("select pg_advisory_xact_lock(hashtext($1))", [lock]);
+    const matches = (task: string, n: string) => `(
+      lower(btrim(body->>'task')) = lower(btrim(${task}))
+      or (
+        btrim(body->>'task') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        and ltrim(substring(btrim(body->>'task') from '([0-9]+)$'), '0') = ${n}
+      )
+    )`;
+    const keys = (await q(`select key from builds where stage <> 'live' and ${matches("$1", "$2")} order by key`, [e.taskId ?? null, num])).rows.map((r) => String(r.key));
+    // buildUpdate merges under this lock: taking it before the delete keeps a concurrent update from recreating the row.
+    for (const key of keys) await q("select pg_advisory_xact_lock(hashtext($1))", [`build:${key}`]);
+    const { rows } = await q(
+      `delete from builds
+       where key = any($1::text[]) and stage <> 'live' and ${matches("$2", "$3")}
+       returning key, body->>'name' as name`,
+      [keys, e.taskId ?? null, num],
+    );
+    return rows
+      .map((r) => ({ key: String(r.key), app: String(r.name ?? "") }))
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map((r) => ({ position: e.position, kind: "emit" as const, event: "app.changed" as const, body: { app: r.app } }));
+  }, "on_core");
+};

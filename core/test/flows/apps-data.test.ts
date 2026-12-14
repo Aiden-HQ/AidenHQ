@@ -3,7 +3,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { type Actor } from "../../src/kinds/index.ts";
-import { comment, createTask } from "../../src/work/index.ts";
+import { close, comment, createTask } from "../../src/work/index.ts";
 import { GATE_HEADER, gateSecret, identityKeys } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import { external } from "../fixture.ts";
@@ -1013,6 +1013,69 @@ test("the Studio's build records merge, keep one builder and one active build pe
   expect(listed.find((x) => x.name === "tracker")).toMatchObject({ build: { stage: "plan" } });
   expect(listed.find((x) => x.name === "velocity")).toMatchObject({ status: null, build: { stage: "plan" } });
   expect(listed.find((x) => x.name === "scout")).toMatchObject({ build: { stage: "plan" } });
+}, 120_000);
+
+test("cancelling a task clears its unfinished build records, keeps live ones, and unblocks a new build", async () => {
+  const a = await dataWorld();
+  const as = (agent: string, module = "apps-platform") => a.as(agent, module);
+  const upd = (args: Record<string, unknown>, by = as("app-maintainer")) => a.write("app_build_update", args, by) as Promise<Record<string, unknown>>;
+  const newTask = (title: string) => a.tx((x) => createTask(x, { title, assignee: { user: a.ownerId }, by: a.owner, authority: "owner" }));
+  const task = await newTask("build the app");
+  const other = await newTask("another build");
+  const numberOf = async (id: string) => Number((await a.q("select number from core.tasks where id = $1", [id]))[0]?.number);
+  const n = await numberOf(task);
+  const m = await numberOf(other);
+  const started = { builder: "fleet" };
+  // Two identifier forms for the cancelled task, another task, a finished build of the cancelled task, and a foreign uuid that
+  // ends in the same digits (it must not be mistaken for the cancelled task's number).
+  const lookalike = `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  expect(await upd({ name: "cancelled-app", title: "Cancelled app", task: `wor-${n}`, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "uuid-app", title: "Uuid app", task, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "other-app", title: "Other app", task: `T-${m}`, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "live-app", title: "Live app", task: `T-${n}`, stage: "live", ...started })).toMatchObject({ stage: "live" });
+  expect(await upd({ name: "lookalike-app", title: "Lookalike app", task: lookalike, ...started })).toMatchObject({ stage: "plan" });
+  const changed = (await a.events("app.changed")).length;
+  await a.tx((x) => close(x, task, "cancelled", a.owner));
+  await a.core.pass();
+  // The unfinished records of the cancelled task go (both identifier forms); the other task's, the finished one and the
+  // lookalike stay.
+  const rows = () => a.mod("select key, stage from <m>.builds order by key");
+  expect(await rows()).toEqual([
+    { key: "live-app", stage: "live" },
+    { key: "lookalike-app", stage: "plan" },
+    { key: "other-app", stage: "plan" },
+  ]);
+  // The listing the Apps page reads drops the cancelled work.
+  const listed = (await a.read("app_list", {}, as("app-maintainer"))) as { name: string; build?: { stage: string } }[];
+  expect(listed.map((x) => x.name)).not.toContain("cancelled-app");
+  expect(listed.map((x) => x.name)).not.toContain("uuid-app");
+  expect(listed.find((x) => x.name === "other-app")).toMatchObject({ build: { stage: "plan" } });
+  expect(listed.find((x) => x.name === "live-app")).toMatchObject({ build: { stage: "live" } });
+  // One app.changed per removed record, with the same body the build update emits.
+  const emitted = (await a.events("app.changed")).slice(changed).map((e) => e.body);
+  expect(emitted).toEqual([{ app: "cancelled-app" }, { app: "uuid-app" }]);
+  // A redelivery of the same task.cancelled event returns the same effects once, without touching the surviving rows.
+  const cancelled = (await a.events("task.cancelled")).find((e) => e.task_id === task);
+  if (!cancelled) throw new Error("no task.cancelled event");
+  const event = { position: String(cancelled.position), kind: "task.cancelled", taskId: String(cancelled.task_id), body: cancelled.body };
+  const invoke = async () => {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_core", { events: [event] }, 30_000);
+    if (!("ok" in r)) throw new Error(`on_core: ${JSON.stringify(r)}`);
+    return r.value;
+  };
+  const effects = [
+    { position: event.position, kind: "emit", event: "app.changed", body: { app: "cancelled-app" } },
+    { position: event.position, kind: "emit", event: "app.changed", body: { app: "uuid-app" } },
+  ];
+  expect(await invoke()).toEqual(effects);
+  expect(await rows()).toEqual([
+    { key: "live-app", stage: "live" },
+    { key: "lookalike-app", stage: "plan" },
+    { key: "other-app", stage: "plan" },
+  ]);
+  expect((await a.events("app.changed")).length).toBe(changed + 2);
+  // The cancelled record no longer blocks a new build of the app under another task.
+  expect(await upd({ name: "cancelled-app", title: "Cancelled app", task: `T-${m}`, ...started })).toMatchObject({ stage: "plan", task: `T-${m}` });
 }, 120_000);
 
 test("the owner's Claude reads the sources it builds on, and reports its build as the Claude builder", async () => {
