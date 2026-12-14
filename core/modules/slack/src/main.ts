@@ -10,6 +10,7 @@ import { handle } from "./owner.ts";
 import { createAgentApp, createApp, updateApp } from "./slack-apps.ts";
 import { pairLink, pairStalled } from "./pair.ts";
 import { answerReactionSearch } from "./reactions.ts";
+import { conversationAudience, userIdentity } from "./identity.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
@@ -44,10 +45,12 @@ async function botPost(input: unknown, ctx: HostApi): Promise<PlanResult> {
   return slackPost(input, (await callingAgent(ctx))?.name.slice(0, 80));
 }
 
-export function slackPost(input: unknown, username?: string): PlanResult {
+// `preview: false` (a reply to someone other than the owner): Slack unfurls no media either, so nothing the text links shows
+// more than the words.
+export function slackPost(input: unknown, username?: string, o: { preview?: false } = {}): PlanResult {
   const { channel, text, thread } = postArgs(input);
   const json = { "content-type": "application/json; charset=utf-8" };
-  const post = (to: unknown) => ({ method: "POST", path: "/chat.postMessage", headers: json, body: { channel: to, text, unfurl_links: false, ...(username ? { username } : {}), ...(thread ? { thread_ts: thread } : {}) } });
+  const post = (to: unknown) => ({ method: "POST", path: "/chat.postMessage", headers: json, body: { channel: to, text, unfurl_links: false, ...(o.preview === false ? { unfurl_media: false } : {}), ...(username ? { username } : {}), ...(thread ? { thread_ts: thread } : {}) } });
   // A user id: Slack opens (or finds) the bot's DM with that person when the write is sent, after review, and the post
   // goes to the conversation it answers with.
   if (channel.startsWith("U")) return { requests: [{ method: "POST", path: "/conversations.open", headers: json, body: { users: channel } }, post({ $ref: "0#/channel/id" })] };
@@ -80,7 +83,7 @@ function summonReply(input: unknown, username?: string): PlanResult {
   const conversation = (str(a, "conversation") ?? "").split("|");
   if ((conversation[2] ?? "").split(":").at(-1) !== channel) throw new Refused("that message is not in the conversation");
   const thread = conversation[3] || undefined;
-  return slackPost({ channel, text: str(a, "text") ?? "", ...(thread ? { thread_ts: thread } : {}) }, username);
+  return slackPost({ channel, text: str(a, "text") ?? "", ...(thread ? { thread_ts: thread } : {}) }, username, a.preview === false ? { preview: false } : {});
 }
 async function botSummonReply(input: unknown, ctx: HostApi): Promise<PlanResult> {
   return summonReply(input, (await callingAgent(ctx))?.name.slice(0, 80));
@@ -279,6 +282,7 @@ const SUMMON_REPLY_INPUT = {
     conversation: { type: "string", description: "the summoned conversation (the kernel's key)" },
     message: { type: "string", description: "the summoning message's id, <channel>:<ts>" },
     text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
+    preview: { type: "boolean", description: "false: Slack shows no preview of any link or file in the text (the kernel's reply to someone other than the owner)" },
   },
 };
 const REACTION_INPUT = {
@@ -363,6 +367,14 @@ const TOOLS = {
       description: "What this module can see of why a pairing code sent to the bot has not paired (the Board asks once a code has gone a minute unused; this module's own).",
       input_schema: { type: "object", required: ["since"], additionalProperties: false, properties: { since: { type: "string", description: "when the code was shown (ISO time)" } } },
     },
+    user_identity: {
+      description: "The kernel's own: whether a Slack user is a member of the instance bot's organisation, a guest, their organisation and (for a member who is no guest) their email, as Slack's users.info says. `ns` is the workspace they were looked up in.",
+      input_schema: { type: "object", required: ["user"], additionalProperties: false, properties: { user: { type: "string", description: "a Slack user id, U… or W…" } } },
+    },
+    conversation_audience: {
+      description: "The kernel's own: everyone in a summoned Slack conversation of the instance bot's workspace, each with the facts user_identity gives, `agent` for this instance's own bots, and `complete` false when the conversation is larger than it lists.",
+      input_schema: { type: "object", required: ["conversation"], additionalProperties: false, properties: { conversation: { type: "string", description: "the summoned conversation (the kernel's key)" }, message: { type: "string", description: "the asking message's id" } } },
+    },
   },
 };
 
@@ -386,6 +398,6 @@ export default defineModule({
     slack_config: { create_app: createApp, create_agent_app: createAgentApp, update_app: updateApp },
   },
   tools: {
-    slack_live: { slack_owner: slackOwner, pair_link: pairLink, pair_stalled: pairStalled },
+    slack_live: { slack_owner: slackOwner, pair_link: pairLink, pair_stalled: pairStalled, user_identity: userIdentity, conversation_audience: conversationAudience },
   },
 });

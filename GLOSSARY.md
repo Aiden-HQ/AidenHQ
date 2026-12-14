@@ -13,4 +13,6 @@ Every agent here uses these words with one meaning:
 - **Autonomy**: the setting that decides who decides a write: it runs at once, the AI reviewer decides it, or the owner does.
 - **Rule**: a bullet in `docs/conventions-*.md` with a stable id such as `[R:code.no-any]`. Other files cite the id and never
   copy the text; `bun run lint` fails on an unknown id.
+- **Principal**: who asks an agent for something, as an attesting connection verified them; `team` only for a non-guest member of the owner's organisation on the team identity source (the `team_identity` setting), everyone else `anyone`.
 - **ADR**: a numbered decision record in `docs/adr/`, written once as the decision was made; the live docs say how things work now.
+- **Offer**: a service an agent gives people outside the owner's team, declared by its module (`agents.<key>.offers`) with a widest audience (Team or Anyone) per capability; the owner can switch it off or narrow it on the agent's Services card (setting `agent_offers`), never widen past the module.

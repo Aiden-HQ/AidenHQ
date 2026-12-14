@@ -482,6 +482,12 @@ function toolRef(m: { connections?: Record<string, Connection> | undefined }, re
   return own === undefined ? undefined : { connection: m.connections?.[own], tool: ref };
 }
 
+/** A read tool a reference names: an exact read tool of `own` first (a tool name may hold dots), else as `toolRef` resolves it. */
+function readRef(m: { connections?: Record<string, Connection> | undefined }, ref: string, own: string): { connection: Connection | undefined; tool: string } | undefined {
+  const local = m.connections?.[own];
+  return local?.tools.read.includes(ref) ? { connection: local, tool: ref } : toolRef(m, ref, own);
+}
+
 const SettingScalar = z.union([z.string(), z.number(), z.boolean()]);
 
 /**
@@ -1218,7 +1224,7 @@ export const Manifest = z.strictObject({
   }
   for (const [name, c] of Object.entries(m.connections ?? {}))
     for (const k of ["pair_link", "pair_stalled", "identity"] as const) {
-      const ref = c[k] === undefined ? undefined : toolRef(m, c[k]);
+      const ref = c[k] === undefined ? undefined : k === "identity" ? readRef(m, c[k], name) : toolRef(m, c[k]);
       if (ref && !ref.connection?.tools.read.includes(ref.tool)) fail(["connections", name, k], `${k} ${c[k]} must be a read tool of one of this module's connections`);
     }
   const once = (path: string, ids: (string | undefined)[]) => {
@@ -1303,7 +1309,7 @@ export const Manifest = z.strictObject({
       if (ref && !ref.connection?.tools.write.includes(ref.tool)) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
     }
     if (def.summon.audience !== undefined) {
-      const { connection: c, tool } = toolRef(m, def.summon.audience, def.connection) ?? { connection: undefined, tool: def.summon.audience };
+      const { connection: c, tool } = readRef(m, def.summon.audience, def.connection) ?? { connection: undefined, tool: def.summon.audience };
       if (!c?.tools.read.includes(tool)) fail(["sources", s, "summon", "audience"], `${def.summon.audience} is not a read tool of a connection of this module`);
     }
     // A reply is a send to people: a write or destructive tool of a connection of this module (the source's own when bare).

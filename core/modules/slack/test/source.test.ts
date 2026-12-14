@@ -801,6 +801,19 @@ test("a live reply in a thread the warehouse knows the owner is in is needed; an
   expect(await live(false)).toEqual([]);
 });
 
+test("a third person's reply in a big-channel thread with an open ask is logged, the owner not in it", () =>
+  committed(async (s) => {
+    // The ask: someone addressed the instance's bot in a channel's thread root; the owner never wrote there.
+    await s.q("insert into src_slack.message (workspace_id, team_id, channel_id, ts, channel_type, user_id, text, deleted) values ($1, 'T1', 'C7', '1701000900.000100', 'public', 'UASKER', '<@UBOT> can you find us a time?', false)", [s.w.ws]);
+    const read: Push["read"] = async (name, params) => s.q(decl.reads?.[name] ?? "", [s.w.ws, ...params]);
+    // A colleague answers in the thread first: the usefulness gate's re-read of the thread must see it.
+    const reply = { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C7", channel_type: "channel", user: "UCOLLEAGUE", text: "Thursday 3pm works", ts: "1701000900.000200", thread_ts: "1701000900.000100" } };
+    const r = await webhook(pushOf({ owner: { user: "UOWNER", channel: "D0", bot: "UBOT" }, read }), { type: "events_api", payload: reply });
+    if (!("items" in r)) throw new Error("refused");
+    expect(r.items[0]?.requiredBy).toEqual(["intake"]);
+    expect(r.items[0]?.events?.[0]).toMatchObject({ author: "UCOLLEAGUE", thread: "1701000900.000100" });
+  }));
+
 const MENTIONS = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C1", channel_type: "channel", user: "UOTHER", text: "<@UBOT2> please file this", ts: "1701000900.000100" } } };
 
 test("a message to the instance's bot, or naming another bot, is addressed to the bot or flagged for Intake", async () => {
