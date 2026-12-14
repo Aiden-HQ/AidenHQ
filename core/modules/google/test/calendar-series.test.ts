@@ -26,3 +26,14 @@ test("moving a weekly series checks each occurrence at its own instant across da
   await expect(move(block("03"))).rejects.toThrow("Moving the whole series");
   expect(await move(block("04"))).toMatchObject({ requests: [{ method: "PATCH" }] });
 });
+
+test("a replacement series leaves the old series out of the conflict check, never another event", async () => {
+  const held = { id: "master", organizer: { self: true }, start: { dateTime: "2030-02-24T01:00:00-05:00", timeZone: zone }, end: { dateTime: "2030-02-24T02:00:00-05:00", timeZone: zone }, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=SU"] };
+  const old = { id: "feb24", recurringEventId: "master", status: "confirmed", start: { dateTime: "2030-02-24T01:00:00-05:00" }, end: { dateTime: "2030-02-24T02:00:00-05:00" } };
+  const busy = { id: "busy", summary: "Busy", status: "confirmed", start: { dateTime: "2030-02-24T01:45:00-05:00" }, end: { dateTime: "2030-02-24T01:50:00-05:00" } };
+  const create = (items: unknown[], extra: Record<string, unknown> = {}) => calendarWrites.calendar_create_event!.plan({ title: "Weekly 1:1", start: "2030-02-24T01:30:00-05:00", end: "2030-02-24T02:30:00-05:00", timezone: zone, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=SU"], request_key: "replace-1", send_updates: "none", ...extra }, ctx(items, held) as never);
+  // Moving the meeting 30 minutes later overlaps its old first occurrence: it blocks until the old series is named as replaced.
+  await expect(create([old])).rejects.toThrow("already holds");
+  expect(await create([old], { replaces: "master" })).toMatchObject({ requests: [{ method: "POST" }] });
+  await expect(create([old, busy], { replaces: "master" })).rejects.toThrow('"Busy" already holds');
+});
