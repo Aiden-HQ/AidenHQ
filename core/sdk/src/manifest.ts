@@ -244,6 +244,8 @@ const Send = z
     // The signed text fields: one path, or a list (`[body, comments[].body]`; `[]` after a key is every item of that list),
     // kept as one comma-separated string. The first is the tool's main text.
     signs: z.union([text, z.array(text).min(1)]).transform((v) => (typeof v === "string" ? v : v.join(","))).optional(),
+    // The signed text goes to a person (a chat or an email): the kernel refuses an agent's text that tells them to run a command.
+    to_person: z.literal(true).optional(),
     none: z.string().optional(),
     refuse: z.string().optional(),
     verify: Verify.optional(),

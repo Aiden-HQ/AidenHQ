@@ -276,7 +276,9 @@ function signed(args: unknown, field: string | null, template: string, agent: st
 }
 
 /** The refusal for a signed text an agent may not send to a person, or undefined when every text may go. */
-function unfit(args: unknown, field: string): Refusal | undefined {
+async function unfit(store: Store, ws: WorkspaceId, call: ToolCall, args: unknown, field: string): Promise<Refusal | undefined> {
+  const { rows } = await store.pool.query("select sends->>'to_person' = 'true' as person from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
+  if (rows[0]?.person !== true) return undefined;
   for (const at of signedFieldsIn(args, field)) {
     const text = fieldAt(args, at);
     const problem = typeof text === "string" ? toPersonProblem(text) : null;
@@ -351,7 +353,7 @@ export function createWrites(d: WriteDeps) {
     const prepared = await ports.prepare(ref, { ...call, ws });
     if ("kind" in prepared) return prepared;
     // What an agent says to people (its own step, before signing): never a root or shell command, never a template blank.
-    const said = ref && signs ? unfit(prepared.args, signs) : undefined;
+    const said = ref && signs ? await unfit(store, ws, call, prepared.args, signs) : undefined;
     if (said) return said;
     let s = signed(prepared.args, signs, d.signature(ws), signer);
     if (s.kind === "refused") return s;

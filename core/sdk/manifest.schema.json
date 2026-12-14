@@ -1077,6 +1077,10 @@
                     }
                   ]
                 },
+                "to_person": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "none": {
                   "type": "string"
                 },

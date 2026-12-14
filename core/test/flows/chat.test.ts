@@ -168,6 +168,16 @@ test("deferred promise continues the same attempt", async () => {
   expect((await w.attempts(chat)).length).toBe(2);
 });
 
+test("a chat reply that tells the owner to run a command goes back to be reworded", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w);
+  w.replyAs(agent, { events: answer("Run `sudo bash ~/aidenhq/ops/vm/setup.sh` on the server.") }, { events: answer("The server needs its host setup repaired; the update stays pending.") });
+  await say(w, chat, "why is the update stuck?");
+  await w.settled(chat, 2);
+  expect(await replies(w, chat)).toEqual(["The server needs its host setup repaired; the update stays pending."]);
+  expect((await w.specs(agent)).at(-1)?.prompt).toContain("tells the reader to run a root or shell command");
+});
+
 test("destructive work from chat goes to a self-task", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);
