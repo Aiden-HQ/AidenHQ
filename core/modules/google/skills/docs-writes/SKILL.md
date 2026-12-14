@@ -24,7 +24,8 @@ showed him. A task another agent delegated (its first line says so) is not his w
   untouched, so build valid shapes: `deleteContentRange` must end before the segment's terminal newline; paragraph
   `namedStyleType` (Google's error names it `named_style_type`) is `NORMAL_TEXT`, not `NORMAL`; `replaceAllText` is
   `{containsText: {text, matchCase}, replaceText}`, not `{find, matchCase, replace}`. When the Doc has several tabs, name
-  the tab on every request (`tabId` in its `range`/`location`, or `tabsCriteria: {tabIds: [tabId]}` for `replaceAllText`).
+  the tab on every request: `tabId` in its `range`/`location` or on the request itself where it takes one, and
+  `tabsCriteria: {tabIds: [tabId]}` for `replaceAllText`.
   Pass `revision_id` from the latest `docs_read` with every raw batch, and re-read before each batch when the document
   may be changing; Google answers `The required revision ID … does not match the latest revision` when the document
   moved, so re-read, rebuild any indexes from that read, and refile with the current revision. Prefer the high-level
