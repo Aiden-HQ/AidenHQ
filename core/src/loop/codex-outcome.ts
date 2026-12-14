@@ -52,7 +52,7 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
 // `cause: "interrupted"`: the machinery lost the run (no progress, the box lost or killed for memory): it resumes by itself, unsaid.
 // `close`: a close the run already asked for goes with every end but a quiet stop: finish honours it while nothing unread arrived.
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason" | "oom">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; code?: RunEndCode; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason" | "oom" | "unreachable">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; code?: RunEndCode; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   // A quiet stop posts no notice, but a tool's own note (a `task_block` comment, a report) was meant to be said: keep it.
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return state.reported ? { notice: state.reported } : {};
@@ -80,6 +80,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     const notice = note && !said ? quiet(note) : note;
     return { ...(reply ? { reply } : {}), ...(notice ? { notice } : {}), ...close };
   }
+  // The box never reached the server's own listener (most often a host firewall drops it): no run works until that is fixed. It parks.
+  if (end.unreachable && end.exit !== "done") return { notice: `**Couldn't start:** this run's computer couldn't connect to AidenHQ on its own server. Most often a firewall on the server (such as ufw) drops the connection; the updater checks it after each update and says what to allow.${withNote} ${AGAIN}`, failed: "the run's computer could not connect to AidenHQ on its server", code: "listener_unreachable", ...close };
   // The progress judge: the run was stopped for making none, and the notice says what it last did.
   // The notice is said only when the body parks it (a repeated stop); before that it resumes unsaid.
   if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}.${withNote} Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state), code: "no_progress", cause: "interrupted", ...close };

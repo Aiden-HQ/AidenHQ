@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentSessionSpec, type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
-import { mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
+import { ListenerUnreachable, listenerReachable, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
 import { BundleUnavailable } from "../../image/runner/clone.ts";
 import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
 import { CODEX_MODEL_CATALOG, codex, codexArgv } from "../../image/runner/harness-codex.ts";
@@ -295,6 +295,23 @@ test("a turn starts only once the kernel serves the run's tools: it waits throug
     void refused.stop(true);
   }
 }, 30_000);
+
+test("a listener that never accepts a connection ends the run as unreachable before anything goes through it; one that accepts does not", async () => {
+  const abort = new AbortController();
+  // A port nothing listens on: refused, as a firewall's reject is (a drop only takes longer).
+  const closed = Bun.serve({ port: 0, fetch: () => new Response("") });
+  const port = closed.port;
+  void closed.stop(true);
+  const deadline = new Date(Date.now() + 30_000);
+  await expect(listenerReachable(`http://127.0.0.1:${port}`, { deadline, abort: abort.signal, windowMs: 0 })).rejects.toBeInstanceOf(ListenerUnreachable);
+  // The kernel's listener accepts, whatever it answers.
+  await listenerReachable(KERNEL, { deadline, abort: abort.signal, windowMs: 20_000 });
+  // The run's own deadline is not the listener's fault.
+  await expect(listenerReachable(`http://127.0.0.1:${port}`, { deadline: new Date(Date.now() - 1), abort: abort.signal, windowMs: 0 })).rejects.toThrow("deadline passed");
+  // A stop ends the wait, never a run that goes on.
+  abort.abort();
+  await expect(listenerReachable(KERNEL, { deadline, abort: abort.signal })).rejects.toThrow("stopped");
+});
 
 test("a stop ends the wait for the run's tools at once, and a pick with no effort gives Codex none", async () => {
   busy = 1000;

@@ -11,6 +11,7 @@ import { DOOR_PORT, Paths, type Exposure, type Front } from "./compose.ts";
 import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { checked, publicIPv4Problem, renderCaddy } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
+import { launcherRules, syncLauncherRules } from "./launcher-firewall.ts";
 import { errText, until } from "../kinds/index.ts";
 
 export type { Exposure } from "./compose.ts";
@@ -113,7 +114,7 @@ const failed = (what: string, r: { code: number; out: string; err: string }) => 
 // 443, the module door's 8447 (only while a door exists) and a trusted web service's port (only while its module is on) are opened
 // in an active ufw only for public mode, and only by the updater: a marker per port records a rule it added, so leaving public mode
 // removes exactly those rules and never an operator's own.
-// A host without ufw needs nothing.
+// A host without ufw needs nothing. The launcher's own rules follow (launcher-firewall.ts).
 export async function syncFirewall(ops: ExposureOps, e: Exposure): Promise<void> {
   const paths = ops.paths ?? Paths;
   const status = await ops.run(["ufw", "status"]);
@@ -124,6 +125,8 @@ export async function syncFirewall(ops: ExposureOps, e: Exposure): Promise<void>
   const ports = [...new Set([443, DOOR_PORT, ...TRUSTED_WEB.map((t) => t.port), ...marked])];
   for (const port of ports) await firewallPort(ops, paths, e, port, status, active, wanted(port));
   await legacyPublicTable(ops, e.mode === "public" ? ports.filter(wanted).sort((a, b) => a - b) : []);
+  // In every mode: the launcher's listeners are reached from Docker's bridges, not from outside.
+  await syncLauncherRules(ops.run, await launcherRules(ops.run));
 }
 
 const MARK = "aidenhq-updater";

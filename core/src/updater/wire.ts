@@ -30,6 +30,7 @@ export { SelfUpdated } from "./run.ts";
 import { hostSetup, type Roots } from "./setup.ts";
 import { Busy, STATE_DIR, chainStore, cutoverStore, fileStore, type StateStore } from "./state.ts";
 import { productTelemetry } from "./telemetry.ts";
+import { syncLauncherRules } from "./launcher-firewall.ts";
 import { hostHealth } from "./telemetry-host.ts";
 import { legacyLeftovers } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
@@ -72,7 +73,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
   const stream = o.stream ?? ((argv: string[], cwd: string) => Bun.spawn(argv, { cwd, stdout: "inherit", stderr: "inherit" }).exited);
   const source = o.source ?? github(doFetch);
   // Every settled run, whichever process drives it, journals its outcome for product telemetry.
-  const store: StateStore = { ...fileStore(dir), settled: (s) => telemetry.record(s) };
+  const store: StateStore = { ...fileStore(dir), settled: (s) => telemetry.record(s), problem: (check, episode) => telemetry.problem(check, episode) };
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
   const telemetry = productTelemetry({
@@ -665,6 +666,8 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     down: async () => {
       const r = await exec([...compose, "down"]);
       if (r.code !== 0) throw new Error(`docker compose down failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+      // The uninstall takes back the ufw rules it made for the launcher; one it can't is said, and the uninstall goes on.
+      await syncLauncherRules(exec, []).catch((e: unknown) => console.error(`updater: removing the launcher's ufw rules failed (${errText(e)}); remove the rules marked aidenhq-launcher by hand`));
     },
     sshTunnel: async () => {
       // sudo drops SSH_CONNECTION: the bootstrap passes the operator's own as AIDENHQ_SSH_CONNECTION, and a direct `sudo aidenhq-updater

@@ -5,6 +5,7 @@
 // the state.
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
 import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
@@ -102,6 +103,46 @@ async function bringRepo(repo: string, o: AgentRunOpts): Promise<string | undefi
   }
 }
 
+/** How long a box waits for the launcher's listener to accept a connection at all before its run ends: a host firewall's drop. */
+const UNREACHABLE_MS = 60_000;
+/** The box never reached the launcher's listener (most often a host firewall drops it): its result says so, and the kernel ends the run as such. */
+export class ListenerUnreachable extends Error {}
+
+/** Whether `url`'s host accepts a TCP connection within `ms`: a listener that answers nothing yet (the kernel restarting) still does. */
+function connects(url: string, ms: number): Promise<boolean> {
+  const u = new URL(url);
+  return new Promise((ok) => {
+    const s = createConnection({ host: u.hostname, port: Number(u.port) || (u.protocol === "https:" ? 443 : 80) });
+    const done = (v: boolean) => (s.destroy(), ok(v));
+    s.setTimeout(ms, () => done(false));
+    s.once("connect", () => done(true));
+    s.once("error", () => done(false));
+  });
+}
+
+/**
+ * Waits until the launcher's listener at `url` accepts a connection, before anything the run does goes through it (bundles, tools,
+ * the model). One that never does within `windowMs` is a host firewall or a launcher that is down, not a slow kernel: the run ends
+ * at once, never at its deadline.
+ */
+export async function listenerReachable(url: string, o: { deadline: Date; abort: AbortSignal; windowMs?: number }): Promise<void> {
+  const window = Date.now() + (o.windowMs ?? UNREACHABLE_MS);
+  const deadline = o.deadline.getTime();
+  // A stop or the run's own deadline ends the wait as what it is; only the window running out is the listener's.
+  const ended = () => {
+    if (o.abort.aborted) throw new Error("the run was stopped before it reached the server");
+    if (Date.now() >= deadline) throw new Error("the run's deadline passed before it reached the server");
+  };
+  for (;;) {
+    ended();
+    const ok = await connects(url, Math.max(1, Math.min(5_000, window - Date.now(), deadline - Date.now())));
+    ended();
+    if (ok) return;
+    if (Date.now() >= window) throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}`);
+    await new Promise((ok) => setTimeout(ok, Math.max(0, Math.min(1000, window - Date.now(), deadline - Date.now()))));
+  }
+}
+
 /**
  * Waits until the kernel serves this box's tools. It answers 503 until the run's attempt waits on the box (a box can boot
  * first), and Codex never retries its MCP start, so a turn started earlier would run without its tools.
@@ -131,6 +172,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   const home = join(o.ws, ".aidenhq", spec.harness);
   let harness: HarnessResult = { exit: "failed", final: "", session: null };
   let why: string | undefined;
+  let unreachable = false;
   // The comments the turn read, across a stale rerun and a reconnect: the result says which.
   const steered: string[] = [];
   const raw = o.inbox;
@@ -153,6 +195,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     if (existsSync(trimmed)) {
       notes.push("Dependencies, package caches and build output were removed from this workspace when the task closed; install them again with the repo's package manager before building or testing.");
     }
+    await listenerReachable(spec.kernelUrl, o);
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
       const said = await bringRepo(repo, o);
@@ -188,6 +231,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     }
   } catch (e) {
     why = e instanceof Error ? e.message : String(e);
+    unreachable = e instanceof ListenerUnreachable;
   }
   const stopped = o.abort.aborted;
   const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;
@@ -195,5 +239,6 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   return {
     exit, final: harness.final, harnessSession: harness.session, steered, ...(harness.steps === undefined ? {} : { steps: harness.steps }), ...(harness.commands?.length ? { commands: harness.commands } : {}), ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
     ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }), resumed,
+    ...(unreachable && !stopped ? { unreachable: true as const } : {}),
   };
 }

@@ -107,7 +107,7 @@ for (const row of skipped) {
 }
 
 // The verdict is read from the box's record, never the model's words: each row is a proof whose box the test ends by hand.
-type Ended = { exit?: string; why?: string | null; stop?: string; gen?: number; readGen?: number; catalog?: boolean; called?: boolean; open?: boolean; outcomes?: string[] };
+type Ended = { exit?: string; why?: string | null; unreachable?: true; stop?: string; gen?: number; readGen?: number; catalog?: boolean; called?: boolean; open?: boolean; outcomes?: string[] };
 const verdicts: { title: string; end: Ended; verdict: string; detail: string }[] = [
   { title: "a listener fault fails it whatever followed", end: { exit: "timeout", stop: "fault" }, verdict: "failed", detail: "fault" },
   { title: "a pass stands over a refusal the gateway corrected within the turn", end: { outcomes: ["request"] }, verdict: "pass", detail: "called" },
@@ -118,6 +118,7 @@ const verdicts: { title: string; end: Ended; verdict: string; detail: string }[]
   { title: "a timed-out box is inconclusive: the deadline", end: { exit: "timeout", called: false }, verdict: "inconclusive", detail: "deadline" },
   { title: "a lost box is inconclusive", end: { exit: "lost", called: false }, verdict: "inconclusive", detail: "lost" },
   { title: "a harness failure fails it", end: { exit: "harness_failed", why: "boom", called: false }, verdict: "failed", detail: "harness_failed" },
+  { title: "a box that never reached the listener fails as such, not as a stall", end: { exit: "harness_failed", why: "could not connect", unreachable: true, called: false, catalog: false }, verdict: "failed", detail: "listener_unreachable" },
   { title: "a run whose first turn never listed its tools fails as a missing catalog", end: { catalog: false }, verdict: "failed", detail: "catalog_missing" },
   { title: "an envelope still open is inconclusive", end: { open: true }, verdict: "inconclusive", detail: "envelope_open" },
   { title: "a read an earlier generation made does not prove the one that finished", end: { gen: 2, readGen: 1 }, verdict: "failed", detail: "model_skipped_call" },
@@ -135,7 +136,7 @@ for (const row of verdicts) {
       const spec = e.catalog === false ? {} : { toolCatalogGen: gen };
       const ended = await t.tx.query(
         "update core.sandboxes set state = 'exited', result = $2, run_state = $3, stop_reason = $4, gen = $5, spec = spec || $6::jsonb, ended_at = now() where id = $1 returning envelope::text as envelope",
-        [sbx.id, JSON.stringify({ exit: e.exit ?? "done", final: "ok", ...(e.why ? { why: e.why } : {}), harnessSession: "t" }), JSON.stringify({ released }), e.stop ?? null, gen, JSON.stringify(spec)],
+        [sbx.id, JSON.stringify({ exit: e.exit ?? "done", final: "ok", ...(e.why ? { why: e.why } : {}), ...(e.unreachable ? { unreachable: true } : {}), harnessSession: "t" }), JSON.stringify({ released }), e.stop ?? null, gen, JSON.stringify(spec)],
       );
       const envelope = String(ended.rows[0]?.envelope);
       for (const [i, outcome] of (e.outcomes ?? []).entries())

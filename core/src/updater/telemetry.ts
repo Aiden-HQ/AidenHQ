@@ -411,6 +411,8 @@ export function productTelemetry(d: TelemetryDeps) {
   return {
     /** The settlement hook (run.ts): a settled run's outcome is journaled. */
     record: (s: UpdaterState) => queue(outcomeEvent(s)),
+    /** A host problem the updater's own probe found (run.ts `serverSettle`), once per episode. */
+    problem: (check: "box_network", episode: string) => queue({ kind: "upgrade.problem", id: eventId(["upgrade.problem", check, episode]), at: iso(), check, module: "kernel", subject: null, run_end: null }),
     /** The installer failed after it knew its release, with no settled run to report it. */
     installFailed(o: { from: string | null; to: string; started: string }) {
       const to = wireRelease(o.to);

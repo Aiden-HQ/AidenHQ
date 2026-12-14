@@ -52,7 +52,12 @@ the host; the owner sets that key on the Board (Settings, Board access, Tailnet 
 
 - **Firewall.** In an active `ufw` the updater opens 443 (public mode only), 8447 (only while a module door exists), the ports a
   migrated install kept and a module web service's port (only while its module is on). A marker per port records a rule the
-  updater added, so leaving public mode removes exactly those rules and never an operator's own.
+  updater added, so leaving public mode removes exactly those rules and never an operator's own. In every mode, wherever ufw is
+  installed, it also allows the launcher's two listeners on the computers network's gateway (10.231.10.1): 8200 from the box
+  bridge and 8201 from the kernel's Docker network, each rule marked `aidenhq-launcher` and removed on uninstall. Without them
+  a "deny incoming" ufw drops every agent computer's calls. After each install and update the updater calls both listeners
+  the way boxes and the kernel do; one that does not answer is an alert naming the firewall (firewalld needs nothing: Docker
+  puts its bridges in an accepting zone).
 - **Caddy.** One container, its admin API off, HTTP/1.1 and HTTP/2 only. For every upstream it deletes `Forwarded`, the other
   `X-Forwarded-*` it doesn't set and `Tailscale-User-*`.
 - **Public certificate.** Let's Encrypt over TLS-ALPN-01 on 443 (the HTTP challenge is off, so there is no listener on 80);

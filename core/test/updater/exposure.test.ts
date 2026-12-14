@@ -158,7 +158,7 @@ test("public opens 443 and the door in an active ufw only if they are closed, an
   const idle = machine();
   idle.w.hostDeps.store.write({ ...HOST_LOCAL, exposure: modes.public!, door: true });
   await idle.w.hostDeps.up();
-  expect(idle.calls.filter((c) => c.startsWith("ufw allow"))).toEqual([]);
+  expect(idle.calls.filter((c) => /^ufw allow \d/.test(c))).toEqual([]);
 });
 
 test("a host that kept legacy's public firewall lets the published ports through its forward chain, once, and closes them with public", async () => {

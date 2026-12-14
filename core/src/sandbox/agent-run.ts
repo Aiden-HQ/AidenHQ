@@ -60,6 +60,8 @@ export type AgentRunEnd = {
   steps: number;
   // The launcher saw the box killed for memory: the machinery ended the run, not the agent.
   oom?: true | undefined;
+  // The box never connected to the launcher's listener (its result says so): a host firewall, not the agent.
+  unreachable?: true | undefined;
 };
 
 /**
@@ -397,6 +399,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         let why: string | null = null;
         let steps = 0;
         let oom = false;
+        let unreachable = false;
         if (row.state === "exited" || row.state === "collected") {
           const r = SessionResult.partial().safeParse(row.result);
           const raw = z.looseObject({ exit: z.string(), why: z.string().optional(), top: z.array(z.string()).optional(), oom: z.literal(true).optional() }).safeParse(row.result);
@@ -406,6 +409,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
           why = raw.data ? whyText(raw.data) : null;
           steps = r.data?.steps ?? 0;
           oom = raw.data?.oom === true;
+          unreachable = r.data?.unreachable === true;
         } else {
           // Unobserved past both waits: lost, and its spend settles here.
           await tx.query("update core.sandboxes set stop_reason = coalesce(stop_reason, 'deadline'), result = $3, ended_at = now() where workspace_id = $1 and id = $2", [a.ws, id, JSON.stringify({ exit: "lost", why: "unobserved" })]);
@@ -414,7 +418,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         }
         await tx.query("update core.sandboxes set state = 'collected', updated_at = now() where workspace_id = $1 and id = $2", [a.ws, id]);
         await tx.query("select pg_notify('sandbox', $1)", [id]);
-        return { exit, final, why, stopReason: row.stop_reason, runState: row.run_state, steps, ...(oom ? { oom: true as const } : {}) };
+        return { exit, final, why, stopReason: row.stop_reason, runState: row.run_state, steps, ...(oom ? { oom: true as const } : {}), ...(unreachable ? { unreachable: true as const } : {}) };
       });
     },
   };

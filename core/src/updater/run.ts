@@ -6,6 +6,7 @@ import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, interruption, isDev, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { BOX_NET, PROJECT } from "./compose.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
@@ -98,6 +99,9 @@ export interface ServerSteps {
   packages(): Promise<void>;
   /** Replace the updater binary with the release's (replaceBinary): a dev build's is the one it compiled. */
   selfReplace(release: string, sha256: string): Promise<void>;
+  /** The launcher's listeners that their callers can't reach (a host firewall drops them): `box` from the box network, `control`
+   *  from the kernel. Empty when both answer or no launcher runs; throws when the probe itself could not run. */
+  launcherReach?(release: CoreManifest): Promise<{ leg: "box" | "control"; iface: string | null }[]>;
 }
 
 /** The updater replaced its binary: the process exits with EXIT_RESTART and systemd starts the new one, which resumes. */
@@ -146,12 +150,52 @@ async function serverSettle(host: Host, server: ServerSteps, store: StateStore, 
   }
   // The board's route cause, whoever raised it (overdue.ts `routeWatch`): one open episode at a time, resolved by the next verified check.
   if (hop && !routeOpen(openEpisodes(await store.alerts()))) await store.alert(`${ROUTE_CAUSE}:${s.attempt}`, `${r} is installed and serving, but its route failed (${hop}). The board keeps its configured address; the route is checked again every 15 minutes until it answers.`, "alert", { cause: ROUTE_CAUSE, episode: s.attempt });
+  await launcherReach(server, store, s);
   try {
     await server.prune(s.from ? [s.to, s.from] : [s.to], { cache: false });
   } catch (e) {
     await incident(store, s, "prune", `Pruning old images after ${s.to.release} failed: ${errText(e)}`);
   }
   return hop;
+}
+
+const REACH_CAUSE = "launcher-reach";
+const LEGS = { box: { who: "agent computers", port: BOX_NET.boxPort }, control: { who: "the kernel", port: BOX_NET.controlPort } };
+
+// Installed and settled: the launcher's listeners must answer their callers, or every agent run fails. An unreachable one is the
+// owner's to fix (a host firewall), raised once per episode and never a rollback; the next settle that reaches both resolves it.
+async function launcherReach(server: ServerSteps, store: StateStore, s: UpdaterState): Promise<void> {
+  let legs: Awaited<ReturnType<NonNullable<ServerSteps["launcherReach"]>>>;
+  try {
+    if (!server.launcherReach) return;
+    legs = await server.launcherReach(s.to);
+  } catch (e) {
+    console.error("updater: probing the launcher's listeners failed", e);
+    return;
+  }
+  const alerts = await store.alerts();
+  const open = openEpisodes(alerts).get(REACH_CAUSE);
+  if (!legs.length) {
+    if (open !== undefined) await store.alert(`${REACH_CAUSE}:${open}:resolved`, "Agent computers reach AidenHQ on this server again.", "resolved", { cause: REACH_CAUSE, episode: open });
+    return;
+  }
+  const blocked = legs.map((l) => `from ${LEGS[l.leg].who}${l.iface ? ` (interface ${l.iface})` : ""} to ${BOX_NET.gateway} port ${LEGS[l.leg].port}`).join(", and ");
+  // A bridge Docker could not name (its network unreadable) gets no command to paste, only where to find it.
+  const fixes = legs.map((l) =>
+    l.iface
+      ? `\`sudo ufw insert 1 allow in on ${l.iface} to ${BOX_NET.gateway} port ${LEGS[l.leg].port} proto tcp\``
+      : `allow port ${LEGS[l.leg].port} in on the kernel's bridge (br- and the first 12 characters of \`docker network inspect ${PROJECT}_internal -f '{{.Id}}'\`)`,
+  );
+  const text = `Agent runs on this server fail: a host firewall drops traffic ${blocked}. AidenHQ allows this in ufw itself, so another firewall, or a ufw deny rule listed before its allow, blocks it. Allow that TCP traffic ahead of any deny (with ufw: ${fixes.join(", and ")}); the next update checks again.`;
+  if (open !== undefined) {
+    // Still told as it is: nothing new. What is blocked changed: the old episode ends and this one says what is blocked now.
+    if (alerts.find((a) => a.id === `${REACH_CAUSE}:${open}`)?.text === text) return;
+    await store.alert(`${REACH_CAUSE}:${open}:resolved`, "What blocks agent computers on this server changed; the new alert says what to allow.", "resolved", { cause: REACH_CAUSE, episode: open });
+  }
+  // The episode names what is blocked too, so a resumed settle of the same attempt that finds it changed raises a new one.
+  const episode = `${s.attempt}/${legs.map((l) => `${l.leg}@${l.iface ?? "unknown"}`).join("+")}`;
+  await store.alert(`${REACH_CAUSE}:${episode}`, text, "alert", { cause: REACH_CAUSE, episode });
+  await store.problem?.("box_network", `${s.to.release}:${s.attempt}`).catch((e: unknown) => console.error("updater: journaling the launcher problem failed", e));
 }
 
 // After mark-good: the writers a dump-bearing run held start again, then a server settles its own (`serverSettle`).

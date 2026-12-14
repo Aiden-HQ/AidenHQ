@@ -22,7 +22,9 @@ const FAILED_KINDS = new Set<string>(["auth", "request", "model_unavailable"]);
  * run that served its catalog and had the self-read released, then finished with its envelope closed, passes (a refusal the gateway
  * corrected within the turn says nothing against it); otherwise the last typed provider outcome says why it did not pass.
  */
-function proofVerdict(spec: ProofSpec, end: Pick<AgentRunEnd, "exit" | "why" | "stopReason"> & { runState: unknown }, box: z.infer<typeof Box>, outcomes: ModelErrorKind[]): ProofVerdict {
+function proofVerdict(spec: ProofSpec, end: Pick<AgentRunEnd, "exit" | "why" | "stopReason" | "unreachable"> & { runState: unknown }, box: z.infer<typeof Box>, outcomes: ModelErrorKind[]): ProofVerdict {
+  // The box never reached the listener: every agent run on this host fails the same way.
+  if (end.unreachable) return { verdict: "failed", detail: "listener_unreachable", ...(end.why ? { why: end.why.slice(0, 300) } : {}) };
   if (box.stop_reason === "fault") return { verdict: "failed", detail: "fault", why: z.object({ stalled: z.string().optional() }).catch({}).parse(end.runState).stalled ?? "the box's calls were refused" };
   const released = RunState.parse(end.runState ?? {}).released ?? [];
   // Only the generation that finished: a box relaunched after its read must make it again.
@@ -45,7 +47,7 @@ export async function runProof(
   a: AttemptCtx,
   d: { store: Pick<Store, "pool">; provider: ProviderId },
   spec: ProofSpec,
-  run: (name: string) => Promise<(Pick<AgentRunEnd, "exit" | "why" | "stopReason"> & { runState: unknown }) | Refusal>,
+  run: (name: string) => Promise<(Pick<AgentRunEnd, "exit" | "why" | "stopReason" | "unreachable"> & { runState: unknown }) | Refusal>,
 ): Promise<ProofOutcome> {
   const r = spec.route;
   let v: ProofVerdict;
