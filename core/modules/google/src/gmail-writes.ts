@@ -476,7 +476,9 @@ export const gmailWrites: Record<string, Write> = {
     z.object({ thread_id: threadId, add: z.array(z.string().min(1).max(225)).max(10).default([]), remove: z.array(z.string().min(1).max(225)).max(10).default([]), account }),
     async (a, c) => {
       if (!a.add.length && !a.remove.length) throw new Refused("nothing to change: name a label to add or remove");
-      const labels = (await c.g.get(Labels, `${gmailRoot(c.g)}/labels`)).labels ?? [];
+      const answer = await c.g.get(Labels, `${gmailRoot(c.g)}/labels`);
+      if (answer.labels === undefined) throw new Refused("Gmail did not return the account's label list: nothing was changed");
+      const labels = answer.labels;
       const own = new Map(labels.filter((l) => l.type === "user").map((l) => [l.name.toLowerCase(), l.id]));
       const system = new Set(labels.filter((l) => l.type !== "user").flatMap((l) => [l.name.toLowerCase(), l.id.toLowerCase()]));
       const refuse = (n: string): never => {

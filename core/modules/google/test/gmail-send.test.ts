@@ -50,14 +50,14 @@ function fake(draft: { threadId: string; subject?: string; inReplyTo?: string; r
 const ctx = (g: Google) => ({ g, ctx: {} as never, zone: async () => "UTC", owner: async () => "me@work.com" });
 
 /** A fake Google that answers the account's labels. */
-function labelFake(labels: { id: string; name: string; type?: string }[] | Error) {
+function labelFake(labels: { id: string; name: string; type?: string }[] | Error | { labels?: undefined }) {
   const calls: { method: string; url: string }[] = [];
   const g: Google = {
     api,
     get: async (schema, url) => {
       calls.push({ method: "GET", url: String(url) });
       if (labels instanceof Error) throw labels;
-      return schema.parse({ labels });
+      return schema.parse(Array.isArray(labels) ? { labels } : labels);
     },
     getText: async () => ({ text: "", truncated: false }),
     readPost: async () => ({}) as never,
@@ -121,6 +121,11 @@ test("gmail_label propagates a failed label lookup instead of treating it as a n
   }
   expect(caught).toBe(failure);
   expect(calls).toEqual([{ method: "GET", url: `${gmail}/labels` }]);
+});
+
+test("gmail_label refuses a labels answer with no list instead of treating it as empty", async () => {
+  const { g } = labelFake({});
+  await expect(gmailWrites.gmail_label!.plan({ thread_id: "t-0001", remove: ["Aiden"] }, ctx(g))).rejects.toThrow(/did not return the account's label list/);
 });
 
 test("a plain gmail_send plans messages/send with the approved body, unchanged", async () => {
