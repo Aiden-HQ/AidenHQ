@@ -37,6 +37,7 @@ export default { tools: { google_workspace: {
       return { file: file("doc-rev", ${JSON.stringify(DOC_TITLE)}), revision: "r" + revReads, text, truncated: false };
     }
     if (a.id === "doc-notes") return { file: file("doc-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Notes: the beta ships on Monday. Sam Owner sends the budget to finance by Friday.", truncated: false };
+    if (a.id === "doc-inflight") return { file: file("doc-inflight", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T, truncated: false };
     if (a.id === "doc-undated") return { file: file("doc-undated", "Coffee chat - Notes by Gemini"), revision: "r1", text: "Coffee chat notes. Sam Owner will send the budget to finance.", truncated: false };
     if (a.id === "doc-empty-notes") return { file: file("doc-empty-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "", truncated: false };
     // A Gemini notes document holding only its generated-notes boilerplate, and one with a real summary.

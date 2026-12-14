@@ -8,7 +8,7 @@ import { type Action, type Extraction, hasUsableText, inline, keyedActions, stub
 import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
 import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, type MatchConfig, scoreCandidates, WINDOW_MS } from "./score.ts";
-import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
+import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, revisionComparable, revisionNewer, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { normalizeTokens, sharedTokens, titleSimilarity } from "./text.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
 import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";
@@ -168,7 +168,7 @@ async function scan(input: unknown, ctx: HostApi): Promise<Dict> {
   }
   // The Drive documents a dispatch handed this run (register each with source_register_drive_document).
   const claim = isMap(input) && typeof input.claim === "string" ? input.claim : "";
-  const files = claim && after === 0 ? (await q("select file_id, account, title from files where claim = $1 order by file_id", [claim])).rows.map((r) => ({ file_id: String(r.file_id), account: r.account ?? null, title: r.title ?? "" })) : [];
+  const files = claim && after === 0 ? (await q("select file_id, account, title from files where claim = $1 and (read_revision is null or (listed_revision is not null and revision_newer(listed_revision, read_revision))) order by file_id", [claim])).rows.map((r) => ({ file_id: String(r.file_id), account: r.account ?? null, title: r.title ?? "" })) : [];
   return { ...(files.length ? { files } : {}), work, ...(cut ? { next: last, more: "call meetings_scan again with after set to next" } : {}) };
 }
 
@@ -227,6 +227,10 @@ async function readDrive(ctx: HostApi, fileId: string, account?: string): Promis
 async function register(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ file_id: string; account?: string }>(input);
   const { cfg, name } = await owner(ctx);
+  // The read's start orders it against an announcement that lands while it runs: only a read that began after the
+  // announcement can confirm a revision in another domain.
+  const { rows: started } = await ctx.db.query("select clock_timestamp() as at");
+  const readStartedAt = started[0]?.at;
   let doc: Awaited<ReturnType<typeof readDrive>>;
   try {
     // The account that announced it may have lost access since: Drive's own answer for any other connected account stands.
@@ -241,7 +245,7 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
     // A file Drive refuses for good is remembered as of now: the scan stops listing it until Drive moves it again.
     if (err instanceof Refused && REFUSED_FOR_GOOD.test(err.message)) {
       // Remembered as of now and owed again after a day, or at once when Drive moves the file: a permission repair recovers it.
-      await ctx.db.query("insert into files (file_id, account, read_at, why, next_at) values ($1, $2, now(), $3, now() + interval '24 hours') on conflict (file_id) do update set read_at = now(), why = excluded.why, next_at = excluded.next_at, claim = null, claim_until = null", [a.file_id, a.account ?? null, err.message.slice(0, 300)]);
+      await ctx.db.query("insert into files (file_id, account, read_at, read_revision, why, next_at) values ($1, $2, now(), null, $3, now() + interval '24 hours') on conflict (file_id) do update set read_at = now(), read_revision = null, why = excluded.why, next_at = excluded.next_at, claim = null, claim_until = null", [a.file_id, a.account ?? null, err.message.slice(0, 300)]);
     }
     throw err;
   }
@@ -263,13 +267,26 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
     await q("update sources set drive_modified_at = greatest(coalesce(drive_modified_at, modified_at), $3::timestamptz) where file_id = $1 and content_hash = $2", [a.file_id, hash, modified]);
     // A new revision replaces the file's earlier ones still waiting for work; a published one keeps its meeting until this one publishes.
     if (created) await q("update sources set status = 'superseded', next_at = null, claim = null where file_id = $1 and id <> $2 and status in ('pending', 'unmatched', 'needs_review', 'failed')", [a.file_id, id]);
-    // The file is read as of its modifiedTime: nothing is owed on it until Drive moves it again.
+    // The file is settled at the revision read; it stays owed only while the newest announcement is newer than that.
+    const { rows: priorFile } = await q("select read_revision from files where file_id = $1 for update", [a.file_id]);
+    const priorRead = str(priorFile[0]?.read_revision);
+    const readRevision = priorRead !== undefined && revisionComparable(priorRead, doc.revision) && revisionNewer(priorRead, doc.revision) ? priorRead : doc.revision;
     await q(
-      `insert into files (file_id, account, title, listed_at, read_at) values ($1, $2, $3, $4, $4)
+      `insert into files (file_id, account, title, listed_at, read_at, read_revision, next_at) values ($1, $2, $3, $4, $4, $5, null)
        on conflict (file_id) do update set account = coalesce(excluded.account, files.account), title = excluded.title, read_at = greatest(files.read_at, excluded.read_at),
-         listed_at = greatest(files.listed_at, excluded.listed_at), fails = 0, why = null, claim = null, claim_until = null,
-         next_at = case when greatest(files.listed_at, excluded.listed_at) > greatest(files.read_at, excluded.read_at) then '-infinity'::timestamptz end`,
-      [a.file_id, doc.account ?? a.account ?? null, title, modified],
+         listed_at = greatest(files.listed_at, excluded.listed_at), read_revision = excluded.read_revision, fails = 0, why = null, claim = null, claim_until = null,
+         listed_revision = case
+           when files.listed_revision is null then null
+           when revision_comparable(files.listed_revision, excluded.read_revision) then files.listed_revision
+           when files.read_revision = excluded.read_revision and files.announced_at < $6::timestamptz then excluded.read_revision
+           else files.listed_revision end,
+         next_at = case
+           when files.listed_revision is null then null
+           when revision_comparable(files.listed_revision, excluded.read_revision)
+             then case when revision_newer(files.listed_revision, excluded.read_revision) then '-infinity'::timestamptz else null end
+           when files.read_revision = excluded.read_revision and files.announced_at < $6::timestamptz then null
+           else '-infinity'::timestamptz end`,
+      [a.file_id, doc.account ?? a.account ?? null, title, modified, readRevision, readStartedAt],
     );
     const { rows } = await q("select * from sources where file_id = $1 and content_hash = $2", [a.file_id, hash]);
     const s = sourceOf(rows[0] ?? {});

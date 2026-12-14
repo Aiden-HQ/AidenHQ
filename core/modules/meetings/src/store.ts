@@ -9,6 +9,26 @@ type Dict = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
 
+const NUMERIC_REVISION = /^[0-9]+$/;
+const DATED_REVISION = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/;
+const numericRevision = (r: string) => NUMERIC_REVISION.test(r);
+const datedRevision = (r: string) => DATED_REVISION.test(r);
+
+/** Whether two revisions can be ordered: Drive versions and modified times are their own domains; a mix is not provably ordered. */
+export function revisionComparable(listed: string, read: string): boolean {
+  if (listed === read) return true;
+  if (numericRevision(listed) !== numericRevision(read)) return false;
+  return datedRevision(listed) === datedRevision(read);
+}
+
+/** Whether an announced revision is newer than the revision last read: versions numerically, times chronologically, opaque ids in order. A mixed pair is not provably older, so a confirming read is due. */
+export function revisionNewer(listed: string, read: string): boolean {
+  if (listed === read) return false;
+  if (!revisionComparable(listed, read)) return true;
+  if (numericRevision(listed)) return BigInt(listed) > BigInt(read);
+  return datedRevision(listed) ? Date.parse(listed) > Date.parse(read) : listed > read;
+}
+
 export type Hints = { title_hint?: string; date_hint?: string; start_hint?: string };
 export type Status = "pending" | "matched" | "needs_review" | "unmatched" | "processed" | "failed" | "superseded" | "ignored";
 export type Source = {
