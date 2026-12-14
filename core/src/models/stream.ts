@@ -34,7 +34,7 @@ const Usage = z.looseObject({
   input_tokens: z.number().optional(),
   output_tokens: z.number().optional(),
   input_tokens_details: z.looseObject({ cached_tokens: z.number().optional() }).nullish(),
-  cost: z.number().optional(),
+  cost: z.number().nullish(),
 });
 const Done = z.looseObject({
   id: z.string().optional(),
@@ -66,10 +66,10 @@ function tokensOf(u: UsageIn): Tokens {
   const cached = u?.input_tokens_details?.cached_tokens ?? 0;
   return { input: Math.max(0, (u?.input_tokens ?? 0) - cached), cached, output: u?.output_tokens ?? 0 };
 }
-// What a failure event reports it used (tokens or a cost), absent when it reports neither.
+// What a failure event reports it used, absent unless it names tokens or a cost above zero (a refusal may report zeros).
 function spentOf(u: UsageIn): Spent | undefined {
-  if (u?.input_tokens === undefined && u?.output_tokens === undefined && u?.cost === undefined) return undefined;
-  return { tokens: tokensOf(u), ...(u.cost === undefined ? {} : { costUsd: u.cost }) };
+  if (!((u?.input_tokens ?? 0) > 0 || (u?.output_tokens ?? 0) > 0 || (u?.cost ?? 0) > 0)) return undefined;
+  return { tokens: tokensOf(u), ...(typeof u?.cost === "number" ? { costUsd: u.cost } : {}) };
 }
 
 type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: number; usage: boolean; produced: boolean };
@@ -142,7 +142,7 @@ export async function readStream(
     if (r.output) output.splice(0, output.length, ...r.output);
     reported = r.usage?.input_tokens !== undefined || r.usage?.output_tokens !== undefined;
     Object.assign(tokens, tokensOf(r.usage));
-    costUsd = r.usage?.cost;
+    costUsd = r.usage?.cost ?? undefined;
     done = true;
   };
 

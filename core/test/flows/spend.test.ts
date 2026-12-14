@@ -426,9 +426,10 @@ test("an attempt's trace shows only the model output it paid for: a retry's outp
     const agent = await b.agent("a");
     let runs = 0;
     b.bodies.set(agent, async (a) => {
-      // The first execution fails before its first model call.
-      if (runs++ === 0) throw new Error("poison");
-      await a.model("say", { schema: z.object({ text: z.string() }), estimateUsd: 0.01, call: async () => ({ value: { text: "retried" }, receipt: { model: "m", tokens: { input: 1, output: 1 }, costUsd: 0.01 } }) });
+      // The first execution pays for an answer that is no answer (it fails its schema) and fails; the retry's is stored.
+      const first = runs++ === 0;
+      const value = first ? {} : { text: "retried" };
+      await a.model("say", { schema: z.object({ text: z.string().optional() }).refine((v) => v.text !== undefined), estimateUsd: 0.01, call: async () => ({ value, receipt: { model: "m", tokens: { input: 1, output: 1 }, costUsd: 0.01, generationId: first ? "gen-first" : "gen-retry" } }) });
       return {};
     });
     const task = await b.task(agent);

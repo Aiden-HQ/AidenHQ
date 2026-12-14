@@ -227,6 +227,7 @@ test("a stop that lands while the box's context uploads means no start", async (
     expect(await exited(b)).toEqual({ exit: "stopped" });
     expect(b.putsOf()).toEqual([]);
   } finally {
+    upload();
     stub.contextGate = undefined;
   }
 });

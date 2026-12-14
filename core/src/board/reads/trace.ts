@@ -28,10 +28,13 @@ export async function trace(tx: Tx, ws: WorkspaceId, id: string): Promise<RunTra
   );
   if (!rows[0]) return undefined;
   const a = Row.parse(rows[0]);
-  // An attempt's own outputs: the steps it paid for. Another attempt of the same work item (a retry) shows its own.
+  // An attempt's own outputs: the steps it paid for, by the generation that answered when the output names one. Another
+  // attempt of the same work item (a retry) shows its own.
   const outputs = await tx.query(
     `select m.step, m.at, m.output from core.model_outputs m
-     where m.workspace_id = $1 and m.work_item = $2 and exists (select 1 from core.spend s where s.workspace_id = m.workspace_id and s.attempt_id = $3 and s.step = m.step)
+     where m.workspace_id = $1 and m.work_item = $2
+       and exists (select 1 from core.spend s where s.workspace_id = m.workspace_id and s.attempt_id = $3 and s.step = m.step
+                   and (m.generation_id is null or s.generation_id = m.generation_id))
      order by m.at, m.step`,
     [ws, a.work_item, id],
   );

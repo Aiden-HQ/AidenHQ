@@ -272,9 +272,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
-          // Named by the turn, so a later execution's new words get their own verdict. The call is the run's own work, not a
-          // wait: its lease is kept while it (and its retries' backoff) runs.
-          const verdict = await keepingLease(a, d.beatMs ?? BEAT_MS, (signal) => sideCall(env, `${T(turn)}:judge`, "checker", d.prompts.deferred.text, `The reply:\n${fence(end.final, "reply")}`, { signal }));
+          // Named by the execution and turn, so a later execution's new words get their own verdict (the first execution's
+          // name is unchanged). The call is the run's own work, not a wait: its lease is kept while it (and its retries' backoff) runs.
+          const verdict = await keepingLease(a, d.beatMs ?? BEAT_MS, (signal) => sideCall(env, a.gen ? `judge@${a.gen}:${turn}` : `judge:${turn}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(end.final, "reply")}`, { signal }));
           if ("text" in verdict && deferred(verdict.text)) {
             carried = carryOf(state, steps);
             continueWith(CONTINUE);

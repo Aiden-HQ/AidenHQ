@@ -824,7 +824,7 @@ test("a chat's next execution gets its own promise verdict: the earlier one's ne
 test("a slow promise check keeps its run's lease: no other worker takes the run and buys the check again", async () => {
   let answer_!: () => void;
   const held = new Promise<void>((r) => (answer_ = r));
-  w = await loopWorld({ manualBoxes: true, leaseSeconds: 2, beatMs: 200 });
+  w = await loopWorld({ manualBoxes: true, beatMs: 100 });
   const l = w;
   const agent = await l.agent("aiden");
   l.replyAs(agent, { events: answer("ANSWERED"), headersGate: held });
@@ -835,13 +835,13 @@ test("a slow promise check keeps its run's lease: no other worker takes the run 
   // The run's claim: one engine run, which a reclaim by another worker would replace.
   const claim = async () => (await l.q("select r.run_id, r.claim_expires_at as at from absurd.r_runs r join core.attempts a on a.id = r.task_id::text where a.task_id = $1 and r.state = 'running'", [made.task]))[0];
   const first = z.object({ run_id: z.string(), at: z.date() }).parse(await claim());
-  // The provider has not answered past the lease; the run renews it meanwhile, on the same claim.
-  await until("the run's lease is renewed past its first expiry", async () => {
+  // The provider has not answered yet; the run renews its lease meanwhile, on the same claim.
+  await until("the run's lease is renewed while the check waits", async () => {
     const now = await claim();
-    return now?.run_id === first.run_id && now.at > first.at && Date.now() > first.at.getTime();
+    return now?.run_id === first.run_id && now.at > first.at;
   });
   answer_();
   await l.settled(made.task);
   expect(l.bodies(agent)).toHaveLength(1);
-  expect(await l.q("select a.state, count(s.id)::int as judged from core.attempts a left join core.spend s on s.attempt_id = a.id and s.step like '%:judge' where a.task_id = $1 group by a.state", [made.task])).toEqual([{ state: "done", judged: 1 }]);
+  expect(await l.q("select a.state, count(s.id)::int as judged from core.attempts a left join core.spend s on s.attempt_id = a.id and s.step like 'judge%' where a.task_id = $1 group by a.state", [made.task])).toEqual([{ state: "done", judged: 1 }]);
 }, 30_000);

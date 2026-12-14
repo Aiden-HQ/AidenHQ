@@ -141,6 +141,10 @@ export async function keyedTurn(
   const out = await modelCall(d.models, { ...o.request, maxOutput: est.maxOutput }, {
     stamp: (id, gen) => d.store.tx((tx) => stampGeneration(tx, { ws, id }, gen)),
     release: (id, call) => d.store.tx((tx) => releaseUnstarted(tx, { ws, id }, call)),
+    // A failure the vendor billed settles at what it reported; any other stays held for the reconciler.
+    note: async (_id, call, spent) => {
+      if (spent) await d.store.tx((tx) => d.billing.settle(tx, row, { ...spent, call }));
+    },
   })(AbortSignal.timeout(o.timeoutMs), o.key, held.id).catch(async (e: unknown) => {
     if (e instanceof ModelError && e.unsent) await d.store.tx((tx) => d.billing.settle(tx, row, zeroReceipt(o.request.model)));
     return { failed: e };

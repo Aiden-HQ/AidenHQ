@@ -494,12 +494,22 @@ test("a stream that fails before any output costs nothing; one that fails after 
 test("a failure event that reports usage was billed: it settles at that and is never made again; one with none is free to retry", async () => {
   const w = await spendWorld();
   const failed = (spent?: Record<string, unknown>) => ({ type: "response.failed", response: { status: "failed", error: { code: 429, message: "rate-limited upstream" }, ...(spent ? { usage: spent } : {}) } });
-  w.or.reply({ events: [failed(usage({ input: 100, output: 0, cost: 0.2 }))] }, { events: [failed()] });
+  w.or.reply(
+    { events: [failed(usage({ input: 100, output: 0, cost: 0.2 }))] },
+    { events: [failed({ input_tokens: 100, output_tokens: 0, cost: null })] },
+    { events: [failed()] },
+    { events: [failed({ input_tokens: 0, output_tokens: 0, cost: 0 })] },
+  );
   expect(await w.run("billed", { estimateUsd: 1 })).toMatchObject({ kind: "ambiguous" });
+  expect(await w.run("billed-unpriced", { estimateUsd: 1 })).toMatchObject({ kind: "ambiguous" });
   expect(await w.run("free", { estimateUsd: 1 })).toMatchObject({ kind: "transient" });
+  expect(await w.run("free-zeros", { estimateUsd: 1 })).toMatchObject({ kind: "transient" });
   expect((await w.spend()).map((r) => [r.step, r.status, r.cost])).toEqual([
     ["billed", "settled", 0.2],
+    // No cost reported: its tokens at the model's listed price.
+    ["billed-unpriced", "settled", expect.any(Number)],
     ["free", "settled", 0],
+    ["free-zeros", "settled", 0],
   ]);
 });
 
