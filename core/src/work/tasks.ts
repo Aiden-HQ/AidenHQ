@@ -709,7 +709,12 @@ export async function createTask(
   if (b.file) {
     const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer });
     if (prior) {
-      if (carry?.id === prior.id && b.provenance?.policy) {
+      if (b.provenance?.policy) {
+        // A competing filing made the task after the lookup: its row is taken only if free (never waited on under numbering), else
+        // the filing fails and is applied again, when the lookup finds the task first.
+        if (carry?.id !== prior.id && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update skip locked", [w.ws, prior.id])).rowCount) {
+          throw new Error(`filing ${b.file.key} met a task made concurrently: applied again`);
+        }
         await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, prior.id, b.provenance.policy]);
         await w.tx.query("update core.work_items set policy_id = $3 where workspace_id = $1 and task_id = $2 and state = 'open' and policy_id is null and not exists (select 1 from core.attempts a where a.workspace_id = $1 and a.work_item = core.work_items.id)", [w.ws, prior.id, b.provenance.policy]);
       }

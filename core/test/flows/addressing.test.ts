@@ -178,3 +178,15 @@ test("an edit seen before its message does not hold the message as a second door
   await routed(s.w, "e1b");
   expect(await s.w.q("select why from core.dispositions where source_id = 'e1b' and why like '%same ask%'")).toEqual([]);
 });
+
+test("a person's follow-up that arrives while their summons is pending is admitted on its own before it reaches the task", async () => {
+  const s = await setup();
+  await s.send({ id: "p1", author: "UMARC", thread: "400.4", text: "@Ada help" }, { to_agent: "ada" });
+  await s.send({ id: "p2", author: "UMARC", thread: "400.4", text: "it is the PDF export" });
+  await s.w.core.pass();
+  await until("filed", async () => (await s.claims())[0]?.state === "filed" || undefined);
+  const task = TaskIdOf((await s.claims())[0]?.task_id);
+  await until("the follow-up landed", async () => (await s.w.q("select 1 from core.comments where task_id = $1 and body like '%PDF export%'", [task])).length > 0 || undefined);
+  const [ask] = await s.w.q("select a.id from core.asks a join events.log l on l.source_id = 'p2' and a.first_position = l.position");
+  expect((await s.w.q("select ask_id from core.inputs where task_id = $1 and ask_id is not null", [task])).map((r) => r.ask_id)).toContain(ask?.id);
+});

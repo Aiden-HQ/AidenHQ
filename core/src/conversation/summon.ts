@@ -292,8 +292,13 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const own = conversationKey(connection, ns, f.resource ?? "", f.thread, entry);
   // A person's message other than the owner's is an ask, recorded by its canonical key before anything else: the same message
   // through another door (the owner-account copy of an app's message, a second mail alias) is held as that ask, before any claim.
-  const subject = isOutsiderMessage({ kind: e.kind, actor: e.actor, attests, body: f }) && !echo ? subjectOf(connection, ns, e.actor, f.id) : undefined;
+  let subject = isOutsiderMessage({ kind: e.kind, actor: e.actor, attests, body: f }) && !echo ? subjectOf(connection, ns, e.actor, f.id) : undefined;
   const key = subject ? askKeyOf(f) : undefined;
+  // A revision that names no sender (a chat app's edit) is its message's: it takes the sender its ask recorded.
+  if (subject && key && e.actor.kind === "connector" && !e.actor.externalId && !freshAsk(f)) {
+    const { rows } = await tx.query("select principal->'subject' as subject from core.asks where workspace_id = $1 and key = $2", [ws, key]);
+    subject = Subject.optional().parse(rows[0]?.subject ?? undefined) ?? subject;
+  }
   let ask: string | undefined;
   if (subject && key && f.id !== undefined) {
     const a = await recordAsk(tx, ws, { key, position: e.position, principal: principalOfSubject(subject), conversation: own, message: f.id, at: e.at });
@@ -854,10 +859,19 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     return events.slice(0, events.indexOf(e)).some((p) => JSON.stringify(p.actor) !== JSON.stringify(first?.actor)) && to === undefined && attests && e.actor.kind === "connector" && e.actor.attestedOwner === true && (c.conversation.split("|")[4] ?? "") === "" && !addressesAgent(c.agent_id, f.success ? (f.data.text ?? "") : "", reach, roster);
   };
   const groups: { to: Conversation | undefined; aside: boolean; lines: Logged[] }[] = [];
+  // A person's later asks on their own claim are admitted one by one once it is filed (as a follow-up after filing is), never
+  // filed with the opener unadmitted.
+  const later: z.infer<typeof LineInput>[] = [];
   for (const e of events) {
     // A removal or a wordless revision is held with the claim and says nothing on the task.
     if (blank(Fields.safeParse(e.body).data ?? {})) {
       await setRoute(tx, ws, e.position, "held", task);
+      continue;
+    }
+    const lineAsk = c.principal !== null && e !== first && !(e.actor.kind === "connector" && e.actor.attestedOwner) ? await askOf(tx, ws, e) : null;
+    if (lineAsk && lineAsk !== (await askOf(tx, ws, first))) {
+      await setRoute(tx, ws, e.position, "held", task);
+      later.push({ claim: id, line: e.position.toString(), ask: lineAsk });
       continue;
     }
     const to = destOf(e);
@@ -887,6 +901,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     for (const e of g.lines) await setRoute(tx, ws, e.position, "held", onto);
   }
   await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = coalesce($4, reacted_at), react_result = coalesce($5::jsonb, react_result) where workspace_id = $1 and id = $2", [ws, id, task, reacted ? d.now() : null, reacted ? '"delivered"' : null]);
+  for (const l of later) await spawnLine(d.engine, tx, ws, l);
   return { settled: "filed", task };
 }
 

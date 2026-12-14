@@ -20,7 +20,7 @@ export function discloses(c: RequestFacts): boolean {
 }
 
 /** What a logged message says about who sent it and where, as the router and the request records read it. */
-export type MessageFacts = {
+type MessageFacts = {
   kind: string;
   actor: { kind: string; attestedOwner?: boolean };
   attests: boolean;
