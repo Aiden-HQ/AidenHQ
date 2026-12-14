@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { AttemptId, type WorkspaceId } from "../../src/kinds/index.ts";
+import { AttemptId, TaskId, type WorkspaceId } from "../../src/kinds/index.ts";
 import {
   PolicyRefused,
   authorize,
@@ -27,12 +27,13 @@ import {
   type ModelAttempt,
   type SpendRef,
 } from "../../src/policy/index.ts";
-import { openStore, type Store } from "../../src/store/index.ts";
-import { resumeCapped, retry } from "../../src/work/index.ts";
+import { lockSpendPage, openStore, type Store } from "../../src/store/index.ts";
+import { pageSpendLimit, resumeCapped, resumeInstallLimit, retry, spendPageKey, startScheduler } from "../../src/work/index.ts";
 import { attemptDb, modelAttempt } from "../attempt-world.ts";
 import { boardWorld } from "../board-world.ts";
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
+import { until } from "../until.ts";
 
 // A sandbox harness call's row, written as the gateway writes it.
 const settleChild = (store: Store, c: SpendRef, r: { costUsd?: number; tokens: object }) => store.tx((tx) => settle(tx, { ...c, child: true }, r));
@@ -511,6 +512,174 @@ test("a task refused at its cap runs again by itself once what the cap counts fa
   expect((await w.pending(a, task)).failed_rev).toBeNull();
   // Once retried it is no longer waiting, so a second pass does nothing.
   expect(await resumeCapped(w.core.store, deps, l)).toBe(0);
+});
+
+test("tasks refused at the install's spend limit run the same item again once there is room", async () => {
+  const limits: Limits = { dayUsd: 0, monthUsd: 1000, taskUsd: 100 };
+  const x = await world({ limits });
+  w = x;
+  const a = await x.agent("a");
+  x.bodies.set(a, async (ctx) => {
+    await ctx.model("call", { schema: z.object({}), estimateUsd: 0.01, call: async () => ({ value: {}, receipt: { model: "m", tokens: {}, costUsd: 0.01, call: { outcome: "ok" } } }) });
+    return {};
+  });
+  const open = await x.task(a, { title: "Open" });
+  await x.settled(open);
+  // A future slot keeps the world's own real-clock scheduler away.
+  const at = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 3_600_000);
+  const sched = z.object({ id: z.string() }).parse((await x.q(
+    "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, '* * * * *', 'UTC', $4) returning id",
+    [x.ws, a, JSON.stringify({ title: "Routine" }), at],
+  ))[0]);
+  const s = startScheduler(x.core.store, { engine: x.core.engine, now: () => at, attests: () => false }, { ticks: false });
+  try {
+    await until("the scheduled fire is refused", async () => {
+      await s.pass();
+      const [r] = await x.q(
+        `select t.id from core.tasks t join core.attempts x on x.task_id = t.id
+         where t.title = 'Routine' and x.state = 'refused' and x.why = 'spend_limit'`,
+      );
+      return r ? String(r.id) : undefined;
+    });
+  } finally {
+    await s.close();
+  }
+  const routine = TaskId.parse(z.object({ id: z.string() }).parse((await x.q("select id from core.tasks where title = 'Routine'"))[0]).id);
+  await x.settled(routine);
+  const snapshot = () => x.q(
+    `select t.id as task, (select id from core.work_items wi where wi.task_id = t.id order by wi.id limit 1) as item,
+            (select array_agg(a.state order by a.started_at) from core.attempts a where a.task_id = t.id) as states,
+            (select count(*)::int from core.attempts a where a.task_id = t.id) as n
+     from core.tasks t where t.id = any($1::uuid[]) order by t.id`,
+    [[open, routine]],
+  );
+  const first = await snapshot();
+  expect(first.map((r) => r.n)).toEqual([1, 1]);
+  const deps = { engine: x.core.engine, now: () => new Date(), attests: () => false };
+  const l = async () => limits;
+  // While the cap holds, the sweep leaves both parked.
+  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+  expect((await x.pending(a, open)).failed_rev).not.toBeNull();
+  expect((await x.pending(a, routine)).failed_rev).not.toBeNull();
+  // With headroom, both are retried on the same task and work item once.
+  limits.dayUsd = 100;
+  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(2);
+  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+  await x.settled(open, 2);
+  await x.settled(routine, 2);
+  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+  const after = await snapshot();
+  expect(after.map((r) => r.item)).toEqual(first.map((r) => r.item));
+  expect(after.map((r) => r.states)).toEqual([["refused", "done"], ["refused", "done"]]);
+  expect(after.map((r) => r.n)).toEqual([2, 2]);
+  // The slot was filed once, and neither retry made another task or input.
+  expect(await x.q("select count(*)::int as n from core.inputs where key like $1", [`schedule:${sched.id}:%`])).toEqual([{ n: 1 }]);
+  expect(await x.q("select count(*)::int as n from core.tasks where title = 'Routine'")).toEqual([{ n: 1 }]);
+});
+
+test("a retried task refused again at the install limit backs off instead of spinning", async () => {
+  const limits: Limits = { dayUsd: 0, monthUsd: 1000, taskUsd: 100 };
+  const x = await world({ limits });
+  w = x;
+  const a = await x.agent("a");
+  x.bodies.set(a, async (ctx) => {
+    await ctx.model("call", { schema: z.object({}), estimateUsd: 0.02, call: async () => ({ value: {}, receipt: { model: "m", tokens: {}, costUsd: 0.02, call: { outcome: "ok" } } }) });
+    return {};
+  });
+  const task = await x.task(a, { title: "Small room" });
+  await x.settled(task);
+  let now = new Date();
+  const deps = { engine: x.core.engine, now: () => now, attests: () => false };
+  const l = async () => limits;
+  // A cent of headroom passes the sweep's step check, but the $0.02 call is still refused at the cap.
+  limits.dayUsd = 0.01;
+  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(1);
+  await x.settled(task, 2);
+  expect((await x.pending(a, task)).failed_rev).not.toBeNull();
+  // It waits out a backoff instead of retrying every pass, even with room.
+  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+  limits.dayUsd = 100;
+  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+  const ended = new Date(String((await x.q("select ended_at from core.attempts where task_id = $1 order by started_at desc limit 1", [task]))[0]?.ended_at));
+  now = new Date(ended.getTime() + 61_000);
+  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(1);
+  await x.settled(task, 3);
+});
+
+test("install spend-limit refusals page once per episode, and again after a successful call or limit change", async () => {
+  const limits: Limits = { dayUsd: 0, monthUsd: 1000, taskUsd: 100 };
+  const x = await world({ limits });
+  w = x;
+  const a = await x.agent("a");
+  x.bodies.set(a, async (ctx) => {
+    await ctx.model("call", { schema: z.object({}), estimateUsd: 0.01, call: async () => ({ value: {}, receipt: { model: "m", tokens: {}, costUsd: 0.01, call: { outcome: "ok" } } }) });
+    return {};
+  });
+  const notices = async () => (await x.events("notice.owner")).map((e) => z.object({ subject: z.string().optional(), text: z.string() }).parse(e.body));
+  // A burst of refusals in one episode is one owner alert.
+  for (let i = 0; i < 3; i++) {
+    const task = await x.task(a, { title: `Refused ${i}` });
+    await x.settled(task);
+  }
+  let told = await notices();
+  expect(told).toHaveLength(1);
+  expect(told[0]?.subject).toMatch(/^spend-limit:/);
+  // A delivery whose outcome is unknown is not a page: the next refusal records a fresh page.
+  const first = z.object({ source_id: z.string(), body: z.object({ subject: z.string(), text: z.string() }) }).parse((await x.events("notice.owner"))[0]);
+  await x.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject) values ($1, $2, 'alert', $3, $4, 'unknown', $5)", [x.ws, `core:${first.source_id}`, first.body.text, `unknown-${first.source_id}`, first.body.subject]);
+  const resent = await x.task(a, { title: "Refused after unknown delivery" });
+  await x.settled(resent);
+  told = await notices();
+  expect(told).toHaveLength(2);
+  // A successful model call re-arms the alert for a later refusal.
+  limits.dayUsd = 100;
+  const ok = await x.task(a, { title: "Success" });
+  await x.settled(ok);
+  limits.dayUsd = 0;
+  const afterSuccess = await x.task(a, { title: "Refused after success" });
+  await x.settled(afterSuccess);
+  told = await notices();
+  expect(told).toHaveLength(3);
+  // A limit change re-arms it too, even with no successful call in between.
+  await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "spend_day_usd" }, value: 150, base: 0 }], "board");
+  const changed = await x.task(a, { title: "Refused after limit change" });
+  await x.settled(changed);
+  told = await notices();
+  expect(told).toHaveLength(4);
+  // Further refusals in the now-current episode add nothing.
+  const another = await x.task(a, { title: "Another refusal" });
+  await x.settled(another);
+  expect(await notices()).toHaveLength(4);
+});
+
+test("an install spend-limit page serialises on its episode lock", async () => {
+  const limits: Limits = { dayUsd: 0, monthUsd: 1000, taskUsd: 100 };
+  const x = await world({ limits });
+  w = x;
+  const a = await x.agent("a");
+  x.bodies.set(a, async (ctx) => {
+    await ctx.model("call", { schema: z.object({}), estimateUsd: 0.01, call: async () => ({ value: {}, receipt: { model: "m", tokens: {}, costUsd: 0.01, call: { outcome: "ok" } } }) });
+    return {};
+  });
+  const task = await x.task(a, { title: "Refused" });
+  await x.settled(task);
+  const first = z.object({ source_id: z.string(), body: z.object({ subject: z.string() }) }).parse((await x.events("notice.owner"))[0]);
+  // An unknown delivery is not a page: the episode is due one under the next key.
+  await x.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject) values ($1, $2, 'alert', 'unknown', $3, 'unknown', $4)", [x.ws, `core:${first.source_id}`, `unknown-${first.source_id}`, first.body.subject]);
+  const attempt = AttemptId.parse(z.string().parse((await x.attempts(task))[0]?.id));
+  const holder = await x.db.owner.pool.connect();
+  try {
+    await holder.query("begin");
+    await lockSpendPage(holder, spendPageKey(x.ws, first.body.subject));
+    const page = x.db.store.tx((tx) => pageSpendLimit(tx, x.ws, { task, agent: a, attempt }));
+    await until("the page waits on the episode lock", async () => ((await holder.query("select 1 from pg_locks where not granted and locktype = 'advisory'")).rowCount ?? 0) > 0);
+    expect(await x.events("notice.owner")).toHaveLength(1);
+    await holder.query("rollback");
+    await page;
+    expect(await x.events("notice.owner")).toHaveLength(2);
+  } finally {
+    holder.release();
+  }
 });
 
 // ---- the meter

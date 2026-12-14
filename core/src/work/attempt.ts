@@ -8,10 +8,10 @@ import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import type { RunEndCode } from "../kinds/index.ts";
-import type { AskRoute } from "./requester.ts";
+import { requesterOf, type AskRoute } from "./requester.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
-import { spendLimitNotice } from "./owner-call.ts";
+import { pageSpendLimit, spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { reportEpisode } from "./unarmed.ts";
 import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, closeOneRun, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, HANDED, ONE_RUN, ONE_RUN_IDLE, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, type W, type WorkDeps} from "./tasks.ts";
@@ -227,14 +227,15 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   const { parked, module } = await parkItem(w, ref, { item: live ? item : undefined, kind: state === "failed" ? "parked" : "refused", why, by: actor, recovery });
   await emitEnd(w, ref, actor, outcome);
   if (!live) return outcome;
-  // An install limit is the owner's own to raise: page them, and tell an agent that asked (the filing module has its event already).
+  // An install limit is the owner's own to raise: page them once per episode, and tell an agent that asked (the filing
+  // module has its event already).
   if (state === "refused" && OWNER_REFUSALS.has(why)) {
-    const number = await numberOf(w, ref.task);
-    const text = spendLimitNotice(number, await agentName(w, ref.agent));
-    const told = module
-      ? undefined
-      : await tellRequester(w, ref.task, "failure", { key: `failed:${ref.attempt}`, item, title: "A delegated task was refused", body: { kind: "child.failed", child: ref.task, number, why }, notice: { kind: "alert", text }, by: actor, authority: ref.authority });
-    if (told?.kind !== "owner") await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
+    await pageSpendLimit(w.tx, w.ws, { task: ref.task, agent: ref.agent, attempt: ref.attempt });
+    if (!module && (await requesterOf(w, ref.task, "failure")).kind !== "owner") {
+      const number = await numberOf(w, ref.task);
+      const text = spendLimitNotice(number, await agentName(w, ref.agent));
+      await tellRequester(w, ref.task, "failure", { key: `failed:${ref.attempt}`, item, title: "A delegated task was refused", body: { kind: "child.failed", child: ref.task, number, why }, notice: { kind: "alert", text }, by: actor, authority: ref.authority });
+    }
   }
   // A5/P4: a parked failure's reply (a chat answers that it stopped), once per failed attempt.
   const reply = state === "failed" && parked && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -401,8 +402,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: own("finish:note").key, item: i.item });
             const answer = out.reply || out.note;
-            if (unfinished) await parkItem(w, ref, { item: i.item, kind: "parked", why: unfinished.why, by: actor, recovery: recoveryOf(unfinished), ...(answer ? { reply: answer } : {}) });
-            else {
+            if (unfinished) {
+              await parkItem(w, ref, { item: i.item, kind: "parked", why: unfinished.why, by: actor, recovery: recoveryOf(unfinished), ...(answer ? { reply: answer } : {}) });
+              if (unfinished.code === "spend_limit") await pageSpendLimit(w.tx, w.ws, { task: i.task, agent: i.agent, attempt: ref.attempt });
+            } else {
               const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
               if (out.settle) await out.settle(w);
               // Only when nothing newer is owed: input that arrived during the run is the next item's, and closing now would ack it unread.

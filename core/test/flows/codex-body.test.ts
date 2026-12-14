@@ -9,7 +9,7 @@ import { AttemptId, SandboxId, WorkspaceId, type AgentId, type TaskId } from "..
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
 import { codeHostFor, localCodeHost, markUntrusted } from "../../src/sandbox/index.ts";
-import { comment, createTask, itemOwner, resumeWait, startChat } from "../../src/work/index.ts";
+import { comment, createTask, itemOwner, resumeInstallLimit, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -728,13 +728,53 @@ test("a delegated task refused at the install's spend limit still pages the owne
   const steward = await l.agent("steward");
   // A delegated child under an open parent: the failure goes to the parent agent, so the owner must hear from the core.
   const parent = await l.tx((t) => createTask(t, { title: "Fleet work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
-  await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1000000, 'sandbox')", [l.ws]);
+  await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 60, 'sandbox')", [l.ws]);
   const child = await l.tx((t) => createTask(t, { title: "Over the limit", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
   await until("refused", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'refused' and why = 'spend_limit'", [child])).length > 0);
   const told = await l.events("notice.owner");
   expect(told.length).toBe(1);
   expect(told[0]?.task_id).toBe(child);
   expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
+  // The requester is still told its child stopped, as before.
+  const toParent = await l.q("select body from core.inputs where agent_id = $1 and task_id = $2 and body->>'kind' = 'child.failed'", [steward, parent]);
+  expect(toParent).toHaveLength(1);
+  expect(z.object({ why: z.string() }).parse(toParent[0]?.body).why).toBe("spend_limit");
+  // With room under the limit, the same task and work item are retried and finish.
+  expect(await l.core.settings.ownerSave(l.ws, l.ownerId, [{ subject: { kind: "setting", key: "spend_day_usd" }, value: 100, base: 0 }], "board")).toMatchObject({ rev: { "setting:spend_day_usd": 1 } });
+  const deps = { engine: l.core.engine, now: () => new Date(), attests: () => false };
+  expect(await resumeInstallLimit(l.core.store, deps, l.core.settings.limits)).toBe(1);
+  const next = await box(l, child, 1);
+  await ends(l, next, { exit: "done", final: "Done once there was room.", harnessSession: "t" });
+  await l.settled(child, 2);
+  const ran = await l.q("select state, work_item from core.attempts where task_id = $1 order by started_at", [child]);
+  expect(ran.map((r) => r.state)).toEqual(["refused", "done"]);
+  expect(ran[0]?.work_item).toBe(ran[1]?.work_item);
+  expect((await l.events("notice.owner")).length).toBe(1);
+}, 30_000);
+
+test("a box's gateway spend refusal parks at spend_limit, not a harness failure, and pages the owner", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const task = await l.task(agent, { title: "Over the limit" });
+  const b = await box(l, task, 1);
+  await ends(l, b, { exit: "harness_failed", final: "", why: "unexpected status 402 Payment Required: {\"error\":{\"type\":\"spend_limit\"}}", harnessSession: null }, { calls: 0, spendLimit: { message: "the install's spend limit would be exceeded by this model call" } });
+  await l.settled(task);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "spend_limit", code: "spend_limit" }]);
+  expect((await l.pending(agent, task)).failed_rev).not.toBeNull();
+  const told = await l.events("notice.owner");
+  expect(told.length).toBe(1);
+  expect(told[0]?.task_id).toBe(task);
+  expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
+  // With room, the same work item runs again and finishes; the episode still has one owner alert.
+  const deps = { engine: l.core.engine, now: () => new Date(), attests: () => false };
+  expect(await resumeInstallLimit(l.core.store, deps, l.core.settings.limits)).toBe(1);
+  const next = await box(l, task, 2);
+  await ends(l, next, { exit: "done", final: "Done once there was room.", harnessSession: "t" });
+  await l.settled(task, 2);
+  const ran = await l.q("select state, work_item from core.attempts where task_id = $1 order by started_at", [task]);
+  expect(ran.map((r) => r.state)).toEqual(["failed", "done"]);
+  expect(ran[0]?.work_item).toBe(ran[1]?.work_item);
+  expect((await l.events("notice.owner")).length).toBe(1);
 }, 30_000);
 
 test("a launch refused at the task's cap fails the attempt with its item kept, so the task runs again once there is room", async () => {
