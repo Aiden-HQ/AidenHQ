@@ -32,7 +32,6 @@ export function permalink(channel: string, ts: string, host?: string): string {
 // new text under `message.text`, so both are checked.
 const CODE = /^[A-Za-z0-9_-]{22}$/;
 const codeShaped = (t: unknown): boolean => typeof t === "string" && CODE.test(t.trim());
-export const carriesCode = (m: Obj | undefined): boolean => (m ? codeShaped(m.text) || codeShaped(isObj(m.message) ? m.message.text : undefined) : false);
 
 const CHANNEL_KINDS = new Map([["channel", "public"], ["group", "private"], ["im", "im"], ["mpim", "mpim"]]);
 const channelType = (t: unknown): string | undefined => CHANNEL_KINDS.get(String(t));
@@ -41,8 +40,134 @@ export const conversationType = (c: Obj): string => (c.is_im ? "im" : c.is_mpim 
 // What a channel id says of its kind when the listing that carried the type is not at hand: `D` is a DM; `C` never is.
 export const guessType = (channel: string): string | undefined => (channel.startsWith("D") ? "im" : undefined);
 
+type Extracted = { text: string; mentions: string };
+// Literal block text can contain mention-shaped characters; classification reads a mention-free copy so only real elements count.
+const withoutMentions = (text: string): string => text.replace(/<(?=[@!#])/g, "< ");
+const textObject = (v: unknown): Extracted => {
+  if (!isObj(v)) return { text: "", mentions: "" };
+  const text = str(v.text) ?? "";
+  return { text, mentions: str(v.type) === "mrkdwn" ? text : withoutMentions(text) };
+};
+const linkText = (e: Obj): string => {
+  const url = str(e.url);
+  const label = str(e.text);
+  return !url ? (label ?? "") : label && label !== url ? `<${url}|${label}>` : `<${url}>`;
+};
+const inlineText = (elements: unknown): Extracted => {
+  let text = "";
+  let literal = "";
+  let mentions = "";
+  const flush = () => {
+    mentions += withoutMentions(literal);
+    literal = "";
+  };
+  for (const e of objs(elements)) {
+    const kind = str(e.type);
+    if (kind === "text") {
+      const s = str(e.text) ?? "";
+      text += s;
+      literal += s;
+      continue;
+    }
+    let s = "";
+    let actual = false;
+    switch (kind) {
+      case "link":
+        s = linkText(e);
+        break;
+      case "emoji": {
+        const name = str(e.name);
+        s = name ? `:${name}:` : "";
+        break;
+      }
+      case "user": {
+        const id = str(e.user_id);
+        s = id ? `<@${id}>` : "";
+        actual = true;
+        break;
+      }
+      case "channel": {
+        const id = str(e.channel_id);
+        s = id ? `<#${id}>` : "";
+        actual = true;
+        break;
+      }
+      case "usergroup": {
+        const id = str(e.usergroup_id);
+        s = id ? `<!subteam^${id}>` : "";
+        actual = true;
+        break;
+      }
+      case "broadcast": {
+        const range = str(e.range);
+        s = range ? `<!${range}>` : "";
+        actual = true;
+        break;
+      }
+      case "date":
+        s = str(e.fallback) ?? "";
+        break;
+      default:
+        break;
+    }
+    if (!s) continue;
+    text += s;
+    if (actual) {
+      flush();
+      mentions += s;
+    } else {
+      literal += s;
+    }
+  }
+  flush();
+  return { text, mentions };
+};
+const richElement = (e: Obj): Extracted[] => {
+  switch (str(e.type)) {
+    case "rich_text_section":
+    case "rich_text_preformatted":
+    case "rich_text_quote":
+      return [inlineText(e.elements)];
+    case "rich_text_list":
+      return objs(e.elements).flatMap(richElement);
+    default:
+      return [];
+  }
+};
+const blockParts = (b: Obj): Extracted[] => {
+  switch (str(b.type)) {
+    case "rich_text":
+      return objs(b.elements).flatMap(richElement);
+    case "section": {
+      const parts = [textObject(b.text)];
+      for (const f of objs(b.fields)) parts.push(textObject(f));
+      return parts;
+    }
+    case "header":
+      return [textObject(b.text)];
+    case "context":
+      return objs(b.elements).map((x) => textObject(x));
+    default:
+      return [];
+  }
+};
+const visibleParts = (blocks: unknown): Extracted[] =>
+  objs(blocks)
+    .flatMap(blockParts)
+    .filter((p) => p.text.trim().length > 0);
+const fromParts = (parts: Extracted[]): Extracted => ({ text: parts.map((p) => p.text).join("\n"), mentions: parts.map((p) => p.mentions).join("\n") });
+const bodyExtract = (m: Obj): Extracted => {
+  const text = str(m.text);
+  // Slack puts the same text in `text` as the blocks' plain-text fallback; reading both duplicates it.
+  return text && text.trim() ? { text, mentions: text } : fromParts(visibleParts(m.blocks));
+};
+
+export const bodyText = (m: Obj): string => bodyExtract(m).text;
+export const mentionText = (m: Obj): string => bodyExtract(m).mentions;
+export const carriesCode = (m: Obj | undefined): boolean => (m ? codeShaped(bodyText(m)) || (isObj(m.message) && codeShaped(bodyText(m.message))) : false);
+
 export function fullText(m: Obj): string {
-  const parts = [str(m.text)];
+  const parts: (string | undefined)[] = [bodyText(m)];
   // Link unfurls are Slack's previews of a URL in the text, added later by a message_changed: not the message's words.
   for (const a of objs(m.attachments)) if (!a.from_url && !a.is_msg_unfurl) parts.push(str(a.pretext), str(a.title), str(a.text) ?? str(a.fallback));
   for (const f of objs(m.files)) parts.push(str(f.title));
@@ -68,7 +193,7 @@ export type Write = { row: Row; tombstone: boolean };
 // instance's own bot (`direct`) keeps its metadata and loses its text.
 export function messageWrite(team: Team, channel: string, m: Obj, type: string | undefined, direct: boolean): Write {
   if (m.subtype === "tombstone") return { row: tombstone(team, channel, String(m.ts), type), tombstone: true };
-  if (direct && carriesCode(m)) return { row: { ...messageRow(team, channel, { ...m, text: "" }, type), text: null }, tombstone: false };
+  if (direct && carriesCode(m)) return { row: { ...messageRow(team, channel, m, type), text: null, text_truncated: false }, tombstone: false };
   return { row: messageRow(team, channel, m, type), tombstone: false };
 }
 
@@ -210,8 +335,10 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const kind = str(ev?.type);
   const channel = str(ev?.channel);
   const ts = str(ev?.ts);
-  const text = str(ev?.text)?.trim();
+  const extracted = ev ? bodyExtract(ev) : { text: "", mentions: "" };
+  const text = extracted.text.trim();
   if (!ev || !kind || !KINDS.has(kind) || !channel || !ts || !text) return null;
+  const mentions = extracted.mentions.trim();
   const subtype = str(ev.subtype);
   if (subtype && SYSTEM_SUBTYPES.has(subtype)) return null;
   const edit = tsDate(isObj(ev.edited) ? ev.edited.ts : undefined) ? str(isObj(ev.edited) ? ev.edited.ts : undefined) : undefined;
@@ -219,13 +346,13 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const dm = type === "im" || type === "mpim";
   const author = str(ev.user) ?? str(ev.bot_id);
   const bot = subtype === "bot_message" || Boolean(str(ev.bot_id) || str(ev.app_id));
-  const target = addressedTo(text, type, channel, { human: !subtype && !bot && HUMAN.test(str(ev.user) ?? ""), route });
+  const target = addressedTo(mentions, type, channel, { human: !subtype && !bot && HUMAN.test(str(ev.user) ?? ""), route });
   const inChannel = type ? CHANNEL_TYPES.has(type) : /^[CG]/.test(channel);
   const root = str(ev.thread_ts);
   const thread = inChannel ? (root ?? ts) : root && root !== ts ? root : undefined;
-  const namedOwner = Boolean(owner) && new RegExp(`<@${owner}[>|]`).test(text);
+  const namedOwner = Boolean(owner) && new RegExp(`<@${owner}[>|]`).test(mentions);
   const fromOwner = Boolean(owner) && author === owner && !bot && (!subtype || OWN_SUBTYPES.has(subtype));
-  const named = mentionedUsers(text);
+  const named = mentionedUsers(mentions);
   const ownerThread = Boolean(owner) && str(ev.parent_user_id) === owner;
   const ours = named.some((u) => route?.bots?.[u] !== undefined);
   const otherBot = !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread && named.some((u) => u !== owner && !ours && route?.isBot?.(u) === true);
@@ -233,7 +360,7 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const revision = edit;
   // A message is at its own time through its edits: the owner's edit of an old post is no later reply.
   const sentAt = tsDate(ts);
-  const addressing = addressingOf({ type, text, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : route?.size, userTeam: str(ev.user_team), team });
+  const addressing = addressingOf({ type, text: mentions, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : route?.size, userTeam: str(ev.user_team), team });
   // A person's message in a small channel (a size Slack stated) is read by Intake though it names nobody: it may still be an ask.
   const small = !bot && addressing.conversation === "channel" && addressing.conversation_size !== null && addressing.conversation_size < GROUP_GATE;
   const needed = dm || target !== undefined || namedOwner || ours || fromOwner || ownerThread || known || small;
