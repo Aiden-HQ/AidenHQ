@@ -13,7 +13,7 @@ import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
 import { HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, type WorkspaceId, errText, log } from "../kinds/index.ts";
 import { appsKeyId, endTestSession, HostRefused, mintTestSession, PASS_DOOR, type AppPasses, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
-import type { Store } from "../store/index.ts";
+import { lockAppRoute, type Store } from "../store/index.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
 import { BuildFailed, type AppImages, type Pulls } from "./app-images.ts";
 
@@ -562,7 +562,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   // A generation the launcher runs, judged for the app: routed by `core.apps` once proven, its credential then the app's only one;
   // a failed one goes with its staged credential, and the generation it replaced (`prev`, kept by the launcher and still holding the
   // app's credential) runs again at its own address.
-  const deployJudging = (name: string, gen: number, decl: Decl, prev: number | null): Judging => ({
+  const deployJudging = (module: string, name: string, gen: number, decl: Decl, prev: number | null): Judging => ({
     port: d.port,
     name,
     gen,
@@ -575,9 +575,22 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     },
     forged: forged(name),
     route: async (address) => {
-      const row = (await d.store.pool.query("select address, gen from core.apps where workspace_id = $1 and name = $2", [d.ws, name])).rows[0];
-      const routed = await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4) returning name", [d.ws, name, address, gen]);
-      if (!routed.rowCount) return `a newer generation of ${name} is routed`;
+      // The deploying module says whether the generation still serves the app's newest deploy ask (an auto-deploy a newer push
+      // replaced while it proved itself does not), under the app's route lock, which the module's push recording takes before it
+      // replaces an ask (apps-platform reconcile.ts): no newer ask lands between that answer and the route.
+      const routed = await d.store.tx(async (tx): Promise<string | { superseded: string } | { row: Record<string, unknown> | undefined }> => {
+        await lockAppRoute(tx, name);
+        const now = await host.workers.invoke(module, "tool:apps.deploy_current", { name, gen }, 30_000, { bound: { connection: "apps", account: "default" } });
+        if (!("ok" in now)) return `whether generation ${gen} is still ${name}'s newest deploy could not be read: ${now.why}`.slice(0, 400);
+        const current = z.object({ current: z.boolean() }).safeParse(now.value);
+        if (!current.success) return `whether generation ${gen} is still ${name}'s newest deploy could not be read`;
+        if (!current.data.current) return { superseded: `a newer deploy of ${name} was asked for while generation ${gen} proved itself: it runs instead` };
+        const row = (await tx.query("select address, gen from core.apps where workspace_id = $1 and name = $2", [d.ws, name])).rows[0];
+        const up = await tx.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4) returning name", [d.ws, name, address, gen]);
+        return up.rowCount ? { row } : `a newer generation of ${name} is routed`;
+      });
+      if (typeof routed === "string" || "superseded" in routed) return routed;
+      const row = routed.row;
       try {
         await host.apps.activate(name, gen);
       } catch (e) {
@@ -659,7 +672,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       } catch (e) {
         return { healthy: false, started: false, detail: errText(e) };
       }
-      const v = await rollout({ ...deployJudging(a.name, a.gen, decl, a.prev), start: () => startGen(a.name, a.gen, spec), grace: decl.health?.grace_sec ?? DEFAULT_GRACE_S, shorter: a.grace_sec, until: a.until });
+      const v = await rollout({ ...deployJudging(call.module.name, a.name, a.gen, decl, a.prev), start: () => startGen(a.name, a.gen, spec), grace: decl.health?.grace_sec ?? DEFAULT_GRACE_S, shorter: a.grace_sec, until: a.until });
       return v.started ? { ...v, config: configOf(spec) } : v;
     });
   });
@@ -681,7 +694,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const s = await d.port.status(a.name);
     // What it would replace: the routed generation (the route stays on it through the rollout), else the one running now.
     const prev = routed !== null && routed < a.gen ? routed : s && s.gen < a.gen && s.state === "running" ? s.gen : null;
-    const o = deployJudging(a.name, a.gen, decl, prev);
+    const o = deployJudging(call.module.name, a.name, a.gen, decl, prev);
     if (s?.gen !== a.gen) {
       // It never got a container, and the generation it would replace still runs and is routed (or there is none): nothing replaced
       // it. One the launcher already stopped for it, or that runs again unrouted (a restore cut off before its route), is restored, as
@@ -876,7 +889,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
 }
 
 /** Stops every running app whose module was switched off or that its module no longer declares (its data is kept),
- * whichever generation the launcher runs, routed or still proving itself. */
+ * whichever generation the launcher runs, routed or still proving itself, and a degraded one whose other services still run (a
+ * failed sidecar reads the whole generation as exited). */
 export async function retireApps(d: Pick<AppsHost, "ws" | "store" | "port">): Promise<void> {
   const { rows } = await d.store.pool.query(
     `select a.name from core.apps a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
@@ -886,7 +900,7 @@ export async function retireApps(d: Pick<AppsHost, "ws" | "store" | "port">): Pr
   for (const r of rows) {
     const name = String(r.name);
     const s = await d.port.status(name);
-    if (s?.state === "running") {
+    if (s && (s.state === "running" || s.services?.some((x) => x.state === "running"))) {
       await d.port.stop(name, s.gen);
       // The stopped generation leaves the gate, never a newer one a re-enabled app deployed meanwhile.
       await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen <= $3", [d.ws, name, s.gen]);

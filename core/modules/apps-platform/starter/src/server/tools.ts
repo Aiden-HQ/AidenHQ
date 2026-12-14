@@ -1,15 +1,13 @@
 // Call Aiden's connections as the app (`calls:` in its registry entry: connection -> tools). The platform mounts the app's own
 // credential at /run/secrets/AIDENHQ_APP_TOKEN and sets AIDENHQ_TOOLS_URL; the app holds no vendor credential. A read answers at
 // once. A write goes through the same gates as an agent's: it runs now, or waits for its review and answers
-// `{ pending: true, record }`; read its outcome later with `status(record)`. Every write carries an idempotency key: retrying
-// with the same key never runs it twice, it answers that write's record. Record which person clicked in your own database: the
-// kernel sees only the app.
-import { randomUUID } from "node:crypto"
+// `{ pending: true, record }`; read its outcome later with `status(record)`. A write needs `idempotencyKey`: your id for the one
+// thing a person asked for (store it with that submission, and send the same key when you retry it). The same key never runs the
+// write twice: it answers the first call's result again. Record which person clicked in your own database: the kernel sees only
+// the app.
 import { readFileSync } from "node:fs"
 
 export type Pending = { pending: true; record: string }
-/** A retry under a key whose write already finished: never run again; its record's status, not the tool's answer. */
-export type Repeat = { repeat: true; status: Status }
 /** done: it ran; failed: it ran and failed, or never ran; unknown: it may have run and its answer was lost (never retry it blindly); refused: rejected or cancelled. */
 export type Status = { id: string; state: "pending" | "done" | "failed" | "unknown" | "refused"; text?: string }
 
@@ -22,12 +20,12 @@ async function kernel(path: string, init: RequestInit = {}): Promise<Response> {
   return fetch(`${base()}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(330_000) })
 }
 
-/** One tool call as the app: its result (the tool's JSON-RPC `result`), `{ pending, record }` for a write that waits, or `{ repeat, status }` for a retry of a finished one. */
-export async function call<T = unknown>(connection: string, tool: string, args: Record<string, unknown> = {}, { idempotencyKey = randomUUID() }: { idempotencyKey?: string } = {}): Promise<T | Pending | Repeat> {
+/** One tool call as the app: its result (the tool's JSON-RPC `result`), or `{ pending, record }` for a write that waits. A write without `idempotencyKey` is refused. */
+export async function call<T = unknown>(connection: string, tool: string, args: Record<string, unknown> = {}, { idempotencyKey }: { idempotencyKey?: string } = {}): Promise<T | Pending> {
   const res = await kernel(`/c/${encodeURIComponent(connection)}/mcp`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args, _meta: { idempotency_key: idempotencyKey } } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args, ...(idempotencyKey ? { _meta: { idempotency_key: idempotencyKey } } : {}) } }),
   })
   const pending = res.headers.get("x-aidenhq-pending")
   const record = res.headers.get("x-aidenhq-record")
@@ -40,7 +38,6 @@ export async function call<T = unknown>(connection: string, tool: string, args: 
   } catch {
     throw new Error(`${connection}.${tool}: ${res.status} ${text.slice(0, 300)}${record ? ` (record ${record}: read status() for its outcome)` : ""}`)
   }
-  if (res.headers.get("x-aidenhq-repeat")) return { repeat: true, status: JSON.parse(body.result?.content?.[0]?.text ?? "{}") as Status }
   if (!res.ok && !body.error) throw new Error(`${connection}.${tool}: ${res.status} ${text.slice(0, 300)}${record ? ` (record ${record})` : ""}`)
   if (!body.error && body.result === undefined) throw new Error(`${connection}.${tool}: the answer has no result`)
   if (body.error || body.result?.isError) throw new Error(`${connection}.${tool}: ${body.error?.message ?? body.result?.content?.map((c) => c.text).join("\n") ?? "failed"}${record ? ` (record ${record})` : ""}`)

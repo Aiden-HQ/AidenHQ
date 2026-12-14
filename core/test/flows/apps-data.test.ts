@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createPublicKey, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { type Actor } from "../../src/kinds/index.ts";
@@ -13,6 +13,7 @@ import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { USERS } from "@aidenhq/core-sdk";
 import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
 import { appsImages, appsOfficial, gateFor } from "../apps-world.ts";
+import { resultText } from "../../src/tool-text/index.ts";
 
 // Phase 3b Task 9, the apps platform's data tools: an app's own API (`app_query` reads, `app_api` callers), the warehouse reads
 // and each agent's own cursor, the in-app requests and each viewer's own thread, people roles, one-off scripts, the Studio's
@@ -268,6 +269,11 @@ test("an app no deploy has landed on, or whose module isn't loaded, reads as unk
   expect(JSON.stringify(await a.read("app_list", {}, maint))).toContain('"pending_first_deploy":true');
   expect(await a.read("app_check", { name: "tracker" }, maint)).toMatchObject({ ok: false, pending_first_deploy: true, checks: [{ findings: [{ hard: false }] }] });
   expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("has no generation on this core yet") });
+  // A stateful app gets no first deploy from the reconciler, even with auto_deploy on: it is told to deploy it, not to wait.
+  await a.q(`update core.apps set decl = decl || '{"stateful": true, "auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'tracker'`, [a.ws]);
+  expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("does not deploy itself") });
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("does not deploy itself") });
+  await a.q(`update core.apps set decl = decl - 'stateful' - 'auto_deploy' where workspace_id = $1 and name = 'tracker'`, [a.ws]);
   // An app the reconciler never deploys (no repository to build from) is told to deploy it, not to wait.
   await a.q("update core.apps set decl = decl - 'repo' - 'own_repo' where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("does not deploy itself") });
@@ -393,6 +399,25 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(resumed.rows.map((r) => r.text)).toEqual(["third"]);
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
 }, 120_000);
+
+test("a warehouse query's cursor reaches every row past the size caps, and a wide row keeps its continuation", async () => {
+  const a = await dataWorld();
+  const q = (sql: string, extra: Record<string, unknown> = {}) => a.read("warehouse_query", { sql, ...extra }) as Promise<{ rows: Record<string, unknown>[]; truncated: boolean; more?: string }>;
+  // 60 rows of 4,000 characters: more than one fetch's byte cap holds, so the later ones are read on from a cursor.
+  const wide = "select n, repeat('x', 4000) as t from generate_series(1, 60) n order by n";
+  const late = await q(wide, { cursor: 55 });
+  expect(late.rows.map((r) => r.n)).toEqual([56]);
+  expect(late.more).toContain("call again with cursor 56");
+  expect((await q(wide, { cursor: 59 })).rows.map((r) => r.n)).toEqual([60]);
+  expect((await q(wide, { cursor: 59 })).more).toBeUndefined();
+  // One row wider than the model reads: cut to fit, said so, and the next row stays reachable from what the model reads.
+  const two = "select n, case when n = 1 then repeat('y', 18000) else 'short' end as t from generate_series(1, 2) n order by n";
+  const text = resultText({ kind: "ok", result: await q(two) }, { connection: "apps", tool: "warehouse_query", fenced: false });
+  const seen = JSON.parse(text) as { rows: unknown[]; truncated: boolean; more?: string };
+  expect(seen.truncated).toBe(true);
+  expect(seen.more).toContain("call again with cursor 1");
+  expect((await q(two, { cursor: 1 })).rows).toEqual([{ n: 2, t: "short" }]);
+}, 60_000);
 
 test("source_new delivers a bounded page inside a tool result, and its cursor reaches every row once", async () => {
   const a = await dataWorld();
@@ -655,6 +680,41 @@ test("source_export writes a row over 200,000 characters, or over 200,000 bytes,
     expect(await reader.run({ view: "src_test.messages", channels: [channel] })).toMatchObject({ file: null, rows: 0, cursor: null });
   }
 }, 120_000);
+
+test("a request the page sends again under its key is the same request: its stored row is woken once, and its retry is never throttled", async () => {
+  const a = await dataWorld();
+  await a.share();
+  const host = "tracker.team.example.com";
+  const send = (email: string, body: Record<string, unknown>) => a.gate("/v1/gate/app-request/new", { host, email, ...body });
+  const idOf = (email: string, key: string) => `req_${createHash("sha256").update(`tracker\n${email}\n${key}`).digest("hex").slice(0, 12)}`;
+  const comments = () => a.q("select c.body from core.comments c join core.task_markers m on m.task_id = c.task_id where m.marker = 'app-ask:tracker:k@x.test'");
+  // Its first send was stored, and its answer lost before anyone was told: the retry wakes the owner, once.
+  const lost = idOf("k@x.test", "key-lost-0001");
+  await a.mod("insert into <m>.requests (id, app, kind, email, text) values ($1, 'tracker', 'ask', 'k@x.test', 'Where is my export?')", [lost]);
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'k@x.test'")).toEqual([{ n: 1 }]);
+  expect((await comments()).filter((c) => String(c.body).includes(lost))).toHaveLength(1);
+  // Delivered, then its thread closed: a resend is answered as delivered, and the request stays on the thread that has its message.
+  const [thread] = await a.mod("select thread from <m>.requests where id = $1", [lost]);
+  expect(thread?.thread).toEqual(expect.any(String));
+  await a.q("update core.tasks set status = 'done' where id = $1", [thread?.thread]);
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
+  expect(await a.mod("select thread from <m>.requests where id = $1", [lost])).toEqual([thread]);
+  await a.q("update core.tasks set status = 'open' where id = $1", [thread?.thread]);
+  // A new submission is a new request.
+  const other = await send("k@x.test", { text: "And my invoice?", key: "key-new-00002" });
+  expect(other.body.id).toBe(idOf("k@x.test", "key-new-00002"));
+  // At the hourly limit, the retry of a request already counted is still taken; a new one is not.
+  await a.mod("insert into <m>.requests (id, app, kind, email, text) select 'req_' || lpad(to_hex(g), 12, '0'), 'tracker', 'access', 'k@x.test', 'x' from generate_series(1, 18) g");
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toMatchObject({ status: 200 });
+  expect(await send("k@x.test", { text: "Third thing", key: "key-third-003" })).toMatchObject({ status: 429 });
+  // An access request's retry is one row and one wake.
+  const access = await send("m@x.test", { kind: "access", text: "Make me an admin", key: "key-access-04" });
+  expect(await send("m@x.test", { kind: "access", text: "Make me an admin", key: "key-access-04" })).toEqual(access);
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'm@x.test'")).toEqual([{ n: 1 }]);
+  expect((await a.q("select 1 from events.log where kind = 'app.request' and source_id = $1", [`request:${String(access.body.id)}`])).length).toBe(1);
+}, 60_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
   const a = await dataWorld();

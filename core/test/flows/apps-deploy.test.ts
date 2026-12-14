@@ -294,6 +294,40 @@ test("the owner turns a running app's module off: the app stops at once, not at 
   }
 }, 60_000);
 
+test("turning a module off stops a degraded app's services that still run, and leaves a stopped one alone", async () => {
+  const a = await runWorld();
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: true, app: "dash", gen: 1 });
+  const subject = { kind: "module" as const, module: "dash" };
+  const save = async (on: boolean) => {
+    const cur = (await a.core.settings.read(a.ws, [subject]))[0];
+    const r = await a.core.settings.ownerSave(a.ws, a.ownerId, [{ subject, value: { on }, base: cur?.rev ?? 0 }], "board");
+    if ("code" in r) throw new Error(`${r.code}: ${r.why}`);
+  };
+  const svc = (name: string, state: "running" | "exited") => ({ name, state, restarts: 0, exitCode: state === "exited" ? 1 : null, oom: false });
+  const as = (services: ReturnType<typeof svc>[]) => {
+    const s = a.fake.now.get("dash");
+    if (!s) throw new Error("dash is not running");
+    a.fake.now.set("dash", { ...s, state: "exited", healthy: false, services });
+  };
+  const unrouted = async () => (await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws]))[0]?.address === null;
+  try {
+    // Every service already stopped: the route goes, and nothing is stopped again.
+    as([svc("web", "exited"), svc("cache", "exited")]);
+    await save(false);
+    await until("the stopped app leaves the gate", unrouted, 10_000);
+    expect(a.fake.stops).toEqual([]);
+    await save(true);
+    // A failed sidecar makes the generation read as exited while its web and worker still run: they are stopped.
+    as([svc("web", "running"), svc("cache", "exited"), svc("writer", "running")]);
+    await save(false);
+    await until("the degraded app's running services stop", async () => a.fake.stops.length > 0, 10_000);
+    expect(a.fake.stops).toEqual([{ name: "dash", gen: 1, remove: false }]);
+  } finally {
+    await save(true);
+    await until("the module runs again", async () => a.host.registry.modules.has("dash"));
+  }
+}, 60_000);
+
 test("an agent reads every app, acts only on the apps it owns, and an app only on itself", async () => {
   const a = await runWorld();
   const dashBot = { module: "dash", agent: "dash-bot" };
@@ -441,6 +475,63 @@ test("a first deploy that failed three times starts over when the branch moves, 
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
 }, 120_000);
 
+test("a fix pushed while a stateless app's first build fails is its first deploy, though pushes after that deploy nothing", async () => {
+  // The first build of a fails the same way every try; b is pushed while it builds.
+  let pushB: (() => Promise<void>) | undefined;
+  const images = runImages(async (_app, sha) => {
+    if (sha === "a".repeat(40)) {
+      await pushB?.();
+      throw new BuildFailed("npm ci failed", true);
+    }
+    return { image: digest(1), sha: sha ?? branch.head };
+  });
+  const a = await runWorld({ images });
+  const push = async (position: number, sha: string) => {
+    branch.head = sha;
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: String(position), kind: "push", body: { resource: "Example-Org/Dash", data: { ref: "refs/heads/main", before: "0".repeat(40), after: sha } } }] }, 30_000);
+    if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
+  };
+  pushB = () => push(5001, "b".repeat(40));
+  const tick = await healthTicks(a);
+  await a.q(`update core.apps set decl = decl || '{"stateful": false, "auto_deploy": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const deploy = { tool: "app_deploy", args: { name: "dash", auto: "token" } };
+  expect(await tick()).toEqual([deploy]);
+  expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
+  // The next pass deploys the fix as the app's first deploy, not the failure's incident.
+  expect(await tick()).toEqual([deploy]);
+  expect(await mod(a, "select sha, state from <m>.deploys order by gen")).toEqual([{ sha: "b".repeat(40), state: "healthy" }]);
+  // Deployed once, it deploys only when asked: a push files nothing.
+  await push(5002, "c".repeat(40));
+  expect(await tick()).toEqual([]);
+  expect(a.fake.starts).toHaveLength(1);
+}, 120_000);
+
+test("a fix pushed while a stateless app's first generation proves itself replaces it before it is routed", async () => {
+  const a = await runWorld();
+  await a.q(`update core.apps set decl = decl || '{"stateful": false, "auto_deploy": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const tick = await healthTicks(a);
+  const start = a.fake.port.start;
+  a.fake.port.start = async (name, gen, spec) => {
+    const s = await start(name, gen, spec);
+    if (gen === 1) {
+      branch.head = "b".repeat(40);
+      const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: "5101", kind: "push", body: { resource: "Example-Org/Dash", data: { ref: "refs/heads/main", before: "0".repeat(40), after: "b".repeat(40) } } }] }, 30_000);
+      if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
+    }
+    return s;
+  };
+  const deploy = { tool: "app_deploy", args: { name: "dash", auto: "token" } };
+  try {
+    expect(await tick()).toEqual([deploy]);
+  } finally {
+    a.fake.port.start = start;
+  }
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: null }]);
+  expect(await tick()).toEqual([deploy]);
+  expect(await mod(a, "select gen, sha, state from <m>.deploys order by gen")).toMatchObject([{ gen: 1, sha: "a".repeat(40), state: "failed" }, { gen: 2, sha: "b".repeat(40), state: "healthy" }]);
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 2 }]);
+}, 120_000);
+
 test("an auto-deploy whose build a newer push overtook never goes live, and its waiting ask holds nothing up", async () => {
   const a = await runWorld();
   await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
@@ -452,6 +543,40 @@ test("an auto-deploy whose build a newer push overtook never goes live, and its 
   // A's build ends: its deploy is told a newer one runs instead.
   expect(await a.write("app_deploy", { name: "dash", sha: "a".repeat(40), waited: true, req })).toMatchObject({ ok: false, superseded: true });
   expect(a.fake.starts).toHaveLength(1);
+}, 120_000);
+
+test("an auto-deploy a newer push replaced while it proved itself is never routed: the serving generation stays, and the newer push deploys", async () => {
+  const a = await runWorld();
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: true, gen: 1 });
+  await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const tick = await healthTicks(a);
+  // b is pushed while c's generation starts: c passed its ask check before the start and its health after it.
+  const start = a.fake.port.start;
+  a.fake.port.start = async (name, gen, spec) => {
+    const s = await start(name, gen, spec);
+    if (gen === 2) {
+      branch.head = "b".repeat(40);
+      const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: "7002", kind: "push", body: { resource: "Example-Org/Dash", data: { ref: "refs/heads/main", before: "0".repeat(40), after: "b".repeat(40) } } }] }, 30_000);
+      if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
+    }
+    return s;
+  };
+  try {
+    expect(await pushed(a, 7001, "c".repeat(40))).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  } finally {
+    a.fake.port.start = start;
+  }
+  // c never took the route: generation 1 serves again, and a replaced ask is no incident.
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 1 }]);
+  expect(await mod(a, "select gen, sha, state from <m>.deploys order by gen")).toMatchObject([{ gen: 1, state: "healthy" }, { gen: 2, sha: "c".repeat(40), state: "failed" }]);
+  expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
+  // The newer push is still owed, and deploys.
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 3 }]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
+  // c never ran: the branch moved back to it deploys it.
+  expect(await pushed(a, 7003, "c".repeat(40))).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 4 }]);
 }, 120_000);
 
 test("both code hosts' branch moves are subscribed, and a deploy under way never settles the ask it serves", async () => {
@@ -591,10 +716,54 @@ test("a stateful app's deploy by an agent is the reviewed one: the hook pins the
   expect(await call("app_deploy", { name: "dash" }, { ref })).toMatchObject({ ok: true, value: { ok: false, detail: expect.stringContaining("use app_deploy_stateful") } });
   expect(a.fake.starts).toHaveLength(0);
   expect(await call("app_rollback", { name: "dash" }, { ref })).toMatchObject({ ok: true, value: { ok: false, detail: expect.stringContaining("rollback needs the owner's approval") } });
-  expect(await call("app_deploy_stateful", { name: "dash", sha: "a".repeat(40) }, { ref })).toMatchObject({ ok: true, value: { ok: true, app: "dash", gen: 1 } });
+  const reviewed = async (sha: string) => (await hook("app_deploy_stateful", { name: "dash", sha }))?.args ?? {};
+  expect(await call("app_deploy_stateful", await reviewed("a".repeat(40)), { ref })).toMatchObject({ ok: true, value: { ok: true, app: "dash", gen: 1 } });
   // Already running and healthy: nothing to deploy.
   expect((await hook("app_deploy_stateful", { name: "dash", sha: "a".repeat(40) }))?.refuse).toContain("already runs");
   expect(await call("app_deploy", { name: "dash", sha: "a".repeat(40) })).toMatchObject({ ok: true, value: { ok: true } });
+}, 120_000);
+
+test("a reviewed stateful deploy runs only over the generation its review read, also once its build has waited", async () => {
+  let building = false;
+  const images = runImages(async (_app, sha) => (building ? { building: true, sha: sha ?? branch.head } : { image: digest(sha === "c".repeat(40) ? 3 : 1), sha: sha ?? branch.head }), {
+    state: async () => ({ state: building ? "building" : "ready" }),
+    change: async () => ({ diff: "diff --git a/migrations/004.sql b/migrations/004.sql\n+alter table t add column d int;\n", truncated: false, subject: "Add d" }),
+  });
+  const a = await runWorld({ images });
+  const as = { module: "apps-platform", agent: "app-maintainer" };
+  const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'app-maintainer'", [a.ws]))[0]?.id);
+  const task = String((await a.q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'deploy', $2, '{\"kind\":\"system\"}', 'owner') returning id", [a.ws, agent]))[0]?.id);
+  await a.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w-2', $2, $3, 0, 1, 'w-2')", [a.ws, agent, task]);
+  await a.q("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, 'w-2', 'run-2')", [a.ws, agent, task]);
+  await a.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-2', $2, $3, 'run-2', 'w-2', 'owner', 1)", [a.ws, agent, task]);
+  const ref = { ws: a.ws, agent, task, attempt: "run-2", fence: 1, authority: "owner" };
+  const reviewed = async (sha: string) => {
+    const r = await a.host.workers.invoke("apps-platform", "hook:args", { connection: "apps", tool: "app_deploy_stateful", args: { name: "dash", sha } }, 30_000, { by: as });
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    return (r.value as { args: Record<string, unknown> }).args;
+  };
+  const call = async (args: Record<string, unknown>) => {
+    const r = await a.host.workers.invoke("apps-platform", "tool:apps.app_deploy_stateful", args, 300_000, { by: as, bound: { connection: "apps", account: "default" }, ref: ref as never });
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    return r.value;
+  };
+  expect(await a.write("app_deploy", { name: "dash", sha: "a".repeat(40) })).toMatchObject({ ok: true, gen: 1 });
+  // Reviewed over generation 1; the owner then deploys b: the reviewed change no longer starts from what runs.
+  const overA = await reviewed("c".repeat(40));
+  expect(await a.write("app_deploy", { name: "dash", sha: "b".repeat(40), image: digest(2) })).toMatchObject({ ok: true, gen: 2 });
+  expect(await call(overA)).toMatchObject({ ok: false, detail: expect.stringContaining("changed since its deploy was reviewed") });
+  expect(a.fake.starts).toHaveLength(2);
+  // Its build outlasts the call: the review's generation rides the waiting ask, and a restart since is caught when it is built.
+  building = true;
+  const since = new Date();
+  expect(await call(await reviewed("c".repeat(40)))).toMatchObject({ ok: true, building: true });
+  expect(await a.write("app_restart", { name: "dash" })).toMatchObject({ ok: true, gen: 3 });
+  building = false;
+  await waitedDeploys(a, 1, since);
+  expect(a.fake.starts).toHaveLength(3);
+  expect(await a.q("select outcome from core.writes where workspace_id = $1 and args->>'waited' = 'true' and created_at > $2", [a.ws, since])).toEqual([{ outcome: expect.objectContaining({ ok: false, detail: expect.stringContaining("changed since its deploy was reviewed") }) }]);
+  // Reviewed over what runs now, it deploys.
+  expect(await call(await reviewed("c".repeat(40)))).toMatchObject({ ok: true, gen: 4 });
 }, 120_000);
 
 test("an agent's stateful deploy goes through the reviewer with the pinned diff; a rejection starts nothing, an approval deploys", async () => {
@@ -726,10 +895,10 @@ test("a replacement names the ask it displaced in the same statement, and names 
   try {
     await client.query('set search_path to "mod_apps_platform"');
     await mod(a, "insert into <m>.pending_deploys (app, req) values ($1, $2)", ["dash", "old-ask"]);
-    expect(await replaceAsk(client, "dash", "new-ask", null, null)).toBe("old-ask");
+    expect(await replaceAsk(client, "dash", "new-ask", null, null, null)).toBe("old-ask");
     // The waited deploy's own claim deletes the row before the newer ask's statement: nothing is displaced, so no wait ends.
     await mod(a, "delete from <m>.pending_deploys where app = $1 and req = $2", ["dash", "new-ask"]);
-    expect(await replaceAsk(client, "dash", "next-ask", null, null)).toBeNull();
+    expect(await replaceAsk(client, "dash", "next-ask", null, null, null)).toBeNull();
   } finally {
     await client.query("reset search_path");
     client.release();

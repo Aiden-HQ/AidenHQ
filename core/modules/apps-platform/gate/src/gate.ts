@@ -401,7 +401,7 @@ export function createGate(d: GateDeps): Server {
       const raw = await readJson(req);
       if (!raw) return replyJson(res, 400, { error: "send a JSON object of at most 64 KB" });
       // Only these fields; the visitor's host, email and session below are the gate's own.
-      for (const k of ["kind", "text", "context", "action", "inputs"]) if (raw[k] !== undefined) body[k] = raw[k];
+      for (const k of ["kind", "text", "context", "action", "inputs", "key"]) if (raw[k] !== undefined) body[k] = raw[k];
     }
     const r = await d.kernel.request(a.op, { ...body, ...(a.id ? { id: a.id } : {}), ...a.who });
     replyJson(res, r.status, r.body);

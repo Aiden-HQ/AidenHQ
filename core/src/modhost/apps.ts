@@ -397,7 +397,7 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
       if (after) return rpcError(id, after.why);
     } else {
       const request = p._meta?.idempotency_key;
-      if (!request) return rpcError(id, "a write carries _meta.idempotency_key: the app's own id for this request", {}, -32602);
+      if (!request) return rpcError(id, "a write needs _meta.idempotency_key: the app's own id for this one submission, stored with it and sent again when it is retried (the starter's call(…, { idempotencyKey }))", {}, -32602);
       let raced: unknown;
       out = await d.write({ ...call, ...by, authority: "external", key: request, app: { name: who.app, live } }).catch((err: unknown): ToolResult => {
         // Two calls with one request id: the one that lost the claim answers with the record the winner is sending.
