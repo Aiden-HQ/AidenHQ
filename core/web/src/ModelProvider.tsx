@@ -30,7 +30,7 @@ const ROLES = [
 /** What the sign-in of one provider is doing right now, beside its row. */
 type Flow = { id: string } & ({ kind: "paste"; url: string } | { kind: "device"; code: string; verifyUrl: string; expiresAt?: number } | { kind: "key" });
 
-function ProviderChoice({ value, set, tiles, owner, refresh }: { value: string; set: (v: unknown) => void; tiles: ProviderTile[]; owner: boolean; refresh: () => unknown }) {
+function ProviderChoice({ value, saved, set, tiles, owner, refresh }: { value: string; /** The provider the workspace runs on now: an unsaved pick never frees another for Disconnect. */ saved: string; set: (v: unknown) => void; tiles: ProviderTile[]; owner: boolean; refresh: () => unknown }) {
   const [flow, setFlow] = useState<Flow | null>(null);
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
@@ -121,7 +121,7 @@ function ProviderChoice({ value, set, tiles, owner, refresh }: { value: string; 
               {value === t.id ? <Tag tone="ok">In use</Tag> : connected && <Button size="sm" disabled={!owner} onClick={() => set(t.id)} aria-label={`Use ${t.label}`}>Use {t.label}</Button>}
               {!connected && owner && !mine && <Button size="sm" variant={none ? undefined : "primary"} disabled={busy} onClick={() => void start(t)}>{t.view.action?.label ?? "Connect"}</Button>}
               {connected && owner && t.view.action?.kind === "reconnect" && !mine && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void start(t)}>{t.view.action.label}</Button>}
-              {connected && owner && t.id !== "openrouter" && value !== t.id && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void run(async () => { await connectionsApi.disconnect(t.id); await refresh(); })}>Disconnect</Button>}
+              {connected && owner && t.id !== "openrouter" && saved !== t.id && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void run(async () => { await connectionsApi.disconnect(t.id); await refresh(); })}>Disconnect</Button>}
               {connected && owner && t.id === "openrouter" && !mine && <Button size="sm" variant="quiet" onClick={() => setFlow({ id: t.id, kind: "key" })}>Change key</Button>}
             </div>
             {mine?.kind === "key" && (
@@ -203,7 +203,7 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
             rows={provider}
             reload={() => Promise.all([reload(), readConns()])}
            
-            opts={{ model_provider: { wide: true, sub: "Only a connected provider can run the agents.", control: (v, set) => <ProviderChoice value={String(v ?? active)} set={set} tiles={tiles} owner={owner} refresh={() => Promise.all([reload(), readConns()])} /> } }}
+            opts={{ model_provider: { wide: true, sub: "Only a connected provider can run the agents.", control: (v, set) => <ProviderChoice value={String(v ?? active)} saved={active} set={set} tiles={tiles} owner={owner} refresh={() => Promise.all([reload(), readConns()])} /> } }}
           />
         ) : <p className="muted">Loading…</p>}
       </Group>

@@ -4,7 +4,7 @@
 // with "Use <theirs>" and "Keep mine"; the draft stays until one is chosen. The rows come from `GET /api/settings`
 // (`SettingRow`), so what a control is follows the setting's declaration.
 import { hasBounds, numberProblem, settingProblem } from "../../sdk/src/setting-checks";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { repoValue } from "../../sdk/src/repo-name";
 import { useLiveSave } from "./live-save";
 import { settingsApi, type Change, type SettingRow } from "./kernel-settings";
@@ -65,6 +65,7 @@ const isNumber = (r: SettingRow) => r.decl?.type === "number" || typeof effectiv
 const holdsValue = (r: SettingRow, o: RowOpts) => isChoice(r) || multi(r) || isEntryList(r) || isBoolean(r) || isStructured(r) || Boolean(o.control);
 /** The value a row sends: a held value as it is, text parsed back to the setting's type. */
 const typed = (r: SettingRow, o: RowOpts, draft: unknown): unknown => {
+  if (isStructured(r) && !o.control) return parseJson(draft);
   if (holdsValue(r, o)) return draft;
   const text = String(draft ?? "").trim();
   // An emptied number is no number (Number("") is 0): it stays a problem until the owner types one.
@@ -74,6 +75,15 @@ const typed = (r: SettingRow, o: RowOpts, draft: unknown): unknown => {
   if (Array.isArray(effective(r))) return value(text.split(",").map((x) => x.trim()).filter(Boolean));
   if (r.decl?.type === "url" && !text) return null;
   return value(text);
+};
+/** What a map or list row sends: its text parsed, or `BAD_JSON` while the text is not valid JSON, so Save is refused rather than sending an older value. */
+const BAD_JSON = Object.freeze({ invalidJson: true });
+const parseJson = (text: unknown): unknown => {
+  try {
+    return JSON.parse(String(text));
+  } catch {
+    return BAD_JSON;
+  }
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
 
@@ -137,6 +147,7 @@ function EntryListEditor({ r, agents, value, set, disabled }: { r: SettingRow; a
 
 /** Why the value can't be saved, in words that finish "Needs …", or null. The form's own rules (a required row, an agent and a different name for each entry) come first; the rest is the kernel's (`settingProblem`). */
 function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
+  if (next === BAD_JSON) return "valid JSON";
   const d = r.decl;
   if (!d) return null;
   if (isEntryList(r) && !o.control) return entryProblem(r, next) ?? settingProblem(d, next);
@@ -151,35 +162,9 @@ function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
 
 const jsonText = (v: unknown) => JSON.stringify(v ?? null, null, 2);
 
-/** A map or a list of maps, edited as text; the text is kept only while it parses. */
-function Json({ label, value, set, disabled }: { label: string; value: unknown; set: (v: unknown) => void; disabled?: boolean }) {
-  const [draft, setDraft] = useState(() => jsonText(value));
-  const [bad, setBad] = useState(false);
-  // Discard, Undo or a refresh replaces the value: the text follows unless it already says the same.
-  useEffect(() => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(draft);
-    } catch {
-      parsed = Symbol();
-    }
-    if (!same(parsed, value)) (setDraft(jsonText(value)), setBad(false));
-  }, [value]);
-  return (
-    <>
-      <textarea className="ui-input mset-json" aria-label={label} aria-invalid={bad} disabled={disabled} rows={Math.min(14, draft.split("\n").length + 1)} spellCheck={false} value={draft}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          try {
-            set(JSON.parse(e.target.value));
-            setBad(false);
-          } catch {
-            setBad(true);
-          }
-        }} />
-      {bad && <span className="mset-bad" role="alert">That isn't valid yet; the last valid text is what Save sends.</span>}
-    </>
-  );
+/** A map or a list of maps, edited as text: the card keeps the text itself, and Save waits while it does not parse. */
+function Json({ label, text, set, invalid, disabled }: { label: string; text: string; set: (text: string) => void; invalid: boolean; disabled?: boolean }) {
+  return <textarea className="ui-input mset-json" aria-label={label} aria-invalid={invalid} disabled={disabled} rows={Math.min(14, text.split("\n").length + 1)} spellCheck={false} value={text} onChange={(e) => set(e.target.value)} />;
 }
 
 function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRow; o: RowOpts; value: unknown; set: (v: unknown) => void; disabled: boolean; invalid: boolean; agents: string[] }) {
@@ -196,7 +181,7 @@ function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRo
   }
   if (isBoolean(r)) return <Switch on={value === true} onChange={set} label={name} disabled={disabled} />;
   if (isEntryList(r)) return <EntryListEditor r={r} agents={agents} value={value} set={set} disabled={disabled} />;
-  if (isStructured(r)) return <Json label={name} value={value ?? (r.decl?.type === "array" || Array.isArray(effective(r)) ? [] : {})} set={set} disabled={disabled} />;
+  if (isStructured(r)) return <Json label={name} text={String(value)} set={set} invalid={invalid} disabled={disabled} />;
   const numeric = isNumber(r);
   return (
     <span className="st-numfield">
@@ -245,7 +230,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   const optsOf = (r: SettingRow) => opts[r.key.replace(/^setting:/, "")] ?? opts[r.key] ?? {};
   const shown = rows.filter((r) => r.active !== false);
   const shownAdvanced = advanced.filter((r) => r.active !== false);
-  const valueOf = (r: SettingRow) => (r.key in draft ? draft[r.key] : holdsValue(r, optsOf(r)) ? effective(r) : textOf(effective(r)));
+  const valueOf = (r: SettingRow) => (r.key in draft ? draft[r.key] : isStructured(r) && !optsOf(r).control ? jsonText(effective(r) ?? (r.decl?.type === "array" || Array.isArray(effective(r)) ? [] : {})) : holdsValue(r, optsOf(r)) ? effective(r) : textOf(effective(r)));
   const set = (r: SettingRow, v: unknown) => {
     bases.current[r.key] ??= r.rev;
     setDraft((d) => ({ ...d, [r.key]: v }));

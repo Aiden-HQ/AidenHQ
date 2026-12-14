@@ -623,6 +623,15 @@ test("the owner decides a card and resolves an unknown delivery from the Board",
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
 });
 
+test("a card past its deadline reads as expired on a fresh read, as Home already hides it", async () => {
+  const { x, decision } = await cardWorld();
+  const write = () => x.q("select w.id from core.writes w join core.decisions d on d.write_id = w.id where d.id = $1", [decision.id]).then((r) => r[0].id);
+  expect((await x.call("GET", "/api/writes/:id", { params: { id: await write() } })).body).toMatchObject({ row: { decision: { state: "pending" } } });
+  await x.q("update core.decisions set expires_at = now() - interval '1 minute' where id = $1", [decision.id]);
+  expect((await x.call("GET", "/api/writes/:id", { params: { id: await write() } })).body).toMatchObject({ row: { decision: { state: "expired" } }, decider: { kind: "none" } });
+  expect((await x.call("GET", "/api/writes")).body).toMatchObject({ rows: [{ decision: { id: decision.id, state: "expired" } }] });
+});
+
 test("an explanation carries the whole digest-bound request, a long one marked partial until read in full", async () => {
   const { x, task } = await cardWorld();
   const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;

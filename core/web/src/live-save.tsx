@@ -90,3 +90,61 @@ export function SavedReceipt({ live }: { live: Pick<ReturnType<typeof useLiveSav
     </span>
   );
 }
+
+/** One text field as its page shows it: the text and the revision that text was read at. */
+type FieldSource = { key: string; value: string; base: number };
+type Draft = { draft: string; value: string; base: number };
+
+/**
+ * The drafts of text fields that save on the revision they were read at. An untouched field follows the page (a refresh, an
+ * Undo); an edited one keeps its own text and original revision, and when the page moves on without matching it the field is a
+ * conflict: Keep mine saves the draft on the new revision, Use theirs takes the page's text. Each field decides alone.
+ */
+export function useFieldDrafts(sources: FieldSource[]) {
+  const [held, setHeld] = useState<Record<string, Draft>>({});
+  const viewOf = (h: Draft | undefined, s: FieldSource) => {
+    const d = h ?? { draft: s.value, value: s.value, base: s.base };
+    const behind = d.value !== s.value || d.base !== s.base;
+    // Clean, or already the page's own text (this save landed): the field moves to the page's baseline.
+    if (behind && (d.draft === d.value || d.draft === s.value)) return { draft: s.value, value: s.value, base: s.base, behind: false, follows: true };
+    return { ...d, behind, follows: false };
+  };
+  const view = (s: FieldSource) => viewOf(held[s.key], s);
+  // A kept draft the page has caught up with is let go, so the field follows every later change.
+  useEffect(() => {
+    setHeld((p) => {
+      const done = sources.filter((s) => p[s.key] && viewOf(p[s.key], s).follows);
+      return done.length ? Object.fromEntries(Object.entries(p).filter(([k]) => !done.some((s) => s.key === k))) : p;
+    });
+  });
+  const put = (s: FieldSource, d: Draft) => setHeld((p) => ({ ...p, [s.key]: d }));
+  return (key: string) => {
+    const s = sources.find((x) => x.key === key)!;
+    const v = view(s);
+    return {
+      draft: v.draft,
+      /** The revision a save of this draft is checked against. */
+      base: v.base,
+      /** The text the draft began from. */
+      value: v.value,
+      dirty: v.draft !== v.value,
+      conflict: v.behind,
+      set: (draft: string) => put(s, { ...v, draft }),
+      keepMine: () => put(s, { draft: v.draft, value: s.value, base: s.base }),
+      useTheirs: () => put(s, { draft: s.value, value: s.value, base: s.base }),
+      /** Lets go of the draft: the field follows the page again (after a Reset that landed). */
+      follow: () => setHeld((p) => Object.fromEntries(Object.entries(p).filter(([k]) => k !== s.key))),
+    };
+  };
+}
+
+/** The note under a field whose page changed under an unsaved edit. */
+export function FieldConflict({ keepMine, useTheirs, disabled }: { keepMine: () => void; useTheirs: () => void; disabled?: boolean }) {
+  return (
+    <span className="live-note live-bad" role="status">
+      Changed elsewhere.{" "}
+      <button type="button" className="link-btn" disabled={disabled} onClick={keepMine}>Keep mine</button>{" "}
+      <button type="button" className="link-btn" disabled={disabled} onClick={useTheirs}>Use theirs</button>
+    </span>
+  );
+}

@@ -43,7 +43,7 @@ export function PasswordReset({ code }: { code: string }) {
       <h1>Choose a new password</h1>
       <p className="muted">{known ? <>For <b>{known}</b>. </> : null}This link works once.</p>
       <form className="auth-form" onSubmit={(e) => void submit(e)}>
-        <label className="ui-field"><span className="ui-field-label">New password</span><Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
+        <label className="ui-field"><span className="ui-field-label">New password</span><Input type="password" autoComplete="new-password" disabled={busy} value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
         {error && <p className="auth-error" role="alert">{error}</p>}
         <Button type="submit" variant="primary" disabled={busy || !password}>{busy ? "Saving…" : "Set password"}</Button>
       </form>

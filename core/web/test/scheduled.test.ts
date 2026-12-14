@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { ScheduledView } from "../src/Scheduled";
 import type { ScheduledRow } from "../src/kernel-ops";
 import { stubGlobal } from "./stubs";
-import { fakeEvents, mountNode, settle, typeInto } from "./render";
+import { fakeEvents, mountNode, settle, typeInto, unmount } from "./render";
 
 const row: ScheduledRow = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -61,6 +61,22 @@ describe("Scheduled", () => {
     expect(ids[2]).not.toBe(ids[0]);
   });
 
+  it("keeps the unconfirmed Run now request id when the view is left and opened again", async () => {
+    let fail = true;
+    const { el, posts } = await mount(() => (fail ? reply(502, {}) : reply(200, { task: "t1" })));
+    await act(async () => button(el, "Run now").click());
+    await settle();
+    unmount();
+    fail = false;
+    const again = await mountNode(createElement(ScheduledView, {}));
+    await settle();
+    await act(async () => button(again, "Run now").click());
+    await settle();
+    const ids = posts.filter((p) => p.path.endsWith("/run")).map((p) => requestOf(p.body));
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
+  });
+
   it("a schedule whose connection is missing says which, with the link to connect it", async () => {
     const { el } = await mount(() => reply(200, {}), [{ ...row, waiting: ["google_calendar"] }]);
     expect(el.textContent).toContain("Waiting for Google calendar");
@@ -78,6 +94,19 @@ describe("Scheduled", () => {
     await settle();
     expect(posts.some((p) => p.path.endsWith("/recurring"))).toBe(false);
     expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "cron" }, value: "0 9 * * *", base: 7 }] } }]);
+  });
+
+  it("holds the time field while its save is out, so the closing save never hides a newer edit", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { el } = await mount(() => gate.then(() => reply(200, { revision: "r2", rev: {} })) as never);
+    await act(async () => button(el, "Change time").click());
+    const box = () => el.querySelector<HTMLInputElement>(".sched-change input")!;
+    await typeInto(box(), "every day at 9am");
+    await act(async () => button(el, "Save").click());
+    expect(box().disabled).toBe(true);
+    await act(async () => (release(), await settle()));
+    expect(el.querySelector(".sched-change")).toBeNull();
   });
 
   it("reads plain English into the one cron line it saves, and refuses what it can't read with examples that work", async () => {

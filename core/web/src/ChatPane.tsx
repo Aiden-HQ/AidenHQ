@@ -9,7 +9,7 @@ import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
 import { isTeammate } from "./kernel-agents";
 import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
-import { chatApi, sendRequests, streamPath, type Thread } from "./kernel-chat";
+import { chatApi, sendRequests, streamPath, type RosterAgent, type Thread } from "./kernel-chat";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { Markdown } from "./markdown";
 import { QUERIES, chatsQuery, threadQuery } from "./queries";
@@ -29,9 +29,10 @@ function dayLabel(iso: string): string {
 }
 
 /** Whom "@" offers: the teammates (hidden staff never). */
+export const matesOf = (roster: RosterAgent[]): Mate[] => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate!.job }));
 export function useMates(): Mate[] {
-  const roster = useQuery(QUERIES.chatAgents).data?.roster ?? [];
-  return useMemo(() => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate!.job })), [roster]);
+  const roster = useQuery(QUERIES.chatAgents).data?.roster;
+  return useMemo(() => matesOf(roster ?? []), [roster]);
 }
 
 /** The agent's face: its own key seeds it, so a rename never changes it. */
@@ -292,7 +293,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
             {rows}
             {(thread.decisions.length > 0 || (thread.expired?.length ?? 0) > 0) && (
               <ul className="approval-list inline">
-                {[...(thread.expired ?? []), ...thread.decisions].map((d) => <ApprovalCard key={`${d.id}:${d.decision?.state}`} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} />)}
+                {[...(thread.expired ?? []), ...thread.decisions].map((d) => <ApprovalCard key={`${d.id}:${d.decision?.state}`} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} refresh={() => void load()} />)}
               </ul>
             )}
             {state === "asking" && lastAgent && <AnswerForm key={thread.waiting?.since} questions={thread.waiting?.questions?.length ? thread.waiting.questions : [{ question: "Your reply", options: [] }]} askedAbove={!thread.waiting?.questions?.length || (lastAgentComment?.body.includes(thread.waiting.questions[0]!.question) ?? false)} onAnswer={answer} />}
@@ -333,18 +334,21 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
 export function AgentChat({ agent, ...rest }: Chat) {
   const chats = useQuery(chatsQuery(agent.key));
   // The chat task is made by the first message (the kernel's POST /api/agents/:key/chat): until then `current` is null.
-  const [made, setMade] = useState<string | null>(null);
+  // It stands only against the chat list it was made beside: a later list is the kernel's word (a reassigned channel has none).
+  const [made, setMade] = useState<{ task: string; base: unknown } | null>(null);
   // The first message's chat can appear while its files are still landing: replacing the composer would lose them, and the
   // error an upload failed with. Keep it until the send lands (or, after a failure, until the owner gives up).
   const [opening, setOpening] = useState(false);
-  const current = chats.data?.current ?? made;
+  const latest = useRef(chats.data);
+  latest.current = chats.data;
+  const current = made && chats.data === made.base ? made.task : chats.data?.current ?? null;
   if (current && !opening) return <Conversation key={current} agent={agent} task={current} {...rest} draftFrom={`draft:first:${agent.key}`} />;
   return (
     <ChatFrame>
       {chats.error ? (
         <div className="alert">Couldn't open {agent.name}'s chat: {chats.error} <button className="link-btn" onClick={() => void chats.reload()}>Retry</button></div>
       ) : chats.data ? (
-        <FirstMessage agent={agent} {...rest} draftKey={`draft:first:${agent.key}`} onOpening={setOpening} started={(task) => (setMade(task), setOpening(false), void chats.reload())} />
+        <FirstMessage agent={agent} {...rest} draftKey={`draft:first:${agent.key}`} onOpening={setOpening} started={(task) => (setMade({ task, base: latest.current }), setOpening(false), void chats.reload())} />
       ) : (
         <div className="sk-conv" role="status" aria-label="Opening the chat"><SkeletonLines lines={3} /></div>
       )}
@@ -425,7 +429,7 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
       if (!target) throw new Error("The chat was not created.");
       // The chat exists now, so words typed while the send was on its way belong to it: on a Retry that resumes the chat a
       // failed attachment left, that is the only place the owner's newer draft can follow them.
-      carryDraft(draftKey, `draft:${target}`, text);
+      if (here.current) carryDraft(draftKey, `draft:${target}`, text);
       let done = attached;
       for (const f of files.slice(attached)) {
         await chatApi.attach(target, f);
@@ -468,7 +472,7 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
         </div>
       </div>
       {unattached && (
-        <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => started(unattached)}>Open the chat</button></div>
+        <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => (carryDraft(draftKey, `draft:${unattached}`, ""), started(unattached))}>Open the chat</button></div>
       )}
       {notice && <div className="alert" role="status">{notice}</div>}
       <Composer key={`${agent.key}:${seed?.n ?? 0}`} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={draftKey} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} accepted={accepted} locked={pending?.state === "sending"} />

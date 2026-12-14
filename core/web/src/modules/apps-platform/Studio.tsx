@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { chatApi } from "../../kernel-chat";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { chatApi, sendRequests } from "../../kernel-chat";
 import { tasksApi } from "../../kernel-tasks";
 import { Conversation } from "../../ChatPane";
 import { Composer, type Mate } from "../../Composer";
@@ -371,6 +371,10 @@ function Thread({ kind, name, title, task, mates }: { kind: StudioKind; name: st
   // A chat about an app with no build record is kept for the app in this browser, so coming back continues it.
   const kept = `studio:chat:${name}`;
   const [started, setStarted] = useState<string | undefined>(() => localStorage.getItem(kept) ?? undefined);
+  // The request the first send made, kept until its files have landed: a retry resumes there, never files a second request.
+  const requests = useRef(sendRequests());
+  const receipt = useRef<{ task: string; identifier: string; attached: File[]; text: string } | null>(null);
+  const followUps = useRef(sendRequests());
   const ref = task ?? started;
   const builder = builders?.[kind];
   const request = useRequestTask(ref);
@@ -388,10 +392,26 @@ function Thread({ kind, name, title, task, mates }: { kind: StudioKind; name: st
   }
   if (!builder) return <p className="studio-thread-hint">No agent builds {KIND[kind].noun} here yet: hire the {KIND[kind].builder} under Agents to change this {KIND[kind].what}.</p>;
   const send = async (text: string, files: File[]) => {
-    const { identifier, task: made } = await chatApi.start(builder.key, `About the ${KIND[kind].what} “${title}” (${name}): ${text}`);
-    for (const f of files) await chatApi.attach(made, f);
-    localStorage.setItem(kept, identifier);
-    setStarted(identifier);
+    if (!receipt.current) {
+      const body = `About the ${KIND[kind].what} “${title}” (${name}): ${text}`;
+      const { identifier, task } = await chatApi.start(builder.key, body, requests.current.idFor(body));
+      receipt.current = { task, identifier, attached: [], text };
+    }
+    const r = receipt.current;
+    // Words edited after the failure follow the request as a comment.
+    if (text.trim() && text !== r.text) {
+      await tasksApi.comment(r.task, text, { request: followUps.current.idFor(text) });
+      followUps.current.landed();
+      r.text = text;
+    }
+    for (const f of files.filter((x) => !r.attached.includes(x))) {
+      await chatApi.attach(r.task, f);
+      r.attached.push(f);
+    }
+    requests.current.landed();
+    receipt.current = null;
+    localStorage.setItem(kept, r.identifier);
+    setStarted(r.identifier);
   };
   return (
     <div className="studio-new ws-main">

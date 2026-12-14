@@ -20,7 +20,9 @@ const quick = (r: DecisionRow) => !r.decision && r.state === "delivered" && r.de
 const reviewing = (r: DecisionRow) => r.state === "intent" && !r.decision;
 const waitsOnOwner = (r: DecisionRow) => r.decision?.state === "pending";
 const failed = (r: DecisionRow) => r.state === "failed" || r.state === "unknown" || r.state === "refused";
-const inFilter = (r: DecisionRow, f: Filter) => f === "all" || (f === "reviewing" ? reviewing(r) : f === "failed" ? failed(r) : !reviewing(r) && !failed(r) && !waitsOnOwner(r));
+/** Finished for good: delivered, or closed without running. A write still sending, or approved and not yet sent, is in flight. */
+const finished = (r: DecisionRow) => r.state === "delivered" || r.state === "cancelled" || r.decision?.state === "expired" || r.decision?.state === "cancelled";
+const inFilter = (r: DecisionRow, f: Filter) => f === "all" || (f === "reviewing" ? reviewing(r) : f === "failed" ? failed(r) : finished(r) && !failed(r) && !waitsOnOwner(r));
 
 function outcome(r: DecisionRow): { tone: StatusTone; text: string } {
   if (reviewing(r)) return { tone: "working", text: "Being reviewed" };
@@ -45,9 +47,9 @@ export function DecisionsView() {
   const all = rows ?? [];
   const f: Filter = filter ?? (all.some(reviewing) ? "reviewing" : "all");
   const quickCount = all.filter(quick).length;
-  const shown = groupTries(all.filter((r) => showQuick || !quick(r)));
-  const visible = groupsIn(shown, f);
-  const count = (k: Filter) => groupsIn(shown, k).length;
+  const shown = all.filter((r) => showQuick || !quick(r));
+  const visible = shown.filter((r) => inFilter(r, f));
+  const count = (k: Filter) => shown.filter((r) => inFilter(r, k)).length;
   return (
     <main className="page wide approvals-page">
       <header className="page-head">
@@ -82,7 +84,7 @@ export function DecisionsView() {
           </header>
           {all.length >= DECISIONS_LIMIT && <p className="small muted">Showing the newest {DECISIONS_LIMIT} writes. Older ones aren't listed here.</p>}
           {visible.length ? (
-            <ul className="history">{visible.map((g) => <Row key={g[0]!.id} group={g} />)}</ul>
+            <ul className="history">{visible.map((r) => <Row key={r.id} r={r} />)}</ul>
           ) : (
             <p className="empty-state">{f === "reviewing" ? "Nothing waits on the AI reviewer." : f === "failed" ? "Nothing failed." : "When an agent asks to write something, it lands here."}</p>
           )}
@@ -92,31 +94,8 @@ export function DecisionsView() {
   );
 }
 
-/** Retries of one request are one line: rows with the same digest (the exact request) from the same agent on the same task group under the newest, earlier tries counted. Rows with no decision have no digest and stand alone. */
-/** A request's try group belongs to a filter by its newest try (group[0]), so a retry that delivered is not shown as failed. */
-export function groupsIn(groups: DecisionRow[][], f: Filter): DecisionRow[][] {
-  return groups.filter((g) => inFilter(g[0]!, f));
-}
-
-export function groupTries(rows: DecisionRow[]): DecisionRow[][] {
-  const groups: DecisionRow[][] = [];
-  const by = new Map<string, DecisionRow[]>();
-  for (const r of rows) {
-    const key = r.decision ? `${r.decision.digest}|${r.agent?.key ?? ""}|${r.task?.id ?? ""}` : undefined;
-    const held = key ? by.get(key) : undefined;
-    if (held) held.push(r);
-    else {
-      const g = [r];
-      groups.push(g);
-      if (key) by.set(key, g);
-    }
-  }
-  return groups;
-}
-
-function Row({ group }: { group: DecisionRow[] }) {
+function Row({ r }: { r: DecisionRow }) {
   const [open, setOpen] = useState(false);
-  const r = group[0]!;
   const o = outcome(r);
   const what = `${r.connection} · ${r.tool}`;
   return (
@@ -126,13 +105,12 @@ function Row({ group }: { group: DecisionRow[] }) {
         <span className="history-who">{r.agent?.name ?? "Someone"}</span>
         <span className="history-what">{r.task?.title ?? what}</span>
         <span className="history-target">{what}{r.decidedBy ? ` · decided by ${r.decidedBy}` : ""}</span>
-        {group.length > 1 && <span className="recent-count" title="Earlier attempts at the same request">{group.length} tries</span>}
         <span className="time" title={stamp(r.createdAt)}>{ago(r.createdAt)}</span>
       </button>
       {open && (
         <div className="history-cards">
           {r.task && <p className="small"><a href={`#/t/${r.task.id}`}>Open the task</a></p>}
-          {group.map((x) => <Explain key={x.id} id={x.id} version={`${x.state}:${x.decision?.state ?? ""}:${x.decidedBy ?? ""}`} />)}
+          <Explain id={r.id} version={`${r.state}:${r.decision?.state ?? ""}:${r.decidedBy ?? ""}`} />
         </div>
       )}
     </li>

@@ -9,6 +9,7 @@ import { cardsOf, delegatedOf, upcomingGroups } from "../src/own-tasks";
 import { TasksPage, type TasksTab } from "../src/Tasks";
 import { useTasks } from "../src/tasks-state";
 import { stubGlobal } from "./stubs";
+import { refetchMounted } from "../src/events";
 import { fakeEvents, mountNode, settle as wait, toastAction, toastTexts, typeInto } from "./render";
 
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -349,6 +350,44 @@ describe("assigning a task", () => {
   });
 });
 
+describe("a task that repeats", () => {
+  it("shows its next run in the schedule's own zone, and Run now shares the schedule's request id", async () => {
+    const sid = "11111111-1111-4111-8111-111111111111";
+    const recurring = { schedule: sid, cron: "0 9 * * *", tz: "Asia/Dubai", paused: false, nextRunAt: "2026-12-08T05:00:00Z", definition: true };
+    const sched = { id: sid, agent: { key: "iris", name: "Iris" }, title: "Daily", cron: "0 9 * * *", tz: "Asia/Dubai", nextRunAt: "2026-12-08T05:00:00Z", lastRunAt: null, last: null, paused: false, waiting: [], task: uuid(1), model: null, modelDefault: null, revs: { paused: 1, cron: 1, tz: 1, model: 1 } };
+    const issue = { ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, failed: false, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null, lines: [], comments: [], recurring };
+    let fail = true;
+    const { el, sent } = await mount("task", (path, method) => {
+      if (path === "/api/board") return answer({ ...board(), schedules: [sched] });
+      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue);
+      if (method === "POST" && path === `/api/schedules/${sid}/run`) return fail ? answer({ code: "bad_gateway", why: "gateway" }, 502) : answer({ task: "t1" });
+      return undefined;
+    });
+    expect(el.textContent).toMatch(/next Tue, Dec 8,? (at )?9:00 AM/);
+    const run = () => click([...el.querySelectorAll("button")].find((b) => b.textContent === "Run now"));
+    await run();
+    fail = false;
+    await run();
+    const ids = sent.filter((s) => s.path === `/api/schedules/${sid}/run`).map((s) => (s.body as { request: string }).request);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]!);
+  });
+});
+
+describe("assigning a task that began running", () => {
+  it("asks before stopping a run that started while the picker was open", async () => {
+    const state = { running: false };
+    const { el, sent } = await mount("delegated", (path) => (path === "/api/board" ? answer({ ...board(), work: [work(13, "Draft notes", state.running ? "working" : "queued", state.running ? { working: { agent: "Iris", since: "2026-12-07T07:00:00Z", queued: false } } : { working: { agent: "Iris", since: "2026-12-07T07:00:00Z", queued: true } })] }) : undefined));
+    await click(el.querySelector('[aria-label^="Reassign Draft notes"]'));
+    state.running = true;
+    await act(async () => refetchMounted());
+    await settle();
+    await click([...document.querySelectorAll<HTMLElement>(".ap-opt")].find((b) => b.textContent?.includes("You")));
+    expect(document.querySelector(".ap-warn")?.textContent).toContain("Reassigning stops that run");
+    expect(posts(sent).some((p) => p.path.endsWith("/assign"))).toBe(false);
+  });
+});
+
 describe("quick add", () => {
   it("adds to Planning's column, and a failed add hands the title back", async () => {
     let fail = true;
@@ -497,8 +536,28 @@ describe("the task drawer", () => {
     expect(box.style.height).toBe("40px");
     await act(async () => void box.form!.requestSubmit());
     await settle();
-    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/comments`, body: { body: "one\ntwo" } });
+    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/comments`, body: { body: "one\ntwo", request: expect.any(String) } });
     expect(box.style.height).toBe("");
+  });
+
+  it("retries an unconfirmed comment under one request id, and a repeat after success gets a new one", async () => {
+    let calls = 0;
+    const { el, sent } = await mount("mine", (path, method) => (method === "POST" && path === `/api/tasks/${uuid(1)}/comments` && ++calls === 1 ? answer({ code: "bad_gateway", why: "gateway" }, 502) : routes(path, method)));
+    await click(section(el, "New").querySelector(".ui-digest-open"));
+    const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Write a comment"]')!;
+    const submit = async () => {
+      await act(async () => void box.form!.requestSubmit());
+      await settle();
+    };
+    await typeInto(box, "pay the invoice");
+    await submit();
+    await submit();
+    await typeInto(box, "pay the invoice");
+    await submit();
+    const ids = sent.filter((s) => s.method === "POST" && s.path === `/api/tasks/${uuid(1)}/comments`).map((s) => (s.body as { request: string }).request);
+    expect(ids).toHaveLength(3);
+    expect(ids[1]).toBe(ids[0]!);
+    expect(ids[2]).not.toBe(ids[0]!);
   });
 
   it("clamps long activity items to five lines with Show more, leaves short ones alone, and folds back on Show less", async () => {

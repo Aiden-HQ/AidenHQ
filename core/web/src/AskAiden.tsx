@@ -3,13 +3,14 @@
 // and the panel shows it. Its chats are a list (active, settled folded away) with New chat; a chat opens in the panel. Open
 // state lives in memory only.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AgentChat, Conversation, ChatFrame, FirstMessage, useMates } from "./ChatPane";
+import { AgentChat, Conversation, ChatFrame, FirstMessage, matesOf, useMates } from "./ChatPane";
 import { jobOf } from "./Composer";
 import { ChatList } from "./ChatList";
 import { chatApi, sendRequests } from "./kernel-chat";
 import { QUERIES, chatsQuery } from "./queries";
-import { useQuery } from "./cache";
+import { load, useQuery } from "./cache";
 import { askKey } from "./Shell";
+import { toast } from "./toast";
 import { Button, Face, Kbd, SidePanel } from "./ui";
 
 const FRONT = "chief-of-staff";
@@ -17,7 +18,8 @@ const FRONT = "chief-of-staff";
 const STARTERS = ["Every weekday at 9, list my overdue tasks", "What can you do?", "What needs me today?", "Hire a teammate…"];
 
 /** The panel's state, outside React: any button, key or page opens it. `agent`: whose chat it shows; `chat`: one of its other chats, or "new" (none: its channel chat); `textAt`: counts requests to put words in the composer, so the same words asked for twice seed twice. */
-const store: { open: boolean; agent: string; chat: string | null; text: string; textAt: number; n: number; listeners: Set<() => void> } = { open: false, agent: FRONT, chat: null, text: "", textAt: 0, n: 0, listeners: new Set() };
+const store: { open: boolean; agent: string; chat: string | null; text: string; textAt: number; n: number; /** Counts the owner's moves between chats: a send that finishes later repoints the panel only if none happened. */ nav: number; listeners: Set<() => void> } = { open: false, agent: FRONT, chat: null, text: "", textAt: 0, n: 0, nav: 0, listeners: new Set() };
+const view = (agent: string, chat: string | null) => ((store.agent = agent), (store.chat = chat), store.nav++);
 const emit = () => (store.n++, store.listeners.forEach((l) => l()));
 const subscribe = (l: () => void) => (store.listeners.add(l), () => void store.listeners.delete(l));
 
@@ -26,9 +28,9 @@ export function openAsk(opts: { text?: string; chat?: string; toggle?: boolean }
   if (opts.toggle && store.open) store.open = false;
   else {
     store.open = true;
-    if (opts.text) (store.text = opts.text), (store.textAt++), (store.agent = FRONT), (store.chat = null);
+    if (opts.text) (store.text = opts.text), (store.textAt++), view(FRONT, null);
     // One of Aiden's own chats (a task id), shown in the panel.
-    if (opts.chat) (store.agent = FRONT), (store.chat = opts.chat);
+    if (opts.chat) view(FRONT, opts.chat);
   }
   emit();
   window.dispatchEvent(new CustomEvent("aidenhq:ask", { detail: opts }));
@@ -69,7 +71,8 @@ function AskPanel() {
     return () => window.removeEventListener("aidenhq:ask", h);
   }, []);
   const mates = useMates();
-  const roster = useQuery(QUERIES.chatAgents).data?.roster ?? [];
+  const rosterQuery = useQuery(QUERIES.chatAgents);
+  const roster = rosterQuery.data?.roster ?? [];
   const agent = roster.find((r) => r.key === store.agent) ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
   const chats = useQuery(chatsQuery(agent.key));
   const close = useCallback(() => {
@@ -91,16 +94,23 @@ function AskPanel() {
   /** "@Max …": the rest of the message goes to Max's chat, and the panel shows that chat. */
   const intercept = async (text: string, files: File[]) => {
     const m = /^@([^\s,:;.!?]+)[,:;.!?]?\s*([\s\S]*)$/.exec(text.trim());
-    const to = m && mates.find((x) => x.name.replace(/\s+/g, "").toLowerCase() === m[1]!.toLowerCase());
-    if (!m || !to) return false;
+    if (!m) return false;
+    const at = store.nav;
+    // A typed "@name" stays the recipient while the roster loads: wait for it (a failed read refuses the send, keeping the words).
+    const team = rosterQuery.data ?? (await load(QUERIES.chatAgents));
+    const to = matesOf(team.roster).find((x) => x.name.replace(/\s+/g, "").toLowerCase() === m[1]!.toLowerCase());
+    if (!to) return false;
     // A handoff carries words only: refuse before anything is uploaded to Aiden's chat.
     if (files.length) throw new Error(`Files can't go with an @${to.name.replace(/\s+/g, "")} handoff. Open ${to.name}'s chat to send them.`);
     if (m[2]!.trim()) await chatApi.send(to.key, m[2]!.trim(), handoffs.current.idFor(m[2]!.trim()));
     handoffs.current.landed();
-    store.agent = to.key;
-    store.chat = null;
-    setHistory(false);
-    emit();
+    // The owner may have opened another chat while it was sending: that choice stands.
+    if (store.nav !== at) toast(`Sent to ${to.name}`);
+    else {
+      view(to.key, null);
+      setHistory(false);
+      emit();
+    }
     return true;
   };
 
@@ -111,7 +121,7 @@ function AskPanel() {
     </Button>
   );
   /** Shows one of the agent's chats in the panel (`null`: its channel chat; "new": a chat to start). */
-  const show = (chat: string | null) => ((store.chat = chat), setHistory(false), emit());
+  const show = (chat: string | null) => (view(agent.key, chat), setHistory(false), emit());
   // A prefilled message (openAsk({ text })) seeds the composer once; it then lives in the saved draft, so edits survive a remount.
   // It is Aiden's composer that takes it, once: after that the draft is the truth (a remount, or Max's composer, gets none).
   // `textAt` is the request, not the words: asking for the same suggestion again (Try again after a send) seeds again.
@@ -130,7 +140,7 @@ function AskPanel() {
         face={<Face seed={agent.key} size={32} label={agent.name} />}
         headerActions={
           <>
-            {agent.key !== FRONT && <Button size="sm" variant="quiet" onClick={() => ((store.agent = FRONT), (store.chat = null), setHistory(false), emit())}>Back to Aiden</Button>}
+            {agent.key !== FRONT && <Button size="sm" variant="quiet" onClick={() => (view(FRONT, null), setHistory(false), emit())}>Back to Aiden</Button>}
             {store.chat && !history && <Button size="sm" variant="quiet" onClick={() => show(null)}>Main chat</Button>}
             {historyBtn}
           </>
@@ -145,7 +155,7 @@ function AskPanel() {
             {chats.data ? <ChatList archive agent={agent.key} chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
           </div>
         ) : store.chat === "new" ? (
-          <ChatFrame><FirstMessage key={`new:${agent.key}`} agent={agent} mates={mates} draftKey={`draft:new:${agent.key}`} fresh started={(task) => show(task)} /></ChatFrame>
+          <ChatFrame><FirstMessage key={`new:${agent.key}`} agent={agent} mates={mates} intercept={intercept} draftKey={`draft:new:${agent.key}`} fresh started={(task) => show(task)} /></ChatFrame>
         ) : store.chat ? (
           <Conversation key={store.chat} task={store.chat} agent={agent} mates={mates} variant="sheet" intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
         ) : (

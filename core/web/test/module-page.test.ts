@@ -9,7 +9,7 @@ import { ModuleSettings } from "../src/module-settings";
 import { ModulesView } from "../src/Modules";
 import { LibraryView } from "../src/Library";
 import type { PageRow } from "../src/kernel-modules";
-import { answer, button, mountNode, type Sent, settle, stubKernel, typeInto } from "./render";
+import { answer, button, mountNode, type Sent, settle, stubApi, stubKernel, typeInto } from "./render";
 
 afterEach(() => {
   settingsNow = settingsRead;
@@ -70,6 +70,20 @@ describe("module page", () => {
     expect(save.body).toEqual({ changes: [{ subject: { kind: "setting", key: "acme|no_reply_days" }, value: 14, base: 4 }], page: "m-test" });
     expect(el.textContent).toContain("Saved");
     expect(el.querySelector(".mv-proposal")).toBeNull();
+  });
+
+  it("reads the settings revisions again at Save when the read made at the start failed", async () => {
+    const { el, fromFrame, sent } = await mountView((p, m) => (p === "/api/pages/m-test/tools/maintainer_configure" ? proposed(14) : p === "/api/settings" && m === "POST" ? { revision: "r1", rev: {} } : undefined));
+    // The read the page makes when it starts is refused; the one at Save answers.
+    settingsNow = answer({ code: "boom", why: "down" }, 500) as never;
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
+    await settle();
+    settingsNow = settingsRead;
+    await act(async () => fromFrame(call("t1", 14)));
+    await settle();
+    await act(async () => button(el, "Save").click());
+    await settle(12);
+    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")?.body).toMatchObject({ changes: [{ value: 14, base: 4 }] });
   });
 
   it("answers the frame's tool call as the MCP result its kit reads: the kernel's structured answer as structuredContent", async () => {
@@ -216,6 +230,33 @@ describe("Library sources", () => {
     expect(sent.filter((s) => s.path === "/api/marketplaces").length).toBeGreaterThan(1);
   });
 
+});
+
+describe("Library sources: Cancel", () => {
+  it("drops a lookup that is cancelled, so its answer saves nothing", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const sent = stubApi((p, m) => {
+      if (p === "/api/modules") return answer({ modules: [], library: [], problems: [] });
+      if (p === "/api/marketplaces" && m === "GET") return answer({ marketplaces: [] });
+      if (p === "/api/marketplaces/resolve") return gate.then(() => answer({ sha: "b".repeat(40), date: "2026-12-01T00:00:00Z", rev: 3 }));
+      if (p === "/api/settings") return answer({ revision: "rev-3", rev: {} });
+      return undefined;
+    });
+    const el = await mount(createElement(LibraryView, {}));
+    await settle();
+    await act(async () => button(el, "Add a source").click());
+    const fill = (label: string, v: string) => typeInto(el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement, v);
+    await fill("Source name", "other");
+    await fill("Source address", "https://github.com/acme/other");
+    await act(async () => button(el, "Add source").click());
+    await act(async () => button(el, "Cancel").click());
+    await act(async () => button(el, "Add a source").click());
+    await fill("Source name", "second");
+    await act(async () => (release(), await settle()));
+    expect(sent.some((s) => s.path === "/api/settings" && s.method === "POST")).toBe(false);
+    expect((el.querySelector('input[aria-label="Source name"]') as HTMLInputElement).value).toBe("second");
+  });
 });
 
 describe("module page Contents", () => {

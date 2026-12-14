@@ -80,6 +80,15 @@ export function runTime(iso: string, timeZone: string): string {
   return new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", ...clockOpts(), timeZone });
 }
 
+/** `runTime` for a schedule's own zone; a zone this browser doesn't know shows as UTC, labelled. */
+export function inZone(iso: string, tz: string): string {
+  try {
+    return runTime(iso, tz);
+  } catch {
+    return `${runTime(iso, "UTC")} UTC`;
+  }
+}
+
 /** The date `n` days after a YYYY-MM-DD date. */
 export function addDays(d: string, n: number): string {
   const t = new Date(`${d}T00:00:00Z`);

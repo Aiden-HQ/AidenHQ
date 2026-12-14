@@ -10,7 +10,7 @@ import { settingsApi, type RevisionRow, type SettingRow } from "./kernel-setting
 import { QUERIES, settingsQuery } from "./queries";
 import { useQuery } from "./cache";
 import { titleOf } from "./shared/library-title";
-import type { useLiveSave } from "./live-save";
+import { FieldConflict, useFieldDrafts, type useLiveSave } from "./live-save";
 import { ScheduleField } from "./ScheduleField";
 import { Button, Disclosure, Field, Input, ModelPicker, Section, Select, Switch } from "./ui";
 import { useModelCatalog } from "./useModelCatalog";
@@ -93,47 +93,42 @@ const problem = (v: string, max: number) => (!v.trim() ? "Write at least a word.
 function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
   const rows = DESCRIBED.map((d) => ({ ...d, row: field(page, d.field) }));
   const current = (r: SettingRow | undefined) => (typeof r?.value === "string" ? r.value : "");
-  const [draft, setDraft] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((r) => [r.field, current(r.row)])));
-  // What the page now holds for a field replaces that field's draft (after a save, an undo or a change from elsewhere); the other
-  // field's unsaved edit is kept.
-  const [shown, setShown] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((r) => [r.field, `${r.row?.rev ?? 0}:${current(r.row)}`])));
-  useEffect(() => {
-    const changed = rows.filter((r) => shown[r.field] !== `${r.row?.rev ?? 0}:${current(r.row)}`);
-    if (!changed.length) return;
-    setShown((p) => ({ ...p, ...Object.fromEntries(changed.map((r) => [r.field, `${r.row?.rev ?? 0}:${current(r.row)}`])) }));
-    setDraft((p) => ({ ...p, ...Object.fromEntries(changed.map((r) => [r.field, current(r.row)])) }));
-  }, [rows, shown]);
+  // Each field's draft keeps the revision it began on: a change saved elsewhere meanwhile is a conflict for that field alone.
+  const drafts = useFieldDrafts(rows.map((r) => ({ key: r.field, value: current(r.row), base: r.row?.rev ?? 0 })));
   if (rows.some((r) => !r.row)) return null;
-  const dirty = rows.filter((r) => draft[r.field] !== current(r.row));
-  const bad = dirty.map((r) => problem(draft[r.field] ?? "", r.max)).find(Boolean);
-  const send = (changes: { subject: SettingRow["subject"]; value: unknown; base: number }[]) => live.save(changes).catch((e: unknown) => live.fail(e));
+  const dirty = rows.filter((r) => drafts(r.field).dirty);
+  const conflicted = rows.some((r) => drafts(r.field).conflict);
+  const bad = dirty.map((r) => problem(drafts(r.field).draft, r.max)).find(Boolean);
+  const send = (changes: { subject: SettingRow["subject"]; value: unknown; base: number }[]) => live.save(changes).catch((e: unknown) => (live.fail(e), false));
   return (
     <Section title="How it is described" hint="Teammates read this to decide who gets a task. Your wording replaces the module's until you reset it.">
       <div className="agp-described">
         {rows.map(({ field: name, label, hint, row }) => {
           // Reset needs a module default to go back to: an agent made by hand has none.
           const def = typeof row?.default === "string" ? row.default : undefined;
+          const d = drafts(name);
           return (
             <div key={name} className="agp-described-row">
               <label>
                 <span className="agp-described-label">{label}</span>
                 {name === "title" ? (
-                  <Input aria-label={label} maxLength={400} value={draft[name] ?? ""} onChange={(e) => setDraft({ ...draft, [name]: e.target.value })} />
+                  <Input aria-label={label} maxLength={400} value={d.draft} onChange={(e) => d.set(e.target.value)} />
                 ) : (
-                  <textarea className="ui-input agp-text" aria-label={label} rows={3} readOnly={live.busy} value={draft[name] ?? ""} onChange={(e) => setDraft({ ...draft, [name]: e.target.value.replace(/[\r\n]+/g, " ") })} />
+                  <textarea className="ui-input agp-text" aria-label={label} rows={3} readOnly={live.busy} value={d.draft} onChange={(e) => d.set(e.target.value.replace(/[\r\n]+/g, " "))} />
                 )}
               </label>
               <div className="agp-described-note">
                 <span>{row?.overridden ? (def ? `The module says: ${def}` : "Your wording") : hint}</span>
+                {d.conflict && <FieldConflict keepMine={d.keepMine} useTheirs={d.useTheirs} disabled={live.busy} />}
                 {row?.overridden && def !== undefined && (
-                  <Button variant="quiet" disabled={live.busy} onClick={() => row && void send([{ subject: row.subject, value: null, base: row.rev }])}>Reset</Button>
+                  <Button variant="quiet" disabled={live.busy} onClick={() => row && void send([{ subject: row.subject, value: null, base: row.rev }]).then((ok) => ok && d.follow())}>Reset</Button>
                 )}
               </div>
             </div>
           );
         })}
         <div className="agp-field">
-          <Button variant="primary" disabled={live.busy || !dirty.length || Boolean(bad)} onClick={() => void send(dirty.flatMap((r) => (r.row ? [{ subject: r.row.subject, value: (draft[r.field] ?? "").trim(), base: r.row.rev }] : [])))}>Save</Button>
+          <Button variant="primary" disabled={live.busy || conflicted || !dirty.length || Boolean(bad)} onClick={() => (dirty.forEach((r) => drafts(r.field).set(drafts(r.field).draft.trim())), void send(dirty.flatMap((r) => (r.row ? [{ subject: r.row.subject, value: drafts(r.field).draft.trim(), base: drafts(r.field).base }] : []))))}>Save</Button>
           {bad && <span className="live-note live-bad" role="alert">{bad}</span>}
         </div>
       </div>

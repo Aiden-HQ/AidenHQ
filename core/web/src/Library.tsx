@@ -1,7 +1,7 @@
 // Agents › Library (#/agents/library): the modules the owner's marketplaces list that aren't installed. Install adds one at the commit
 // the marketplace pins, turned on, as a settings revision (Undo on the receipt); what it needs is connected on the Connections door.
 // `?entry=<name>` opens that listing's dialog (Aiden's suggestions link there).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { modulesApi, type Listing, type MarketplaceRow } from "./kernel-modules";
 import { SavedReceipt, useLiveSave } from "./live-save";
@@ -174,18 +174,22 @@ function Sources({ rows, error, live }: { rows: MarketplaceRow[] | undefined; er
   const [problem, setProblem] = useState("");
   const [looking, setLooking] = useState(false);
   const save = async (name: string, value: { url: string; sha: string } | null, base: number) => live.save([{ subject: { kind: "marketplace", name }, value, base }]);
+  // The lookup now in flight: Cancel (or a newer lookup) takes its turn, so the old one's answer neither saves nor touches the form.
+  const turn = useRef(0);
+  const cancel = (close: () => void) => (turn.current++, setLooking(false), close());
   // The commit comes from the kernel: a branch or tag (blank: the default branch) resolved at the moment of the save.
   const pin = async (url: string, ref: string, then: (sha: string, rev: number) => Promise<boolean>, name?: string) => {
+    const mine = ++turn.current;
     setLooking(true);
     setProblem("");
     try {
       const { sha, rev } = await modulesApi.resolveMarketplace(url, ref.trim() || undefined, name);
-      return await then(sha, rev);
+      return turn.current === mine && (await then(sha, rev));
     } catch (e) {
-      setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
+      if (turn.current === mine) setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
       return false;
     } finally {
-      setLooking(false);
+      if (turn.current === mine) setLooking(false);
     }
   };
   const add = async () => {
@@ -213,7 +217,7 @@ function Sources({ rows, error, live }: { rows: MarketplaceRow[] | undefined; er
                 <form className="st-inline" onSubmit={(e) => (e.preventDefault(), void move(m))}>
                   <Input aria-label={`Branch or tag for ${market(m.name)}`} placeholder="Branch or tag (blank: default branch)" spellCheck={false} value={moving.ref} onChange={(e) => setMoving({ name: m.name, ref: e.target.value })} />
                   <Button type="submit" variant="primary" size="sm" disabled={live.busy || looking}>{looking ? "Looking up…" : "Move"}</Button>
-                  <Button variant="quiet" size="sm" onClick={() => setMoving(null)}>Cancel</Button>
+                  <Button variant="quiet" size="sm" onClick={() => cancel(() => setMoving(null))}>Cancel</Button>
                 </form>
               ) : (
                 <>
@@ -231,7 +235,7 @@ function Sources({ rows, error, live }: { rows: MarketplaceRow[] | undefined; er
           <Input type="url" aria-label="Source address" placeholder="https://github.com/org/repo" spellCheck={false} value={adding.url} onChange={(e) => setAdding({ ...adding, url: e.target.value })} />
           <Input aria-label="Source branch or tag" placeholder="Branch or tag (blank: default branch)" spellCheck={false} value={adding.ref} onChange={(e) => setAdding({ ...adding, ref: e.target.value })} />
           <Button type="submit" variant="primary" disabled={live.busy || looking || !valid}>{looking ? "Looking up…" : "Add source"}</Button>
-          <Button variant="quiet" onClick={() => setAdding(null)}>Cancel</Button>
+          <Button variant="quiet" onClick={() => cancel(() => setAdding(null))}>Cancel</Button>
         </form>
       ) : (
         <div className="st-inline"><Button onClick={() => (setProblem(""), setAdding({ name: "", url: "", ref: "" }))}>Add a source</Button></div>
