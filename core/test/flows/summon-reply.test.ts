@@ -817,3 +817,28 @@ test("Slack: a chat that came in through the bot holds its notice while handed-o
   await s.lw.settled(task, 2);
   expect(await notices(s.lw)).toHaveLength(1);
 });
+
+test("Slack: a thread chat under a bot DM's summons holds its notice while handed-out work is open", async () => {
+  const s = await setup();
+  const mia = await s.lw.agent("mia");
+  s.lw.replyAs(mia, { events: keepsOpen() }, { events: answer("NO_REPLY") });
+  s.lw.replyAs(s.ada, { events: answer("Hello.") }, { events: handOut("dig in") }, { events: answer("Asked Mia.") });
+  await s.post({ connection: "slack", id: "D0BOT:460.1", resource: "D0BOT", text: "hi Ada", owner: true, to_agent: "ada", entry: "slack:bot" });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect(await notices(s.lw)).toHaveLength(1);
+  // The owner continues in a thread under that message: the thread is a chat of its own, answering for the timeline's claim.
+  await s.post({ connection: "slack", id: "D0BOT:460.2", resource: "D0BOT", thread: "460.1", text: "dig into it", owner: true, to_agent: "ada", entry: "slack:bot" });
+  const thread = z.string().parse(await until("the thread chat", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select id from core.tasks where conversation_thread = '460.1' and chat_agent is not null"))[0]?.["id"];
+  })) as TaskId;
+  await s.lw.settled(thread);
+  const child = await childTitled(s.lw, thread, "dig in");
+  await s.lw.settled(child);
+  expect(await notices(s.lw)).toHaveLength(1);
+  s.lw.replyAs(s.ada, { events: answer("Mia dug in.") });
+  await s.lw.tx((x) => close(x, child, "done", { kind: "system" }));
+  await s.lw.settled(thread, 2);
+  expect(await notices(s.lw)).toHaveLength(2);
+});

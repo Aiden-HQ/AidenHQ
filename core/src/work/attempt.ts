@@ -439,7 +439,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
 }
 
 // One reply, when done: a summoned task (`summoned`: it answers in a conversation; else one of its agent's claims is filed on it)
-// holds its conversation reply while work that agent handed out from it is still open, or closed with a `child.done` this attempt
+// (a thread chat answers for its timeline's claim, as `summonReplyTo` reads it) holds its conversation reply while work that agent
+// handed out from it is still open, or closed with a `child.done` this attempt
 // has not read. The close of the last of it wakes the task, and that run posts the one reply; the summons' 👀 is the acknowledgement
 // until then. A run that asked to close its task answers now, unless input it has not read keeps the task open (finish refuses the
 // close then). Undefined on a task no summons filed.
@@ -451,7 +452,8 @@ async function replyHeld(w: W, o: { task: TaskId; agent: AgentId; item: string; 
   const { rows } = await w.tx.query(
     `select (exists (select 1 from core.tasks c where ${HANDED("$3::text")} and ${OPEN_TASK("c")}) or ${unread(done)}) and (not $6::boolean or ${unread("")}) as held
      from core.tasks t where t.workspace_id = $1 and t.id = $2
-       and ($5::boolean or exists (select 1 from core.summon_claims s where s.workspace_id = t.workspace_id and s.task_id = t.id and s.agent_id::text = $3::text and s.state = 'filed'))`,
+       and ($5::boolean or exists (select 1 from core.summon_claims s where s.workspace_id = t.workspace_id and s.agent_id::text = $3::text and s.state = 'filed'
+         and (s.task_id = t.id or (t.conversation_thread is not null and s.conversation = regexp_replace(t.conversation, '^([^|]*[|][^|]*[|][^|]*)[|][^|]*', '\\1|')))))`,
     [w.ws, o.task, o.agent, o.item, o.summoned, o.closing],
   );
   return rows[0] ? z.boolean().parse(rows[0]["held"]) : undefined;
@@ -466,6 +468,12 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   const actor: Actor = { kind: "agent", agent: i.agent, attempt: ref.attempt };
   const tx = <T>(fn: (w: W) => Promise<T>) => deps.store.tx((t) => fn({ ...deps, tx: t, ws: i.ws }));
   const key = (name: string) => ({ key: effectKey(i.item, name), item: i.item });
+  // Whether the owner's word this run answers came in on the chat's own connection (else they continue it on the Board).
+  // The inputs as they stand now: a comment the run read mid-turn is one of them, as at the finish step.
+  const askedThere = async (chat: string): Promise<boolean> => {
+    const asked = await tx(async (w) => askedBy(w, { task: i.task, origKey: ctx.origKey }, await inputsOf(w.tx, w.ws, i.item)));
+    return asked?.kind === "connector" && asked.connection === chat;
+  };
   // One reply, when done. Journaled on a summoned task only, so a replay after the work closed still holds what it held.
   const waitsOnWork = async (name: string, summoned: boolean, closing: boolean): Promise<boolean> => {
     const h = await tx((w) => replyHeld(w, { task: i.task, agent: i.agent, item: i.item, summoned, closing }));
@@ -563,11 +571,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt));
       // An owner's chat answers from their account only where they wrote (a chat they continue on the Board, or answer an `ask` on it,
       // answers there): the same word the finish step's notice follows.
-      if (to?.chat) {
-        // The inputs as they stand now: a comment the run read mid-turn is one of them, as at the finish step.
-        const asked = await tx(async (w) => askedBy(w, { task: i.task, origKey: ctx.origKey }, await inputsOf(w.tx, w.ws, i.item)));
-        if (!(asked?.kind === "connector" && asked.connection === to.chat)) return undefined;
-      }
+      if (to?.chat && !(await askedThere(to.chat))) return undefined;
       if (await waitsOnWork(name, to !== undefined, o?.closing === true)) return "held";
       if (!to) return undefined;
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
@@ -679,6 +683,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       const replyTo = deps.replyTo;
       if (!replyTo) return false;
       const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt));
+      // A chat the owner continues on the Board is answered there: nothing goes to the conversation, so nothing waits.
+      if (to?.chat && !(await askedThere(to.chat))) return false;
       return waitsOnWork(name, to !== undefined, o?.closing === true);
     },
     async replyMissed(name, note) {
