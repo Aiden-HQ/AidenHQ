@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { carriesFingerprint, normaliseFingerprint, productWrites } from "../src/product.ts";
+import { carriesFingerprint, EVIDENCE as evidenceSchema, normaliseFingerprint, productWrites } from "../src/product.ts";
 import type { Ctx } from "../src/tool.ts";
 
 // The product-issue report's own rules, without a host: the fingerprint as it is filed and the text the reviewer sees
@@ -23,6 +23,14 @@ function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: stri
 }
 
 const EVIDENCE = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+
+test("the version field names both accepted forms and sends context to evidence.reproduction or the body", () => {
+  const version = String(evidenceSchema.shape.version.description);
+  expect(version).toContain("7-40 lowercase hex");
+  expect(version).toContain("v1.2.3");
+  expect(version).toContain("evidence.reproduction");
+  expect(version).toContain("report body");
+});
 
 test("the fingerprint is lowercased and hyphenated before it is filed, and a hyphenated slug is left as it is", () => {
   expect(normaliseFingerprint("product-bug:Runner Rebase Asks")).toBe("product-bug:runner-rebase-asks");

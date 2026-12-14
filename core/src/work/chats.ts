@@ -28,7 +28,7 @@ const Row = z.object({ chat_agent: z.string().nullable(), status: z.enum(["open"
 
 /**
  * Settles a chat out of the active list, or brings it back. A chat is settled once it is at rest: no run, nothing waiting
- * on the owner, and no work it handed out still running or waiting.
+ * on the owner or another task, and no work it handed out still running or waiting.
  */
 export async function settleChat(w: W, task: TaskId, settled: boolean, by: Actor): Promise<{ settled: boolean } | Refusal> {
   const got = await w.tx.query("select chat_agent, status, settled_at from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
@@ -41,12 +41,13 @@ export async function settleChat(w: W, task: TaskId, settled: boolean, by: Actor
       // A turn that failed for good (`failed_rev`) runs again only with a retry or a new message: the chat is at rest. The
       // stalled-work checks a chat's own `task_create` schedules (marked `check:`) are no work handed out.
       `select exists (select 1 from core.attempts a where a.workspace_id = $1 and a.task_id = $2 and a.state = 'running')
-           or exists (select 1 from core.pending p where p.workspace_id = $1 and p.task_id = $2 and ${ARMED("p")}) as busy,
+           or exists (select 1 from core.pending p where p.workspace_id = $1 and p.task_id = $2 and ${ARMED("p")})
+           or exists (select 1 from core.task_blockers b where b.workspace_id = $1 and b.task_id = $2) as busy,
               exists (select 1 from core.tasks k where k.workspace_id = $1 and k.parent_id = $2 and ${OPEN_TASK("k")}
                 and not exists (select 1 from core.task_markers m where m.workspace_id = k.workspace_id and m.task_id = k.id and m.marker like 'check:%')) as handed`,
       [w.ws, task],
     );
-    if (t.status === "waiting_owner" || busy.rows[0]?.busy === true) return refuse("chat_busy", "this chat isn't finished: its agent is working or waiting on you");
+    if (t.status === "waiting_owner" || busy.rows[0]?.busy === true) return refuse("chat_busy", "this chat isn't finished: its agent is working or waiting on you or on another task");
     if (busy.rows[0]?.handed === true) return refuse("chat_busy", "work handed out from here is still running or waiting on you");
   }
   await w.tx.query("update core.tasks set settled_at = case when $3 then now() end where workspace_id = $1 and id = $2", [w.ws, task, settled]);
