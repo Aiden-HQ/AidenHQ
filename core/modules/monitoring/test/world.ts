@@ -7,11 +7,12 @@ import { until } from "../../../test/until.ts";
 // `healthy`: Prometheus scrapes every target, evaluates every rule group and reads fresh textfiles; false, a target is down.
 // `alerts`: what Prometheus's `/api/v1/alerts` lists, as it writes them.
 // `failNext`: how many service calls reach a closed port first, as on a restart before the service resolves.
-export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; alertsDown: boolean; failNext: number };
+// `evalAgeMs`: how long ago the rule groups last evaluated. `freshSinceMs`: when the textfiles' mtime series became fresh (an evaluation before it saw them stale).
+export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; alertsDown: boolean; failNext: number; evalAgeMs: number; freshSinceMs: number };
 export type MonitoringWorld = HostWorld & { fakes: Fakes; stop(): void };
 
 export async function monitoringWorld(): Promise<MonitoringWorld> {
-  const fakes: Fakes = { alerts: [], asked: [], healthy: true, alertsDown: false, failNext: 0 };
+  const fakes: Fakes = { alerts: [], asked: [], healthy: true, alertsDown: false, failNext: 0, evalAgeMs: 0, freshSinceMs: 0 };
   const server = Bun.serve({
     port: 0,
     fetch(req) {
@@ -20,11 +21,12 @@ export async function monitoringWorld(): Promise<MonitoringWorld> {
       const now = new Date().toISOString();
       if (url.pathname === "/api/v1/targets") return Response.json({ status: "success", data: { activeTargets: [{ labels: { job: "node" }, health: fakes.healthy ? "up" : "down", lastScrape: now }, { labels: { job: "cadvisor" }, health: "up", lastScrape: now }] } });
       if (url.pathname === "/api/v1/alerts") return fakes.alertsDown ? new Response("down", { status: 500 }) :  Response.json({ status: "success", data: { alerts: fakes.alerts } });
-      if (url.pathname === "/api/v1/rules") return Response.json({ status: "success", data: { groups: [{ name: "host", lastEvaluation: now, rules: [{ health: "ok" }] }] } });
+      if (url.pathname === "/api/v1/rules") return Response.json({ status: "success", data: { groups: [{ name: "host", lastEvaluation: new Date(Date.now() - fakes.evalAgeMs).toISOString(), rules: [{ health: "ok" }] }] } });
       if (url.pathname === "/api/v1/query") {
         const q = url.searchParams.get("query") ?? "";
         // The updater's two textfiles 20 s old; any other query has no series.
-        const value = q.startsWith("time() - max(node_textfile_mtime_seconds") ? "20" : undefined;
+        const at = Number(url.searchParams.get("time") ?? Date.now() / 1000) * 1000;
+        const value = q.startsWith("time() - max(node_textfile_mtime_seconds") ? (at >= fakes.freshSinceMs ? "20" : "400") : undefined;
         return Response.json({ status: "success", data: { resultType: "vector", result: value === undefined ? [] : [{ metric: {}, value: [Date.now() / 1000, value] }] } });
       }
       return new Response("no", { status: 404 });
