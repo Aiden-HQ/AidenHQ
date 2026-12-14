@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeDigest } from "@aidenhq/core-sdk";
 import { AskAudience, PrincipalFacts, WriteId, type AgentId } from "../../src/kinds/index.ts";
-import { admitClaim, admitLine, admitLimits, audienceOf, eligibleOffers, principalOf, resolveOffers } from "../../src/policy/index.ts";
+import { admitClaim, admitLine, admitLimits, audienceOf, eligibleOffers, principalOf } from "../../src/policy/index.ts";
 import { loadOutsiderContext } from "../../src/loop/index.ts";
 import { createTask } from "../../src/work/index.ts";
 import { servicesWorld, type ServicesWorld } from "../services-world.ts";
@@ -197,7 +197,6 @@ test("the admission, offer, identity, audience, limit and context stubs answer t
     expect(await admitLine(w.tx, w.ws, claim, "a")).toEqual({ kind: "legacy" });
     expect(await principalOf(w.tx, w.ws, { issuer: "slack:T1", id: "U1" })).toMatchObject({ email: null, team: false, verifiedAt: null });
     expect(await audienceOf(w.tx, w.ws, "slack|T1|C1|1.0")).toEqual([]);
-    expect(await resolveOffers(w.tx, w.ws, agent)).toEqual([]);
     expect(await eligibleOffers(w.tx, w.ws, agent, p.principal, [])).toEqual([]);
     expect(await admitLimits(w.tx, w.ws, { sender: "s", conversation: null })).toEqual({ ok: true });
     expect(await loadOutsiderContext(w.tx, w.ws, p, { now: new Date(0) })).toEqual({ brief: "", now: new Date(0).toISOString(), tools: [], lines: [] });

@@ -1,5 +1,5 @@
 import { teammateNameProblem } from "../../sdk/src/setting-checks.ts";
-import { revokePolicies } from "../policy/index.ts";
+import { offersProblem, offersSaved, revokePolicies } from "../policy/index.ts";
 import { cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
@@ -64,6 +64,10 @@ const testUser = shaped(TestUser, "test_user must be { email, apps }: an email a
 // The rules a core setting needs beyond its declared type, by key: shapes the gateway or the apps platform read, and the checks that need the database.
 const CORE_CHECKS = new Map<string, CoreCheck>(Object.entries<CoreCheck>({
   teams: (tx, ws, after) => teamsProblem(tx, ws, after),
+  async agent_offers(tx, ws, after) {
+    const why = await offersProblem(tx, ws, after);
+    return why ? refuse("invalid", why) : undefined;
+  },
   app_identity: shaped(AppIdentity, "app_identity must be { header, issuer, jwks_url, auth_method? }: a lowercase header name and https issuer and jwks_url"),
   my_apps: shaped(MyApps, "my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience"),
   async test_user(tx, ws, after, ctx) {
@@ -102,6 +106,10 @@ const setting: SubjectKind = {
   },
   async check(tx, ws, s, after, ctx) {
     return s.kind === "setting" ? CORE_CHECKS.get(s.key)?.(tx, ws, after, ctx) : undefined;
+  },
+  // A narrowed or switched-off service ends the conversations it was giving, in the save's transaction.
+  async effect(tx, ws, s, before, after) {
+    if (s.kind === "setting" && s.key === "agent_offers") await offersSaved(tx, ws, before, after);
   },
   async write(tx, ws, s, v) {
     if (s.kind !== "setting") return;

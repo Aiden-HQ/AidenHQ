@@ -277,11 +277,27 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: {},
     authority: true,
   },
+  agent_offers: {
+    title: "Agent services",
+    doc: "What the owner narrowed of the services an agent offers people outside the team: `{ <agent key>: { <service>: { on?: false to switch it off, to?: team | anyone, uses?: { <connection.tool>: off | team | anyone } } } }`. A module declares each service and its widest audience; this only narrows it, and a value wider than the module is refused. Saving ends the conversations that service is already giving. The agent's page edits it.",
+    type: "object",
+    default: {},
+    writers: ["owner"],
+  },
   push_decide: {
     title: "Phone approvals",
     doc: "What Approve and Reject on a phone notification may decide: all; standard (everything but changes to settings, modules and agents); none (the notification only opens the card). A paired device deciding any other way is held to it too.",
     default: "all",
     values: ["all", "standard", "none"],
+    authority: true,
+  },
+  team_identity: {
+    title: "Team identity source",
+    doc: "The connection that says who is on your team (e.g. slack): a non-guest member of your own organisation there, as that connection verifies it, may use the services your agents offer to your team. Empty: the one paired connection that can verify people. Nobody is team while none can. Mail never makes anyone team.",
+    default: "",
+    pattern: "^([a-z0-9][a-z0-9_-]{0,62})?$",
+    writers: ["owner"],
+    // Who counts as team widens what outsiders' requests may reach: an agent's change to it is an authority change.
     authority: true,
   },
   model_picks: {

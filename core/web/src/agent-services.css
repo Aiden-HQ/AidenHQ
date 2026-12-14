@@ -1,0 +1,11 @@
+/* An agent's Services card (AgentServices.tsx): one row per service, its audience choice on the right, what it can do beneath. */
+.agp-svc { display: grid; gap: 14px; }
+.agp-svc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.agp-svc-row { display: grid; gap: 12px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.agp-svc-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.agp-svc-title { display: grid; gap: 2px; min-width: 0; flex: 1 1 280px; }
+.agp-svc-title strong { font-size: var(--text-lg); font-weight: 600; color: var(--text); }
+.agp-svc-title span { color: var(--muted); font-size: var(--text-base); }
+.agp-svc-caps { list-style: none; margin: 0; padding: 12px 0 0; display: grid; gap: 10px; border-top: 1px solid var(--border); }
+.agp-svc-caps li { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.agp-svc-caps li > span { flex: 1 1 280px; min-width: 0; color: var(--text); font-size: var(--text-base); }
