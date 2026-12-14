@@ -322,8 +322,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         const words = end.final.trim();
         // The summoned reply waits on work the task handed out: the run's words stay on the task as a note.
         let onHold = false;
-        if (end.exit === "done" && !out.failed && words && words !== NO_REPLY && !SILENT.test(words)) {
-          const r = await a.conversationReply(`${T(turn)}:reply`, words, { closing: out.close !== undefined });
+        const closing = { closing: out.close !== undefined };
+        if (end.exit === "done" && !out.failed && (!words || words === NO_REPLY || SILENT.test(words))) {
+          // A report alone is what finish relays to a chat's channel: it waits the same way.
+          if (out.reply) onHold = await a.replyHeld(`${T(turn)}:reply`, closing);
+        } else if (end.exit === "done" && !out.failed) {
+          const r = await a.conversationReply(`${T(turn)}:reply`, words, closing);
           if (r === "held") onHold = true;
           else {
             if (r?.answered) answered = true;

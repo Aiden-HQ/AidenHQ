@@ -803,13 +803,15 @@ test("Slack: a chat that came in through the bot holds its notice while handed-o
   const s = await setup();
   const mia = await s.lw.agent("mia");
   s.lw.replyAs(mia, { events: keepsOpen() }, { events: answer("NO_REPLY") });
-  s.lw.replyAs(s.ada, { events: handOut("look into it") }, { events: answer("Asked Mia.") });
+  // Run 1 says its part as a report and ends silent: a report finish would relay to the chat waits the same way.
+  s.lw.replyAs(s.ada, { events: calls(call("file-look", "core__task_create", { title: "look into it", body: "Do it.", assignee: { agent: "mia" } }), call("said", "core__report", { body: "Asked Mia." })) }, { events: answer("NO_REPLY") });
   await s.post({ connection: "slack", id: "D0BOT:440.1", resource: "D0BOT", thread: "440.1", text: "look at this", owner: true, to_agent: "ada", entry: "slack:bot" });
   const task = await s.filed();
   await s.lw.settled(task);
   const child = await childTitled(s.lw, task, "look into it");
   await s.lw.settled(child);
   expect(await notices(s.lw)).toEqual([]);
+  expect((await heldNotes(s.lw, task)).map((c) => c.body.startsWith("Asked Mia."))).toEqual([true]);
   s.lw.replyAs(s.ada, { events: answer("Mia found it.") });
   await s.lw.tx((x) => close(x, child, "done", { kind: "system" }));
   await s.lw.settled(task, 2);
