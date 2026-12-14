@@ -18,7 +18,7 @@ const LabelEvents = z.object({ state: z.string(), events: z.array(z.object({ lab
 const Decision = z.object({ trusted: z.boolean() });
 const Found = z.object({ tasks: z.array(z.object({ number: z.number(), status: z.string(), assignee: z.string().nullable() })) });
 const IssueFixes = z.object({ state: z.string(), author: z.string().default(""), member: z.boolean().default(false), labels: z.array(z.string()), updated_at: z.string(), last: z.object({ ours: z.boolean(), marker: z.string().nullable(), at: z.string() }).nullable(), ours_last: z.object({ marker: z.string().nullable(), at: z.string() }).nullable().default(null), open_prs: z.array(z.number()).optional() });
-const PrFixes = z.object({ state: z.string(), merged: z.boolean(), merge_sha: z.string().nullable(), into_default: z.boolean(), fixes: z.array(z.object({ number: z.number(), state: z.string(), refs: z.boolean().default(false) })) });
+const PrFixes = z.object({ state: z.string(), closing: z.array(z.number()).default([]), merged: z.boolean(), merge_sha: z.string().nullable(), into_default: z.boolean(), fixes: z.array(z.object({ number: z.number(), state: z.string(), refs: z.boolean().default(false) })) });
 const Inventory = z.object({ issues: z.array(z.object({ number: z.number(), author: z.string(), member: z.boolean(), labels: z.array(z.string()), updated_at: z.string(), fleet_filed: z.boolean().default(false) })), next_page: z.number().optional() });
 const Item = z.object({ id: z.coerce.string(), position: z.string(), kind: z.string(), repo: z.string(), number: z.number(), data: z.record(z.string(), z.unknown()), tries: z.number() });
 type Item = z.infer<typeof Item>;
@@ -40,7 +40,7 @@ export async function fixInFlight(ctx: HostApi, repo: string, number: number): P
 }
 
 /** The fix in flight on an issue, if any. */
-export async function activeFix(ctx: HostApi, repo: string, number: number): Promise<{ task: boolean; prs: number[] } | undefined> {
+async function activeFix(ctx: HostApi, repo: string, number: number): Promise<{ task: boolean; prs: number[] } | undefined> {
   const { task, prs } = await fixInFlight(ctx, repo, number);
   return task || prs.length ? { task, prs } : undefined;
 }
@@ -138,7 +138,7 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
       const pr = PrFixes.parse(await github(ctx, "github_pr_fixes", { repo: r.repo, number: it.number }));
       if (pr.state !== "open") return [];
       // Only the issues the PR's body still says it closes now (an edit may have taken one out).
-      const claimed = new Set(pr.fixes.filter((f) => !f.refs).map((f) => f.number));
+      const claimed = new Set(pr.closing);
       return z.array(z.number().int()).catch([]).parse(it.data.closes).filter((n) => claimed.has(n)).map((n): Effect => ({ position, kind: "comment_marked", markers: [...["maintainer-issue", "maintainer-build", "maintainer-triage", "maintainer-fix"].map((m) => `${m}:${r.repo}#${n}`), `issue:${r.repo.toLowerCase()}#${n}`], body: `${r.repo}#${it.number} is open and says it closes ${r.repo}#${n}. Follow it (see its state and review) instead of briefing or building a second fix; a task of yours already on this fix stops or rebases onto it, unless this PR is your own.` }));
     }
     case "pr_closed": {

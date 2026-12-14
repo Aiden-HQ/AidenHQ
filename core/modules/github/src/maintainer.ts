@@ -272,7 +272,7 @@ export const maintainerReads: Record<string, Read> = {
     },
   ),
   github_pr_fixes: read(
-    "A maintained repo's pull request as the Maintainer's code reads it: its state, whether it merged into the default branch, its merge commit, and the issues its body names as its fix (`refs`: a bundle's `Refs`, which leaves the issue open) with each one's state now.",
+    "A maintained repo's pull request as the Maintainer's code reads it: its state, whether it merged into the default branch, its merge commit, and every issue its body says it closes (`closing`), and the issues it names as its fix, up to 20 (`refs`: a bundle's `Refs`, which leaves the issue open) with each one's state now.",
     z.object({ repo, number: issueNo }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
@@ -287,7 +287,7 @@ export const maintainerReads: Record<string, Read> = {
           if (!(err instanceof HttpError && err.status === 404)) throw err;
         }
       }
-      return { repo: r.repo, number: a.number, state: pr.state, merged: pr.merged === true, merge_sha: pr.merge_commit_sha ?? null, into_default: pr.base.ref === pr.base.repo.default_branch, fixes };
+      return { repo: r.repo, number: a.number, state: pr.state, merged: pr.merged === true, merge_sha: pr.merge_commit_sha ?? null, into_default: pr.base.ref === pr.base.repo.default_branch, closing: named.closes, fixes };
     },
   ),
   github_repo_tree: read(
