@@ -97,7 +97,7 @@ export function enforced(schema: unknown): Record<string, unknown> | null {
     if (keys.some((k) => k in schema) && !named) return null;
   }
   // zod reads a literal list alone (its other constraints are dropped), and `required` only of declared properties.
-  if (("enum" in schema || "const" in schema) && Object.keys(schema).some((k) => !LITERAL_SIBLINGS.has(k))) return null;
+  if (("enum" in schema || "const" in schema) && (("enum" in schema) === ("const" in schema) || Object.keys(schema).some((k) => !LITERAL_SIBLINGS.has(k)))) return null;
   if (Array.isArray(schema.required) && !schema.required.every((r) => typeof r === "string" && isMap(schema.properties) && Object.hasOwn(schema.properties, r))) return null;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(schema)) {
