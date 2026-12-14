@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
 import { indexTask, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/search/index.ts";
-import { close, comment, createAgent, createTask, reopen } from "../../src/work/index.ts";
+import { block, close, comment, createAgent, createTask, reopen } from "../../src/work/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 
@@ -567,4 +567,22 @@ test("a task's close time is set on close and cleared on reopen", async () => {
   expect(await closedAt()).toBeInstanceOf(Date);
   await w.tx((x) => reopen(x, t, { by: w.owner, authority: "owner" }));
   expect(await closedAt()).toBeNull();
+});
+
+test("the blocked keyword finds an open task while a blocker is open and stops matching once the last one closes", async () => {
+  const s = await setup({ embeddings: false });
+  const waiting = await s.task("quarterly planning");
+  const first = await s.task("first prerequisite");
+  const second = await s.task("second prerequisite");
+  await s.indexer.pass();
+  expect((await s.find("blocked")).rows).toEqual([]);
+  expect(await w.tx((x) => block(x, waiting, [first, second], { actor: w.owner, authority: "owner" }))).toEqual({ ok: true });
+  await s.indexer.pass();
+  expect((await s.find("blocked")).rows.map((r) => r.id)).toEqual([waiting]);
+  await w.tx((x) => close(x, first, "done", w.owner));
+  await s.indexer.pass();
+  expect((await s.find("blocked")).rows.map((r) => r.id)).toEqual([waiting]);
+  await w.tx((x) => close(x, second, "done", w.owner));
+  await s.indexer.pass();
+  expect((await s.find("blocked")).rows).toEqual([]);
 });

@@ -239,12 +239,16 @@ const LINKS_ASKED = 12;
 /** The items shown per task at most. */
 const LINKS_SHOWN = 3;
 /** What finishes the task's ask, given its title: a merge ask only the merge, an approve ask an approval, a review ask any
- * owner review, and any other ask (`other`) only the item's merge or withdrawal. When the title names more than one, the strictest wins ("Review and merge" closes only on the merge). */
-const askOf = (title: string): "merge" | "approve" | "review" | "other" => {
+ * owner review, `further` an ask that also names other work (a deployment, an announcement): neither the review nor the merge
+ * settles it, and any other ask (`other`) only the item's merge or withdrawal. When the title names more than one of review,
+ * approve and merge, the strictest wins ("Review and merge" closes only on the merge). */
+const askOf = (title: string): "merge" | "approve" | "review" | "further" | "other" => {
   const t = title.toLowerCase();
+  const compound = /\b(?:and|then|before|after|once)\b|[&,;]/;
+  if (t.split(compound).some((c) => c.trim() && !/\b(merge|review|approv)/.test(c))) return "further";
   if (/\bmerge\b/.test(t)) return "merge";
   // An ask that also says to do something after (a conjunction or a list) is not settled by the review or approval alone.
-  if (/\b(and|then|before|after|once)\b|[&,;]/.test(t)) return "other";
+  if (compound.test(t)) return "other";
   if (/\bapprov/.test(t)) return "approve";
   return /\breviews?\b/.test(t) ? "review" : "other";
 };
@@ -321,7 +325,7 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date): Promise<Reche
 
 /** The slice as the step journal gives it back. */
 export const RecheckSlice = z.object({
-  tasks: z.array(z.object({ task: z.number(), title: z.string(), status: z.string(), idle_days: z.number(), filed_by: z.string(), reopened_at: z.string().optional(), asked_at: z.string().nullable(), finishes: z.enum(["merge", "approve", "review", "other"]).catch("other"), asks: z.string().optional(), links: z.array(z.string()).catch([]) })),
+  tasks: z.array(z.object({ task: z.number(), title: z.string(), status: z.string(), idle_days: z.number(), filed_by: z.string(), reopened_at: z.string().optional(), asked_at: z.string().nullable(), finishes: z.enum(["merge", "approve", "review", "further", "other"]).catch("other"), asks: z.string().optional(), links: z.array(z.string()).catch([]) })),
   due: z.number(),
   stamped_at: z.string().catch(""),
   owner_accounts: z.array(z.object({ connection: z.string(), account: z.string(), identity: z.string(), default: z.boolean().optional() })).catch([]),
@@ -341,8 +345,8 @@ export function recheckRows(slice: RecheckSlice, said: { items: Map<number, Link
     const reopened = ts(t.reopened_at);
     // The latest review the ask accepts: an approve ask takes the owner's latest approval even when a comment came after it, a review ask the owner's latest of any kind, a merge ask none.
     const reviewed = own && !Number.isNaN(asked) && (t.finishes === "approve" || t.finishes === "review") ? own.reviews?.find((r) => (t.finishes === "approve" ? r.state === "approved" : true) && ts(r.at) >= asked) : undefined;
-    const merged = own?.state === "merged" && own.merged_at && !Number.isNaN(asked) && ts(own.merged_at) >= asked && (Number.isNaN(reopened) || ts(own.merged_at) > reopened) ? own : undefined;
-    const withdrawn = own?.state === "closed" && own.closed_at && !merged && !reviewed && !Number.isNaN(asked) && ts(own.closed_at) >= asked ? own : undefined;
+    const merged = t.finishes !== "further" && own?.state === "merged" && own.merged_at && !Number.isNaN(asked) && ts(own.merged_at) >= asked && (Number.isNaN(reopened) || ts(own.merged_at) > reopened) ? own : undefined;
+    const withdrawn = t.finishes !== "further" && own?.state === "closed" && own.closed_at && !merged && !reviewed && !Number.isNaN(asked) && ts(own.closed_at) >= asked ? own : undefined;
     const { links: _links, asks: _asks, finishes, ...row } = t;
     return {
       ...row,

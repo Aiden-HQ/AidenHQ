@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { NEVER_RUNS, nextSlot } from "../schedule/index.ts";
+import { NEVER_RUNS, cronProblem, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import { claimEffect, claimOnce, recordEffect, type Engine } from "../engine/index.ts";
 import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts";
@@ -1038,6 +1038,8 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   await requestUnarmed(w, [...freed.map((f) => f.task), ...(await parentOf(w, task))]);
   for (const f of freed) {
     if (f.still || f.task === told || !f.agent) continue;
+    // A chat settled while it waited comes back with the wake.
+    await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, f.task]);
     const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
     // The wake carries the authority of the run that parked the task, and is keyed to this block, so a later one wakes again.
     await enqueue(w, { agent: f.agent, task: f.task, key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`, input: { sender: by, authority: f.authority, body: { kind: "unblocked", last: number } } });
@@ -1069,6 +1071,7 @@ export async function unblock(w: W, task: TaskId): Promise<number> {
   const gone = (await w.tx.query("delete from core.task_blockers where workspace_id = $1 and task_id = $2", [w.ws, task])).rowCount ?? 0;
   const { rows } = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
   const agent = AgentId.nullable().optional().parse(rows[0]?.assignee_agent_id);
+  if (gone) await emit(w, "task.unblocked", { actor: { kind: "system" }, task });
   if (gone && agent) {
     await loadPending(w, agent, task);
     await w.tx.query("update core.pending set due_at = $4 where workspace_id = $1 and agent_id = $2 and task_id = $3 and due_at = $5", [w.ws, agent, task, w.now(), NEVER_RUNS]);
@@ -1091,6 +1094,8 @@ async function releaseEdges(w: W, closed: TaskId): Promise<Freed[]> {
     );
     const t = z.object({ assignee_agent_id: AgentId.nullable(), status: z.string(), still: z.boolean() }).parse(rows[0]);
     if (t.status === "done" || t.status === "cancelled") continue;
+    // Its last edge going is a change to the task (search lists a blocked task by it).
+    if (!t.still) await emit(w, "task.unblocked", { actor: { kind: "system" }, task: f.task_id });
     out.push({ task: f.task_id, agent: t.assignee_agent_id, authority: f.authority, since: f.since, still: t.still });
   }
   return out;
@@ -1211,8 +1216,9 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   const agent = b.agent ?? t.assignee_agent_id;
   if (!agent) throw new Error("recur: only a task an agent runs repeats");
   if (t.schedule_id) return t.schedule_id;
+  const problem = cronProblem(b.cron);
+  if (problem) return refuse("invalid", problem);
   const next = nextSlot(b.cron, b.tz, w.now());
-  if (next.getTime() === NEVER_RUNS.getTime()) return refuse("invalid", "that schedule never runs");
   // Each run names its definition, whose later comments change what the runs do.
   const template = { title: t.title, body: `Definition: task #${t.number}.\n\n${t.body}`, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) };
   const made = await w.tx.query("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id", [w.ws, agent, JSON.stringify(template), b.cron, b.tz, next]);

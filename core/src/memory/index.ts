@@ -68,8 +68,8 @@ const BAD_ENDS = `ends is "${ENDS_NEVER}" (a lesson or how something works), a t
 const instantOf = (d: Date) => `${d.toISOString().slice(0, 16)}Z`;
 
 // A task a fact names: a number after `#`, `T-` (the board's identifier) or `WOR-` (an imported task's old identifier). Not one
-// glued to a word, a path or an entity (a repo's `Name#1`, an issue URL's anchor, `&#39;`). The memory_task_ends migration reads the same pattern.
-const TASK_REF = /(?<![\w/&#-])(?:#|T-|WOR-)(\d{1,9})(?!\d)/g;
+// glued to a word, a path or an entity (a repo's `Name#1`, an issue URL's anchor, `&#39;`), or named as a pull request (`PR #12`). The memory_task_ends migration reads the same pattern.
+const TASK_REF = /(?<![\w/&#-])(?<!\b(?:PR|[Pp]ull [Rr]equest)s?\s+)(?:#|T-|WOR-)(\d{1,9})(?!\d)/g;
 const refsOf = (...texts: string[]): number[] => [...new Set(texts.flatMap((t) => [...t.matchAll(TASK_REF)].map((m) => Number(m[1]))))];
 const Named = z.object({ id: z.string(), number: z.coerce.number(), closed: z.boolean() });
 

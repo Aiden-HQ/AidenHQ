@@ -564,6 +564,29 @@ test("the recheck's close hint: a merge after the ask, or the owner's review the
   expect(hints({}, [fact({ url: "https://github.com/acme/app/pull/13", state: "merged", merged_at: "2026-11-21T09:00:00Z" })]).tasks[0]).not.toHaveProperty("close");
 });
 
+test("a merge settles a recheck ask that names only the review, approval or merge; an ask that also names other work stays open", async () => {
+  w = await world();
+  const owner = async (title: string, pr: number) => {
+    const t = await w!.tx((x) => createTask(x, { title, body: `PR: ${URL12.replace("12", String(pr))}`, assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
+    await w!.q("update core.tasks set updated_at = now() - interval '3 days' where id = $1", [t]);
+    return t;
+  };
+  const titles = ["Review and merge the retry fix", "Review and deploy the retry fix", "Merge and deploy the retry fix", "Review the retry fix", "Approve, merge, then announce it"];
+  for (const [i, t] of titles.entries()) await owner(t, 100 + i);
+  const got = await w.tx((x) => ownerRecheck(x.tx, x.ws, new Date()));
+  expect(Object.fromEntries(got.tasks.map((t) => [t.title, t.finishes]))).toEqual({
+    "Review and merge the retry fix": "merge",
+    "Review and deploy the retry fix": "further",
+    "Merge and deploy the retry fix": "further",
+    "Review the retry fix": "review",
+    "Approve, merge, then announce it": "further",
+  });
+  const merged = { url: URL12, state: "merged" as const, merged_at: "2026-11-21T09:00:00Z" };
+  expect(hints({ finishes: "further" }, [fact(merged)]).tasks[0]).not.toHaveProperty("close");
+  expect(hints({ finishes: "further" }, [fact({ state: "closed", closed_at: "2026-11-21T09:00:00Z" })]).tasks[0]).not.toHaveProperty("cancel");
+  expect(hints({ finishes: "other" }, [fact(merged)]).tasks[0]?.close).toBe(`${URL12} merged 2026-11-21T09:00:00Z`);
+}, 60_000);
+
 test("owner_tasks_recheck lists the owner's accounts as their connections' modules named them", async () => {
   w = await world();
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'github', 'official', 'sha256:t', 'loaded', true)", [w.ws]);

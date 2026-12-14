@@ -55,10 +55,11 @@ const tail = (s: string, n: number) => (s.length <= n ? s : [...s].slice(-n).joi
 
 const headLine = (d: Pick<DocInput, "identifier" | "title">) => `${d.identifier} ${d.title}`;
 
-// Keyword-only terms, never embedded: the status, each path's segments and basenames without extension (Postgres keeps
+// Keyword-only terms, never embedded: the status, `blocked` while an open task waits on open blockers, each path's segments and basenames without extension (Postgres keeps
 // `kernel/src/jobs.ts` as one token) and the identifier's bare number (`T-12` tokenizes as `t`, `-12`).
-function keywordTerms(d: Pick<DocInput, "identifier" | "paths"> & { status?: string }): string {
+function keywordTerms(d: Pick<DocInput, "identifier" | "paths"> & { status?: string; blocked?: boolean }): string {
   const out = new Set<string>(d.status ? [d.status] : []);
+  if (d.blocked) out.add("blocked");
   for (const p of d.paths.slice(0, PATHS)) {
     for (const seg of p.split("/").filter(Boolean)) {
       out.add(seg);
@@ -102,12 +103,12 @@ const contentHash = (doc: string) => createHash("sha256").update(embedText(doc))
 const McpResult = z.looseObject({ structuredContent: SearchableResult });
 const searchableOf = (result: unknown): Searchable => SearchableResult.safeParse(result).data?.searchable ?? McpResult.safeParse(result).data?.structuredContent.searchable ?? {};
 
-const TaskRow = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), labels: z.array(z.string()), project: z.string().nullable(), agent: z.string().nullable() });
+const TaskRow = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), blocked: z.boolean(), labels: z.array(z.string()), project: z.string().nullable(), agent: z.string().nullable() });
 const WriteRow = z.object({ outcome: z.unknown() });
 
-async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ input: DocInput; status: string } | undefined> {
+async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ input: DocInput; status: string; blocked: boolean } | undefined> {
   const t = await tx.query(
-    `select t.number, t.title, t.body, t.status, t.labels, p.name as project, a.name as agent
+    `select t.number, t.title, t.body, t.status, exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as blocked, t.labels, p.name as project, a.name as agent
      from core.tasks t left join core.projects p on p.workspace_id = t.workspace_id and p.id = t.project_id
        left join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
      where t.workspace_id = $1 and t.id = $2`,
@@ -138,7 +139,7 @@ async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ in
     paths,
     final: stripHidden(z.string().nullish().parse(final.rows[0]?.text) ?? ""),
   };
-  return { input, status: r.status };
+  return { input, status: r.status, blocked: r.blocked };
 }
 
 const vec = (v: number[] | null) => (v ? `[${v.join(",")}]` : null);
@@ -170,7 +171,7 @@ export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, summaries
      where core.task_search.doc is distinct from excluded.doc or core.task_search.tsv is distinct from excluded.tsv
        or core.task_search.doc_hash is distinct from excluded.doc_hash or core.task_search.base_hash is distinct from excluded.base_hash
        or (not $9::boolean and (core.task_search.summary is not null or core.task_search.tags is not null or core.task_search.summary_of is not null))`,
-    [ws, task, doc, headLine(loaded.input), keywordText(loaded.input, extra), keywordTerms({ ...loaded.input, status: loaded.status }), hash, base, summaries],
+    [ws, task, doc, headLine(loaded.input), keywordText(loaded.input, extra), keywordTerms({ ...loaded.input, status: loaded.status, blocked: loaded.blocked }), hash, base, summaries],
   );
 }
 
