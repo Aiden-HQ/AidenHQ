@@ -8,6 +8,9 @@ export type Out = { table: string; row: Row };
 
 const logins = (xs: unknown): string[] => sorted(list(xs).flatMap((u) => (str(dig(u, "login")) ? [str(dig(u, "login"))] : [])));
 
+// A board's canonical key: GitHub org logins ignore case, the board number keeps its own.
+export const projectKey = (org: string, number: number | string): string => `${org.toLowerCase()}/${number}`;
+
 // An issue or pull request as the REST search lists it.
 export function issueRow(i: unknown): Row {
   const repo = (str(dig(i, "repository_url")).split("/repos/")[1] ?? "").toLowerCase();

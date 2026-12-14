@@ -1,7 +1,7 @@
 import { z, isoZ, DAY_MS, NeedsAuthorization, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
 import { forbiddenNeed, OVERLAP_MS, sec, type Read, type Tuning } from "./api.ts";
 import { dig, isRec, list, str, type Row } from "./json.ts";
-import { isContentRefusal, issuePeople, issueRow, itemRow } from "./rows.ts";
+import { isContentRefusal, issuePeople, issueRow, itemRow, projectKey } from "./rows.ts";
 
 // `org:<org>`: the org's issues and pull requests changed since the cursor (org-scoped search, so cost doesn't grow with
 // repos), then every Projects (v2) board of the org, read in full (items gone are marked removed).
@@ -25,7 +25,9 @@ type State = z.infer<typeof State>;
 type Result = { page: Page };
 const when = (v: unknown, orElse: string) => (typeof v === "string" && v ? v : orElse);
 
-export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Promise<Result> {
+export async function orgFetch(scopeOrg: string, read: Read, tuning: Tuning = {}): Promise<Result> {
+  // GitHub org logins are case-insensitive: one canonical identity whatever casing the scope was declared with.
+  const org = scopeOrg.toLowerCase();
   const { gh, from, mode, now } = read;
   if (!("since" in from)) throw new Error("an org scope reads time cursors");
   const st = State.parse(read.state);
@@ -92,7 +94,7 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
     const queue = after === undefined ? [] : [...st.queue];
     for (const board of list(dig(conn, "nodes"))) {
       const number = Number(dig(board, "number"));
-      const project = `${org}/${number}`;
+      const project = projectKey(org, number);
       const closed = dig(board, "closed") === true;
       items.push({ at: when(dig(board, "updatedAt"), stamp), table: "project", row: { project, org, number, title: str(dig(board, "title")), url: str(dig(board, "url")), closed, source_updated_at: when(dig(board, "updatedAt"), stamp) } });
       // Open boards are read hourly; a closed one weekly (it rarely changes).
@@ -115,7 +117,7 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
 
   if (kind === "i") {
     const number = Number(a);
-    const project = `${org}/${number}`;
+    const project = projectKey(org, number);
     const r = await gh.graphql("board_items", { org, number, after: b || null }, { partial: true });
     const conn = dig(r.data, "organization", "projectV2", "items");
     // A board the account can no longer read answers 200 with a null project: that is no empty board, so nothing is removed.

@@ -401,6 +401,38 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
 }, 120_000);
 
+test("a source_new projects filter reaches a canonical board key from either owner casing, while other scopes stay exact", async () => {
+  const a = await dataWorld();
+  await a.db.owner.pool.query(
+    `create view src_github.boards as
+       select 'polygon/28'::text as project, 1::bigint as seq, now() as ingested_at, false as baseline
+       union all select 'PRJ'::text, 2::bigint, now(), false`,
+  );
+  await a.db.owner.pool.query("grant select on src_github.boards to agents_open");
+  await a.db.owner.pool.query(
+    `create view src_test.boards as
+       select 'Roadmap/2026'::text as project, 1::bigint as seq, now() as ingested_at, false as baseline`,
+  );
+  await a.db.owner.pool.query("grant select on src_test.boards to agents_open");
+  try {
+    const agent = a.as("reader-bot");
+    const projects = async (view: string, values: string[]) => ((await a.read("source_new", { view, projects: values }, agent)) as { rows: { project: string }[] }).rows.map((r) => r.project);
+    const github = (values: string[]) => projects("src_github.boards", values);
+    expect(await github(["Polygon/28"])).toEqual(["polygon/28"]);
+    expect(await github(["polygon/28"])).toEqual(["polygon/28"]);
+    expect(await github(["PRJ"])).toEqual(["PRJ"]);
+    expect(await github(["Polygon/28", "PRJ"])).toEqual(["polygon/28", "PRJ"]);
+    // A non-GitHub project value stays case-sensitive, and a missing board names the value the caller asked for.
+    expect(await projects("src_test.boards", ["Roadmap/2026"])).toEqual(["Roadmap/2026"]);
+    expect(await a.fails(() => projects("src_test.boards", ["roadmap/2026"]))).toContain("nothing ingested for roadmap/2026");
+    expect(await a.fails(() => github(["prj"]))).toContain("nothing ingested for prj");
+    expect(await a.fails(() => github(["Polygon/29"]))).toContain("nothing ingested for Polygon/29");
+  } finally {
+    await a.db.owner.pool.query("drop view src_github.boards");
+    await a.db.owner.pool.query("drop view src_test.boards");
+  }
+}, 60_000);
+
 test("a warehouse query's cursor reaches every row past the size caps, and a wide row keeps its continuation", async () => {
   const a = await dataWorld();
   const q = (sql: string, extra: Record<string, unknown> = {}) => a.read("warehouse_query", { sql, ...extra }) as Promise<{ rows: Record<string, unknown>[]; truncated: boolean; more?: string }>;

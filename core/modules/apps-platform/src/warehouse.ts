@@ -117,6 +117,17 @@ const columnOf = (s: Stream, candidates: readonly string[]) => candidates.find((
 // The column a first read looks back a day on.
 const timeOf = (s: Stream) => ["ingested_at", "observed_at", "updated_at"].find((c) => s.cols.has(c));
 
+// A GitHub board key (`owner/number`) has a case-insensitive owner and a numeric board number: match a filter on the
+// canonical stored key whichever casing the caller uses. Other project-like values (a Jira key, a space key) stay exact.
+const canonicalProject = (v: string): string => {
+  const at = v.indexOf("/");
+  return at > 0 && /^\d+$/.test(v.slice(at + 1)) ? `${v.slice(0, at).toLowerCase()}${v.slice(at)}` : v;
+};
+const filterValues = (s: Stream, k: (typeof FILTERS)[number][0], list: readonly string[] | undefined): string[] => {
+  const values = [...(list ?? [])];
+  return k === "projects" && s.schema === "src_github" ? values.map(canonicalProject) : values;
+};
+
 /** The cursor a read keeps: '' unfiltered, else a hash of its scopes and words (include_baseline only adds rows, so it is no part of it). */
 export function filterKey(f: Filter): string {
   const list = (x?: string[]) => [...new Set(x ?? [])].sort();
@@ -138,7 +149,7 @@ function whereOf(s: Stream, f: Filter, cursor: number | null, p: (x: unknown) =>
     if (!list?.length) continue;
     const col = columnOf(s, candidates);
     if (!col) throw new Refused(`${s.schema}.${s.view} has no ${k} filter (it needs a ${candidates.join(", ")} column)`);
-    where.push(`${ident(col)} = ANY(${p(list)}::text[])`);
+    where.push(`${ident(col)} = ANY(${p(filterValues(s, k, list))}::text[])`);
   }
   if (f.q) {
     if (!s.cols.has("tsv")) throw new Refused(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
@@ -201,17 +212,19 @@ export async function checkScopes(ctx: HostApi, s: Stream, f: Filter, siblings: 
   for (const [k, candidates] of FILTERS) {
     const want = [...new Set(f[k] ?? [])];
     if (!want.length) continue;
+    const match = filterValues(s, k, want);
     // A changes view has rows only for changed entities, so every view of the same source counts.
     const homes = [...siblings.values()].flatMap((x) => {
       const col = columnOf(x, candidates);
       return col ? [{ ...x, col }] : [];
     });
     const exists = (u: string) => homes.map((h) => `EXISTS (SELECT 1 FROM ${ident(h.schema)}.${ident(h.view)} WHERE ${ident(h.col)} = ${u})`).join(" OR ");
-    const missing = homes.length ? await read(ctx, `SELECT u FROM unnest($1::text[]) u WHERE NOT (${exists("u")})`, [want]) : want.map((u) => ({ u }));
+    const missing = homes.length ? await read(ctx, `SELECT u FROM unnest($1::text[]) u WHERE NOT (${exists("u")})`, [match]) : match.map((u) => ({ u }));
     const every = homes.map((h) => `SELECT ${ident(h.col)} AS s FROM ${ident(h.schema)}.${ident(h.view)}`).join(" UNION ");
     for (const m of missing.slice(0, 5)) {
-      const u = z.string().parse(m.u);
-      const like = `%${(u.split("/").pop() ?? u).toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+      const key = z.string().parse(m.u);
+      const u = want.find((v) => filterValues(s, k, [v])[0] === key) ?? key;
+      const like = `%${(key.split("/").pop() ?? key).toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
       const near = every ? await read(ctx, `SELECT s FROM (${every}) x WHERE s ILIKE $1 ORDER BY s LIMIT 6`, [like]) : [];
       const some = near.length ? near : every ? await read(ctx, `SELECT s FROM (${every}) x WHERE s IS NOT NULL ORDER BY s LIMIT 10`) : [];
       bad.push(`${u} (${near.length ? "did you mean" : "some that exist:"} ${some.map((r) => String(r.s)).join(", ")})`);
