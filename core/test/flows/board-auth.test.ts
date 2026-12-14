@@ -139,14 +139,18 @@ test("sign-in needs TOTP", async () => {
   expect((await codes.json()).codes.length).toBeGreaterThan(0);
 });
 
-test("the session names the owner by the display name setting, not the account value sign-up was given", async () => {
+test("the greeting name is the display name setting, never an account name that verifies as the password", async () => {
   const b = await setup();
-  // The account row can hold anything sign-up was handed (an autofilled field, an install-time value); the display name is a setting.
-  await b.w.db.owner.tx((tx) => tx.query("update core.users set name = $2 where id = $1", [b.user, "credential-sentinel"]));
   const cookie = await b.signIn();
-  expect(await (await b.at("/api/session", { headers: { cookie } })).json()).toMatchObject({ name: "credential-sentinel" });
+  // First-run autofill once put the password in the name box, and that value reached core.users.name.
+  await b.w.db.owner.tx((tx) => tx.query("update core.users set name = $2 where id = $1", [b.user, owner.password]));
+  expect(await (await b.at("/api/session", { headers: { cookie } })).json()).toMatchObject({ name: "Owner" });
   await b.set("owner_name", "Alice Example");
   expect(await (await b.at("/api/session", { headers: { cookie } })).json()).toMatchObject({ name: "Alice Example" });
+  // A new account can't store the password as its name in the first place.
+  const same = await b.post("/api/people", cookie, { email: "same@example.com", name: owner.password, password: owner.password });
+  expect([same.status, (await same.json()).code]).toEqual([422, "invalid"]);
+  expect((await b.w.q("select 1 from core.users where email = 'same@example.com'")).length).toBe(0);
 });
 
 test("over https the session cookies are __Host-, a planted plain one is ignored, and sign-out clears them", async () => {

@@ -53,11 +53,25 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
   const audit = (ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }) =>
     d.store.tx((tx) => recordUserAction(tx, ws, user, a));
   const oidcMode = (ws: WorkspaceId) => d.settingOf(ws, "login") === "oidc";
-  // The owner's display name is the "Your name" setting (what the board and the agents call them); the account row is only the
-  // value sign-up was given, so it is the fallback until that setting is saved.
-  const displayName = (ws: WorkspaceId, stored: unknown) => {
+  // The owner's display name is the "Your name" setting (what the board and the agents call them). The account row is only what
+  // sign-up was given: first-run autofill once put the password in the name box, so a stored name that verifies as the password
+  // is never shown.
+  const nameChecks = new Map<string, Promise<boolean>>();
+  const displayName = async (ws: WorkspaceId, user: UserId, stored: unknown) => {
     const chosen = z.string().trim().min(1).max(500).safeParse(d.settingOf(ws, "owner_name"));
-    return chosen.success ? chosen.data : typeof stored === "string" ? stored : "";
+    if (chosen.success) return chosen.data;
+    if (typeof stored !== "string" || !stored.trim()) return "Owner";
+    const key = JSON.stringify([user, stored]);
+    let check = nameChecks.get(key);
+    if (!check) {
+      if (nameChecks.size >= 256) nameChecks.clear();
+      check = d.identity.nameIsCredential(user, stored).catch((e: unknown) => {
+        nameChecks.delete(key);
+        throw e;
+      });
+      nameChecks.set(key, check);
+    }
+    return (await check) ? "Owner" : stored;
   };
   // The committed sign-in policy, not the settings view (which follows a save a moment later): a recovery code is minted only for it.
   const committedOidc = async (ws: WorkspaceId) => (await d.store.tx((tx) => d.login(tx, ws))).oidc;
@@ -212,7 +226,7 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       const { rows } = await d.store.pool.query("select name, role from core.users where id = $1", [user]);
       // Every session the core holds is ready: TOTP confirmed at sign-in, or the OIDC provider's second factor.
       const oidc = oidcMode(ws);
-      return { user, name: displayName(ws, rows[0]?.name), role: rows[0]?.role, ready: true, login: oidc ? "oidc" : "password", build: d.build ?? "", recoveryNeeded: oidc && (await d.identity.recoveryNeeded(ws, user)) };
+      return { user, name: await displayName(ws, user, rows[0]?.name), role: rows[0]?.role, ready: true, login: oidc ? "oidc" : "password", build: d.build ?? "", recoveryNeeded: oidc && (await d.identity.recoveryNeeded(ws, user)) };
     }),
     on("GET /api/sessions", async ({ user, req }) => ({ sessions: await d.identity.sessions(user, req.headers.get("cookie") ?? "") })),
     on("DELETE /api/sessions/:id", async ({ ws, user, params }) =>

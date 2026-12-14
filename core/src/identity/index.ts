@@ -314,6 +314,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       after?: (tx: Tx, id: UserId) => Promise<void>,
     ): Promise<UserId | Refusal> {
       if (!z.email().safeParse(b.email).success) return refuse("invalid_email", "that is not an email address");
+      if (b.name.trim() === b.password) return refuse("invalid", "the name is the password: choose a name that is not your password");
       const weak = await lengthProblem(b.password);
       if (weak) return weak;
       const hash = await (await auth.$context).password.hash(b.password);
@@ -345,6 +346,14 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       fails.delete(key);
       return { enrolled: p.enrolled };
     }),
+
+    /** Whether `name` is this account's password: first-run autofill once put the credential in the name box. */
+    async nameIsCredential(user: UserId, name: string): Promise<boolean> {
+      const { rows } = await store.pool.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential'`, [user]);
+      const hash: unknown = rows[0]?.password;
+      if (typeof hash !== "string") return false;
+      return (await auth.$context).password.verify({ hash, password: name });
+    },
 
     /** A portable backup's enrolment (`aidenhq key-wraps`): the owner's password, checked against the stored hash, wraps the data key
      *  when no wrap is bound to that hash. True when one now is. No session, and no sign-in lockout to count against: the verb is root's. */
