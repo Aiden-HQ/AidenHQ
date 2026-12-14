@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { lockHead } from "../../events/index.ts";
 import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
-import { lockNumbering, lockRoutine, tryLockRoutine, type Store, type Tx } from "../../store/index.ts";
+import { lockNumbering, tryLockRoutine, type Store, type Tx } from "../../store/index.ts";
 import { routineModel } from "../routine-model.ts";
 import { Selector } from "@aidenhq/core-sdk";
 import { applyPending, lockQuestions, authorityFor, close, createTask, emit, enqueue, type W, type WorkDeps } from "../tasks.ts";
@@ -51,14 +51,7 @@ const ROUTINE_TOOLS = `(select case when sc.task_template ? 'tools' then array(s
 export const ROUTINE_COLS = `s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, ${ROUTINE_HELD} as held, ${ROUTINE_DUE} as due_at`;
 export const AGENT_COLS = `${ROUTINE_COLS}, s.workspace_id, s.history, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_PAUSED} as paused`;
 
-/** The routine lock a subscription's bound schedule row names: the same (module, key) a slot files under. */
-export async function lockRoutineFor(tx: Tx, ws: WorkspaceId, scheduleId: string | null): Promise<void> {
-  if (!scheduleId) return;
-  const { rows } = await tx.query("select module, key from core.schedules where workspace_id = $1 and id = $2", [ws, scheduleId]);
-  if (rows[0]) await lockRoutine(tx, ws, z.string().nullable().parse(rows[0].module) ?? "", z.string().nullable().parse(rows[0].key) ?? "");
-}
-
-/** `lockRoutineFor` without waiting: false when a slot or another delivery holds the routine. */
+/** The routine lock a subscription's bound schedule row names, without waiting: false when a slot, delivery or batch holds it. */
 export async function tryLockRoutineFor(tx: Tx, ws: WorkspaceId, scheduleId: string | null): Promise<boolean> {
   if (!scheduleId) return true;
   const { rows } = await tx.query("select module, key from core.schedules where workspace_id = $1 and id = $2", [ws, scheduleId]);
@@ -66,15 +59,21 @@ export async function tryLockRoutineFor(tx: Tx, ws: WorkspaceId, scheduleId: str
   return row ? tryLockRoutine(tx, ws, z.string().nullable().parse(row.module) ?? "", z.string().nullable().parse(row.key) ?? "") : true;
 }
 
-/** The schedule an agent's standing subscription is filed under, under that subscription row's lock (`undefined`: no row). */
-export async function lockedStandingSchedule(w: W, agent: AgentId, routine: string | null): Promise<string | null | undefined> {
+/**
+ * The standing subscription an enqueue targets (`undefined`: not exactly one), read without its row's lock: the task it
+ * stands on and the schedule that decides its slot. A caller locks that task before the subscription row, as a module
+ * refresh does, and checks both again once it holds the row.
+ */
+export async function standingTarget(w: W, agent: AgentId, routine: string | null): Promise<{ task: TaskId | null; schedule: string | null } | undefined> {
   const { rows } = await w.tx.query(
-    `select s.schedule_id from core.subscriptions s
+    `select s.task_id, s.schedule_id from core.subscriptions s
      where s.workspace_id = $1 and s.agent_id = $2 and s.owner_kind = 'agent' and (s.task_id is not null or s.routine is not null)
-       and ($3::text is null or s.routine = $3) for update of s`,
+       and ($3::text is null or s.routine = $3)`,
     [w.ws, agent, routine],
   );
-  return rows.length === 1 ? z.string().nullable().parse(rows[0].schedule_id) : undefined;
+  const row = rows[0];
+  if (rows.length !== 1 || !row) return undefined;
+  return { task: TaskId.nullable().parse(row.task_id), schedule: z.string().nullable().parse(row.schedule_id) };
 }
 
 const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });

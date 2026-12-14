@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   lockAgentsRead, lockAppRole, lockAppSchema, lockFiling, lockAppsReconcile, lockAppThread, lockAutonomy, lockBlockers, lockChat, lockDeclarations, lockHostRevisions, lockIncident, lockKeyWraps, lockMemory, lockNotice, lockNotifyBrake,
-  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockRoutine, lockSetupLink, lockSigninPage, lockSpendKey, lockSummon, lockTeam, lockVolume, tryLockRoutine, tryLockVolume,
+  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockSetupLink, lockSigninPage, lockSpendKey, lockSummon, lockTeam, lockVolume, tryLockRoutine, tryLockVolume,
 } from "../../src/store/index.ts";
 import { AgentId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { withDb } from "../harness.ts";
@@ -25,7 +25,7 @@ const cases: [string, (tx: Q) => Promise<unknown>, string, unknown[]][] = [
   ["lockChat", (tx) => lockChat(tx, W, A, "slack:C1"), "hashtextextended('core.chat:' || $1 || ':' || $2 || ':' || $3, 0)", [W, A, "slack:C1"]],
   ["lockBlockers", (tx) => lockBlockers(tx, W), "hashtext('core.task_blockers:' || $1)", [W]],
   ["lockTeam", (tx) => lockTeam(tx, W, "web"), "hashtext('core.team:' || $1 || ':' || $2)", [W, "web"]],
-  ["lockRoutine", (tx) => lockRoutine(tx, W, "mod", "daily#2"), "hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1))", [W, "mod", "daily"]],
+  ["tryLockRoutine", (tx) => tryLockRoutine(tx, W, "mod", "daily#2"), "hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1))", [W, "mod", "daily"]],
   ["lockAppsReconcile", (tx) => lockAppsReconcile(tx, W), "hashtext('core.apps.reconcile:' || $1)", [W]],
   ["lockIncident", (tx) => lockIncident(tx, W, "m:x"), "hashtextextended($1, 0)", [`${W}:m:x`]],
   ["lockSigninPage", (tx) => lockSigninPage(tx, "signin:k"), "hashtextextended($1, 0)", ["signin:k"]],
@@ -101,7 +101,7 @@ test("tryLockRoutine takes a free routine and finds a slot's line holding it", a
   const probe = await db.store.pool.connect();
   try {
     await holder.query("begin");
-    await lockRoutine(holder, W, "mod", "daily#2");
+    expect(await tryLockRoutine(holder, W, "mod", "daily#2")).toBe(true);
     await probe.query("begin");
     expect(await tryLockRoutine(probe, W, "mod", "daily")).toBe(false);
     expect(await tryLockRoutine(probe, W, "mod", "other")).toBe(true);

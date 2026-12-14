@@ -1187,6 +1187,45 @@ test("an event delivered as a routine's slot fires starts one run, not two", () 
     }
   }));
 
+test("a module batch that enqueues to a routine's task and comments on it locks the task before the subscription", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    const task = await standing(s, r);
+    await s.subscribe("watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]);
+    // One batch: an input for the routine's standing task, and a comment on it. `hello` misses the routine's own filter,
+    // so only the module batch touches the task.
+    s.ref.handle = async (events) =>
+      events.flatMap((e) => [
+        { kind: "enqueue", position: e.position, agent: "biller", routine: "billing.invoices", body: { look: "invoice" } },
+        { kind: "comment", position: e.position, task, body: "the batch saw it" },
+      ]);
+    const routineSub = await r.sub();
+    // A module refresh holds the standing task first (`stampStandingModule`), then writes its subscription: the order the
+    // batch must take too, or the two deadlock.
+    const blocker = await s.w.db.owner.pool.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query("select 1 from core.tasks where id = $1 for no key update", [task]);
+      await s.send({ id: "m1", text: "hello" });
+      const passing = s.w.core.pass();
+      await until(
+        "the batch waits on the standing task",
+        async () =>
+          ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%for no key update%' limit 1")).rowCount ?? 0) > 0,
+        5_000,
+      );
+      // Its subscription write would deadlock against a batch that locked the subscription before the task.
+      await blocker.query("update core.subscriptions set position = position where id = $1", [routineSub]);
+      await blocker.query("commit");
+      await passing;
+      expect(await s.w.q("select 1 from core.comments where task_id = $1 and body = 'the batch saw it'", [task])).toHaveLength(1);
+      expect(await s.w.q("select 1 from core.inputs where task_id = $1 and body->'body'->>'look' = 'invoice'", [task])).toHaveLength(1);
+    } finally {
+      await blocker.query("rollback").catch(() => undefined);
+      blocker.release();
+    }
+  }));
+
 test("a renamed routine carries its open standing task to the successor instead of filing a second", () =>
   run(async (s) => {
     const r = await routine(s, "biller", "billing.invoices");
@@ -1583,7 +1622,8 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
     s.handled.length = 0;
     await s.w.tx((x) => close(x, t, "done", s.w.owner));
     await drained(s, sub!);
-    const seen = s.handled.flat().filter((e) => e.kind === "task.done");
+    // A deferred batch (the routine busy with a delivery or slot) hands its events again; its effects commit once, by key.
+    const seen = [...new Map(s.handled.flat().filter((e) => e.kind === "task.done").map((e) => [e.position, e])).values()];
     expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
     const done = { number: n, data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] };
     expect(seen[0]?.body).toEqual(done);

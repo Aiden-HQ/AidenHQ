@@ -10,11 +10,13 @@
 //   - routing: `lockNumbering`, then `lockTeam`; the sign-in page lock (`lockSigninPage`) comes after the task-number lock;
 //   - a settings save: `lockRevisions` (a keyed retry), then `lockDeclarations` (when it touches declarations), then
 //     `lockHostRevisions`, with `lockAutonomy` (exclusive) last; a claim reads autonomy (shared) after its row locks;
-//   - a routine's event delivery, and a module effect that enqueues to its standing task: the subscription row lock, then
-//     `lockRoutine` (both try it; a busy routine defers to a later pass), then the filing (`lockNumbering`, then the head);
-//     a routine's slot: `lockRoutine` (tried too, so a delivery working the routine defers the slot, not the scheduler
-//     lane), then the filing of its run (`lockNumbering`, then the head); an incident: `lockIncident`, then the filing of
-//     its task (`lockNumbering`).
+//   - a routine's event delivery: the subscription row lock, then `tryLockRoutine` (a slot or batch working the routine
+//     defers the delivery), then the filing (`lockNumbering`, then the head);
+//   - a module effect that enqueues to a routine's standing task: the task row, then `tryLockRoutine`, then the
+//     subscription row, then the filing: a task before its subscription, the order a module refresh takes them, so the
+//     two never deadlock; a routine's slot: `tryLockRoutine` (so a delivery or batch working the routine defers
+//     the slot, not the scheduler lane), then the filing of its run (`lockNumbering`, then the head);
+//   - an incident: `lockIncident`, then the filing of its task (`lockNumbering`).
 // The others (`lockBlockers`, `lockAppsReconcile`, `lockVolume` ...) guard one check-then-write and are held across none of the above.
 import type { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
 
@@ -36,9 +38,7 @@ export const lockChat = (tx: Q, ws: WorkspaceId, agent: AgentId, conversation: s
 export const lockBlockers = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext('core.task_blockers:' || $1)", [ws]);
 /** One team's routing. */
 export const lockTeam = (tx: Q, ws: WorkspaceId, name: string) => xact(tx, "hashtext('core.team:' || $1 || ':' || $2)", [ws, name]);
-/** One routine, across the schedule lines of it (`<key>#2` is the same routine as `<key>`). */
-export const lockRoutine = (tx: Q, ws: WorkspaceId, module: string, key: string) => xact(tx, "hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1))", [ws, module, key]);
-/** The same routine lock without waiting: false when a slot or another delivery holds it. */
+/** One routine, across the schedule lines of it (`<key>#2` is the same routine as `<key>`); never waited on: false when taken. */
 export const tryLockRoutine = async (tx: Q, ws: WorkspaceId, module: string, key: string): Promise<boolean> => {
   const out = (await tx.query("select pg_try_advisory_xact_lock(hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1))) as held", [ws, module, key])) as { rows: { held?: unknown }[] }; // as: pg's untyped row
   return out.rows[0]?.held === true;

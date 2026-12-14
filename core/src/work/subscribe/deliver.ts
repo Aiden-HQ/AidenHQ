@@ -11,7 +11,7 @@ import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "@aidenhq/core-sdk";
 import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
 import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, EffectDeferred, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
-import { AGENT_COLS, AgentSub, behind, lockRoutineFor, routineInput, routineTask, subscriptionDisposition, tryLockRoutineFor, withinWindow } from "./routines.ts";
+import { AGENT_COLS, AgentSub, behind, routineInput, routineTask, subscriptionDisposition, tryLockRoutineFor, withinWindow } from "./routines.ts";
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -316,8 +316,8 @@ function readGate(tx: Tx, ws: WorkspaceId, gate: ModuleGate, who: Reader, named:
  * another pass holds it), `off` when it is not active or its fixed standing task belongs to another agent now (nothing is
  * queued for a former assignee; the share lock orders this against a reassignment). The row is locked before the schedule
  * that decides its due time is read, and the routine's lock is taken before the due time itself, so a slot that committed
- * first is seen. A live pass (`skip`) tries that lock without waiting and returns `busy` when a slot holds it, so one
- * routine's filing never holds up delivery to the rest.
+ * first is seen. Both passes try that lock without waiting and return `busy` when a slot or a batch holds it, so one
+ * routine's work never holds up delivery to the rest.
  */
 async function lockedAgentSub(w: W, id: string, lock: "skip" | "wait"): Promise<z.infer<typeof AgentSub> | "gone" | "off" | "busy"> {
   const read = `select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`;
@@ -329,11 +329,7 @@ async function lockedAgentSub(w: W, id: string, lock: "skip" | "wait"): Promise<
   // The lock key is the schedule row's own module and key (never the routine's text): a slot's `#2` line locks the same
   // routine as its base row.
   const schedule = z.string().nullable().parse(locked.rows[0]?.schedule_id);
-  if (schedule) {
-    if (lock === "skip") {
-      if (!(await tryLockRoutineFor(w.tx, w.ws, schedule))) return "busy";
-    } else await lockRoutineFor(w.tx, w.ws, schedule);
-  }
+  if (schedule && !(await tryLockRoutineFor(w.tx, w.ws, schedule))) return "busy";
   const s = AgentSub.parse((await w.tx.query(read, [w.ws, id])).rows[0]);
   if (s.state !== "active") return "off";
   if (!s.routine && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [w.ws, s.task_id, s.agent_id])).rowCount) return "off";
