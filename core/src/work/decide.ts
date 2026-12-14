@@ -274,23 +274,27 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
 
 // One reply per ask (`work/asks.ts`): who holds an ask's reply, as the reservation reads it under the ask's row lock.
 // `holder`: the state of the write whose effect key holds the reservation (null when no such write is recorded); `mine`: the
-// state of this effect key's own write, if one is recorded (its own replay).
-type ReplyFacts = { state: "open" | "reserved" | "sent" | "unknown" | "dropped"; holds: string | null; reservedAt: Date | null; holder: string | null; mine: string | null };
+// state of this effect key's own write, if one is recorded (its own replay); `holderLive`: the holder's attempt still runs (or the
+// holder is no attempt's write).
+type ReplyFacts = { state: "open" | "reserved" | "sent" | "unknown" | "dropped"; holds: string | null; reservedAt: Date | null; holder: string | null; holderLive: boolean; mine: string | null };
 /** Writes that ended with nothing delivered: their reservation is free again. */
 export const NO_EFFECT: readonly string[] = ["failed", "refused", "cancelled"];
 const ENDED: readonly string[] = ["delivered", "unknown", ...NO_EFFECT];
 /**
  * Whether `effect` may hold the ask's one reply: `take` moves it to this key, `owned` keeps it as it is, `lost` refuses. Its own
  * key holds it in any state; a replay of its own write that already ended changes nothing; an open ask is taken; a reservation
- * whose write ended with no effect, or that recorded no write within `leaseMs`, is taken over. Anything else is another sender's.
+ * whose write ended with no effect is taken over, and after `leaseMs` so is one that recorded no write or whose write never left
+ * `intent` while its attempt ended. A write sending or unknown is never taken over. Anything else is another sender's.
  */
 export function replyReservation(f: ReplyFacts, effect: string, now: Date, leaseMs: number): "take" | "owned" | "lost" {
   if (f.holds === effect) return "owned";
   if (f.mine !== null && ENDED.includes(f.mine)) return "owned";
   if (f.state === "open") return "take";
   if (f.state !== "reserved") return "lost";
-  if (f.holder !== null) return NO_EFFECT.includes(f.holder) ? "take" : "lost";
-  return f.reservedAt !== null && now.getTime() - f.reservedAt.getTime() >= leaseMs ? "take" : "lost";
+  if (f.holder !== null && NO_EFFECT.includes(f.holder)) return "take";
+  const lapsed = f.reservedAt !== null && now.getTime() - f.reservedAt.getTime() >= leaseMs;
+  const stranded = f.holder === null || ((f.holder === "intent" || f.holder === "awaiting_decision") && !f.holderLive);
+  return lapsed && stranded ? "take" : "lost";
 }
 
 // The usefulness gate (`gate: useful`): what code checks before it posts a representative's words.

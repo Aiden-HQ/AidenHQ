@@ -14,7 +14,7 @@ type ActionClaim = { capability: string; version: number; resource: string; tran
 /** How long a reservation may stand with no write recorded under its key before another sender may take it. */
 const REPLY_LEASE_MS = 15 * 60_000;
 
-const AskRow = z.object({ state: z.enum(["open", "reserved", "sent", "unknown", "dropped"]), holds: z.string().nullable(), reserved_at: z.date().nullable(), holder: z.string().nullable(), mine: z.string().nullable(), gated: z.boolean(), now: z.date() });
+const AskRow = z.object({ state: z.enum(["open", "reserved", "sent", "unknown", "dropped"]), holds: z.string().nullable(), reserved_at: z.date().nullable(), holder: z.string().nullable(), holder_live: z.boolean(), mine: z.string().nullable(), gated: z.boolean(), now: z.date() });
 
 /**
  * `open → reserved` for this write's effect key, in the transaction recording the reply's intent and again at every leg's claim:
@@ -23,17 +23,18 @@ const AskRow = z.object({ state: z.enum(["open", "reserved", "sent", "unknown", 
  */
 async function reserveReply(tx: Tx, ws: WorkspaceId, ask: string, effect: string): Promise<Reservation> {
   const { rows } = await tx.query(
-    `select a.reply_state as state, a.reply_effect as holds, a.reserved_at, h.state as holder, m.state as mine,
+    `select a.reply_state as state, a.reply_effect as holds, a.reserved_at, h.state as holder, coalesce(ha.state = 'running', true) as holder_live, m.state as mine,
             coalesce(m.state = 'intent' and m.rules->>'gated' = 'true', false) as gated, now() as now
        from core.asks a
        left join core.writes h on h.workspace_id = a.workspace_id and h.effect_key = a.reply_effect
+       left join core.attempts ha on ha.workspace_id = h.workspace_id and ha.id = h.attempt_id
        left join core.writes m on m.workspace_id = a.workspace_id and m.effect_key = $3
       where a.workspace_id = $1 and a.id = $2 for update of a`,
     [ws, ask, effect],
   );
   if (!rows[0]) throw new Error(`ask ${ask} is missing`);
   const f = AskRow.parse(rows[0]);
-  const r = replyReservation({ state: f.state, holds: f.holds, reservedAt: f.reserved_at, holder: f.holder, mine: f.mine }, effect, f.now, REPLY_LEASE_MS);
+  const r = replyReservation({ state: f.state, holds: f.holds, reservedAt: f.reserved_at, holder: f.holder, holderLive: f.holder_live, mine: f.mine }, effect, f.now, REPLY_LEASE_MS);
   if (r === "lost") return "lost";
   if (f.gated && f.state !== "sent" && f.state !== "unknown") {
     const thread = await threadSince(tx, ws, ask);
@@ -154,7 +155,8 @@ export async function gateAnswer(tx: Tx, ws: WorkspaceId, run: { attempt: string
         and exists (select 1 from core.inputs n where n.workspace_id = k.workspace_id and n.agent_id = a.agent_id and n.task_id = a.task_id and n.ask_id = k.id and n.revision <= coalesce(a.handled, wi.to_rev))`,
     [ws, policy.id, refs("rel:"), policy.root, refs("msg:"), run.attempt],
   );
-  const v = gateVerdict({ verdict, refs: new Set(found.rows.map((r) => String(r.ref))), own: `msg:${ask.message}`, thread: await threadSince(tx, ws, at.ask_id) });
+  // The run's own ask is always one it was given; it shows what was asked, never what answers it.
+  const v = gateVerdict({ verdict, refs: new Set([`msg:${ask.message}`, ...found.rows.map((r) => String(r.ref))]), own: `msg:${ask.message}`, thread: await threadSince(tx, ws, at.ask_id) });
   if (v.pass) return v;
   await recordDecision(tx, ws, { policy: policy.id, ask: at.ask_id, stage: "gate", outcome: "refused", detail: `${v.field}: ${v.why}` });
   if (v.field === "thread") await tx.query("update core.asks set reply_state = 'dropped' where workspace_id = $1 and id = $2 and reply_state = 'open'", [ws, at.ask_id]);

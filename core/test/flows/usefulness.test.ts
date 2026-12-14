@@ -35,20 +35,26 @@ const post = async (m: { resource?: string; thread?: string; author?: string; bo
 const askOf = async (line: { id: string; position: bigint }, policy?: string) =>
   (await l.tx((w) => recordAsk(w.tx, w.ws, { key: `chat|${line.id}`, position: line.position, principal: asker, conversation: "chat|acct|C1|", message: line.id, at: new Date(), ...(policy ? { policy } : {}) }))).id;
 
-// An agent's attempt waiting on its box, bound to a represent policy (gate useful) and an ask, as admission (L8) will bind it.
-async function represented(key: string, o: { gate?: "useful" | "none" } = {}) {
+// An agent's attempt waiting on its box.
+async function onBox(key: string) {
   const agent: AgentId = await l.agent(key);
   const task = await l.task(agent, { title: "Answer the colleague" });
   const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
   const owner = await l.core.store.tx((tx) => itemOwner(tx, ws(), String(row.work_item)));
   if (!owner.ref) throw new Error("no attempt");
+  return { agent, task, attempt: owner.ref.attempt };
+}
+
+// An agent's attempt waiting on its box, bound to a represent policy (gate useful) and an ask, as admission (L8) will bind it.
+async function represented(key: string, o: { gate?: "useful" | "none" } = {}) {
+  const { agent, task, attempt } = await onBox(key);
   const policy = await l.tx((w) => recordPolicy(w.tx, w.ws, { kind: "represent", provenance: "claim", principal: asker, agent, offer: { name: "represent", version: 1 }, uses: [], gate: o.gate ?? "useful", context: "conversation", conversation: `chat|acct|C1|${key}`, budget: { sender: `slack:T1:${ASKER}`, conversation: null } }));
   const line = await post();
   const ask = await askOf(line, policy.id);
-  await l.q("update core.attempts set policy_id = $2, ask_id = $3 where id = $1", [owner.ref.attempt, policy.id, ask]);
+  await l.q("update core.attempts set policy_id = $2, ask_id = $3 where id = $1", [attempt, policy.id, ask]);
   const release = (id: string, p = policy.id) => l.q("insert into core.request_releases (workspace_id, id, policy_id, capability, version, resource, tier) values ($1, $2, $3, 'core.request_status', 1, 'r', 'team')", [l.ws, id, p]);
-  const gate = (v: AnswerVerdict) => l.core.store.tx((tx) => gateAnswer(tx, ws(), { attempt: owner.ref!.attempt, task, agent }, v));
-  return { agent, task, policy, line, ask, release, gate, attempt: owner.ref.attempt };
+  const gate = (v: AnswerVerdict) => l.core.store.tx((tx) => gateAnswer(tx, ws(), { attempt, task, agent }, v));
+  return { agent, task, policy, line, ask, release, gate, attempt };
 }
 
 test("each failing field of the gate holds the reply back, and a deferral citing only the question is never posted", async () => {
@@ -69,7 +75,10 @@ test("each failing field of the gate holds the reply back, and a deferral citing
   expect(await field({ evidence: [] })).toBe("evidence");
   expect(await field({ evidence: ["rel:f1", "https://example.com"] })).toBe("evidence");
   // "I've asked the owner" dressed as a confident answer rests on nothing but the ask itself.
-  expect(await field({ kind: "progress", evidence: [`msg:${r.line.id}`], text: "I've asked the owner and will get back to you." })).toBe("evidence");
+  const deferral = await r.gate({ ...g, kind: "progress", evidence: [`msg:${r.line.id}`], text: "I've asked the owner and will get back to you." });
+  expect(deferral).toMatchObject({ pass: false, field: "evidence", why: "it cited nothing beyond the question itself" });
+  // The question beside real evidence is fine.
+  expect(await r.gate({ ...g, evidence: [`msg:${r.line.id}`, "rel:f1"] })).toEqual({ pass: true });
   // A conversation that can no longer be read again is not a quiet one, but nobody is known to have answered: the ask stays open.
   await l.q("update core.asks set first_position = 999999999 where id = $1", [r.ask]);
   expect(await field({})).toBe("unread");
@@ -240,10 +249,24 @@ test("a crash before the write frees it after the lease", async () => {
   await l.q("update core.asks set reserved_at = now() - interval '15 minutes 1 second' where id = $1", [ask]);
   expect(await reserve(ask, "next")).toBe("owned");
   expect(await stateOf(ask)).toEqual({ reply_state: "reserved", reply_effect: "next" });
-  // A reservation whose write is still live is never taken over, however old.
-  await write(ask, "next", "sending");
+  // A reservation whose write is sending is never taken over, however old.
+  const sending = await write(ask, "next", "sending");
   await l.q("update core.asks set reserved_at = now() - interval '1 day' where id = $1", [ask]);
   expect(await reserve(ask, "third")).toBe("lost");
+  // One cancelled without a settle (a run's pending decision cancelled) is free at once.
+  await l.q("update core.writes set state = 'cancelled' where id = $1", [sending]);
+  expect(await reserve(ask, "third")).toBe("owned");
+}, 60_000);
+
+test("a reply left in intent by an attempt that ended is free after the lease, never while its attempt runs", async () => {
+  const b = await onBox("stranded");
+  const ask = await askOf(await post());
+  expect(await reserve(ask, "s1")).toBe("owned");
+  await l.q(`insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, args, digest, effect_key, authority, state, ask_id) values ($1, $2, $3, $4, 'chat', 'reply', '{}', 'd', 's1', 'external', 'intent', $5)`, [l.ws, b.attempt, b.task, b.agent, ask]);
+  await l.q("update core.asks set reserved_at = now() - interval '1 hour' where id = $1", [ask]);
+  expect(await reserve(ask, "s2")).toBe("lost");
+  await l.q("update core.attempts set state = 'superseded', waiting = null where id = $1", [b.attempt]);
+  expect(await reserve(ask, "s2")).toBe("owned");
 }, 60_000);
 
 test("an unknown delivery is never resent", async () => {
