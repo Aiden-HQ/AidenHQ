@@ -118,6 +118,8 @@ export type Env = {
   // The same with the bot token of the agent app an entry (`slack:app:<app id>`) names.
   entryApi(entry: string, method: string, params?: Record<string, string>): Promise<Obj>;
   read(name: string, params: unknown[]): Promise<Obj[]>;
+  // Whether the kernel holds an ask still waiting for its reply in a thread of this team's channel.
+  openAsk(team: string, channel: string, thread: string): Promise<boolean>;
   // The account's Slack team (vendor identity, the rows' `team_id`), its address and the signed-in user there. `refresh`
   // asks Slack again (a sign-in may have moved to another workspace) and records which account this team belongs to.
   identity(refresh?: boolean): Promise<{ team: string; domain: string; user: string }>;
@@ -512,7 +514,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     });
   };
   // A thread's participation: the owner started it, answered in it, or the warehouse already knows it holds them.
-  const participates = async (root: Obj | undefined, replies: Obj[], ts: string) => owner !== undefined && (root?.user === owner || strings(root?.reply_users).includes(owner) || replies.some((m) => m.user === owner) || (await known()).has(ts));
+  const participates = async (root: Obj | undefined, replies: Obj[], ts: string) => owner !== undefined && (root?.user === owner || strings(root?.reply_users).includes(owner) || replies.some((m) => m.user === owner) || (await known()).has(ts) || (await env.openAsk(team.team, channel, ts)));
   const readThread = async (ts: string, fromTs: string) => {
     try {
       const all: Obj[] = [];
@@ -732,6 +734,7 @@ export type Push = {
   ask(account: string): (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>;
   // The source's own read SQL (the workspace's known bots).
   read: Env["read"];
+  openAsk: Env["openAsk"];
   // The verified own app of an agent: its app, its bot and its workspace.
   appOf(agent: string): Promise<{ agent: string; app_id: string; bot_user: string } | undefined>;
   // A pairing code the user sent the bot in a DM, kept until the delivery's event is committed (the kernel has accepted the
@@ -777,6 +780,9 @@ async function appWebhook(push: Push, payload: unknown): Promise<WebhookResult> 
   const route = routeFor(push.read, team, proven, dm);
   await route.observe?.(str(ev.text) ?? "");
   const e = eventOf(body, owner, route)?.event;
+  // A colleague's unaddressed reply under an open ask is kept too: the usefulness gate re-reads the thread for it.
+  const thread = str(ev.thread_ts);
+  if (e && !e.to_agent && channel && thread && thread !== str(ev.ts) && (await push.openAsk(team, channel, thread))) return { account, scope: channel, items: [{ at: tsDate(ev.ts) ?? iso(push.now()), events: [e], requiredBy: ["intake"] }] };
   if (!e?.to_agent || e.entry !== entry) return nothing;
   // An app's DM is event-only (no warehouse row), so its scope state is the durable proof that the conversation was served.
   return { account, scope: str(ev.channel) ?? "-", items: [{ at: tsDate(ev.ts) ?? iso(push.now()), events: [e], requiredBy: ["intake"] }], state: { set: { served: true } } };
@@ -854,11 +860,12 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     const route = routeFor(push.read, team, paired, dm);
     await route.observe?.(str(ev.text) ?? "");
     let mapped = await withContext(push.read, team, eventOf(p, owner, route), str(ev.channel), str(ev.ts), owner);
-    // A reply in a thread the warehouse knows the owner is in is needed too, whoever it names.
+    // A reply in a thread the warehouse knows the owner is in is needed too, whoever it names, and so is one under an ask the kernel
+    // still holds open: the usefulness gate re-reads the thread for someone else's answer before an agent's reply goes out.
     const thread = str(ev.thread_ts);
     if (mapped && !mapped.needed && thread && thread !== str(ev.ts) && channel !== "-") {
       const rows = await push.read("thread_known", [team, channel, thread, owner ?? "-", Object.keys(botsOf(paired))]);
-      if (rows.length) mapped = { ...mapped, needed: true };
+      if (rows.length || (await push.openAsk(team, channel, thread))) mapped = { ...mapped, needed: true };
     }
     // A pin is state as well as an event: the scope's held pins follow it, so the daily listing announces nothing already seen.
     if (mapped?.event.kind === "reaction_added" || mapped?.event.kind === "reaction_removed") {
