@@ -114,9 +114,10 @@ export const CORE_DECLS = {
   },
   ask: {
     access: "write", fenced: false, asks: true,
-    text: `A judgement you can't make yourself, even with your handbook, the brief, the owner's decisions and the advisor, goes to whoever makes it: ask them and wait for the answer. It goes to whoever asked for this task: the owner on their own task or your chat with them, the agent that delegated it, else the Fleet Steward, which settles it from the owner's decisions; with no Steward, the owner. \`question\` is the decision you need, with the context, the options and your recommendation. Offer \`questions\` with options (recommended first) when the answer is a choice: the owner taps one. ${OWNER_CALL_DOC}. On a task the Fleet Steward filed with \`owner_decision: true\`, an ask with no \`owner\` class reaches the owner with its options. The answer comes back to this run.`,
+    text: `A judgement you can't make yourself, even with your handbook, the brief, the owner's decisions and the advisor, goes to whoever makes it: ask them and wait for the answer. It goes to whoever asked for this task: the owner on their own task or your chat with them, the agent that delegated it, else the Fleet Steward, which settles it from the owner's decisions; with no Steward, the owner. \`question\` must state the actual decision: the answer wanted, the context it needs, and 2–4 options with your recommendation first when the answer is a choice; never an empty or whitespace-only body, a placeholder such as \`x\` or \`Placeholder — ignore.\`, or a bare label. Offer \`questions\` with options (recommended first) when the answer is a choice: the owner taps one. ${OWNER_CALL_DOC}. On a task the Fleet Steward filed with \`owner_decision: true\`, an ask with no \`owner\` class reaches the owner with its options. The answer comes back to this run.`,
     // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
-    schema: z.object({ question: z.string().min(1).max(4_000), questions: Questions.optional(), owner: OwnerCall.optional() }),
+    // A box validates the published JSON Schema: the pattern is what refuses a whitespace-only question there.
+    schema: z.object({ question: z.string().min(1).regex(/\S/, "needs the actual question, not whitespace").max(4_000), questions: Questions.optional(), owner: OwnerCall.optional() }),
   },
   task_list: {
     access: "read", fenced: true,
@@ -250,9 +251,10 @@ export const CORE_DECLS = {
   },
   task_handoff: {
     access: "write", fenced: false,
-    text: `Hand this task back with a comment saying what you did or need (offer \`questions\` with options, recommended first, when the answer is a choice). An owner's task goes back to the owner; your part of an owner's task (this task, or with \`task\` another part of yours) stays yours and waits for their reply, which wakes you. Any other task stays yours and its question goes to whoever asked for it (its delegator, else the Fleet Steward), whose answer wakes you. ${OWNER_CALL_DOC}.`,
+    text: `Hand this task back with a comment saying what you did or need: the result or deliverable, or the actual question or answer wanted with the context it needs and 2–4 options with your recommendation first when the answer is a choice (offer them as \`questions\`, which the owner or delegator taps). Never an empty or whitespace-only body, a placeholder such as \`x\` or \`Placeholder — ignore.\`, or a bare label. An owner's task goes back to the owner; your part of an owner's task (this task, or with \`task\` another part of yours) stays yours and waits for their reply, which wakes you. Any other task stays yours and its question goes to whoever asked for it (its delegator, else the Fleet Steward), whose answer wakes you. ${OWNER_CALL_DOC}.`,
     // `questions`: choices the owner (or the delegator) answers with one tap, recommended first, as `ask` offers them.
-    schema: z.object({ comment: z.string().min(1).max(20_000), task: Num.optional(), questions: Questions.optional(), owner: OwnerCall.optional() }),
+    // As `ask`'s: the pattern refuses whitespace in the published JSON Schema.
+    schema: z.object({ comment: z.string().min(1).regex(/\S/, "needs the actual question or answer, not whitespace").max(20_000), task: Num.optional(), questions: Questions.optional(), owner: OwnerCall.optional() }),
   },
   task_join: {
     access: "write", fenced: false,
