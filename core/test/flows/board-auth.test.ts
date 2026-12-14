@@ -10,7 +10,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
 import { firstRunRoutes, issueSetupLink, type BoardOpts } from "../../src/board/index.ts";
-import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
+import { AgentId, AttemptId, UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { runReset } from "../../src/lifecycle/index.ts";
 import { openVault, readMasterKey } from "../../src/modhost/index.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
@@ -201,6 +201,41 @@ test("the \"Your name\" setting refuses the owner's password, padded or not, and
   expect(refused[1]).toContain("That looks like your password. Enter your name.");
   expect((await save(`${owner.password} `))[0]).toBe(422);
   expect((await save("Alice Example"))[0]).toBe(200);
+});
+
+test("an agent's or member's owner_name save is not a password oracle, and the owner's own check has a budget", async () => {
+  const b = await setup();
+  const setting = (value: string, base: number) => ({ subject: { kind: "setting" as const, key: "owner_name" }, value, base });
+  const asMember = (await b.w.db.owner.tx((tx) => tx.query("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [b.w.ws]))).rows[0]?.id;
+  // A member and an agent both save the password: neither sees a password-specific answer, so neither learns anything.
+  const byMember = await b.w.core.settings.save(b.w.ws, { changes: [setting(owner.password, 0)], by: { kind: "user", user: UserId.parse(asMember) }, authority: "owner", via: "board" });
+  expect(byMember).toMatchObject({ rev: { "setting:owner_name": 1 } });
+  const agent = AgentId.parse(crypto.randomUUID());
+  const byAgent = (value: string, base: number) =>
+    b.w.core.settings.save(b.w.ws, { changes: [setting(value, base)], by: { kind: "agent", agent, attempt: AttemptId.parse(crypto.randomUUID()) }, authority: "owner", via: "agent" });
+  expect(await byAgent("Someone Else", 1)).toMatchObject({ rev: { "setting:owner_name": 2 } });
+  expect(await byAgent(owner.password, 2)).toMatchObject({ rev: { "setting:owner_name": 3 } });
+
+  // Neither save spent the owner's budget: the owner's own save still names the password.
+  const cookie = await b.signIn();
+  let base = 3;
+  const saveOwner = async (value: string) => {
+    const r = await b.post("/api/settings", cookie, { changes: [setting(value, base)] });
+    const body = (await r.json()) as { rev?: Record<string, number>; code?: string; why?: string };
+    return { status: r.status, body };
+  };
+  const named = await saveOwner(owner.password);
+  expect([named.status, named.body.why]).toEqual([422, "That looks like your password. Enter your name."]);
+  // The budget is ten checks: the refused password above, then these nine accepted names.
+  for (let i = 0; i < 9; i++) {
+    const r = await saveOwner(`Person ${i}`);
+    expect(r.status).toBe(200);
+    base = r.body.rev?.["setting:owner_name"] ?? -1;
+  }
+  const limited = await saveOwner(owner.password);
+  expect([limited.status, limited.body.code]).toEqual([429, "rate_limited"]);
+  // An agent still saves after the budget is spent: its path never checks the password.
+  expect(await byAgent("Agent Name", base)).toMatchObject({ rev: { "setting:owner_name": base + 1 } });
 });
 
 test("a cached name check is re-run after the password changes", async () => {

@@ -83,6 +83,9 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
   // A name check costs a password hash; the credential hash it was made against keys it, so a password change rechecks rather than
   // serving an answer about the old password.
   const nameChecks = new Map<string, Promise<boolean>>();
+  // A "Your name" save that checks the password is a guess: its own per-process budget, keyed by the owner, so those tries never
+  // lock sign-in and a sign-in success never clears them.
+  const nameGuesses = new Map<UserId, number[]>();
   // A revocation bumps the epoch, so a read in flight across one is served once but never cached and cannot revive a revoked session.
   let epoch = 0;
   const forget = () => {
@@ -196,6 +199,27 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     if (typeof stored !== "string" || !same(stored)) return false;
     const done = await store.pool.query("update core.users set name = $3 where id = $1 and name = $2", [user, stored, chosen]);
     return done.rowCount === 1;
+  };
+
+  /** Whether `name` is this account's password: first-run autofill once put the credential in the name box. */
+  const nameIsCredential = async (user: UserId, name: string, q: { query: typeof store.pool.query } = store.pool): Promise<boolean> => {
+    const { rows } = await q.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential'`, [user]);
+    const hash: unknown = rows[0]?.password;
+    if (typeof hash !== "string") return false;
+    // Key the cache with a secret-keyed digest of the candidate, so a candidate that is the password is not recoverable from it.
+    const key = JSON.stringify([sha256(hash), createHmac("sha256", secret("auth_secret")).update(name).digest("hex")]);
+    let check = nameChecks.get(key);
+    if (!check) {
+      if (nameChecks.size >= NAME_CHECKS_MAX) nameChecks.clear();
+      const made = Promise.resolve(auth.$context).then((ctx) => ctx.password.verify({ hash, password: name }));
+      const guarded = made.catch((e: unknown) => {
+        if (nameChecks.get(key) === guarded) nameChecks.delete(key);
+        throw e;
+      });
+      nameChecks.set(key, guarded);
+      check = guarded;
+    }
+    return check;
   };
 
   // Password checks in flight across every email: each costs a password hash, so a flood of addresses can't take the core.
@@ -366,25 +390,16 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return { enrolled: p.enrolled };
     }),
 
-    /** Whether `name` is this account's password: first-run autofill once put the credential in the name box. */
-    async nameIsCredential(user: UserId, name: string, q: { query: typeof store.pool.query } = store.pool): Promise<boolean> {
-      const { rows } = await q.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential'`, [user]);
-      const hash: unknown = rows[0]?.password;
-      if (typeof hash !== "string") return false;
-      // Key the cache with a secret-keyed digest of the candidate, so a candidate that is the password is not recoverable from it.
-      const key = JSON.stringify([sha256(hash), createHmac("sha256", secret("auth_secret")).update(name).digest("hex")]);
-      let check = nameChecks.get(key);
-      if (!check) {
-        if (nameChecks.size >= NAME_CHECKS_MAX) nameChecks.clear();
-        const made = Promise.resolve(auth.$context).then((ctx) => ctx.password.verify({ hash, password: name }));
-        const guarded = made.catch((e: unknown) => {
-          if (nameChecks.get(key) === guarded) nameChecks.delete(key);
-          throw e;
-        });
-        nameChecks.set(key, guarded);
-        check = guarded;
-      }
-      return check;
+    nameIsCredential,
+
+    /** Whether `name` is the owner's password, under a guess budget: `limited` once it is spent, without checking the candidate. */
+    async ownerNameGuess(user: UserId, name: string, q: { query: typeof store.pool.query } = store.pool): Promise<"password" | "other" | "limited"> {
+      const tries = (nameGuesses.get(user) ?? []).filter((t) => Date.now() - t < TRIES.windowMs);
+      if (tries.length >= TRIES.max) return "limited";
+      nameGuesses.set(user, [...tries, Date.now()]);
+      // A padded spelling reads as the password too, as the Board's greeting does.
+      for (const form of new Set([name, name.trim()])) if (await nameIsCredential(user, form, q)) return "password";
+      return "other";
     },
 
     /** A portable backup's enrolment (`aidenhq key-wraps`): the owner's password, checked against the stored hash, wraps the data key

@@ -220,10 +220,10 @@ export async function startCore(
   const settingsBase = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
   const ports: SettingsPorts = {
     ...settingsBase,
-    // A padded spelling still reads as the password, as in the board's greeting.
-    nameIsOwnerPassword: async (tx, w, name) => {
+    // Only the owner's own save reaches this: an agent's save never guesses at the password.
+    ownerNameGuess: async (tx, w, user, name) => {
       const owner = await ownerId(tx, w);
-      return owner !== undefined && ((await identity.nameIsCredential(owner, name, tx)) || (name.trim() !== name && (await identity.nameIsCredential(owner, name.trim(), tx))));
+      return owner === user ? identity.ownerNameGuess(owner, name, tx) : "other";
     },
   };
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
