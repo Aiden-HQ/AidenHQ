@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.4.0
+core: ^3.6.0
 name: slack
 title: Slack
 description: Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect. With your own Slack app they can also reply in Slack, message you there and take tasks from channels.
@@ -84,7 +84,7 @@ connections:
           when: slack_app_id
           # The advanced app's bot scopes (src/app-manifests.ts).
           params:
-            scope: "chat:write,chat:write.public,chat:write.customize,users:read,reactions:write,app_mentions:read,im:history,im:read,im:write,channels:history,groups:history,channels:read,groups:read,mpim:read,mpim:history"
+            scope: "chat:write,chat:write.public,chat:write.customize,users:read,users:read.email,reactions:write,app_mentions:read,im:history,im:read,im:write,channels:history,groups:history,channels:read,groups:read,mpim:read,mpim:history"
           save:
             /access_token: slack_live_bot_token
     guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`account` picks one; a search with none runs in every workspace, naming each result's, and a `cursor` continues one: pass it with that result's `account`). Search Glean first to find where to look."
@@ -154,6 +154,8 @@ connections:
       slack_complete_file_upload:
         none: finishes a file upload the owner's account started; it carries no message text
     attests: true
+    # Who is on the owner's team: a non-guest member of the instance bot's organisation, as Slack says (users.info).
+    identity: slack_live.user_identity
     # The owner pairs by sending the bot a code in a DM (the link opens that DM); what the module saw of a code that did not pair.
     pair_link: slack_live.pair_link
     pair_stalled: slack_live.pair_stalled
@@ -169,6 +171,8 @@ connections:
         - slack_owner
         - pair_link
         - pair_stalled
+        # The kernel's identity source (src/identity.ts): who is a member of the bot's organisation.
+        - user_identity
       write: []
       # The agents' one post tool: the instance's bot posts where Slack lets it; where Slack proves the bot can't reach the
       # conversation (not in it, no such conversation for it, a DM it can't open) or its token is dead, or the bot isn't connected, the owner's own
@@ -201,7 +205,11 @@ connections:
         error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|message_not_found|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|no_permission|not_allowed_token_type)"'
         doc: https://docs.slack.dev/reference/methods/reactions.add/#errors
     tools:
-      read: []
+      # A summons' audience (src/identity.ts), answered by the module: the owner's own DM is asked of Slack with this sign-in.
+      read:
+        - conversation_audience
+      answer:
+        - conversation_audience
       write:
         - add_reaction
       destructive:
@@ -233,7 +241,7 @@ connections:
           routes:
             - POST /api/chat\.postMessage
           only:
-            body: [channel, text, unfurl_links, thread_ts]
+            body: [channel, text, unfurl_links, unfurl_media, thread_ts]
       post:
         signs: text
         sign_as: mrkdwn
@@ -308,7 +316,7 @@ connections:
           routes:
             - POST /api/chat\.postMessage
           only:
-            body: [channel, text, unfurl_links, thread_ts]
+            body: [channel, text, unfurl_links, unfurl_media, thread_ts]
       add_reaction:
         none: an emoji reaction carries no message text
         recheck: true
@@ -415,7 +423,7 @@ connections:
           routes:
             - POST /api/chat\.postMessage
           only:
-            body: [channel, text, unfurl_links, thread_ts, username]
+            body: [channel, text, unfurl_links, unfurl_media, thread_ts, username]
       slack_post:
         signs: text
         sign_as: mrkdwn
@@ -569,6 +577,8 @@ sources:
       reply_by_entry:
         "slack:bot": slack_bot.summon_reply
         "slack:app:*": slack_app.summon_reply
+      # Who is in a summoned conversation, with what Slack says of each (the audience a reply to someone else is checked against).
+      audience: slack_user.conversation_audience
     webhook:
       path: /slack/events
       verify:

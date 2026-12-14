@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeDigest } from "@aidenhq/core-sdk";
 import { AskAudience, PrincipalFacts, WriteId, type AgentId } from "../../src/kinds/index.ts";
-import { admitClaim, admitLine, admitLimits, eligibleOffers, principalOf, resolveOffers } from "../../src/policy/index.ts";
+import { admitClaim, admitLine, admitLimits, eligibleOffers, principalOf } from "../../src/policy/index.ts";
 import { createTask } from "../../src/work/index.ts";
 import { servicesWorld, type ServicesWorld } from "../services-world.ts";
 
@@ -47,8 +47,8 @@ test("an admission's audience holds one row per member of an ask", async () => {
   const member = (subject: string) => s.q("insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject) values ($1, $2, $3, 'slack:T1', $4)", [s.ws, p.id, a.id, subject]);
   await member("U1");
   await violates(member("U1"), /ask_audiences_pkey/);
-  const [row] = await s.q('select policy_id as policy, ask_id as ask, issuer, subject, is_agent as "isAgent", fetched_at as "fetchedAt" from core.ask_audiences where workspace_id = $1 and ask_id = $2', [s.ws, a.id]);
-  expect(AskAudience.parse(row)).toMatchObject({ policy: p.id, ask: a.id, subject: "U1", isAgent: false });
+  const [row] = await s.q('select policy_id as policy, ask_id as ask, issuer, subject, is_agent as "isAgent", whole, fetched_at as "fetchedAt" from core.ask_audiences where workspace_id = $1 and ask_id = $2', [s.ws, a.id]);
+  expect(AskAudience.parse(row)).toMatchObject({ policy: p.id, ask: a.id, subject: "U1", isAgent: false, whole: false });
 });
 
 test("a person's verified facts are one row per issuer and subject", async () => {
@@ -196,7 +196,6 @@ test("the admission, offer, identity and limit stubs answer today's behaviour", 
     expect(await admitClaim(w.tx, w.ws, { ...claim, kind: "represent" })).toEqual({ kind: "close" });
     expect(await admitLine(w.tx, w.ws, claim, "a")).toEqual({ kind: "legacy" });
     expect(await principalOf(w.tx, w.ws, { issuer: "slack:T1", id: "U1" })).toMatchObject({ email: null, team: false, verifiedAt: null });
-    expect(await resolveOffers(w.tx, w.ws, agent)).toEqual([]);
     expect(await eligibleOffers(w.tx, w.ws, agent, p.principal, [])).toEqual([]);
     expect(await admitLimits(w.tx, w.ws, { sender: "s", conversation: null })).toEqual({ ok: true });
   });

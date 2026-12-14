@@ -63,10 +63,10 @@ const line = (text: string, author: string, object?: string) =>
 /** The identity source's facts on a person (L4 writes them): verified now. */
 const verified = (id: string, at = new Date()) =>
   world().q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, verified_at) values ($1, $2, $3, true, false, $4) on conflict (workspace_id, issuer, subject) do update set verified_at = excluded.verified_at", [world().ws, ISSUER, id, at]);
-/** The members snapshot the settle run records for an ask (L4 writes it at each admission). */
-const members = (p: RequestPolicy, askId: string, people: string[], o: { at?: Date } = {}) =>
-  world().q(`insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject, is_agent, fetched_at) select $1::uuid, $2::uuid, $3::uuid, $4, s, false, $6::timestamptz from unnest($5::text[]) s
-             union all select $1::uuid, $2::uuid, $3::uuid, 'aidenhq', 'agent', true, $6::timestamptz`, [world().ws, p.id, askId, ISSUER, people, o.at ?? new Date()]);
+/** The members snapshot the settle run records for an ask (L4 writes it at each admission); `whole`: they are all who can read it. */
+const members = (p: RequestPolicy, askId: string, people: string[], o: { at?: Date; whole?: boolean } = {}) =>
+  world().q(`insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject, is_agent, whole, fetched_at) select $1::uuid, $2::uuid, $3::uuid, $4, s, false, $7::boolean, $6::timestamptz from unnest($5::text[]) s
+             union all select $1::uuid, $2::uuid, $3::uuid, 'aidenhq', 'agent', true, $7::boolean, $6::timestamptz`, [world().ws, p.id, askId, ISSUER, people, o.at ?? new Date(), o.whole ?? true]);
 const release = (p: RequestPolicy, id: string, o: { tier?: "team" | "anyone"; recipients?: string[] | null; attempt?: string } = {}) =>
   world().q("insert into core.request_releases (workspace_id, id, policy_id, attempt_id, capability, version, resource, tier, recipients) values ($1, $2, $3, $4, 'svc.slots', 1, 'svc.slots', $5, $6)", [world().ws, id, p.id, o.attempt ?? null, o.tier ?? "anyone", o.recipients ?? null]);
 const reply = (o: Partial<PolicyCall> = {}): PolicyCall => ({ connection: "slack", tool: "reply", account: "default", args: {}, destination: null, ask: null, boundReply: true, gated: false, capabilityVersion: null, scope: { ownTask: true, agentChild: false }, ...o });
@@ -94,6 +94,7 @@ test("a bound run's computer gets no skills, repos or token, and its context hol
   expect(spec).toMatchObject({ skills: [], repos: [], notes: [] });
   // It answered in words alone, with no tool call: that is its reply, not a run sent back for doing nothing.
   expect(spec.prompt).toContain(`[msg:${a.id}]`);
+  expect(spec.prompt).toContain("can we meet on Tuesday?");
   expect((await x.q("select state, why from core.attempts where task_id = $1", [task])).map((r) => r.why ?? "")).not.toContainEqual(expect.stringContaining("tool call"));
   // The context is written once for the item, and is the outsider context's.
   const ctx = await x.q("select p.instructions from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev join core.attempts at on at.work_item = c.work_item where at.task_id = $1", [task]);
@@ -201,13 +202,16 @@ test("a requester_only capability is refused in a group and offered in a verifie
   await ask({ text: "by mail", conversation: "mail|D2", principal: who("a@x.com", false), policy: mail.id, direct: true });
   expect(await x.tx((y) => audienceFacts(y.tx, y.ws, mail))).toEqual({ floor: "anyone", oneToOne: false });
   // The snapshot, when there is one, is the audience: the group's two people are both anyone.
-  await members(group, ga.id, ["U-asker", "U-guest"]);
+  await members(group, ga.id, ["U-asker", "U-guest"], { whole: false });
   expect(await x.tx((y) => audienceFacts(y.tx, y.ws, group))).toEqual({ floor: "anyone", oneToOne: false });
   // A snapshot of the asker alone that does not say it is the whole readership (a public channel) is never a one-to-one.
   const lone = await policy(agent, { uses, conversation: "slack|T1|P1|1.0" });
   const la = await ask({ text: "in a public channel", conversation: "slack|T1|P1|1.0", policy: lone.id });
-  await members(lone, la.id, ["U-asker"]);
+  await members(lone, la.id, ["U-asker"], { whole: false });
   expect(await x.tx((y) => audienceFacts(y.tx, y.ws, lone))).toEqual({ floor: "anyone", oneToOne: false });
+  // The identity source saying the asker alone is the whole readership (a private conversation) makes it one.
+  await x.q("update core.ask_audiences set whole = true where ask_id = $1", [la.id]);
+  expect(await x.tx((y) => audienceFacts(y.tx, y.ws, lone))).toEqual({ floor: "anyone", oneToOne: true });
 }, 60_000);
 
 test("delivery needs a fresh members snapshot", async () => {
@@ -230,6 +234,12 @@ test("a release from an earlier attempt of the same policy and one from a child 
   await members(p, a.id, ["U-asker"]);
   await release(p, "anyone-1");
   expect(await deliver(p, reply({ ask: a.id }))).toEqual({ ok: true });
+  // In a public channel the readers it does not list may read the reply: a release for named people never goes there.
+  const pub = await policy(agent, { conversation: "slack|T1|P2|1.0" });
+  const pa = await ask({ text: "q", conversation: "slack|T1|P2|1.0", policy: pub.id });
+  await members(pub, pa.id, ["U-asker"], { whole: false });
+  await release(pub, "pub-mine", { recipients: [`${ISSUER}:U-asker`] });
+  expect((await deliver(pub, reply({ ask: pa.id }))).ok).toBe(false);
   // A team release an earlier attempt of this policy saw (a resumed session holds it): nobody here is verified team.
   await release(p, "team-earlier", { tier: "team", attempt: "earlier-attempt" });
   expect(await deliver(p, reply({ ask: a.id }))).toMatchObject({ ok: false, why: expect.stringContaining("for the team") });
@@ -269,6 +279,8 @@ test("a mail reply's prepared recipients beyond the ask's are refused", async ()
   await release(p, "only-a", { recipients: [`${ISSUER}:a@x.com`] });
   expect((await deliver(p, mail({ to: ["a@x.com"], cc: ["b@x.com"] }))).ok).toBe(false);
   expect(await deliver(p, mail({ to: ["a@x.com"] }))).toEqual({ ok: true });
+  // Before its preparation names the recipients, the reply may reach any of the ask's people: b@x.com refuses it.
+  expect((await deliver(p, mail({ text: "hi" }))).ok).toBe(false);
 }, 60_000);
 
 test("a bound run is handed mid-run only inputs of its own policy's root: another root's, or one with no policy, waits", async () => {
@@ -292,7 +304,11 @@ test("a bound run is handed mid-run only inputs of its own policy's root: anothe
   const own = await x.tx((y) => comment(y, task, { body: "a follow-up", by: by("U-asker"), provenance: { policy: p.id, ask: null } }));
   await x.tx((y) => comment(y, task, { body: "someone else's words", by: by("U-other"), provenance: { policy: other.id, ask: null } }));
   await x.tx((y) => comment(y, task, { body: "a second follow-up", by: by("U-asker"), provenance: { policy: p.id, ask: null } }));
-  expect((await inbox.next(await caller()))?.map((c) => c.id)).toEqual([own]);
+  const got = await inbox.next(await caller());
+  expect(got?.map((c) => c.id)).toEqual([own]);
+  // Handed as data, with nothing of the owner's (not even their name).
+  expect(got?.[0]?.text).toContain("a follow-up");
+  expect(got?.[0]?.text).not.toContain("Owner");
 }, 60_000);
 
 test("snapshots recorded at the same instant are read as one: the wider audience holds", async () => {

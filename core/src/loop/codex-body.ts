@@ -13,7 +13,7 @@ import type { codexInbox } from "./codex-input.ts";
 import { codexPrompt } from "./codex-prompt.ts";
 import { catalogTools, codexTools, RunState, threadTools } from "./codex-tools.ts";
 import { attemptPolicy, contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
-import { loadOutsiderContext, renderOutsider } from "./outsider-context.ts";
+import { outsiderPrompt } from "./outsider-context.ts";
 import { AGAIN, carryOf, codexOutcome, madeNoCall, mergeRunState, QUIET_STOPS, SILENT, stalledWhy, type Carried } from "./codex-outcome.ts";
 import { scheduled } from "./scheduled.ts";
 import { resultText } from "../tool-text/index.ts";
@@ -168,11 +168,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const p = Prompt.parse(
       await a.step("codex:prompt", () =>
         store.tx(async (tx) => {
-          if (bound) {
-            const name = z.string().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent])).rows[0]?.name);
-            const { prompt } = renderOutsider(await loadOutsiderContext(tx, a.ws, bound, { now: ctx.at, ask: asked.ask }), { agentName: name, ask: asked.ask });
-            return { prompt, fullPrompt: prompt, name };
-          }
+          // Its conversation is in the item's persisted context; the prompt names only the ask it answers.
+          if (bound) return { ...(await outsiderPrompt(tx, a.ws, asked.ask).then((t) => ({ prompt: t, fullPrompt: t }))), name: z.string().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent])).rows[0]?.name) };
           const { context } = await loadContext(tx, a, d, ctx.at);
           const meta = await tx.query("select g.name, t.number from core.agents g, core.tasks t where g.workspace_id = $1 and g.id = $2 and t.workspace_id = $1 and t.id = $3", [a.ws, a.agent, a.task]);
           const name = String(meta.rows[0]?.name);

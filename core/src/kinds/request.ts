@@ -130,7 +130,7 @@ export type RequestFacts = {
   delivery: Delivery;
 };
 /** One `core.ask_audiences` row: a conversation member as fetched when the request was admitted. */
-export const AskAudience = z.object({ policy: z.uuid(), ask: z.uuid(), issuer: z.string().min(1), subject: z.string().min(1), isAgent: z.boolean(), fetchedAt: z.date() });
+export const AskAudience = z.object({ policy: z.uuid(), ask: z.uuid(), issuer: z.string().min(1), subject: z.string().min(1), isAgent: z.boolean(), whole: z.boolean(), fetchedAt: z.date() });
 export type AskAudience = z.infer<typeof AskAudience>;
 
 /** One `core.principal_facts` row: what the verified identity source last said about a person. */

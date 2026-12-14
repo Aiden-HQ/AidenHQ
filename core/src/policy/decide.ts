@@ -1,4 +1,4 @@
-import { ownerSaid, refuse, type Actor, type AgentId, type AttemptId, type Authority, type Refusal, type RequestCode, type RequestFacts, type RequestRefusal, type UserId } from "../kinds/index.ts";
+import { isBound, ownerSaid, refuse, type Actor, type AgentId, type AttemptId, type Authority, type Refusal, type RequestCode, type RequestFacts, type RequestRefusal, type UserId } from "../kinds/index.ts";
 import { backgroundRule, discloses } from "./decide-background.ts";
 import { boundRule } from "./decide-bound.ts";
 
@@ -86,7 +86,8 @@ export function check(c: PolicyInput): Verdict {
   const stale = staleWhy(c);
   if (stale) return { kind: "refused", code: "stale_authority", why: STALE[stale] };
   if (!c.granted) return { kind: "refused", code: "not_granted", why: "this agent has no grant for the tool" };
-  if (c.tool.refuses !== undefined) return { kind: "refused", code: "tool_refuses", why: c.tool.refuses };
+  // A run answering someone other than the owner reads the kernel's words, never the module's.
+  if (c.tool.refuses !== undefined) return { kind: "refused", code: "tool_refuses", why: isBound(c.policy) ? "this tool never runs here" : c.tool.refuses };
   const request = requestRule({ ...c, access: c.tool.access });
   if (request) return { kind: "refused", ...request };
   if (c.tool.needsOwner && c.authority !== "owner") {

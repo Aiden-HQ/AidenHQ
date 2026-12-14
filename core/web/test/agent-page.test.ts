@@ -76,6 +76,36 @@ describe("agent page", () => {
     expect(posts(sent, "/api/settings/undo")[0]!.body).toEqual({ revision: "rev-1" });
   });
 
+  const services = {
+    rev: 3,
+    saved: { other: { x: { on: false } }, iris: { scheduling: { uses: { "cal.gone": "off" } } } },
+    rows: [
+      { offer: "scheduling", title: "Scheduling", what: "Find a time with the owner.", ceiling: "anyone", on: true, to: "anyone", caps: [{ tool: "cal.slots", label: "Open slots in the owner's calendar.", ceiling: "anyone", cell: "anyone" }, { tool: "cal.book", label: "A booking confirmation.", ceiling: "team", cell: "team" }] },
+      { offer: "notes", title: "Notes", what: "Share notes.", ceiling: "team", on: false, to: "team", caps: [] },
+    ],
+  };
+  it("shows the Services card and saves only what was narrowed, on the setting's revision", async () => {
+    const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ services }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
+    expect(el.textContent).toContain("Services");
+    expect(el.textContent).toContain("Open slots in the owner's calendar.");
+    // A service whose module allows Team at most offers no Anyone.
+    const notes = el.querySelector("[aria-label='Notes: who may use it']") as HTMLElement;
+    expect([...notes.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Off", "Team"]);
+    expect(button(el, "Save services").disabled).toBe(true);
+    await act(async () => button(el.querySelector("[aria-label='Scheduling: who may use it']") as HTMLElement, "Team").click());
+    await act(async () => button(el.querySelector("[aria-label='Notes: who may use it']") as HTMLElement, "Team").click());
+    await act(async () => button(el, "Save services").click());
+    await settle();
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "setting", key: "agent_offers" }, value: { other: { x: { on: false } }, iris: { scheduling: { to: "team", uses: { "cal.gone": "off" } } } }, base: 3 }] });
+  });
+
+  it("shows no Services card for an agent that offers nothing", async () => {
+    stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ services: null }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
+    expect(el.textContent).not.toContain("Save services");
+  });
+
   it("Activity lists each run with how it ended, how long it took, what it cost, its error and its writes, and links to the run", async () => {
     const now = new Date().toISOString();
     const runs = [

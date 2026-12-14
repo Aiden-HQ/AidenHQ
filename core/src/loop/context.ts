@@ -126,7 +126,7 @@ async function boundRender(tx: Tx, ref: Ref, d: ContextDeps, run: { policy: Requ
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
   const core = d.coreTools().map((l) => l.view).filter((v) => allowed.has(`core.${v.tool}`) && !held.has(`core.${v.tool}`));
   const name = z.string().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent])).rows[0]?.name);
-  return { instructions: renderOutsider(oc, { agentName: name }).instructions, tools: [...granted, ...core].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) };
+  return { instructions: renderOutsider(oc, { agentName: name }), tools: [...granted, ...core].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) };
 }
 
 /** Everything a work item's context renders, read in the caller's transaction. */

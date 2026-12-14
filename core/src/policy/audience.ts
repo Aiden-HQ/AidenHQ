@@ -2,6 +2,7 @@ import { z } from "zod";
 import { read } from "../events/index.ts";
 import { Principal, type Delivery, type PolicyCall, type RequestPolicy, type Tier, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { isTeam, TEAM_FRESH_MS, teamIdentity } from "./principal.ts";
 
 // Who can see a bound run's answer, from the members snapshot the settle run records at each admission (`core.ask_audiences`,
 // read with the identity source's facts in `core.principal_facts`). Without a fresh snapshot the audience is what the ask's own
@@ -12,12 +13,8 @@ export type Member = { principal: Principal; agent: boolean };
 
 /** How long a members snapshot stands for the conversation: an older one is looked up again at the next admission. */
 export const AUDIENCE_FRESH_MS = 30 * 60_000;
-/** How long the identity source's verification of a person stands for a one-to-one: older, they are unverified until looked up again. */
-const IDENTITY_FRESH_MS = 24 * 3_600_000;
 
-// Stand-ins for the identity source's rule (`isTeam`, `teamIdentity` in ./principal.ts, from the identity lane): nobody is team yet.
-const teamIdentity = async (_tx: Tx, _ws: WorkspaceId): Promise<{ issuer: string; org: string } | null> => null;
-const isTeam = (_f: { issuer: string; member: boolean; guest: boolean; org: string | null; verified_at: Date }, _identity: { issuer: string; org: string } | null, _now: Date): boolean => false;
+
 
 /** A recipient as releases name them: `<issuer>:<id>`. */
 const recipientKey = (p: Pick<Principal, "subject">): string => `${p.subject.issuer}:${p.subject.id}`;
@@ -33,7 +30,8 @@ const SnapRow = Facts.extend({ issuer: z.string(), subject: z.string(), is_agent
 /** A person as the identity source says now: verified only with its facts, team only by its rule; with none, an unverified `anyone`. */
 const personOf = (issuer: string, subject: string, f: z.infer<typeof Facts>, identity: { issuer: string; org: string } | null, now: Date): Principal => {
   const team = f.member !== null && f.guest !== null && f.verified_at !== null && isTeam({ issuer, member: f.member, guest: f.guest, org: f.org, verified_at: f.verified_at }, identity, now);
-  const current = f.verified_at !== null && now.getTime() - f.verified_at.getTime() <= IDENTITY_FRESH_MS;
+  // A verification stands as long as a team one does: older, the person is unverified until looked up again.
+  const current = f.verified_at !== null && now.getTime() - f.verified_at.getTime() <= TEAM_FRESH_MS;
   return { ...anyone(issuer, subject, { verifiedAt: current ? (f.verified_at?.toISOString() ?? null) : null, org: f.org, email: f.email }), team };
 };
 const FACTS = "select member, guest, org, email, verified_at from core.principal_facts where workspace_id = $1 and issuer = $2 and subject = $3";
@@ -51,8 +49,7 @@ async function snapshot(tx: Tx, ws: WorkspaceId, where: { sql: string; args: unk
                    where a.workspace_id = $1 and ${where.sql}),
           newest as (select distinct ask_id from mine where fetched_at = (select max(fetched_at) from mine))
      select distinct on (a.issuer, a.subject) a.issuer, a.subject, a.is_agent, a.fetched_at,
-       -- Read by name from the row, so a snapshot that does not say (an older schema) is never whole.
-       bool_and(coalesce((to_jsonb(a)->>'whole')::boolean, false)) over () as whole, f.member, f.guest, f.org, f.email, f.verified_at from core.ask_audiences a
+       bool_and(a.whole) over () as whole, f.member, f.guest, f.org, f.email, f.verified_at from core.ask_audiences a
      join newest n on n.ask_id = a.ask_id
      left join core.principal_facts f on f.workspace_id = a.workspace_id and f.issuer = a.issuer and f.subject = a.subject
      where a.workspace_id = $1 order by a.issuer, a.subject, a.is_agent`,
@@ -63,7 +60,9 @@ async function snapshot(tx: Tx, ws: WorkspaceId, where: { sql: string; args: unk
   if (!first) return undefined;
   const identity = await teamIdentity(tx, ws);
   const members = snap.map((r): Member => ({ principal: personOf(r.issuer, r.subject, r, identity, now), agent: r.is_agent }));
-  return { at: first.fetched_at, members, whole: first.whole === true };
+  const whole = first.whole === true;
+  // A list that is not the whole readership (a public channel) has readers it does not name: they are `anyone`.
+  return { at: first.fetched_at, members: whole ? members : [...members, UNKNOWN], whole };
 }
 const fresh = (s: Snapshot | undefined, now: Date): s is Snapshot => s !== undefined && now.getTime() - s.at.getTime() <= AUDIENCE_FRESH_MS;
 
@@ -154,10 +153,13 @@ export async function deliverable(tx: Tx, ws: WorkspaceId, policy: RequestPolicy
     const known = new Map(asked.members.filter((m) => !m.agent).map((m) => [m.principal.subject.id.trim().toLowerCase(), m]));
     const beyond = named.filter((n) => !known.has(n));
     if (beyond.length) return { ok: false, why: `the reply is addressed to ${beyond.length} recipient(s) beyond the people who asked` };
-    people = named.flatMap((n) => {
-      const m = known.get(n);
-      return m ? [m] : [];
-    });
+    // Recipients the send has not been prepared with yet (its preparation adds them) may be any of the ask's people.
+    people = named.length
+      ? named.flatMap((n) => {
+          const m = known.get(n);
+          return m ? [m] : [];
+        })
+      : [...known.values()];
   }
   const { rows } = await tx.query(
     "select r.id, r.tier, r.recipients from core.request_releases r join core.request_policies p on p.workspace_id = r.workspace_id and p.id = r.policy_id where r.workspace_id = $1 and p.root_id = $2 order by r.id",
