@@ -45,6 +45,12 @@ test.each(replies)("$reply", async ({ cfg, vendor, out, tries }) => {
   // Only a refusal ends the sign-in; every other failure leaves the saved grant and reads as retrying, never as signed out.
   const refused = typeof out === "object" && out !== null && "refused" in out;
   const failed = typeof out === "object" && out !== null && "error" in out;
+  // One failure to answer is a blip; the second in a row opens the outage.
+  if (failed) {
+    expect((await s.w.q("select status, outage_since from core.connections where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]))[0]).toMatchObject({ status: "connected", outage_since: null });
+    Object.assign(s.v.cfg, cfg);
+    expect(await attempt()).toEqual(out as never);
+  }
   const [row] = await s.w.q("select status, outage_since is not null as outage, app_refused, problem from core.connections where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
   expect(row).toMatchObject({ status: refused ? "needs_connect" : failed ? "problem" : "connected", outage: failed });
   // A refused app is the app's settings to fix, and says so; a dead grant is a plain reconnect.
@@ -60,6 +66,7 @@ test.each(replies)("$reply", async ({ cfg, vendor, out, tries }) => {
 test("an OK answer that can't be read still keeps the rotated refresh token", async () => {
   const { s, attempt } = await expired();
   s.v.cfg.refreshBody = { refresh_token: "rt-rotated" };
+  expect(await attempt()).toEqual({ error: expect.stringContaining("Sign-in vendor is unavailable") });
   expect(await attempt()).toEqual({ error: expect.stringContaining("Sign-in vendor is unavailable") });
   expect(await s.status("sgn-dyn")).toMatchObject({ status: "problem" });
   expect(JSON.parse(readFileSync(tokenFile(s.w, "sgn-dyn", "default"), "utf8")).refresh_token).toBe("rt-rotated");
