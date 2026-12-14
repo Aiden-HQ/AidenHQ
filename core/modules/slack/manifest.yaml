@@ -204,9 +204,8 @@ connections:
           required: [channel]
           properties:
             channel: { type: string, pattern: "^C[A-Z0-9]{6,}$" }
-            thread_ts: { type: string, pattern: "^\\d{1,12}\\.\\d{1,8}$" }
             limit: { type: integer, minimum: 1, maximum: 30 }
-        releases: "Recent messages of one public channel of the workspace, or one thread in it: who wrote, when and what."
+        releases: "Recent messages of one public channel of the workspace: who wrote, when and what."
         result:
           type: object
           additionalProperties: false

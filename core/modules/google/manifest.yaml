@@ -535,7 +535,7 @@ connections:
             start: { type: string, maxLength: 40 }
             end: { type: string, maxLength: 40 }
             title: { type: string, minLength: 1, maxLength: 120 }
-            description: { type: string, minLength: 1, maxLength: 1000 }
+            description: { type: string, minLength: 1, maxLength: 2000 }
         releases: "The booked meeting: its id, title, time and the two attendees (the asker and the owner)."
         result:
           type: object

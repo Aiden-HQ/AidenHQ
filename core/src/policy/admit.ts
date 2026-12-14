@@ -191,15 +191,20 @@ async function claimPolicy(tx: Tx, ws: WorkspaceId, claim: string): Promise<Requ
 export async function cutoverUnboundClaims(store: Store, stopTask: (tx: Tx, ws: WorkspaceId, task: TaskId) => Promise<unknown>): Promise<number> {
   let closed = 0;
   for (const ws of await workspaces(store)) {
-    const { rows } = await store.pool.query("select id, task_id from core.summon_claims where workspace_id = $1 and state = 'filed' and policy_id is null", [ws]);
+    // Whose a claim is comes from its task's durable author (the opening line's actor, kept with the task), never from the event
+    // log, which is pruned while a claim lives on.
+    const { rows } = await store.pool.query(
+      `select c.id, c.task_id from core.summon_claims c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
+       where c.workspace_id = $1 and c.state = 'filed' and c.policy_id is null
+         and not (t.created_by->>'kind' = 'user' or (t.created_by->>'kind' = 'connector' and t.created_by->>'attestedOwner' = 'true'))`,
+      [ws],
+    );
     for (const r of rows) {
       const id = z.uuid().parse(r.id);
       closed += await store.tx(async (tx) => {
-        const first = await openingOf(tx, ws, id);
-        if (first.owner) return 0;
         const { rowCount } = await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2 and state = 'filed' and policy_id is null", [ws, id]);
         if (!rowCount) return 0;
-        if (r.task_id) await stopTask(tx, ws, TaskId.parse(r.task_id));
+        await stopTask(tx, ws, TaskId.parse(r.task_id));
         return 1;
       });
     }

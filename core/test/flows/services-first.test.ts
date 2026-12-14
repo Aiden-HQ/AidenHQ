@@ -106,12 +106,16 @@ test("a teammate is admitted with booking, and a follow-up from someone else nev
 test("the cutover closes a legacy colleague claim and stops its work; the owner's claims stay", async () => {
   const filed = async (o: { who: string; owner?: boolean }) => {
     const c = await claim({ agent: helper, ...o, text: "hello" });
-    const task = await s.tx((w) => createTask(w, { title: "Conversation on svc", assignee: { agent: helper }, by: { kind: "system" }, authority: "external" }));
+    // The task keeps who opened the conversation, as the settle run files it.
+    const by = { kind: "connector" as const, connection: "svc", externalId: o.who, attestedOwner: o.owner === true };
+    const task = await s.tx((w) => createTask(w, { title: "Conversation on svc", assignee: { agent: helper }, by, authority: o.owner ? "owner" : "external" }));
     await s.q("update core.summon_claims set state = 'filed', task_id = $2 where id = $1", [c.id, task]);
     return { c, task };
   };
   const colleague = await filed({ who: "U-legacy" });
   const owner = await filed({ who: "U-owner", owner: true });
+  // An old claim whose opening line the log has since pruned is classified all the same.
+  await s.q("update core.summon_claims set events = '{9999999}' where id = $1", [colleague.c.id]);
   const stopped: string[] = [];
   const work = await s.tx(async (w) => w);
   const closed = await cutoverUnboundClaims(s.core.store, (tx, ws, task) => (stopped.push(task), stop({ ...work, tx, ws }, TaskId.parse(task), { kind: "system" }, "cutover")));

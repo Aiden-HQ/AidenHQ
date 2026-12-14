@@ -16,6 +16,7 @@ const NOTICE_HOURS = 2;
 const HORIZON_DAYS = 14;
 const MAX_SLOTS = 10;
 const DURATIONS = [15, 30, 45, 60, 90] as const;
+const DESCRIPTION_CHARS = 1_000;
 /** The private marks a booking carries on the owner's calendar: it is a service booking, and whose. */
 const MARK = "aidenhq_booking";
 const WHO = "aidenhq_principal";
@@ -41,7 +42,7 @@ const instant = z.iso.datetime({ offset: true }).describe("ISO-8601 date-time wi
 /** The owner's open slots of `minutes` in `[from, to]`, each at most one per day, within the bookable hours. */
 async function openSlots(c: Ctx, minutes: number, { from, to, now }: { from: number; to: number; now: number }): Promise<{ timezone: string; slots: { start: string; end: string }[] }> {
   const { events, timeZone } = await rawEvents(c.g, new Date(from - DAY_MS).toISOString(), new Date(to + DAY_MS).toISOString());
-  const args: FindTimesArgs = { duration_min: minutes, window_start: new Date(from).toISOString(), window_end: new Date(to).toISOString(), required: [], working_hours: weekdays, owner_hours: "strict", min_notice_hours: NOTICE_HOURS, timezone: timeZone };
+  const args: FindTimesArgs = { duration_min: minutes, window_start: new Date(from).toISOString(), window_end: new Date(to).toISOString(), required: [], working_hours: weekdays, owner_hours: "strict", min_notice_hours: NOTICE_HOURS, one_per_day: true, timezone: timeZone };
   return { timezone: timeZone, slots: findTimes(args, events, [], now, timeZone).map((s) => ({ start: s.start, end: s.end })) };
 }
 // A time the asker may book: one the slots for its exact span would offer, inside the horizon.
@@ -68,7 +69,8 @@ const Book = z.strictObject({
   start: instant,
   end: instant,
   title: z.string().trim().min(1).max(120).describe("The meeting's name, as the person would put it"),
-  description: z.string().trim().min(1).max(1_000).describe("What the meeting is for, in a sentence or two; the agent signature is added by code"),
+  // Room for the agent signature code appends before the plan reads it back.
+  description: z.string().trim().min(1).max(DESCRIPTION_CHARS + 1_000).describe("What the meeting is for, in a sentence or two; the agent signature is added by code"),
 });
 const Change = z.discriminatedUnion("transition", [
   z.strictObject({ transition: z.literal("move"), id: z.string().min(1).max(1024), start: instant, end: instant }),

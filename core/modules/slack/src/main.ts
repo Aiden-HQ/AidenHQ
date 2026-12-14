@@ -368,8 +368,8 @@ const TOOLS = {
     },
     slack_owner: { description: "The owner's Slack user id (U...): whose Slack words are the owner's. The account paired with the bot, else the one signed in to Slack; null until either is done on the board. `workspaces`: each connected workspace's `team_id`, the owner's `user_id` there, (`prefix` and `resource_prefix` are empty: an event is identified by its channel and ts inside its team, in every workspace).", input_schema: { type: "object", properties: {} } },
     channel_read_public: {
-      description: "Recent messages of one public channel of this workspace, or one thread in it (`thread_ts`): who wrote (a user id), when (ts) and what. Never a private channel, a DM or a channel shared with another organization. Only for someone you serve.",
-      input_schema: { type: "object", required: ["channel"], additionalProperties: false, properties: { channel: { type: "string", pattern: "^C[A-Z0-9]{6,}$", description: "a public channel id, e.g. C0123ABCD" }, thread_ts: { type: "string", pattern: "^\\d{1,12}\\.\\d{1,8}$", description: "a thread's parent message timestamp" }, limit: { type: "integer", minimum: 1, maximum: 30 } } },
+      description: "Recent messages of one public channel of this workspace: who wrote (a user id), when (ts) and what. Never a private channel, a DM or a channel shared with another organization. Only for someone you serve.",
+      input_schema: { type: "object", required: ["channel"], additionalProperties: false, properties: { channel: { type: "string", pattern: "^C[A-Z0-9]{6,}$", description: "a public channel id, e.g. C0123ABCD" }, limit: { type: "integer", minimum: 1, maximum: 30 } } },
     },
     pair_link: { description: "The link that opens the bot's DM in Slack, where the owner sends the pairing code (the Board's pairing step reads it; this module's own).", input_schema: { type: "object", properties: {} } },
     pair_stalled: {
