@@ -24,7 +24,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.4.0";
+export const MODULE_API = "3.5.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -262,6 +262,8 @@ const Send = z
     // Fields of the answer saved as the module's secrets, never recorded (Slack's new app's client id and signing secret).
     save: Saves.optional(),
     recheck: z.literal(true).optional(),
+    // Who can see what the write makes: `workspace` is honoured from official modules only (parseManifest reads it as `external` elsewhere); a write with none is `external`.
+    visibility: z.enum(["workspace", "external"]).optional(),
     // An optional scope group the account must have granted at Connect for this write to be sent: the executor refuses
     // before the first request when its grant lacks any scope in the group. `detail` says what works without it.
     requires_scope: z.strictObject({ group: text, detail: text }).optional(),
@@ -307,7 +309,24 @@ const Tools = z.strictObject({
   // Tools an agent holding the key tool also holds (the tool is useless without them, such as the read of a result the key tool may
   // leave running): the grant seed adds them beside it, so an existing grant of the key tool needs no edit.
   companions: z.record(ToolName, z.array(ToolName).min(1)).optional(),
+  // Read tools that fetch arbitrary addresses (an app's web_view): they count with web.search and web.fetch (product-only).
+  egress: z.array(ToolName).optional(),
 }).transform((t) => ({ ...t, read: [...t.read, ...(t.named ?? []).filter((n) => !t.read.includes(n))] }));
+
+// What a connection lets an outside asker's agent reach: one tool's audience ceiling, credential, release rule and the only shapes the kernel passes.
+const JsonSchemaObject = z.record(z.string(), z.unknown());
+export const OutsideCapability = z.strictObject({
+  version: z.number().int().positive(),
+  max: z.enum(["team", "anyone"]),
+  credential: z.enum(["owner", "service"]),
+  release: z.enum(["conversation", "requester_only"]),
+  consequential: z.boolean().default(false),
+  transitions: z.array(text).default([]),
+  args: JsonSchemaObject,
+  releases: text,
+  result: JsonSchemaObject,
+});
+export type OutsideCapability = z.infer<typeof OutsideCapability>;
 
 const Connection = z
   .strictObject({
@@ -360,6 +379,10 @@ const Connection = z
       .optional(),
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
+    // A read tool that answers `{ member, guest, org, email }` for a vendor user id (product-only).
+    identity: text.optional(),
+    // Per tool, what an outside asker's agent may be offered (official and local modules).
+    outside: z.record(z.string(), OutsideCapability).optional(),
     // `typing`: the tool that shows the owner an answer is being written (no input), sent when a chat run starts on the
     // owner's word from this connection. `unpaired`: the tool that tells a chat that isn't the owner's this channel is
     // private (`{ chat_id }`), sent for each `unpaired` event the connection logs (its module limits how often).
@@ -430,6 +453,13 @@ const Connection = z
     for (const k of ["pair_link", "pair_stalled"] as const) {
       const t = c[k];
       if (t !== undefined && (c.attests !== true || (t.indexOf(".") <= 0 && !read.includes(t)))) fail([k], `${k} ${t} must be a read tool of an attesting connection`);
+    }
+    for (const t of c.tools.egress ?? []) if (!read.includes(t)) fail(["tools", "egress"], `egress tool ${t} must be a read tool`);
+    if (c.identity !== undefined && !read.includes(c.identity)) fail(["identity"], `identity ${c.identity} must be a read tool`);
+    for (const [t, cap] of Object.entries(c.outside ?? {})) {
+      if (!cap.consequential) continue;
+      if (!write.includes(t) && !destructive.includes(t)) fail(["outside", t, "consequential"], `outside.${t} is consequential: it must name a write or destructive tool of this connection`);
+      if (cap.transitions.length === 0) fail(["outside", t, "transitions"], `outside.${t} is consequential: name the connector transitions it makes`);
     }
     if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
@@ -625,7 +655,8 @@ const SourceEntry = z.strictObject({
   // `check` (default true): the source answers `summon_check` (whether the summoned conversation is one the owner excluded), asked before
   // the reaction. A source that never stores an excluded chat (Telegram, WhatsApp) declares `check: false`: its 👀 goes out at once, and a
   // summons whose 👀 did not land is still filed (the chat's eligibility was settled at ingest).
-  summon: z.strictObject({ react: text.optional(), check: z.boolean().optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
+  summon: z.strictObject({ react: text.optional(), check: z.boolean().optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional(), audience: text.optional() }).optional(),
+  // `audience`: the read tool that answers who is in the summoned conversation (`<connection>.<tool>` or the source's own).
   // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
   // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
   chats: z.boolean().optional(),
@@ -658,6 +689,25 @@ const Test = z.strictObject({
 });
 const Selectors = { when: Test.optional(), unless: Test.optional() };
 
+// A service an agent offers outside its team: `uses` cells (`<connection>.<tool>`) are each at most the offer's `to`.
+const AUDIENCE_RANK = { off: 0, team: 1, anyone: 2 } as const;
+export const Offer = z
+  .strictObject({
+    version: z.number().int().positive(),
+    when: z.enum(["addressed", "owner_addressed"]).default("addressed"),
+    to: z.enum(["team", "anyone"]),
+    brief: text,
+    gate: z.enum(["none", "useful"]).default("none"),
+    context: z.enum(["conversation", "asker"]).default("conversation"),
+    uses: z.record(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "a tool is <connection>.<tool>"), z.enum(["off", "team", "anyone"])).default({}),
+  })
+  .superRefine((o, ctx) => {
+    for (const [tool, cell] of Object.entries(o.uses)) {
+      if (AUDIENCE_RANK[cell] > AUDIENCE_RANK[o.to]) ctx.addIssue({ code: "custom", path: ["uses", tool], message: `uses.${tool} is ${cell}, wider than the offer's to: ${o.to}: narrow the cell or widen to` });
+    }
+  });
+export type Offer = z.infer<typeof Offer>;
+
 const Agent = z.strictObject({
   name: text,
   title: z.string().optional(),
@@ -670,6 +720,8 @@ const Agent = z.strictObject({
   skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*\??$/, "a skill id is <module>.<skill>, or <module>.<skill>? to hold it only while that skill is loaded")).optional(),
   connections: Grants.optional(),
   max_parallel: z.number().int().min(1).max(10).optional(),
+  // What the agent does for people outside its team, by offer name.
+  offers: z.record(name, Offer).optional(),
   // Every agent may search and read the web (web.search, web.fetch) unless this says `disabled`: an agent that reads
   // untrusted outside text and private data keeps the web off, so nothing it read can send data out by a query or a URL.
   web_search: z.literal("disabled").optional(),
@@ -1105,6 +1157,9 @@ export const Manifest = z.strictObject({
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
   }
+  // One agent represents the owner per manifest: the first owner_addressed offer's agent.
+  const representatives = Object.entries(m.agents ?? {}).filter(([, a]) => Object.values(a.offers ?? {}).some((o) => o.when === "owner_addressed")).map(([k]) => k);
+  if (representatives.length > 1) fail(["agents", representatives[1] ?? ""], `agents ${representatives.join(" and ")} both offer when: owner_addressed: a manifest has one representative of the owner, so keep it on one agent`);
   for (const [fi, f] of (m.setup_flows ?? []).entries()) {
     for (const [k, want] of Object.entries(f.when ?? {})) {
       const d = m.settings?.[k];
@@ -1239,6 +1294,10 @@ export const Manifest = z.strictObject({
       const ref = react === undefined ? undefined : toolRef(m, react);
       if (ref && !ref.connection?.tools.write.includes(ref.tool)) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
     }
+    if (def.summon.audience !== undefined) {
+      const { connection: c, tool } = toolRef(m, def.summon.audience, def.connection) ?? { connection: undefined, tool: def.summon.audience };
+      if (!c?.tools.read.includes(tool)) fail(["sources", s, "summon", "audience"], `${def.summon.audience} is not a read tool of a connection of this module`);
+    }
     // A reply is a send to people: a write or destructive tool of a connection of this module (the source's own when bare).
     for (const reply of [def.summon.reply, def.summon.reply_first, ...Object.values(def.summon.reply_by_entry ?? {})]) {
       if (reply === undefined) continue;
@@ -1281,6 +1340,8 @@ export const PRODUCT_ONLY = [
   "connections.<name>.channel",
   "connections.<name>.attests: true",
   "connections.<name>.app",
+  "connections.<name>.identity",
+  "connections.<name>.tools.egress",
   "provides",
   "publish_scope",
   "powers",
@@ -1300,6 +1361,8 @@ const productOnlyUses: Record<(typeof PRODUCT_ONLY)[number], (m: Manifest) => st
   "connections.<name>.channel": onConnection("channel", (c) => c.channel !== undefined),
   "connections.<name>.attests: true": onConnection("attests: true", (c) => c.attests === true),
   "connections.<name>.app": onConnection("app", (c) => c.app !== undefined),
+  "connections.<name>.identity": onConnection("identity", (c) => c.identity !== undefined),
+  "connections.<name>.tools.egress": onConnection("tools.egress", (c) => Boolean(c.tools.egress?.length)),
   provides: declared("provides"),
   publish_scope: declared("publish_scope"),
   powers: (m) => (m.powers ?? []).map((p) => `powers: ${p}`),
@@ -1337,6 +1400,7 @@ function tierErrors(m: Manifest, tier: Tier): string[] {
       if (!m.agents || !Object.hasOwn(m.agents, a.owner)) errors.push(`apps.${a.name}.owner: a third-party app's owner is one of its own module's agents, and ${a.owner} is not: declare it under agents`);
     }
     for (const [c, def] of Object.entries(m.connections ?? {})) {
+      if (def.outside !== undefined) errors.push(`connections.${c}.outside is not open to third-party modules: it offers a connection's tools to people outside the team, so only official and local modules declare it`);
       if (def.transport.kind === "adapter") errors.push(`connections.${c}.transport.kind: adapter is not open to third-party modules: use an mcp, http or worker transport`);
     }
   }
@@ -1357,6 +1421,15 @@ function issueMessages(issue: z.core.$ZodIssue): string[] {
 
 export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; errors: string[] };
 
+// Only an official module's `visibility: workspace` is honoured: another module's reads as `external`.
+function withExternalVisibility(m: Manifest): Manifest {
+  if (!m.connections) return m;
+  const connections = Object.fromEntries(
+    Object.entries(m.connections).map(([cn, c]) => [cn, { ...c, sends: Object.fromEntries(Object.entries(c.sends).map(([t, send]) => [t, send.visibility === "workspace" ? { ...send, visibility: "external" as const } : send])) }]),
+  );
+  return { ...m, connections };
+}
+
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   // Read before the strict parse: a module written for another module API is told so, not that its newer keys are unknown.
   const core = isMap(raw) ? raw.core : undefined;
@@ -1372,7 +1445,7 @@ export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   const manifest = parsed.data;
   const errors = tierErrors(manifest, tier);
   if (errors.length) return { ok: false, errors };
-  return { ok: true, manifest };
+  return { ok: true, manifest: tier === "official" ? manifest : withExternalVisibility(manifest) };
 }
 
 export function toolsOf(c: Connection): { tool: string; access: Access; signs: string | null; review: "ai" | "owner" | "none" | string; named: boolean }[] {

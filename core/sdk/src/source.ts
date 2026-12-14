@@ -150,6 +150,8 @@ export const SourceEvent = z.strictObject({
   to_agent: z.string().optional(),
   entry: z.string().optional(),
   addressing: Addressing.optional(),
+  // Who sent it, as the vendor says; the kernel honours it only from an attesting connection.
+  principal: z.strictObject({ subject: z.string(), member: z.boolean(), guest: z.boolean(), org: z.string().nullable(), verified: z.literal("vendor").nullable() }).optional(),
 });
 export type SourceEvent = z.infer<typeof SourceEvent>;
 

@@ -436,3 +436,4 @@ export function readyState(status: number, body: string): ReadyState {
   return { state: "unknown" };
 }
 export type { RunEndCode, ToolFailure } from "./telemetry.ts";
+export { AnswerVerdict, Capability, Cell, EligibleOffer, isBound, POLICY_KINDS, Principal, REQUEST_CODES, RequestPolicy, Tier, Visibility, type PolicyCall, type Release, type RequestCode } from "./request.ts";

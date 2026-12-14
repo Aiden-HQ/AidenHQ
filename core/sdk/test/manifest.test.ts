@@ -227,6 +227,8 @@ describe("manifest", () => {
       "connections.<name>.channel": ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       "connections.<name>.attests: true": ["attests: true", { connections: { demo: conn({ attests: true }) } }],
       "connections.<name>.app": ["connections.demo.app", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, app: { target: "/repos/([^/]+/[^/]+)/.*", routes: [{ path: "/repos/[^/]+/[^/]+/issues", permission: "issues" }] } }) } }],
+      "connections.<name>.identity": ["connections.demo.identity", { connections: { demo: conn({ identity: "list" }) } }],
+      "connections.<name>.tools.egress": ["tools.egress", { connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], egress: ["list"] } }) } }],
       provides: ["provides", { provides: ["fleet_ops"] }],
       publish_scope: ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
       powers: ["powers: local_repos", { powers: ["local_repos", "owner_words"] }],
@@ -481,5 +483,72 @@ describe("the public module contract", () => {
     expect(errorsOf(base({ journeys: { pr: { label: "PR", start: "pr.opened", end: "pr.closed", stages: [] } } })).join()).toContain("stages");
     for (const k of ["teammate", "summon", "codehost", "isolation"]) expect(errorsOf(base({ [k]: {} })).length).toBeGreaterThan(0);
     expect(errorsOf(base({ agents: { helper: { name: "Helper", teammate: { job: "Helps", controls: ["x"] } } } })).join()).toContain("controls");
+  });
+});
+
+describe("request-policy contracts (module API 3.5)", () => {
+  const offer = (over: Record<string, unknown> = {}) => ({ version: 1, to: "team", brief: "offers/x.md", ...over });
+  const capability = (over: Record<string, unknown> = {}) => ({ version: 1, max: "team", credential: "owner", release: "conversation", args: { type: "object" }, releases: "A confirmation.", result: { type: "object" }, ...over });
+  const withOutside = (outside: Record<string, unknown>, over: Record<string, unknown> = {}) => base({ connections: { demo: conn({ outside, ...over }) } });
+
+  test("an offer cell wider than its to is refused", () => {
+    const agent = (o: Record<string, unknown>) => base({ agents: { aria: { name: "Aria", offers: { scheduling: o } } } });
+    expect(errorsOf(agent(offer({ uses: { "demo.list": "team", "demo.post": "off" } })))).toEqual([]);
+    expect(errorsOf(agent(offer({ to: "anyone", uses: { "demo.list": "anyone" } })))).toEqual([]);
+    expect(errorsOf(agent(offer({ uses: { "demo.list": "anyone" } }))).join()).toContain("wider than the offer's to: team");
+    const parsed = parseManifest(agent(offer()), "official");
+    expect(parsed.ok && parsed.manifest.agents?.aria?.offers?.scheduling).toEqual({ version: 1, when: "addressed", to: "team", brief: "offers/x.md", gate: "none", context: "conversation", uses: {} });
+    // One agent represents the owner per manifest.
+    const two = base({ agents: { a: { name: "A", offers: { s: offer({ when: "owner_addressed" }) } }, b: { name: "B", offers: { s: offer({ when: "owner_addressed" }) } } } });
+    expect(errorsOf(two).join()).toContain("one representative of the owner");
+  });
+  test("outside on a third-party module is refused and on a local module loads", () => {
+    const m = withOutside({ list: capability() });
+    expect(errorsOf(m, "official")).toEqual([]);
+    expect(errorsOf(m, "local")).toEqual([]);
+    expect(errorsOf(m, "third-party").join()).toContain("connections.demo.outside is not open to third-party modules");
+  });
+  test("a consequential capability must be a write or destructive tool with transitions", () => {
+    expect(errorsOf(withOutside({ post: capability({ consequential: true, transitions: ["book"] }) }))).toEqual([]);
+    expect(errorsOf(withOutside({ list: capability({ consequential: true, transitions: ["book"] }) })).join()).toContain("must name a write or destructive tool");
+    expect(errorsOf(withOutside({ post: capability({ consequential: true }) })).join()).toContain("name the connector transitions");
+    expect(errorsOf(withOutside({ post: capability({ version: 0 }) })).length).toBeGreaterThan(0);
+  });
+  test("visibility workspace from a local module reads as external", () => {
+    const m = base({ connections: { demo: conn({ sends: { post: { signs: "text", visibility: "workspace" } } }) } });
+    const visibility = (tier: Tier) => {
+      const r = parseManifest(m, tier);
+      return r.ok ? r.manifest.connections?.demo?.sends.post?.visibility : r.errors;
+    };
+    expect(visibility("official")).toBe("workspace");
+    expect(visibility("local")).toBe("external");
+    expect(visibility("third-party")).toBe("external");
+  });
+  test("identity and tools.egress are product-only", () => {
+    const m = base({ connections: { demo: conn({ identity: "list", tools: { read: ["list"], write: ["post"], destructive: [], egress: ["list"] } }) } });
+    expect(errorsOf(m, "official")).toEqual([]);
+    for (const tier of ["local", "third-party"] as const) {
+      expect(errorsOf(m, tier).join()).toContain("connections.demo.identity is on the product-only list");
+      expect(errorsOf(m, tier).join()).toContain("connections.demo.tools.egress is on the product-only list");
+    }
+    expect(PRODUCT_ONLY).toContain("connections.<name>.identity");
+    expect(PRODUCT_ONLY).toContain("connections.<name>.tools.egress");
+    expect(errorsOf(base({ connections: { demo: conn({ identity: "post" }) } })).join()).toContain("identity post must be a read tool");
+  });
+  test("a manifest without the new keys parses as before", () => {
+    const r = parseManifest(base(), "third-party");
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.manifest.agents).toBeUndefined();
+    expect(r.manifest.connections?.demo?.outside).toBeUndefined();
+    expect(r.manifest.connections?.demo?.identity).toBeUndefined();
+    expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
+    expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
+  });
+  test("MODULE_API is 3.5.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.5.0");
+    expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.5.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.6.0" })).join()).toContain("core:");
   });
 });

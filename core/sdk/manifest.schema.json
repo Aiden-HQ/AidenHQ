@@ -1049,6 +1049,13 @@
                     "pattern": "^\\S+$"
                   }
                 }
+              },
+              "egress": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^\\S+$"
+                }
               }
             },
             "additionalProperties": false
@@ -1543,6 +1550,13 @@
                   "type": "boolean",
                   "const": true
                 },
+                "visibility": {
+                  "type": "string",
+                  "enum": [
+                    "workspace",
+                    "external"
+                  ]
+                },
                 "requires_scope": {
                   "type": "object",
                   "properties": {
@@ -1580,6 +1594,87 @@
                   "additionalProperties": false
                 }
               },
+              "additionalProperties": false
+            }
+          },
+          "identity": {
+            "type": "string",
+            "minLength": 1
+          },
+          "outside": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "max": {
+                  "type": "string",
+                  "enum": [
+                    "team",
+                    "anyone"
+                  ]
+                },
+                "credential": {
+                  "type": "string",
+                  "enum": [
+                    "owner",
+                    "service"
+                  ]
+                },
+                "release": {
+                  "type": "string",
+                  "enum": [
+                    "conversation",
+                    "requester_only"
+                  ]
+                },
+                "consequential": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "transitions": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "args": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "releases": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "result": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "version",
+                "max",
+                "credential",
+                "release",
+                "args",
+                "releases",
+                "result"
+              ],
               "additionalProperties": false
             }
           },
@@ -2509,6 +2604,80 @@
             "minimum": 1,
             "maximum": 10
           },
+          "offers": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "when": {
+                  "default": "addressed",
+                  "type": "string",
+                  "enum": [
+                    "addressed",
+                    "owner_addressed"
+                  ]
+                },
+                "to": {
+                  "type": "string",
+                  "enum": [
+                    "team",
+                    "anyone"
+                  ]
+                },
+                "brief": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "gate": {
+                  "default": "none",
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "useful"
+                  ]
+                },
+                "context": {
+                  "default": "conversation",
+                  "type": "string",
+                  "enum": [
+                    "conversation",
+                    "asker"
+                  ]
+                },
+                "uses": {
+                  "default": {},
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]*\\.\\S+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "team",
+                      "anyone"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "version",
+                "to",
+                "brief"
+              ],
+              "additionalProperties": false
+            }
+          },
           "web_search": {
             "type": "string",
             "const": "disabled"
@@ -3332,6 +3501,10 @@
                   "type": "string",
                   "minLength": 1
                 }
+              },
+              "audience": {
+                "type": "string",
+                "minLength": 1
               }
             },
             "additionalProperties": false
@@ -4255,5 +4428,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.4.0)"
+  "title": "AidenHQ module manifest (module API 3.5.0)"
 }

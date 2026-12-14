@@ -322,7 +322,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     for (const t of r.open) {
       const { rows } = await tx.query(
         `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
-         on conflict (workspace_id, connection, conversation, agent_id) where state in ('pending', 'filed') do nothing returning id`,
+         on conflict (workspace_id, connection, conversation, agent_id, (coalesce(principal, ''))) where state in ('pending', 'filed') do nothing returning id`,
         [ws, connection, own, f.id, t.id, account, [e.position.toString()], d.now()],
       );
       if (rows[0]) {
@@ -461,7 +461,7 @@ const ClaimRow = z.object({
   message: z.string(),
   agent_id: AgentId,
   account: z.string(),
-  state: z.enum(["pending", "filed", "released", "closed"]),
+  state: z.enum(["pending", "filed", "released", "closed", "denied"]),
   events: z.array(z.coerce.bigint()),
   opened_at: z.date(),
 });
