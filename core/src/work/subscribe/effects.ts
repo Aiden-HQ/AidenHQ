@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { effectOf } from "../../../sdk/src/effects.ts";
 import { append, lockHead, recordNotice } from "../../events/index.ts";
-import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, TaskId, UserId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
+import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, TaskId, UNBOUND, UserId, WorkspaceId, type Provenance, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
 import { lockNumbering, type Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
 import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFor, chatTask, close, comment, createTask, enqueue, eventConversation, notice, stop, type Conversation, type W } from "../tasks.ts";
@@ -187,6 +187,18 @@ export async function applyEffects(w: W, s: { id: string; module: string; handle
   for (const t of targets.values()) await applyPending(w, t, { kind: "due", now: w.now() });
 }
 
+// The request policy a module's filing or note carries (an outsider's message makes it background), recorded for its assignee,
+// else for the module's own agent. An install with no agent at all files nothing for anyone to run.
+async function filingPolicy(w: W, module: string, src: { of: string[] | undefined; event: string; agent?: AgentId | null | undefined; note?: true }): Promise<Provenance> {
+  const agent = src.agent ?? AgentId.optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 order by (module = $2) desc, key limit 1", [w.ws, module])).rows[0]?.id);
+  return agent ? policyOfFiling(w, { of: src.of, event: src.event, agent, ...(src.note ? { note: true as const } : {}) }) : UNBOUND;
+}
+// A filing that joins a task already there (an adoption, a second origin) carries its item's policy onto that task: work on it
+// is then held to the policy, the most restrictive of what it was caused by.
+async function carryPolicy(w: W, task: TaskId, p: Provenance): Promise<void> {
+  if (p.policy) await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, task, p.policy]);
+}
+
 async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], ctx: ApplyCtx, standing: Targets, targets: Map<string, { agent: AgentId; task: TaskId }>, locked: Prelocked, keyed: Map<string, TaskId[]>) {
   const { keyOf, owns, tap, trusted } = ctx;
   // The task each event's reply landed on, so a reply to that event's line (the voice echo) threads back to it.
@@ -234,7 +246,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           break;
         }
         targets.set(`${agent}:${target}`, { agent, task: target });
-        await enqueue(w, { agent, task: target, key: k, hold: true, merge: true, ...(sub?.due_at ? { due: sub.due_at } : {}), provenance: await policyOfFiling(w, { of: e.of, event: ev.position }), input: { sender: ev.actor, authority: await effectAuthority(w, s, ev, e.of, ctx), body: routineInput(sub?.due_at ?? null, { kind: "subscriber", module: s.module, position: e.position, body: e.body }) } });
+        await enqueue(w, { agent, task: target, key: k, hold: true, merge: true, ...(sub?.due_at ? { due: sub.due_at } : {}), provenance: await filingPolicy(w, s.module, { of: e.of, event: ev.position, agent, note: true }), input: { sender: ev.actor, authority: await effectAuthority(w, s, ev, e.of, ctx), body: routineInput(sub?.due_at ?? null, { kind: "subscriber", module: s.module, position: e.position, body: e.body }) } });
         break;
       }
       case "create_task": {
@@ -245,6 +257,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           assertLocked(locked, e.attach.task, "create_task attach");
           const r = e.role !== "owner" ? { why: "an adoption is an owner filing: pass role: owner" } : await attachFilingToTask(w, e.attach.task, file, { kind: "system" }, ctx.closesLabelled);
           if (typeof r === "object") await refused(e, r.why);
+          else await carryPolicy(w, r, await filingPolicy(w, s.module, { of: e.of, event: ev.position }));
           break;
         }
         if (file && typeof e.attach === "string") {
@@ -254,6 +267,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           const role = e.role === "owner" && ctx.closesLabelled.length && onto.length && (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and labels && $3::text[]", [w.ws, onto[0], [...ctx.closesLabelled]])).rowCount ? "owner" : "evidence";
           const r = await attachFiling(w, e.attach, { ...file, role }, { kind: "system" });
           if (typeof r === "object") await refused(e, r.why);
+          else await carryPolicy(w, r, await filingPolicy(w, s.module, { of: e.of, event: ev.position }));
           break;
         }
         const owner = e.owner ? await ownerId(w.tx, w.ws) : undefined;
@@ -277,7 +291,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           authority,
           effect: { key: k, item },
           input: { key: k, body: { kind: "subscriber", module: s.module, position: e.position } },
-          provenance: await policyOfFiling(w, { of: e.of, event: ev.position }),
+          provenance: await filingPolicy(w, s.module, { of: e.of, event: ev.position, agent }),
           // A key some task already carries comes back as that task, which this batch did not lock: only an insert is its own.
           inserted: (t) => locked.made(t),
         });
@@ -300,7 +314,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const owner = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, e.task]);
         const assignee = AgentId.nullable().parse(owner.rows[0]?.assignee_agent_id ?? null);
         if (assignee) targets.set(`${assignee}:${e.task}`, { agent: assignee, task: e.task });
-        await comment(w, e.task, { body: e.body, by: { kind: "system" }, effect: { key: k, item }, hold: true, ...(e.wake ? { wake: true } : {}), provenance: await policyOfFiling(w, { of: e.of, event: ev.position }) });
+        await comment(w, e.task, { body: e.body, by: { kind: "system" }, effect: { key: k, item }, hold: true, ...(e.wake ? { wake: true } : {}), provenance: await filingPolicy(w, s.module, { of: e.of, event: ev.position, agent: assignee, note: true }) });
         break;
       }
       case "comment_marked": {
@@ -312,7 +326,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
            order by t.id for no key update`,
           [w.ws, e.markers],
         );
-        const provenance = await policyOfFiling(w, { of: e.of, event: ev.position });
+        const provenance = await filingPolicy(w, s.module, { of: e.of, event: ev.position, note: true });
         for (const [i, row] of open.rows.entries()) {
           const task = TaskId.parse(row.id);
           assertLocked(locked, task, "comment_marked");

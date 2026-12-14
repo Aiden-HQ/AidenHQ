@@ -28,7 +28,7 @@ export type Delivered = { position: string; source: string; connection?: string;
 type Out =
   | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown>; of?: string[] }
   | { kind: "create_task"; agent?: string; owner?: true; title: string; body: string; markers?: string[]; key?: string; dedupe_closed?: true; attach?: string; labels?: string[]; evidence?: Record<string, unknown>; of?: string[] }
-  | { kind: "comment"; task: string; body: string; open_only?: true }
+  | { kind: "comment"; task: string; body: string; open_only?: true; of?: string[] }
   | { kind: "close_keyed"; key: string; as?: "done" | "cancelled"; body: string }
   | { kind: "emit"; event: string; body: Record<string, never> }
   | { kind: "call"; connection: string; tool: string; args: Record<string, unknown>; of?: string[] };
@@ -393,7 +393,9 @@ async function judge(q: Query, wake: string): Promise<{ out: Out[]; more: boolea
     const lease = leaseMin(Number(r.fails) || 0);
     await q("update items set claim = $2, claim_until = now() + make_interval(mins => $3), next_at = now() + make_interval(mins => $3), fails = fails + 1 where id = $1", [r.id, wake, lease]);
   }
-  const of = cls ? taken.map((r) => String(r.position)) : [];
+  // The ask names the source events it is for in either class: the owner's carry their authority, anyone else's their request
+  // policy, so the triage they cause is counted as theirs.
+  const of = taken.flatMap((r) => (typeof r.position === "string" ? [r.position] : []));
   return { out: [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE, ...(of.length ? { of } : {}) }], more: rows.length > taken.length };
 }
 
@@ -408,7 +410,7 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
   let again = false;
   const j = await judge(q, position);
   out.push(...j.out);
-  const { rows } = await q("select id, filings, fails from items where state <> 'queued' and next_at <= now() order by next_at, seq limit 100 for update skip locked");
+  const { rows } = await q("select id, filings, fails, position from items where state <> 'queued' and next_at <= now() order by next_at, seq limit 100 for update skip locked");
   for (const r of rows) {
     if (out.length >= PASS_EFFECTS) break;
     let ops = Array.isArray(r.filings) ? r.filings.filter(isOp) : [];
@@ -417,7 +419,8 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
     while (ops[0]) {
       const o: Op = ops[0];
       if (o.op === "note") {
-        out.push({ kind: "comment", task: o.task, body: o.body, open_only: true });
+        // A note names its item's source event, so it carries that message's request policy onto the task.
+        out.push({ kind: "comment", task: o.task, body: o.body, open_only: true, ...(typeof r.position === "string" ? { of: [r.position] } : {}) });
         // The refusal, if the task closed meanwhile, echoes this pass's position, not the item's: the item records both.
         await q("update items set hint = coalesce(hint, '{}'::jsonb) || jsonb_build_object('noted', $2::text) where id = $1", [r.id, `${position}:${o.task}`]);
         ops = ops.slice(1);

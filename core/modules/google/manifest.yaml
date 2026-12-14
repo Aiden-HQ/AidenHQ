@@ -138,6 +138,7 @@ connections:
         gmail_untrash: none
     sends:
       calendar_create_event:
+        visibility: external
         signs: description
         verify:
           routes:
@@ -147,6 +148,7 @@ connections:
             arg: description
             at: /description
       calendar_update_event:
+        visibility: external
         signs: description
         verify:
           routes:
@@ -156,12 +158,14 @@ connections:
             arg: description
             at: /description
       calendar_delete_event:
+        visibility: external
         none: cancelling sends Google's standard notice, which carries no text of the agent's
         verify:
           routes:
           - "DELETE /calendar/v3/calendars/primary/events/[^/]+"
           format: json
       calendar_respond:
+        visibility: external
         none: accepting or declining an invite carries no message text
         verify:
           routes:
@@ -180,6 +184,7 @@ connections:
           fixed:
             /attendeesOmitted: true
       gmail_draft:
+        visibility: workspace
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one
         verify:
           routes:
@@ -197,6 +202,7 @@ connections:
             - arg: bcc
               at: Bcc
       gmail_draft_delete:
+        visibility: workspace
         none: deletes one draft the owner's own account holds; it reaches no one
         verify:
           routes:
@@ -264,6 +270,7 @@ connections:
             arg: text
             at: text
       gmail_label:
+        visibility: workspace
         none: changes labels or folders only; it sends no message
         verify:
           routes:
@@ -275,6 +282,7 @@ connections:
             /removeLabelIds:
               - Label_[A-Za-z0-9_]+
       gmail_mark_read:
+        visibility: workspace
         none: changes labels or folders only; it sends no message
         verify:
           routes:
@@ -289,6 +297,7 @@ connections:
             /removeLabelIds:
               - UNREAD
       gmail_archive:
+        visibility: workspace
         none: changes labels or folders only; it sends no message
         verify:
           routes:
@@ -302,6 +311,7 @@ connections:
             /removeLabelIds:
               - INBOX
       gmail_restore_to_inbox:
+        visibility: workspace
         none: changes labels or folders only; it sends no message
         verify:
           # The write, then a read of one written message per thread's labels (each must hold INBOX).
@@ -321,6 +331,7 @@ connections:
               - INBOX
             /removeLabelIds: []
       gmail_trash:
+        visibility: workspace
         none: changes labels or folders only; it sends no message
         verify:
           routes:
@@ -340,6 +351,7 @@ connections:
             /removeLabelIds:
               - INBOX
       gmail_untrash:
+        visibility: workspace
         none: changes labels or folders only; it sends no message
         verify:
           # The write, then a read of one written message per thread's labels (each must hold INBOX).
@@ -360,6 +372,7 @@ connections:
             /removeLabelIds:
               - TRASH
       docs_write:
+        visibility: external
         none: edits the owner's own document or file; it sends no message to a person
         verify:
           routes:
@@ -367,6 +380,7 @@ connections:
           - "POST /v1/documents/[^/]+:batchUpdate"
           format: json
       docs_reply:
+        visibility: external
         signs: content
         requires_scope:
           group: drive
@@ -379,6 +393,7 @@ connections:
             arg: content
             at: /content
       docs_comment_create:
+        visibility: external
         signs: content
         requires_scope:
           group: drive
@@ -391,6 +406,7 @@ connections:
             arg: content
             at: /content
       drive_create_file:
+        visibility: external
         none: edits the owner's own document or file; it sends no message to a person
         verify:
           routes:
@@ -400,6 +416,7 @@ connections:
             arg: content
             at: /media
       sheets_write:
+        visibility: external
         none: edits the owner's own document or file; it sends no message to a person
         verify:
           routes:
@@ -408,6 +425,7 @@ connections:
           - "POST /v4/spreadsheets/[^/]+/values/[^/]+:append"
           format: json
       slides_write:
+        visibility: external
         none: edits the owner's own document or file; it sends no message to a person
         verify:
           routes:
@@ -415,6 +433,7 @@ connections:
           - "POST /v1/presentations/[^/]+:batchUpdate"
           format: json
       sheets_share:
+        visibility: external
         none: grants access; no message field, and the share never mails the person
         verify:
           routes:

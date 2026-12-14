@@ -1,7 +1,8 @@
 import type { Outside } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { Capability, isBound, Principal, RequestPolicy, ToolOutside, UNBOUND, Visibility, type Actor, type AgentId, type AttemptRef, type PolicyCall, type Provenance, type RequestCode, type WorkspaceId } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import { Capability, isBound, isMap, Principal, RequestPolicy, ToolOutside, UNBOUND, Visibility, type Actor, type AgentId, type AttemptRef, type PolicyCall, type Provenance, type RequestCode, type WorkspaceId } from "../kinds/index.ts";
+import { lockFiling, type Tx } from "../store/index.ts";
+import { askKeyOf } from "./decide-background.ts";
 import { requestRule } from "./decide.ts";
 import { audienceFacts } from "./audience.ts";
 import { reserveCall } from "./limits.ts";
@@ -123,18 +124,61 @@ export async function revokePolicies(tx: Tx, ws: WorkspaceId, where: { agent?: A
   return rowCount ?? 0;
 }
 
-// The provenance seams: what each row a conversation causes is stamped with. Every one answers "unbound" until L1 writes them.
+// The provenance seams: what each row a conversation causes is stamped with.
+
+// The asks the logged events at these positions name (by their canonical key, so a revision, a host-marked copy or another
+// door's copy of a message names its ask), oldest first.
+const Asked = z.object({ id: z.uuid(), conversation: z.string(), principal: Principal });
+async function asksAt(tx: Tx, ws: WorkspaceId, positions: readonly string[]): Promise<z.infer<typeof Asked>[]> {
+  if (!positions.length) return [];
+  const { rows } = await tx.query("select body from events.log where workspace_id = $1 and position = any($2::bigint[]) order by position", [ws, positions]);
+  const keys = [...new Set(rows.flatMap((r) => askKeyOf(isMap(r.body) ? MessageBody.parse(r.body) : {}) ?? []))];
+  if (!keys.length) return [];
+  const asks = await tx.query("select id, conversation, principal from core.asks where workspace_id = $1 and key = any($2::text[]) order by first_position", [ws, keys]);
+  return asks.rows.map((r) => Asked.parse(r));
+}
+const MessageBody = z.looseObject({ id: z.string().optional(), ns: z.string().optional(), account: z.string().optional(), object: z.string().optional() });
+// The background policy of one person's messages in one conversation: owner work their messages caused.
+// `provenance`: a filing's (work for an agent) or a note's (triage and notes on existing tasks); absent, either, filings first.
+const backgroundOf = async (tx: Tx, ws: WorkspaceId, a: z.infer<typeof Asked>, provenance?: "filing" | "note"): Promise<string | undefined> => {
+  const { rows } = await tx.query(
+    `select id from core.request_policies where workspace_id = $1 and kind = 'background' and depth = 0 and conversation = $2 and principal->'subject' = $3::jsonb
+       and ($4::text is null or provenance = $4) order by provenance = 'filing' desc, created_at, id limit 1`,
+    [ws, a.conversation, JSON.stringify(a.principal.subject), provenance ?? null],
+  );
+  return z.uuid().optional().parse(rows[0]?.id);
+};
 
 /** The policy and ask of the work an actor's row comes from (an agent's attempt: its own; anyone else: none). */
-export async function policyOfActor(_w: { tx: Tx; ws: WorkspaceId }, _by: Actor): Promise<Provenance> {
-  return UNBOUND;
+export async function policyOfActor(w: { tx: Tx; ws: WorkspaceId }, by: Actor): Promise<Provenance> {
+  if (by.kind !== "agent") return UNBOUND;
+  const { rows } = await w.tx.query("select policy_id, ask_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, by.attempt]);
+  return { policy: z.uuid().nullable().parse(rows[0]?.policy_id ?? null), ask: z.uuid().nullable().parse(rows[0]?.ask_id ?? null) };
 }
-/** The policy a module's filing (a task or note made from source events) carries: from the events it is for (`of`), else the delivered event's. */
-export async function policyOfFiling(_w: { tx: Tx; ws: WorkspaceId }, _src: { of: readonly string[] | undefined; event: string }): Promise<Provenance> {
-  return UNBOUND;
+/**
+ * The policy a module's filing (a task or note made from source events) carries: from the events it is for (`of`), else the
+ * delivered event's. A person's message other than the owner's (an ask) makes it `background`: one policy per person,
+ * conversation and provenance, recorded for `agent` (the filing's assignee, else the module's agent) the first time. A `note`
+ * (triage, a note on a task) is counted toward the outsider share but never refused by it; a filing is work it may stop. It
+ * answers no ask.
+ */
+export async function policyOfFiling(w: { tx: Tx; ws: WorkspaceId }, src: { of: readonly string[] | undefined; event: string; agent: AgentId; note?: true }): Promise<Provenance> {
+  const [a] = await asksAt(w.tx, w.ws, src.of?.length ? src.of : [src.event]);
+  if (!a) return UNBOUND;
+  const provenance = src.note ? "note" : "filing";
+  // One policy per person, conversation and provenance, whichever filing comes first.
+  await lockFiling(w.tx, `background:${w.ws}:${provenance}:${a.conversation}:${JSON.stringify(a.principal.subject)}`);
+  const found = await backgroundOf(w.tx, w.ws, a, provenance);
+  if (found) return { policy: found, ask: null };
+  const p = await recordPolicy(w.tx, w.ws, { kind: "background", provenance, principal: a.principal, agent: src.agent, offer: null, uses: [], gate: "none", context: "conversation", conversation: a.conversation, budget: { sender: `${a.principal.subject.issuer}:${a.principal.subject.id}`, conversation: a.conversation } });
+  return { policy: p.id, ask: null };
 }
-/** The policy a module's own call carries, from the source positions it names (`of`). */
-export async function policyOfPositions(_tx: Tx, _ws: WorkspaceId, _of: readonly string[] | undefined): Promise<Provenance> {
+/** The policy a module's own call carries, from the source positions it names (`of`): the background policy its asks' filings recorded. */
+export async function policyOfPositions(tx: Tx, ws: WorkspaceId, of: readonly string[] | undefined): Promise<Provenance> {
+  for (const a of await asksAt(tx, ws, of ?? [])) {
+    const found = await backgroundOf(tx, ws, a);
+    if (found) return { policy: found, ask: null };
+  }
   return UNBOUND;
 }
 

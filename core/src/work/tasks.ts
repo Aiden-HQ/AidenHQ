@@ -3,8 +3,8 @@ import { NEVER_RUNS, cronProblem, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import { claimEffect, claimOnce, recordEffect, type Engine } from "../engine/index.ts";
 import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts";
-import { Actor as ActorSchema, AgentId, Authority, maskOwnerText, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Provenance, type Refusal, ELIGIBLE_SQL, OPEN_TASK, SLOTS, STANDING } from "../kinds/index.ts";
-import { authorityOf, isOwnerPrincipal, lowest, policyOfActor, scopeOf } from "../policy/index.ts";
+import { Actor as ActorSchema, AgentId, Authority, maskOwnerText, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, isBound, type Provenance, type Refusal, ELIGIBLE_SQL, OPEN_TASK, SLOTS, STANDING } from "../kinds/index.ts";
+import { authorityOf, inputMismatch, isOwnerPrincipal, lowest, policyFor, policyOfActor, recordDecision, recordPolicy, scopeOf } from "../policy/index.ts";
 import { taskTitle } from "../text/index.ts";
 import { lockChat, lockNumbering, lockPart, type Tx } from "../store/index.ts";
 import { cancelForRun, type TaskWaits } from "../writes/index.ts";
@@ -115,9 +115,12 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.
 // A work item answers under the request policy and ask of its newest input carrying either (an ask may come with no policy: a
-// summons before admission): $1 workspace, $3 agent, $4 task, $5..$6 its range.
-const ITEM_POLICY = `select n.policy_id, n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $3 and n.task_id = $4
-  and n.revision > $5 and n.revision <= $6 and (n.policy_id is not null or n.ask_id is not null) order by n.revision desc limit 1`;
+// summons before admission); with no such input, or one with an ask alone, under its task's policy, so work a filing caused
+// stays under it whoever wakes it next (a child's answer, an unblock, the owner): $1 workspace, $3 agent, $4 task, $5..$6 its range.
+const ITEM_POLICY = `select coalesce(n.policy_id, t.policy_id) as policy_id, n.ask_id from core.tasks t
+  left join lateral (select n.policy_id, n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $3 and n.task_id = $4
+    and n.revision > $5 and n.revision <= $6 and (n.policy_id is not null or n.ask_id is not null) order by n.revision desc limit 1) n on true
+  where t.workspace_id = $1 and t.id = $4`;
 export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, e: PendingEvent, o: { loaded?: PendingState; actor?: Actor } = {}): Promise<PendingState> {
   const { agent, task } = row;
   const loaded = o.loaded ?? (await loadPending(w, agent, task));
@@ -132,10 +135,12 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       );
     } else if (fx.kind === "extend_item") {
       await w.tx.query(
-        `update core.work_items wi set to_rev = $3, exec_gen = $4,
-           policy_id = case when p.found then p.policy_id else wi.policy_id end, ask_id = case when p.found then p.ask_id else wi.ask_id end
-         from (values (1)) v left join lateral (select true as found, n.policy_id, n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $5 and n.task_id = $6
-           and n.revision > (select from_rev from core.work_items where workspace_id = $1 and id = $2) and n.revision <= $3 and (n.policy_id is not null or n.ask_id is not null) order by n.revision desc limit 1) p on true
+        `update core.work_items wi set to_rev = $3, exec_gen = $4, policy_id = coalesce(p.policy_id, wi.policy_id), ask_id = coalesce(p.ask_id, wi.ask_id)
+         from (values (1)) v left join lateral (select coalesce(n.policy_id, t.policy_id) as policy_id, n.ask_id from core.tasks t
+           left join lateral (select n.policy_id, n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $5 and n.task_id = $6
+             and n.revision > (select from_rev from core.work_items where workspace_id = $1 and id = $2) and n.revision <= $3
+             and (n.policy_id is not null or n.ask_id is not null) order by n.revision desc limit 1) n on true
+           where t.workspace_id = $1 and t.id = $6) p on true
          where wi.workspace_id = $1 and wi.id = $2`,
         [w.ws, fx.item.id, fx.item.toRev.toString(), fx.item.gen, agent, task],
       );
@@ -173,6 +178,24 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
     if (next) await applyPending(w, { agent, task: next }, { kind: "due", now });
   }
   return { ...state, liveRun };
+}
+
+// Whether an input under `policy` may join `task`: work one outsider's conversation caused never mixes with another's or with the
+// owner's own (a bound input on an unbound task, or across roots); background work joins anything not bound to someone else.
+async function mismatched(w: W, task: TaskId, policy: string): Promise<string | undefined> {
+  const t = z.uuid().nullable().parse((await w.tx.query("select policy_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.policy_id ?? null);
+  const input = await policyFor(w.tx, { ws: w.ws, policy });
+  const held = await policyFor(w.tx, { ws: w.ws, policy: t });
+  return inputMismatch(held && { kind: held.kind, root: held.root }, input && { kind: input.kind, root: input.root });
+}
+// The policy a task an actor creates carries: an agent's bound attempt makes its child under a derived policy (depth + 1, same
+// root, no reply); any other attempt's task carries its policy as it is, answering no ask.
+async function childOf(w: W, by: Actor): Promise<Provenance> {
+  const own = await policyOfActor(w, by);
+  const p = await policyFor(w.tx, { ws: w.ws, policy: own.policy });
+  if (!isBound(p)) return { policy: own.policy, ask: null };
+  const child = await recordPolicy(w.tx, w.ws, { kind: p.kind, provenance: "derived", principal: p.principal, agent: p.agent, offer: p.offer, uses: p.uses, gate: p.gate, context: p.context, conversation: p.conversation, budget: p.budget }, p);
+  return { policy: child.id, ask: null };
 }
 
 // P1: records independent input (owed once per key) and spawns the attempt in this transaction when the row is eligible.
@@ -213,6 +236,14 @@ export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Dat
     }
   }
   const prov = b.provenance ?? (await policyOfActor(w, b.input.sender));
+  if (prov.policy !== null) {
+    const why = await mismatched(w, b.task, prov.policy);
+    if (why) {
+      await recordDecision(w.tx, w.ws, { policy: prov.policy, ask: prov.ask, stage: "call", outcome: "refused", code: "policy_mismatch", detail: why });
+      await emit(w, "wake.dropped", { task: b.task, body: { agent: b.agent, why: "policy_mismatch", ...(b.key ? { key: b.key } : {}) } });
+      return { revision: p.revision };
+    }
+  }
   const ins = await w.tx.query(
     `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id, tools, policy_id, ask_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      on conflict (workspace_id, agent_id, task_id, key) do nothing`,
@@ -676,13 +707,15 @@ export async function createTask(
   if (b.file) {
     const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer });
     if (prior) {
+      // A filing that lands on its key's task already there carries its own policy onto it (the most restrictive holds).
+      if (b.provenance?.policy) await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, prior.id, b.provenance.policy]);
       if (b.effect) await recordEffect(w, b.effect.key, prior.id);
       return prior.id;
     }
   }
   const labels = [...new Set((b.labels ?? []).map((l) => l.trim()).filter(Boolean))].sort();
   for (const name of labels) await w.tx.query("insert into core.labels (workspace_id, name) values ($1, $2) on conflict do nothing", [w.ws, name]);
-  const prov = b.provenance ?? (await policyOfActor(w, b.by));
+  const prov = b.provenance ?? (await childOf(w, b.by));
   const { rows } = await w.tx.query(
     `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url, labels, priority, owner_decision, filed_by, policy_id)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
