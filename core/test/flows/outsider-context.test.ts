@@ -203,6 +203,11 @@ test("a requester_only capability is refused in a group and offered in a verifie
   // The snapshot, when there is one, is the audience: the group's two people are both anyone.
   await members(group, ga.id, ["U-asker", "U-guest"]);
   expect(await x.tx((y) => audienceFacts(y.tx, y.ws, group))).toEqual({ floor: "anyone", oneToOne: false });
+  // A snapshot of the asker alone that does not say it is the whole readership (a public channel) is never a one-to-one.
+  const lone = await policy(agent, { uses, conversation: "slack|T1|P1|1.0" });
+  const la = await ask({ text: "in a public channel", conversation: "slack|T1|P1|1.0", policy: lone.id });
+  await members(lone, la.id, ["U-asker"]);
+  expect(await x.tx((y) => audienceFacts(y.tx, y.ws, lone))).toEqual({ floor: "anyone", oneToOne: false });
 }, 60_000);
 
 test("delivery needs a fresh members snapshot", async () => {

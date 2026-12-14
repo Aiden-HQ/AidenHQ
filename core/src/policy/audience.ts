@@ -29,7 +29,7 @@ const UNKNOWN: Member = { principal: anyone("aidenhq", "unknown-members"), agent
 const OURS: Member = { principal: { ...anyone("aidenhq", "ours"), team: true }, agent: true };
 
 const Facts = z.object({ member: z.boolean().nullable(), guest: z.boolean().nullable(), org: z.string().nullable(), email: z.string().nullable(), verified_at: z.date().nullable() });
-const SnapRow = Facts.extend({ issuer: z.string(), subject: z.string(), is_agent: z.boolean(), fetched_at: z.date() });
+const SnapRow = Facts.extend({ issuer: z.string(), subject: z.string(), is_agent: z.boolean(), fetched_at: z.date(), whole: z.boolean().nullable() });
 /** A person as the identity source says now: verified only with its facts, team only by its rule; with none, an unverified `anyone`. */
 const personOf = (issuer: string, subject: string, f: z.infer<typeof Facts>, identity: { issuer: string; org: string } | null, now: Date): Principal => {
   const team = f.member !== null && f.guest !== null && f.verified_at !== null && isTeam({ issuer, member: f.member, guest: f.guest, org: f.org, verified_at: f.verified_at }, identity, now);
@@ -37,7 +37,9 @@ const personOf = (issuer: string, subject: string, f: z.infer<typeof Facts>, ide
   return { ...anyone(issuer, subject, { verifiedAt: current ? (f.verified_at?.toISOString() ?? null) : null, org: f.org, email: f.email }), team };
 };
 const FACTS = "select member, guest, org, email, verified_at from core.principal_facts where workspace_id = $1 and issuer = $2 and subject = $3";
-type Snapshot = { at: Date; members: Member[] };
+// `whole`: every row says its members are the conversation's whole readership (a DM, a private conversation); a public
+// channel's never are, so it is never a one-to-one.
+type Snapshot = { at: Date; members: Member[]; whole: boolean };
 
 /**
  * The newest members snapshot among the asks `where` selects, with each member's identity facts; undefined when none. Snapshots
@@ -48,7 +50,9 @@ async function snapshot(tx: Tx, ws: WorkspaceId, where: { sql: string; args: unk
     `with mine as (select a.ask_id, a.fetched_at from core.ask_audiences a join core.asks k on k.workspace_id = a.workspace_id and k.id = a.ask_id
                    where a.workspace_id = $1 and ${where.sql}),
           newest as (select distinct ask_id from mine where fetched_at = (select max(fetched_at) from mine))
-     select distinct on (a.issuer, a.subject) a.issuer, a.subject, a.is_agent, a.fetched_at, f.member, f.guest, f.org, f.email, f.verified_at from core.ask_audiences a
+     select distinct on (a.issuer, a.subject) a.issuer, a.subject, a.is_agent, a.fetched_at,
+       -- Read by name from the row, so a snapshot that does not say (an older schema) is never whole.
+       bool_and(coalesce((to_jsonb(a)->>'whole')::boolean, false)) over () as whole, f.member, f.guest, f.org, f.email, f.verified_at from core.ask_audiences a
      join newest n on n.ask_id = a.ask_id
      left join core.principal_facts f on f.workspace_id = a.workspace_id and f.issuer = a.issuer and f.subject = a.subject
      where a.workspace_id = $1 order by a.issuer, a.subject, a.is_agent`,
@@ -59,7 +63,7 @@ async function snapshot(tx: Tx, ws: WorkspaceId, where: { sql: string; args: unk
   if (!first) return undefined;
   const identity = await teamIdentity(tx, ws);
   const members = snap.map((r): Member => ({ principal: personOf(r.issuer, r.subject, r, identity, now), agent: r.is_agent }));
-  return { at: first.fetched_at, members };
+  return { at: first.fetched_at, members, whole: first.whole === true };
 }
 const fresh = (s: Snapshot | undefined, now: Date): s is Snapshot => s !== undefined && now.getTime() - s.at.getTime() <= AUDIENCE_FRESH_MS;
 
@@ -84,8 +88,14 @@ async function provenBy(tx: Tx, ws: WorkspaceId, conversation: string, now: Date
 
 /** The conversation's current members with their principal facts (for mail: the ask's From, To and Cc). */
 export async function audienceOf(tx: Tx, ws: WorkspaceId, conversation: string, now = new Date()): Promise<Member[]> {
+  return (await audience(tx, ws, conversation, now)).members;
+}
+/** The audience and whether it is the conversation's whole readership: a fresh snapshot's word, else a direct conversation's. */
+async function audience(tx: Tx, ws: WorkspaceId, conversation: string, now: Date): Promise<{ members: Member[]; whole: boolean }> {
   const snap = await snapshot(tx, ws, { sql: "k.conversation = $2", args: [conversation] }, now);
-  return fresh(snap, now) ? snap.members : provenBy(tx, ws, conversation, now);
+  if (fresh(snap, now)) return snap;
+  const members = await provenBy(tx, ws, conversation, now);
+  return { members, whole: !members.includes(UNKNOWN) };
 }
 
 /** The lowest tier among the people in an audience; nobody known is `anyone`. */
@@ -101,8 +111,8 @@ const oneToOneWith = (members: Member[], principal: Principal): boolean => {
 
 /** The conversation's audience as a bound call is decided on: its lowest tier, and whether it is a verified one-to-one with the principal. */
 export async function audienceFacts(tx: Tx, ws: WorkspaceId, policy: RequestPolicy, now = new Date()): Promise<{ floor: Tier; oneToOne: boolean }> {
-  const members = policy.conversation === null ? [] : await audienceOf(tx, ws, policy.conversation, now);
-  return { floor: floorOf(members), oneToOne: oneToOneWith(members, policy.principal) };
+  const a = policy.conversation === null ? { members: [], whole: false } : await audience(tx, ws, policy.conversation, now);
+  return { floor: floorOf(a.members), oneToOne: a.whole && oneToOneWith(a.members, policy.principal) };
 }
 
 const ReleaseRow = z.object({ id: z.string(), tier: z.enum(["team", "anyone"]), recipients: z.array(z.string()).nullable() });
