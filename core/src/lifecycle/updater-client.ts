@@ -29,9 +29,10 @@ const UpdaterStatus = z.object({
   // The release whose last run failed here, and the pull-only retry the night re-files it by: absent from an older updater's answer.
   failed: z.string().nullable().default(null),
   retry: z.object({ release: z.string(), attempts: z.number(), after: z.string() }).nullable().default(null),
-  // Whether the night files the waiting release now, and why not (the updater judges the window, auto-update and the retry record).
-  // Absent from an updater older than the kernel (a dev build keeps the installed one): the night files nothing.
-  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string() }).nullable().default(null),
+  // Whether the updater files the waiting release now, and why not (it judges the window, auto-update, the retry record and the
+  // chain the last hop left open); `owner`: the next hop of the owner's Update now. Absent from an updater older than the kernel
+  // (a dev build keeps the installed one): the night files nothing.
+  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string(), owner: z.boolean().default(false) }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number(), used_by: z.string().nullable().default(null) }),
   alerts: z.array(Alert),
@@ -211,9 +212,10 @@ type UpdateLoopDeps = {
 export const PLATFORM_MANAGED = "this install is updated by its platform";
 
 /**
- * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour it looks for an update; when the
- * updater says the night is due (or on Update now) it has the reviewer read the update and asks for it only when approved. A
- * refused release is told once and not reviewed again.
+ * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour, and as soon as an update has
+ * settled (the kernel it started checks first), it looks for an update; when the updater says it is due (the night, or the next
+ * hop of a chain the last update left open) or on Update now it has the reviewer read the update and asks for it only when
+ * approved. A refused release is told once and not reviewed again.
  */
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
@@ -303,14 +305,17 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
         void d.problems?.run(s.running, s.running_kernel);
       }
       const t = d.now().getTime();
-      if (!d.platform?.() && t - lastCheck >= HOUR_MS) {
+      // While an update runs nothing can start: the check waits for it to settle, so the next hop of a chain is filed at once.
+      const busy = s.phase !== "none" && !s.settled;
+      if (!d.platform?.() && !busy && t - lastCheck >= HOUR_MS) {
         lastCheck = t;
         // A spent GitHub budget is tried again when it resets, not an hour from now.
         s = await d.client.check().catch(defer);
         // Only a check's answer names the waiting release for sure (the updater keeps it in memory, so a state read after its
         // restart says none): checked here, before the night can take it.
         await nextRelease(s);
-        await consider(s, false).catch(defer);
+        // The owner's Update now goes on to the newest release hop by hop, each hop reviewed on its own as Update now's is.
+        await consider(s, s.night?.owner === true).catch(defer);
       }
     },
     /**

@@ -5,7 +5,7 @@
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
-import { compareCore, isDev, lastRun, night, runningOf, settled } from "./decide.ts";
+import { chainOf, compareCore, isDev, lastRun, night, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused, SelfUpdateRequired } from "./manifest.ts";
 import type { PendingSelfUpdate, PendingSelfUpdateStore } from "./pending.ts";
@@ -145,8 +145,8 @@ export function createApi(d: ApiDeps) {
       // The release whose last run failed here, and the pull-only record (its count and due time) the night re-files it by.
       failed,
       retry: due,
-      // Whether the night files the waiting release now (the kernel reviews it first), and why not.
-      night: night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: available?.release ?? null, failed, retry: due }),
+      // Whether the updater files the waiting release now (the kernel reviews it first), and why not; `owner`: as Update now.
+      night: night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: available?.release ?? null, failed, retry: due, chain: chainOf(s, clock()) }),
       // How long each phase of the last run took and what a person saw of it (from state.json, so a restart mid-run loses nothing),
       // and what ended it.
       last_run: { ...lastRun(s), ...(refused ? { error: refused } : s?.phase.startsWith("failed") && s.why ? { error: s.why } : {}) },
@@ -163,7 +163,7 @@ export function createApi(d: ApiDeps) {
     const cur = await d.store.read();
     const cfg = await d.settings();
     const rec = (await d.store.retries())[release];
-    return night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release, ...rec } : null });
+    return night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release, ...rec } : null, chain: chainOf(cur, clock()) });
   }
 
   async function update(req: Request): Promise<Response> {

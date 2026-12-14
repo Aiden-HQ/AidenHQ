@@ -334,13 +334,29 @@ export function inHours(now: Date | number, tz: string, h: Hours): boolean {
   return hour >= h.from && hour < h.to;
 }
 
-/** Whether the night files an update now (`/status.night`), and why not: the owner's auto-update and timezone as last pushed, the
- * window, and the waiting release's own failure here. The kernel's review and refusals come after; Update now never asks this. */
-type Night = { due: boolean; why: string; window: Hours; timezone: string };
-export function night(o: { auto: boolean; timezone: string; now: Date; available: string | null; failed: string | null; retry: { release: string; attempts: number; after: string } | null }): Night {
-  const out = (due: boolean, why: string): Night => ({ due, why, window: NIGHT, timezone: o.timezone });
+/** How long after a kernel-filed run settled good the next waiting release still continues it: past an older kernel's hourly
+ * check and the review's budget, short enough that a release published hours later waits for its night. */
+const CHAIN_MS = 2 * 3_600_000;
+
+/** The chain the last run leaves open: the night's filing or the owner's Update now (each hop is the kernel's reviewed `/update`)
+ * that settled good within `CHAIN_MS` of `now`. The next waiting release continues it whatever the hour, so a host several
+ * releases behind reaches the newest in one night or one Update now. A failure, a hop the kernel did not file (a refusal) or
+ * the lapse ends it; state.json carries it across the restarts each hop causes. */
+export function chainOf(s: UpdaterState | null, now: Date): "night" | "owner" | null {
+  if (s?.phase !== "good" || !s.settled || s.origin !== "kernel" || s.force) return null;
+  if (!(now.getTime() - Date.parse(s.at) <= CHAIN_MS)) return null;
+  return s.nightly ? "night" : "owner";
+}
+
+/** Whether the updater files an update now (`/status.night`), and why not: the owner's auto-update and timezone as last pushed, the
+ * window, the waiting release's own failure here, and the chain the last run left open (`chainOf`). `owner`: the next hop is the
+ * owner's Update now, which auto-update does not gate. The kernel's review and refusals come after; Update now never asks this. */
+type Night = { due: boolean; why: string; window: Hours; timezone: string; owner: boolean };
+export function night(o: { auto: boolean; timezone: string; now: Date; available: string | null; failed: string | null; retry: { release: string; attempts: number; after: string } | null; chain: "night" | "owner" | null }): Night {
+  const out = (due: boolean, why: string, owner = false): Night => ({ due, why, window: NIGHT, timezone: o.timezone, owner });
+  if (o.chain === "owner") return out(true, "continuing the owner's Update now to the newest release", true);
   if (!o.auto) return out(false, "automatic updates are off");
-  if (!inHours(o.now, o.timezone, NIGHT)) return out(false, "waiting for the night window");
+  if (o.chain !== "night" && !inHours(o.now, o.timezone, NIGHT)) return out(false, "waiting for the night window");
   // Only a release that failed at the image pull with nothing switched is re-filed, once its backoff has passed and under the cap;
   // any other failure, and one past the cap, waits for Update now.
   const a = o.available;
@@ -349,5 +365,5 @@ export function night(o: { auto: boolean; timezone: string; now: Date; available
     if (o.retry.attempts >= NIGHT_RETRIES) return out(false, `${a} failed at the image pull ${o.retry.attempts} times: waiting for Update now`);
     if (!retryDue(o.retry, o.now)) return out(false, "waiting for the retry backoff");
   }
-  return out(true, "the night window is open");
+  return out(true, o.chain === "night" ? "continuing the night's updates to the newest release" : "the night window is open");
 }

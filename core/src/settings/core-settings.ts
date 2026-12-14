@@ -181,7 +181,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   auto_update: {
     title: "Install updates automatically",
-    doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (02:00-05:00, settings.timezone), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself.",
+    doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (starting 02:00-05:00, settings.timezone; every waiting release in turn until the newest), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself.",
     default: "on",
     values: ["on", "off"],
     authority: true,
