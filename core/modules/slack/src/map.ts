@@ -41,24 +41,22 @@ export const conversationType = (c: Obj): string => (c.is_im ? "im" : c.is_mpim 
 export const guessType = (channel: string): string | undefined => (channel.startsWith("D") ? "im" : undefined);
 
 type Extracted = { text: string; mentions: string };
-type Part = Extracted & { plain: boolean };
 // Literal block text can contain mention-shaped characters; classification reads a mention-free copy so only real elements count.
 const withoutMentions = (text: string): string => text.replace(/<(?=[@!#])/g, "< ");
-const textObject = (v: unknown): Part => {
-  if (!isObj(v)) return { text: "", mentions: "", plain: true };
+const textObject = (v: unknown): Extracted => {
+  if (!isObj(v)) return { text: "", mentions: "" };
   const text = str(v.text) ?? "";
-  return { text, mentions: str(v.type) === "mrkdwn" ? text : withoutMentions(text), plain: true };
+  return { text, mentions: str(v.type) === "mrkdwn" ? text : withoutMentions(text) };
 };
 const linkText = (e: Obj): string => {
   const url = str(e.url);
   const label = str(e.text);
   return !url ? (label ?? "") : label && label !== url ? `<${url}|${label}>` : `<${url}>`;
 };
-const inlineText = (elements: unknown): Part => {
+const inlineText = (elements: unknown): Extracted => {
   let text = "";
   let literal = "";
   let mentions = "";
-  let plain = true;
   const flush = () => {
     mentions += withoutMentions(literal);
     literal = "";
@@ -120,25 +118,23 @@ const inlineText = (elements: unknown): Part => {
     } else {
       literal += s;
     }
-    if (kind !== "text") plain = false;
   }
   flush();
-  return { text, mentions, plain };
+  return { text, mentions };
 };
-const richElement = (e: Obj): Part[] => {
+const richElement = (e: Obj): Extracted[] => {
   switch (str(e.type)) {
     case "rich_text_section":
-      return [inlineText(e.elements)];
     case "rich_text_preformatted":
     case "rich_text_quote":
-      return [{ ...inlineText(e.elements), plain: false }];
+      return [inlineText(e.elements)];
     case "rich_text_list":
-      return objs(e.elements).flatMap(richElement).map((p) => ({ ...p, plain: false }));
+      return objs(e.elements).flatMap(richElement);
     default:
       return [];
   }
 };
-const blockParts = (b: Obj): Part[] => {
+const blockParts = (b: Obj): Extracted[] => {
   switch (str(b.type)) {
     case "rich_text":
       return objs(b.elements).flatMap(richElement);
@@ -148,18 +144,18 @@ const blockParts = (b: Obj): Part[] => {
       return parts;
     }
     case "header":
-      return [{ ...textObject(b.text), plain: false }];
+      return [textObject(b.text)];
     case "context":
-      return objs(b.elements).map((x) => ({ ...textObject(x), plain: false }));
+      return objs(b.elements).map((x) => textObject(x));
     default:
       return [];
   }
 };
-const visibleParts = (blocks: unknown): Part[] =>
+const visibleParts = (blocks: unknown): Extracted[] =>
   objs(blocks)
     .flatMap(blockParts)
     .filter((p) => p.text.trim().length > 0);
-const fromParts = (parts: Part[]): Extracted => ({ text: parts.map((p) => p.text).join("\n"), mentions: parts.map((p) => p.mentions).join("\n") });
+const fromParts = (parts: Extracted[]): Extracted => ({ text: parts.map((p) => p.text).join("\n"), mentions: parts.map((p) => p.mentions).join("\n") });
 const bodyExtract = (m: Obj): Extracted => {
   const text = str(m.text);
   // Slack puts the same text in `text` as the blocks' plain-text fallback; reading both duplicates it.
@@ -168,13 +164,7 @@ const bodyExtract = (m: Obj): Extracted => {
 
 export const bodyText = (m: Obj): string => bodyExtract(m).text;
 export const mentionText = (m: Obj): string => bodyExtract(m).mentions;
-const codeText = (m: Obj): string => {
-  const text = str(m.text);
-  if (text && text.trim()) return text;
-  const parts = visibleParts(m.blocks);
-  return parts.length > 0 && parts.every((p) => p.plain) ? fromParts(parts).text : "";
-};
-export const carriesCode = (m: Obj | undefined): boolean => (m ? codeShaped(codeText(m)) || (isObj(m.message) && codeShaped(codeText(m.message))) : false);
+export const carriesCode = (m: Obj | undefined): boolean => (m ? codeShaped(bodyText(m)) || (isObj(m.message) && codeShaped(bodyText(m.message))) : false);
 
 export function fullText(m: Obj): string {
   const parts: (string | undefined)[] = [bodyText(m)];

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { carriesCode, eventId, eventOf, messageOf, messageWrite, permalink, retryAfterMs } from "../src/map.ts";
+import { bodyText, carriesCode, eventId, eventOf, messageOf, messageWrite, permalink, retryAfterMs } from "../src/map.ts";
 import { toSlackMrkdwn } from "../src/mrkdwn.ts";
 
 // An event's identity is its channel and ts inside the Slack team (the event's `ns`); a revision follows. A planner finds the message in it.
@@ -152,12 +152,19 @@ test("block text keeps pairing-code redaction, unfurl exclusion and the row text
   expect(carriesCode(padded)).toBe(true);
   expect(messageWrite({ team: "T1", domain: "acme.slack.com" }, "D1", padded, "im", true).row).toMatchObject({ text: null, text_truncated: false });
 
-  const fenced = {
-    ...blockMessage(code, "1701000300.000250"),
-    blocks: [{ type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: code }] }] }],
-  };
-  expect(carriesCode(fenced)).toBe(false);
-  expect(messageWrite({ team: "T1", domain: "acme.slack.com" }, "D1", fenced, "im", true).row).toMatchObject({ text: code, text_truncated: false });
+  const formatted = [
+    [{ type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: code }] }] }],
+    [{ type: "rich_text", elements: [{ type: "rich_text_quote", elements: [{ type: "text", text: code }] }] }],
+    [{ type: "rich_text", elements: [{ type: "rich_text_list", style: "bullet", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: code }] }] }] }],
+    [{ type: "header", text: { type: "plain_text", text: code } }],
+    [{ type: "context", elements: [{ type: "mrkdwn", text: code }] }],
+  ];
+  for (const blocks of formatted) {
+    const formattedMessage = { ...blockMessage(code, "1701000300.000250"), blocks };
+    expect(bodyText(formattedMessage)).toBe(code);
+    expect(carriesCode(formattedMessage)).toBe(true);
+    expect(messageWrite({ team: "T1", domain: "acme.slack.com" }, "D1", formattedMessage, "im", true).row).toMatchObject({ text: null, text_truncated: false });
+  }
 
   const attachment = {
     ts: "1701000300.000300",

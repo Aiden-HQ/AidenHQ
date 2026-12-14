@@ -278,6 +278,13 @@ test("a pairing code DM'd to the bot is held for its sender and never logged or 
   const person = await webhook(pushOf({ held, owner, ask: people }), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D8", channel_type: "im", user: "UNEW", text: code, ts: "1701000400.000300" } } });
   expect(person).toMatchObject({ scope: "D8", items: [{ table: "message", row: { text: code } }] });
   expect(held).toHaveLength(1);
+  // A pairing code sent in a formatted block is still a credential, held for the pairing rather than stored or forwarded.
+  const fenced = { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D7", channel_type: "im", user: "UNEW", ts: "1701000400.000150", text: "", blocks: [{ type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: code }] }] }] } } };
+  const fencedPaired = await webhook(pushOf({ held, ask, owner }), fenced);
+  expect(fencedPaired).toMatchObject({ account: "default", scope: "D7", items: [{ events: [{ kind: "slack.pair", id: "pair:D7:1701000400.000150", author: "UNEW", data: { key: "D7:1701000400.000150" } }] }] });
+  expect(JSON.stringify(fencedPaired)).not.toContain(code);
+  expect(held).toHaveLength(2);
+  expect(held[1]).toEqual({ key: "D7:1701000400.000150", code, user: "UNEW", channel: "D7" });
 });
 
 test("http and socket envelopes map identically", async () => {
