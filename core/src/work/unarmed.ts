@@ -60,7 +60,7 @@ export type Episode = { task: TaskId; agent: AgentId; item: string; kind: Unarme
  * asked hears an idle item, or a failure when it parks: the asking agent's input, the settler's task, or, for the owner's own task,
  * nothing pushed (the claim's `owner` result is the "Needs you" line). Answers whether the filing module is the one told.
  */
-export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
+export async function reportEpisode(w: W, e: Episode, lockedDigest?: TaskId): Promise<boolean> {
   const at = z.object({ number: z.coerce.number(), gen: z.coerce.number(), name: z.string(), title: z.string() }).parse(
     (await w.tx.query(
       `select t.number, t.title, wi.exec_gen as gen, g.name from core.tasks t, core.work_items wi, core.agents g
@@ -95,7 +95,7 @@ export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
   // An idle item with no asking agent is the settler's: one open digest holds every such item, so a mass pass files one task.
   if (route.kind === "settler" && e.kind === "idle") {
     const line = digestLine(at.number, at.title);
-    const digest = await addToSettlerDigest(w, route.agent, { task: e.task, item: e.item, number: at.number, title: at.title, line });
+    const digest = await addToSettlerDigest(w, route.agent, { task: e.task, item: e.item, number: at.number, title: at.title, line }, lockedDigest);
     // The append and its wake commit together: a lost wake would leave the item claimed but never announced.
     if (digest.appended) await comment(w, digest.task, { body: `Added to the settle digest:\n${line}`, by: { kind: "system" }, effect: { key: `settle-digest-added:${e.item}`, item: e.item } });
     await recordEffect(w, episodeKey(e.item), e.task, { to: "digest", digest: digest.task });
@@ -122,16 +122,11 @@ export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
  * The settler's one open digest: a task joined to an effect keyed `settle-digest:<settler>:<generation>`. A closed digest is not
  * found, so the next generation files a new one. The body is the authoritative list; the pass's one comment wakes the settler.
  */
-async function addToSettlerDigest(w: W, settler: AgentId, item: { task: TaskId; item: string; number: number; title: string; line: string }): Promise<{ task: TaskId; appended: boolean }> {
+async function addToSettlerDigest(w: W, settler: AgentId, item: { task: TaskId; item: string; number: number; title: string; line: string }, locked?: TaskId): Promise<{ task: TaskId; appended: boolean }> {
   const prefix = `settle-digest:${settler}:`;
-  const open = (await w.tx.query(
-    `select t.id from core.effects e join core.tasks t on t.workspace_id = e.workspace_id and t.id::text = e.ref_id
-     where e.workspace_id = $1 and e.kind = 'create_task' and e.effect_key like $2 and t.assignee_agent_id = $3 and ${OPEN_TASK("t")}
-     order by t.number desc limit 1`,
-    [w.ws, `${prefix}%`, settler],
-  )).rows[0];
+  const open = locked ?? (await lockedDigest(w, settler));
   if (open) {
-    const task = TaskId.parse(open.id);
+    const task = open;
     // A close or reassignment that won the row lock is no digest any more: fall through and file the next generation instead.
     const updated = await w.tx.query(
       `update core.tasks set body = case when body = '' then $3 else body || E'\\n' || $3 end, updated_at = now()
@@ -151,6 +146,17 @@ async function addToSettlerDigest(w: W, settler: AgentId, item: { task: TaskId; 
     input: { key: `${prefix}${generation + 1}`, body: { kind: "unarmed.digest", items: [{ task: item.task, number: item.number, title: item.title }] } },
   });
   return { task, appended: false };
+}
+
+/** The settler's open digest, row-locked (the caller takes it before the numbering lock, the order every task update uses). */
+async function lockedDigest(w: Pick<W, "tx" | "ws">, settler: AgentId): Promise<TaskId | undefined> {
+  const id = (await w.tx.query(
+    `select t.id from core.effects e join core.tasks t on t.workspace_id = e.workspace_id and t.id::text = e.ref_id
+     where e.workspace_id = $1 and e.kind = 'create_task' and e.effect_key like $2 and t.assignee_agent_id = $3 and ${OPEN_TASK("t")}
+     order by t.number desc limit 1 for no key update of t`,
+    [w.ws, `settle-digest:${settler}:%`, settler],
+  )).rows[0]?.id;
+  return id === undefined ? undefined : TaskId.parse(id);
 }
 
 /** The task's filing authority and the ending run's (`ran`, else its newest attempt's). */
@@ -175,15 +181,18 @@ async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws: Worksp
       const w: W = { ...deps, tx, ws };
       // The task's lock, then the numbering lock (a child's filing holds it until it commits): the last read sees what is committed.
       await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, c.task]);
-      await lockNumbering(tx, ws);
       const again = (await candidates(tx, ws, c.task)).find((x) => x.item === c.item);
       if (!again) return;
+      // A digest row lock comes before the numbering lock: assign takes the task row then the number, so the reverse would deadlock.
+      const route = again.parked ? undefined : await requesterOf(w, again.task, "idle");
+      const digest = route?.kind === "settler" ? await lockedDigest(w, route.agent) : undefined;
+      if (!digest) await lockNumbering(tx, ws);
       // A finished one-run task is closed here when its run's wait question failed, and on the hourly sweep: once armed waits are gone.
       if (!again.parked && (await tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and $3 = any(t.labels) and ${ONE_RUN_IDLE}`, [ws, again.task, ONE_RUN])).rowCount) {
         await closeOneRun(w, again.task, { kind: "system" });
         return;
       }
-      await reportEpisode(w, { task: again.task, agent: again.agent, item: again.item, from: "check", by: { kind: "system" }, ...(again.parked ? await parkedWhy(w, again) : { kind: "idle" as const }) });
+      await reportEpisode(w, { task: again.task, agent: again.agent, item: again.item, from: "check", by: { kind: "system" }, ...(again.parked ? await parkedWhy(w, again) : { kind: "idle" as const }) }, digest);
       reported++;
     });
   }
