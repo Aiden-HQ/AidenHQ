@@ -171,12 +171,16 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       // (held or not; unattended-upgrades keeps it current), and only a missing or older one is installed, at the reviewed exact version.
       if (x.base !== false && rel.base) {
         const adopt: string[] = [];
+        const keep: string[] = [];
         for (const [name, floor] of Object.entries(rel.base)) {
-          const q = await o.run(["dpkg-query", "-W", "-f=${Version}", name]);
-          const have = q.code === 0 ? q.out.trim() : "";
-          if (have === "" || (await o.run(["dpkg", "--compare-versions", have, "ge", floor])).code !== 0) adopt.push(`${name}=${floor}`);
+          const q = await o.run(["dpkg-query", "-W", "-f=${db:Status-Abbrev}|${Version}", name]);
+          const [status = "", have = ""] = q.code === 0 ? q.out.trim().split("|") : [];
+          if (/^[hi]i/.test(status) && (await o.run(["dpkg", "--compare-versions", have, "ge", floor])).code === 0) keep.push(name);
+          else adopt.push(`${name}=${floor}`);
         }
         if (adopt.length > 0) await apt("install", "--allow-downgrades", ...adopt);
+        // An explicit install marks a package manual; the kept ones get the same, so the daily autoremove never takes a tool the updater uses.
+        if (keep.length > 0) await ok(["apt-mark", "manual", ...keep], "marking the base tools manual");
       }
       await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
       sourceList("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);

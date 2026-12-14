@@ -28,7 +28,7 @@ function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; e
     if (argv[0] === "dpkg-query" && argv[argv.length - 1] !== "nodejs") {
       const name = argv[argv.length - 1]!;
       const v = o.installed?.[name] ?? (pins.releases[codename]!.base[name] as string);
-      return v === "" ? { code: 1, out: "", err: "no packages found" } : ok(v);
+      return v === "" ? { code: 1, out: "", err: "no packages found" } : v.startsWith("rc:") ? ok(`${v.slice(3) && "rc "}|${v.slice(3)}`) : ok(`ii |${v}`);
     }
     if (argv[0] === "dpkg-query") return o.nodejs ? ok(o.nodejs) : { code: 1, out: "", err: "no packages found matching nodejs" };
     if (argv[0] === "curl") return (writeFileSync(argv[argv.length - 1]!, "key"), ok());
@@ -94,6 +94,13 @@ test("a base tool the host already has past its pin (a newer -updates gnupg) is 
   const installs = h.calls.filter((c) => c.includes("apt-get") && c.includes(" install ")).join("\n");
   expect(installs).not.toContain("gnupg=");
   expect(installs).not.toContain("curl=");
+  expect(h.calls.find((c) => c.startsWith("apt-mark manual")) ?? "").toContain("gnupg");
+});
+
+test("a removed base package whose config files remain is reinstalled, not skipped", async () => {
+  const h = host({ installed: { ufw: "rc:0.36.2-6" } });
+  await h.packages();
+  expect(h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("ufw=")) ?? "").toContain("ufw=");
 });
 
 test("a base tool that is missing or below its pin is installed at the pinned version", async () => {
