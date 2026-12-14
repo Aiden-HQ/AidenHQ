@@ -116,7 +116,7 @@ const Verdict = z.object({ decision: z.enum(["approve", "escalate", "reject"]), 
 // `signed`: the field signed and the exact signature appended, recorded so the executor checks the text it sends against
 // the signature it was signed with, whatever the template is by then.
 type Signed = { field: string; signature: string };
-type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string; signed: Signed | null };
+type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string; signed: Signed | null; as: SignAs };
 // The rules a write was recorded under; the claim refuses if the tool's rules changed since. A write recorded before
 // tools carried a `rule` (migration 0011) has none, and was made under what every tool then had: 'ai', 0011's default.
 // `via`: the routed tool whose grant authorized this leg (`ToolCall.via`): the claim and a resume authorize through it again.
@@ -335,13 +335,18 @@ export function createWrites(d: WriteDeps) {
     return dec;
   }
 
+  // The text format a tool declares for its signed field (`sends.sign_as`); read again where the intent is recorded, so a module
+  // reloaded meanwhile with another format records nothing signed in the old one.
+  const signAsOf = async (tx: Tx, ws: WorkspaceId, call: ToolCall): Promise<SignAs> =>
+    SignAsOf.parse((await tx.query("select sends->>'sign_as' as as from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool])).rows[0]?.as ?? "markdown");
+
   // prepare, then sign, then render, outside any transaction (the ports may call the module host); the digest covers the
   // logical args and the exact request, so the reviewer and a decision see what the vendor will get.
   async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
     const prepared = await ports.prepare(ref, { ...call, ws });
     if ("kind" in prepared) return prepared;
     // The signature is written in the text format the tool declares (`sends.sign_as`), so its link renders in that channel.
-    const as = signs ? SignAsOf.parse((await store.tx((tx) => tx.query("select sends->>'sign_as' as as from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]))).rows[0]?.as ?? "markdown") : "markdown";
+    const as = signs ? await store.tx((tx) => signAsOf(tx, ws, call)) : "markdown";
     let s = signed(prepared.args, signs, d.signature(ws), signer, as);
     if (s.kind === "refused") return s;
     const renderOf = (args: unknown) => (ports.render ? ports.render(ref, { connection: call.connection, tool: call.tool, args, ...(prepared.account ? { account: prepared.account } : {}) }) : Promise.resolve(undefined));
@@ -361,11 +366,12 @@ export function createWrites(d: WriteDeps) {
     const args: unknown = JSON.parse(JSON.stringify(s.args));
     const sent: unknown = rendered === undefined || rendered.rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
     const digest = writeDigest({ connection: call.connection, tool: call.tool, account, args, rendered: sent });
-    return { kind: "request", call, account, args, rendered: sent, digest, signed: s.signed };
+    return { kind: "request", call, account, args, rendered: sent, digest, signed: s.signed, as };
   }
 
   // Inserts the intent or retrieves it by its effect key, so a replay finds the same write and a different request is refused.
   async function record(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules?: Rules): Promise<{ kind: "write"; id: WriteId } | Refusal> {
+    if (r.signed && r.signed.signature !== "" && (await signAsOf(tx, ws, r.call)) !== r.as) return changed();
     const ins = await tx.query(
       `insert into core.writes (workspace_id, attempt_id, task_id, agent_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority, rules, signed)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) on conflict (workspace_id, effect_key) do nothing returning id`,

@@ -263,6 +263,19 @@ test("a write the module proves at once returns its result and arms nothing", as
   expect(await w.q("select 1 from core.fact_waits where workspace_id = $1", [w.ws])).toHaveLength(0);
 });
 
+test("a tool whose signing format changes while its request is prepared records nothing signed in the old one", async () => {
+  const tools: ToolPorts = {
+    prepare: async (_ref, c) => ({ args: c.args }),
+    // The module reloads with another format between signing and recording.
+    render: async () => (await w.q(`update core.tools set sends = '{"signs":"text","sign_as":"plain"}' where connection = 'chat' and tool = 'send'`), { rendered: null }),
+    read: async () => ({ kind: "ok", result: null }),
+  };
+  const { v, task } = await setup({ access: "write", signs: "text", signAs: "mrkdwn", tools });
+  await done(task);
+  expect(await writes(task)).toEqual([]);
+  expect(v.calls).toEqual([]);
+});
+
 test("the digest covers the rendered request", async () => {
   const tools: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args, account: "work" }),
