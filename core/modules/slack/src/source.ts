@@ -1,6 +1,6 @@
 import { recall, remember } from "./cache.ts";
 import type { Cursor, FetchResult, Item, Json, SourceDecl, SourceEvent, StartResult, WebhookResult } from "@aidenhq/core-sdk";
-import { APP_ENTRY, BOT_ENTRY, carriesCode, conversationKind, conversationType, eventOf, eventWrite, guessType, isObj, jsonOf, list, mentionedUsers, messageEvent, messageWrite, objs, pinEvent, str, TASK_EMOJI, tombstone, tsAt, tsDate, type Mapped, type Obj, type Route, type Target, type Team } from "./map.ts";
+import { APP_ENTRY, BOT_ENTRY, bodyText, carriesCode, conversationKind, conversationType, eventOf, eventWrite, guessType, isObj, jsonOf, list, mentionText, mentionedUsers, messageEvent, messageWrite, objs, pinEvent, str, TASK_EMOJI, tombstone, tsAt, tsDate, type Mapped, type Obj, type Route, type Target, type Team } from "./map.ts";
 
 // The Slack source: gap sync (`fetch`, through the reader that can see each conversation) and the one mapping of Slack's pushed
 // deliveries (`webhook`, shared by Socket Mode and the signed HTTP route). Mapping only: the kernel owns the store, the cursors, history,
@@ -495,7 +495,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     if (week) return;
     // A pairing code in the instance's own DM is never an event.
     const keep = !w.tombstone && !(direct && carriesCode(m));
-    if (keep) await route.observe?.(str(m.text) ?? "");
+    if (keep) await route.observe?.(mentionText(m));
     // A channel's size is asked once a message needs it, so a quiet poll costs no call.
     if (keep && conversationKind(type) === "channel" && route.size === undefined) route.size = (await channelSizeOf(askAs, paired, channel, now)).size;
     const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread }), channel, ts, owner) : null;
@@ -530,7 +530,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   };
 
   // One directory read for the page's mentions; thread replies are looked up as their pages come.
-  await route.observe?.(objs(r.messages).map((m) => str(m.text) ?? "").join(" "));
+  await route.observe?.(objs(r.messages).map(mentionText).join(" "));
   // The threads to read, each from where its replies have not been read: a paused read's are kept in the state as `thread@from`.
   const named = new Map<string, string>(resume ? held("pending").map((p) => (p.includes("@") ? ([p.slice(0, p.indexOf("@")), p.slice(p.indexOf("@") + 1)] as const) : ([p, oldest] as const))) : []);
   for (const m of objs(r.messages)) {
@@ -778,7 +778,7 @@ async function appWebhook(push: Push, payload: unknown): Promise<WebhookResult> 
       ? { ...(await conversationOf("im", push.ask(account), proven, channel, push.now())), target: receiver }
       : ev.channel_type === "mpim" && channel ? await conversationOf("mpim", push.ask(account), proven, channel, push.now()) : undefined;
   const route = routeFor(push.read, team, proven, dm);
-  await route.observe?.(str(ev.text) ?? "");
+  await route.observe?.(mentionText(ev));
   const e = eventOf(body, owner, route)?.event;
   // A colleague's unaddressed reply under an open ask is kept too: the usefulness gate re-reads the thread for it.
   const thread = str(ev.thread_ts);
@@ -851,14 +851,14 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
       const user = str(ev.user);
       if (ev.type === "message" && type === "im" && dm?.target?.entry === BOT_ENTRY && !str(ev.subtype) && !str(ev.bot_id) && user && str(ev.ts)) {
         const key = `${channel}:${String(ev.ts)}`;
-        await push.hold({ key, code: String(ev.text).trim(), user, channel });
+        await push.hold({ key, code: bodyText(ev).trim(), user, channel });
         // Only the event's commit (after the kernel's live-account check) lets the subscriber redeem the held code.
         return { account, scope: channel, items: [{ at, events: [{ connection: "slack", ns: team, resource: channel, id: `pair:${key}`, kind: "slack.pair", author: user, data: { key } }] }] };
       }
       return { ...nothing, scope: channel };
     }
     const route = routeFor(push.read, team, paired, dm);
-    await route.observe?.(str(ev.text) ?? "");
+    await route.observe?.(mentionText(ev));
     let mapped = await withContext(push.read, team, eventOf(p, owner, route), str(ev.channel), str(ev.ts), owner);
     // A reply in a thread the warehouse knows the owner is in is needed too, whoever it names, and so is one under an ask the kernel
     // still holds open: the usefulness gate re-reads the thread for someone else's answer before an agent's reply goes out.
