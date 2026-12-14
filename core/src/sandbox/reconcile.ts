@@ -325,11 +325,20 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       kind: "session", image: d.image(), token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
       ...(r.volume ? { volume: r.volume } : {}), ...(spec.plan || untrusted ? { ownCache: true as const } : {}),
     };
-    return settleLaunch(r, gen, await d.launcher.put(r.id, { gen, spec: launch }));
+    return launch_(r, gen, launch);
   }
 
+  // The start goes out under the row's lock, with its stop read again there: a stop that committed first (while the context
+  // uploaded) means no start, and one made while the PUT is in flight waits for it, so the next pass stops what it started.
   async function launch_(r: Row, gen: number, launch: LaunchSpec): Promise<boolean | "refused"> {
-    return settleLaunch(r, gen, await d.launcher.put(r.id, { gen, spec: launch }));
+    const out = await store.tx(async (tx) => {
+      const live = await tx.query(
+        "select 1 from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running') and stop_reason is null for update",
+        [r.workspace_id, r.id, gen],
+      );
+      return live.rowCount ? d.launcher.put(r.id, { gen, spec: launch }) : undefined;
+    });
+    return out === undefined ? false : settleLaunch(r, gen, out);
   }
 
   async function settleLaunch(r: Row, gen: number, out: Awaited<ReturnType<LauncherClient["put"]>>): Promise<boolean | "refused"> {

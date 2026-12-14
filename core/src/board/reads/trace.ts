@@ -28,7 +28,13 @@ export async function trace(tx: Tx, ws: WorkspaceId, id: string): Promise<RunTra
   );
   if (!rows[0]) return undefined;
   const a = Row.parse(rows[0]);
-  const outputs = await tx.query("select step, at, output from core.model_outputs where workspace_id = $1 and work_item = $2 order by at, step", [ws, a.work_item]);
+  // An attempt's own outputs: the steps it paid for. Another attempt of the same work item (a retry) shows its own.
+  const outputs = await tx.query(
+    `select m.step, m.at, m.output from core.model_outputs m
+     where m.workspace_id = $1 and m.work_item = $2 and exists (select 1 from core.spend s where s.workspace_id = m.workspace_id and s.attempt_id = $3 and s.step = m.step)
+     order by m.at, m.step`,
+    [ws, a.work_item, id],
+  );
   const writes = await tx.query("select id, connection, tool, state from core.writes where workspace_id = $1 and attempt_id = $2 order by created_at", [ws, id]);
   const spend = await tx.query(
     `select s.at, s.step, s.model, s.status, coalesce((s.tokens->>'input')::numeric, 0) as input, coalesce((s.tokens->>'cached')::numeric, 0) as cached, coalesce((s.tokens->>'output')::numeric, 0) as output,

@@ -65,6 +65,7 @@ export async function loopWorld(
     isolated?: ReturnType<typeof isolatedRunner>;
     ackAfterMs?: number;
     pauseMs?: number;
+    beatMs?: number;
     /** Collects every line the loop logs. */
     logs?: string[];
     skills?: SkillIndex;
@@ -119,6 +120,7 @@ export async function loopWorld(
     ...(isolated ? { isolated } : {}),
     ...(o.ackAfterMs ? { ackAfterMs: o.ackAfterMs } : {}),
     ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
+    ...(o.beatMs ? { beatMs: o.beatMs } : {}),
     ...(o.fetchPage ? { fetchPage: o.fetchPage } : {}),
     ...(o.searchTasks ? { searchTasks: o.searchTasks } : {}),
   });

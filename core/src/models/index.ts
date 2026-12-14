@@ -6,7 +6,7 @@ import { MIN_OUTPUT, createPriceCache, type CatalogStore, type PriceCache } from
 import { deadlines, judged, ranNothing, refusalStatus, retryAfterMs } from "./outcome.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
-import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream } from "./stream.ts";
+import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream, type Spent } from "./stream.ts";
 import {
   ModelError,
   type AgentModels,
@@ -37,6 +37,7 @@ export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { backoffMs, deadlines, disposition, judged, ranNothing, retryable, retryAfterMs, type Disposition } from "./outcome.ts";
 export { GENERATION } from "./stream.ts";
+export type { Spent } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, PROVIDER_CONNECTIONS, PROVIDER_IDS, ProviderIdSchema, ROLES, Turn } from "./types.ts";
 export type { CallRecord, CatalogModel, Classified, ModelPick, Provider, ProviderId, Receipt, Role, TurnRequest } from "./types.ts";
 import { errText } from "../kinds/index.ts";
@@ -64,8 +65,8 @@ type TurnPorts = {
   stamp(gen: string): Promise<void>;
   /** Settles this try's reservation at 0: only for a call that produced nothing billable (refused, in its answer or its stream before any output, or unreachable). */
   release(call?: CallRecord): Promise<void>;
-  /** Records how a try that stays held for its true-up came to (an ambiguous end). */
-  note?(call: CallRecord): Promise<void>;
+  /** Records how a try that stays held for its true-up came to (an ambiguous end); with what the vendor reported it spent, settles it at that. */
+  note?(call: CallRecord, spent?: Spent): Promise<void>;
   onText?(d: string): void;
 };
 
@@ -80,8 +81,8 @@ export type Models = {
   resolve(modelOrRole: string): ModelPick;
   /** One vector per text, with the call's receipt. A provider with no embeddings, or a failed call, throws a ModelError. */
   embed(texts: string[], x: { effectKey: string; signal?: AbortSignal }): Promise<{ vectors: number[][]; receipt: Receipt }>;
-  /** An agent's model for a workload on the active provider. */
-  resolveAgent(models: AgentModels, role: Role): ModelPick;
+  /** An agent's model for a workload on the active provider; `task`: a model or effort set on the task wins, and only the model that runs is checked. */
+  resolveAgent(models: AgentModels, role: Role, task?: { model?: string | undefined; effort?: string | undefined }): ModelPick;
   /** The provider in use now. */
   provider(): ProviderId;
   /** Loads every provider's saved price list into memory (start-up, before the first refresh). */
@@ -102,7 +103,7 @@ export type Models = {
 export function modelCall(
   models: Models,
   r: TurnRequest,
-  o: { stamp(reservationId: string, gen: string): Promise<void>; release(reservationId: string, call?: CallRecord): Promise<void>; note?(reservationId: string, call: CallRecord): Promise<void>; onText?: (d: string) => void },
+  o: { stamp(reservationId: string, gen: string): Promise<void>; release(reservationId: string, call?: CallRecord): Promise<void>; note?(reservationId: string, call: CallRecord, spent?: Spent): Promise<void>; onText?: (d: string) => void },
 ) {
   return (signal: AbortSignal, effectKey: string, reservationId: string) =>
     models.turn(r, {
@@ -110,7 +111,7 @@ export function modelCall(
       effectKey,
       stamp: (gen) => o.stamp(reservationId, gen),
       release: (call) => o.release(reservationId, call),
-      ...(o.note ? { note: (call: CallRecord) => o.note?.(reservationId, call) ?? Promise.resolve() } : {}),
+      ...(o.note ? { note: (call: CallRecord, spent?: Spent) => o.note?.(reservationId, call, spent) ?? Promise.resolve() } : {}),
       ...(o.onText ? { onText: o.onText } : {}),
     });
 }
@@ -382,13 +383,15 @@ export function createModels(o: ModelsOptions): Models {
       }
       if (e instanceof StreamFailure) {
         // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though
-        // a generation id was already named. Any other failure keeps its hold for the true-up.
+        // a generation id was already named. A failure that reports usage was billed: it settles at that and is never made
+        // again. Any other failure keeps its hold for the true-up.
         const c = p.classify(200, e.data);
-        const refused = !e.produced && c.refused === true;
-        const ran = e.produced || e.started || named;
+        const refused = !e.produced && !e.spent && c.refused === true;
+        const ran = e.produced || e.started || named || e.spent !== undefined;
         const kind = refused ? c.kind : ran && c.kind === "transient" ? "ambiguous" : c.kind;
+        const spent = e.spent && { ...e.spent, costUsd: e.spent.costUsd ?? costOf(prices, r.model, e.spent.tokens) };
         if (refused || (!ran && kind === "transient")) await x.release(rec(kind));
-        else await x.note?.(rec(kind));
+        else await x.note?.(rec(kind), spent);
         if (kind === "model_unavailable") memory.set(scope, r.model, c.message);
         throw await failure(p.id, startedAt, kind, c, { retryAfter: retryHeader });
       }
@@ -484,10 +487,11 @@ export function createModels(o: ModelsOptions): Models {
     provider() {
       return current().p.id;
     },
-    resolveAgent(models, role) {
+    resolveAgent(models, role, task) {
       const { p, prices, override } = current();
       const a = agentPick(models, role, { provider: p.id, picks: p.picks(), override });
-      return a.own ? listed(prices, a.pick) : a.pick;
+      const pick = { model: task?.model ?? a.pick.model, effort: task?.effort ?? a.pick.effort };
+      return a.own || task?.model ? listed(prices, pick) : pick;
     },
     async hydrate() {
       await Promise.all([...caches.values()].map((c) => c.hydrate()));
