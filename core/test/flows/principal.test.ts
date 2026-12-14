@@ -247,3 +247,15 @@ test("an audience from a connection that is no identity source records no facts"
   expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
   expect(await s.q("select 1 from core.principal_facts where workspace_id = $1 and subject = 'UANN'", [s.ws])).toEqual([]);
 });
+
+test("a colleague's DM to the owner has the owner and the colleague as its audience", async () => {
+  const p = await s.policy(agent, { kind: "represent", conversation: "slack|T1|D9|" });
+  const a = await s.ask(`slack|T1:D9:${Date.now()}`, { policy: p.id });
+  await s.q("update core.asks set conversation = 'slack|T1|D9|' where workspace_id = $1 and id = $2", [s.ws, a.id]);
+  // The Slack module's answer for the owner's own DM: exactly the two people in it.
+  const d = deps({ read: async (ref, args) => (ref === "slack_live.conversation_audience" && args.conversation === "slack|T1|D9|" ? { complete: true, members: [{ subject: "UCOLL", agent: false, ...member() }, { subject: "UOWNER", agent: false, ...member() }] } : undefined) });
+  expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
+  const rows = await s.q("select subject, is_agent from core.ask_audiences where workspace_id = $1 and ask_id = $2 order by subject", [s.ws, a.id]);
+  expect(rows).toEqual([{ subject: "UCOLL", is_agent: false }, { subject: "UOWNER", is_agent: false }]);
+  expect((await principal("UCOLL")).team).toBe(true);
+});

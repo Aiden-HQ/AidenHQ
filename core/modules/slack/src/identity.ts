@@ -4,9 +4,9 @@
 // may do what. Every answer is cached for a short while, so a busy conversation costs one lookup per person.
 import { Refused } from "./args.ts";
 import { recall, remember } from "./cache.ts";
-import { appApi, botCall, type Host } from "./live.ts";
+import { appApi, botCall, ownerOf, type Host } from "./live.ts";
 import { APP_ENTRY, isObj, str, type Obj } from "./map.ts";
-import { SlackError } from "./source.ts";
+import { learnedDm, SlackError } from "./source.ts";
 
 /** How long one person's facts are reused: on top of the kernel's own freshness, so a change at Slack shows within both. */
 export const FACTS_TTL_MS = 10 * 60_000;
@@ -74,7 +74,7 @@ type AudienceMember = Facts & { subject: string; agent: boolean };
 /**
  * `slack_live.conversation_audience`: everyone in a summoned conversation (the kernel's key, `slack|<team>|<channel>|…`), each with
  * their facts, and whether that is all of them. Our own bots are `agent`. Only the bot's own workspace is read: elsewhere it
- * refuses, and the kernel keeps no audience.
+ * refuses, and the kernel keeps no audience. The owner's own direct message is the owner and the one other person in it.
  */
 export async function conversationAudience(input: unknown, ctx: Host): Promise<{ members: AudienceMember[]; complete: boolean }> {
   const parts = (isObj(input) ? (str(input.conversation) ?? "") : "").split("|");
@@ -83,28 +83,9 @@ export async function conversationAudience(input: unknown, ctx: Host): Promise<{
   if (parts[0] !== "slack" || !team || !/^[CGD][A-Z0-9]+$/.test(channel)) throw new Refused("conversation is a summoned Slack conversation's key");
   const home = await homeOf(ctx);
   if (team !== home.team) throw new Refused("only the instance bot's own workspace can say who is in a conversation");
-  // A conversation that came in through an agent's own app may be one only that app's bot is in: it reads the members there.
   const entry = parts[4] ?? "";
-  const app = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from mod_slack.agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
-  const agent = typeof app?.agent === "string" ? app.agent : undefined;
-  if (entry.startsWith(APP_ENTRY) && !agent) throw new Refused("that conversation's Slack app is no longer connected");
-  const members = (params: Record<string, string>) => (agent ? appApi(ctx, agent, "conversations.members", params) : botCall(ctx, "conversations.members", params));
-  const ids: string[] = [];
-  let cursor = "";
-  let complete = false;
-  for (;;) {
-    const page = await members({ channel, limit: "200", ...(cursor ? { cursor } : {}) });
-    // A page without its list is no answer: a list read as empty would look complete.
-    if (!Array.isArray(page.members)) throw new Error("slack conversations.members answered without members");
-    // An entry that is no id string is someone the list can't name: it stays in the count, so the audience reads incomplete.
-    for (const u of page.members) ids.push(typeof u === "string" ? u : "");
-    cursor = isObj(page.response_metadata) ? (str(page.response_metadata.next_cursor) ?? "") : "";
-    if (ids.length > AUDIENCE_MAX) break;
-    if (!cursor) {
-      complete = true;
-      break;
-    }
-  }
+  const { ids, complete: whole } = entry === "" && channel.startsWith("D") ? { ids: await ownerDm(ctx, channel), complete: true } : await memberIds(ctx, channel, entry);
+  let complete = whole;
   const ours = await ourBots(ctx);
   const listed: AudienceMember[] = [];
   for (const id of ids.slice(0, AUDIENCE_MAX)) {
@@ -116,6 +97,40 @@ export async function conversationAudience(input: unknown, ctx: Host): Promise<{
     listed.push({ subject: id, agent: ours.has(id), ...(ours.has(id) ? { member: false, guest: false, org: null, email: null, ns: home.team } : await lookUp(ctx, home, id)) });
   }
   return { members: listed, complete: complete && ids.length <= AUDIENCE_MAX };
+}
+
+/**
+ * The owner's own direct message (no entry: it came in on the owner's sign-in, where no bot of ours is): exactly the paired owner
+ * and the one person Slack names as the DM's other side, as `conversationOf` learned it asking as the owner before the message was
+ * delivered. Nothing learned, or anything but those two, is no answer.
+ */
+async function ownerDm(ctx: Host, channel: string): Promise<string[]> {
+  const owner = (await ownerOf(ctx)).user;
+  const dm = learnedDm(channel);
+  const members = dm?.members ?? [];
+  if (!owner || dm?.target !== undefined || members.length !== 2 || new Set(members).size !== 2 || !members.includes(owner)) throw new Refused("who is in that direct message is not known yet");
+  return members;
+}
+
+// Everyone `conversations.members` lists, read as the instance's bot, or as the agent app a conversation came in through (it
+// may be one only that app's bot is in).
+async function memberIds(ctx: Host, channel: string, entry: string): Promise<{ ids: string[]; complete: boolean }> {
+  const app = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from mod_slack.agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
+  const agent = typeof app?.agent === "string" ? app.agent : undefined;
+  if (entry.startsWith(APP_ENTRY) && !agent) throw new Refused("that conversation's Slack app is no longer connected");
+  const members = (params: Record<string, string>) => (agent ? appApi(ctx, agent, "conversations.members", params) : botCall(ctx, "conversations.members", params));
+  const ids: string[] = [];
+  let cursor = "";
+  for (;;) {
+    const page = await members({ channel, limit: "200", ...(cursor ? { cursor } : {}) });
+    // A page without its list is no answer: a list read as empty would look complete.
+    if (!Array.isArray(page.members)) throw new Error("slack conversations.members answered without members");
+    // An entry that is no id string is someone the list can't name: it stays in the count, so the audience reads incomplete.
+    for (const u of page.members) ids.push(typeof u === "string" ? u : "");
+    cursor = isObj(page.response_metadata) ? (str(page.response_metadata.next_cursor) ?? "") : "";
+    if (ids.length > AUDIENCE_MAX) return { ids, complete: false };
+    if (!cursor) return { ids, complete: true };
+  }
 }
 
 // The instance's own bot and every agent app's bot: the agents in a conversation.

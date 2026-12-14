@@ -3,6 +3,7 @@ import { forgetAll } from "../src/cache.ts";
 import { conversationAudience, factsOf, FACTS_TTL_MS, userIdentity } from "../src/identity.ts";
 import type { Host } from "../src/live.ts";
 import { slackPost } from "../src/main.ts";
+import { conversationOf, SlackError } from "../src/source.ts";
 
 // Who a Slack person is, as Slack says: a non-guest member of the instance bot's organisation is a member; a guest, a person of
 // another organisation (Slack Connect), a deleted user or a bot is not. The kernel decides `team` from these.
@@ -63,7 +64,7 @@ function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { m
       },
     },
     db: { query: async (text: string) => ({ rows: [text.includes("app_id") ? { agent: "aria" } : { bot_user: "UAPP" }], rowCount: 1 }) },
-    host: async () => ({}),
+    host: async (fn: string) => (fn === "pairing.owner" ? { identity: "UOWNER" } : {}),
   };
   return { ctx, calls, tokens };
 }
@@ -136,4 +137,24 @@ test("a reply with preview false unfurls nothing", () => {
   expect(body(slackPost({ channel: "C0123ABCD", text: "See https://x.test" }, undefined, { preview: false }))).toMatchObject({ unfurl_links: false, unfurl_media: false });
   // The owner's own replies are as today: no link previews, media as Slack shows it.
   expect(body(slackPost({ channel: "C0123ABCD", text: "See https://x.test" }))).not.toHaveProperty("unfurl_media");
+});
+
+test("the owner's own direct message is the owner and the one person Slack names as its other side", async () => {
+  const s = slack({ UCOLL: person({ id: "UCOLL" }), UOWNER: person({ id: "UOWNER" }) });
+  // Nothing learned of the DM yet: no answer, so the kernel keeps no audience and the reply is refused.
+  await expect(conversationAudience({ conversation: "slack|T1|D9|1.0" }, s.ctx)).rejects.toThrow("not known yet");
+  // The source learns it before the message is delivered, asking Slack as the owner (the bot is not in it).
+  const ask = async (reader: string, method: string) => {
+    if (reader !== "user") throw new SlackError(method, "channel_not_found");
+    return { ok: true, channel: { id: "D9", is_im: true, user: "UCOLL" } };
+  };
+  await conversationOf("im", ask, { user: "UOWNER", bot: "UBOT" }, "D9", Date.now());
+  const got = await conversationAudience({ conversation: "slack|T1|D9|1.0" }, s.ctx);
+  expect(got.complete).toBe(true);
+  expect(got.members.map((m) => [m.subject, m.agent, m.member])).toEqual([["UCOLL", false, true], ["UOWNER", false, true]]);
+  // Never read as the bot: the bot is not in the owner's DM.
+  expect(s.calls).not.toContain("conversations.members");
+  // A DM with one of our bots (it has an entry of its own) is no owner's DM.
+  await conversationOf("im", async () => ({ ok: true, channel: { id: "D8", is_im: true, user: "UBOT" } }), { user: "UOWNER", bot: "UBOT" }, "D8", Date.now());
+  await expect(conversationAudience({ conversation: "slack|T1|D8|1.0" }, s.ctx)).rejects.toThrow("not known yet");
 });

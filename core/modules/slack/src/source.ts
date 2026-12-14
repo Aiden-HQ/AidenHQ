@@ -193,6 +193,9 @@ function readersFor(o: Paired, opts: { hint?: string | undefined; ours?: boolean
   return hint ? [all.find((r) => r.reader === hint) ?? { reader: hint }, ...all.filter((r) => r.reader !== hint)] : all;
 }
 
+/** What `conversationOf` last learned of a DM in this worker (Slack's own answer, asked as a reader that is in it), if anything. */
+export const learnedDm = (channel: string): Dm | undefined => recall<{ dm: Dm }>(`dm:${channel}`)?.dm;
+
 // A DM is with the bot of ours that is in it, whoever reads it: the other person of the owner's own DM is asked of Slack
 // (`conversations.info`), then the bot and each agent's app each as the reader that can see it. A group DM's members are Slack's
 // (`conversations.members`), by the first reader of ours that sees it. Learned once per conversation.
