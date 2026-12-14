@@ -298,10 +298,10 @@ async function recipeTools(l: Load, man: Manifest, agent: string, routine?: Rout
 }
 
 // A contribution whose point owner ended unadmitted (refused or absent) leaves no row. Publish validated what stays.
-export async function settleContributions({ tx, ws, admitted }: Load) {
+export async function settleContributions({ tx, ws, admitted }: Load, o: { offers: boolean } = { offers: true }) {
   await tx.query("delete from core.module_contributions where workspace_id = $1 and not (split_part(point, '.', 1) = any($2))", [ws, [...admitted.keys()]]);
-  // The boot's last pass also closes the services' introduction (below): it needs every module's offers in.
-  await settleOffers(tx, ws);
+  // The services' introduction (below) needs every module's offers in and admission final: the boot's last settle asks for it.
+  if (o.offers) await settleOffers(tx, ws);
 }
 
 // Every other recipe's (and scoped routine's) tools resolve again against today's tools and grants, so a tool reclassified

@@ -769,8 +769,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (registry.modules.has(name) || registry.refused.has(name)) continue;
       await refused(name, ModRow.shape.tier.parse(row.tier), "its folder is gone");
     }
-    // Grants seeded while a module that later refused was still in the load are retracted here.
-    await settleDeclarations(store, o.ws, registry.modules, decl.seed);
+    // Grants seeded while a module that later refused was still in the load are retracted here. The services' introduction waits for the pass after the refusals below.
+    await settleDeclarations(store, o.ws, registry.modules, decl.seed, { offers: false });
     // A module may publish before the provider whose prospective manifest it read. Once admission is final, a required
     // connection that provider did not make cannot run the consumer: refuse it, and settle again for what it provided.
     const uncovered: LoadedModule[] = [];
@@ -785,8 +785,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         await refused(m.name, m.tier, why, m.digest);
         refusedAny = true;
       }
-      if (refusedAny) await settleDeclarations(store, o.ws, registry.modules, decl.seed);
+      if (refusedAny) await settleDeclarations(store, o.ws, registry.modules, decl.seed, { offers: false });
     }
+    // Admission is final: the modules left announce their offers and mark the services' introduction.
+    await settleDeclarations(store, o.ws, registry.modules, decl.seed);
     if (uncovered.length) {
       await dropCode(uncovered);
       skills = skillIndex();

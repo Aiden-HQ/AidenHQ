@@ -11,7 +11,7 @@ import { servicesWorld, type ServicesWorld } from "../services-world.ts";
 const OBJECT = "{ type: object }";
 const outside = (tool: string, max: string, extra = "") => `      ${tool}: { version: 1, max: ${max}, credential: owner, release: conversation, args: ${OBJECT}, releases: "Releases ${tool}.", result: ${OBJECT}${extra} }`;
 /** One official module `name`: an agent `helper` with the given offers over a worker connection `vend` (slots, book, peek). */
-function module(root: string, name: string, o: { offers: string; outside?: string[]; agent?: string; extraAgents?: string }) {
+function module(root: string, name: string, o: { offers: string; outside?: string[]; agent?: string; extraAgents?: string; grants?: string }) {
   const dir = join(root, name);
   mkdirSync(join(dir, "src"), { recursive: true });
   mkdirSync(join(dir, "offers"), { recursive: true });
@@ -32,7 +32,7 @@ agents:
   ${agent}:
     name: ${name} helper
     description: Helps.
-    connections: { ${name}c: [slots, book, peek] }
+    connections: { ${name}c: [slots, book, peek]${o.grants ?? ""} }
     offers:
 ${o.offers}
 ${o.extraAgents ?? ""}
@@ -269,4 +269,25 @@ test("a module that returns after being turned off keeps what its offers were", 
   expect(await w.q("select 1 from core.offers where module = 'demo'")).toHaveLength(1);
   await loadOnce(w, { official: root });
   expect((await w.tx((x) => resolveOffers(x.tx, x.ws, agent.id))).map((o) => o.name)).toEqual(["scheduling"]);
+});
+
+test("a module refused in the boot's final pass is never announced as an offer", async () => {
+  const none = dirOf();
+  w = await hostWorld({ dirs: { official: none } });
+  const root = dirOf();
+  // `vendor` runs a worker, which this start can't (the sandbox is unavailable): it is refused. `demo` is admitted against its prospective
+  // manifest and is refused only in the final pass, when the connection it is granted turns out to have no provider.
+  mkdirSync(join(root, "vendor", "src"), { recursive: true });
+  writeFileSync(join(root, "vendor", "src", "main.ts"), 'import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ tools: {} });\n');
+  writeFileSync(join(root, "vendor", "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: vendor\ntitle: Vendor\ndescription: A worker module.\nworker: { entry: src/main.ts }\nconnections:\n  ghost:\n    transport: { kind: worker }\n    tools: { read: [x] }\n`);
+  module(root, "demo", { offers: offer("scheduling"), grants: "" });
+  writeFileSync(join(root, "demo", "manifest.yaml"), (await Bun.file(join(root, "demo", "manifest.yaml")).text()).replace("peek] }", "peek], ghost: [x] }"));
+  module(root, "other", { offers: offer("notes", { brief: "notes", uses: "otherc.slots: anyone" }, "otherc"), agent: "second" });
+  await loadOnce(w, { official: root });
+  const states = await w.q("select name, state from core.modules where name in ('vendor', 'demo', 'other') order by name");
+  expect(states).toEqual([{ name: "demo", state: "refused" }, { name: "other", state: "loaded" }, { name: "vendor", state: "refused" }]);
+  const lines = await notices(w);
+  expect(lines).toHaveLength(1);
+  expect(JSON.stringify(lines[0]?.body)).toContain("other helper");
+  expect(JSON.stringify(lines[0]?.body)).not.toContain("demo helper");
 });

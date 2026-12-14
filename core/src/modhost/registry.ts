@@ -542,12 +542,12 @@ export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs,
 }
 
 /** Every module agent's grants and the recipes seeded again against the modules running now: none reach a module that left. */
-export async function settleDeclarations(store: Store, ws: WorkspaceId, modules: Map<string, LoadedModule>, seed: DeclOpts["seed"]): Promise<void> {
+export async function settleDeclarations(store: Store, ws: WorkspaceId, modules: Map<string, LoadedModule>, seed: DeclOpts["seed"], o?: { offers: boolean }): Promise<void> {
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
     const settled = { tx, ws, all: modules, admitted: modules, settled: true };
     await seedGrants(settled, seed);
-    await settleContributions(settled);
+    await settleContributions(settled, o);
     await refreshRecipes(settled);
   });
 }
