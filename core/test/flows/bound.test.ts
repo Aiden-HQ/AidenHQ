@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { argsDigest } from "@aidenhq/core-sdk";
@@ -296,3 +296,27 @@ test("the bound rule's table", () => {
   // Revoked beats everything.
   expect(code(facts({ policy: { revoked: true } }))).toBe("request_revoked");
 });
+
+// Last: it changes the services module itself.
+test("a revision that no longer declares a connection or an agent revokes their bound policies", async () => {
+  const lookup: Capability = { name: "svchttp.lookup", version: 1, tier: "team", release: "requester_only", consequential: false, transitions: [] };
+  const viaHttp = await s.policy(agent, { conversation: "rev|1", uses: [...USES, lookup] });
+  const slotsOnly = await s.policy(agent, { conversation: "rev|2" });
+  const ref = await boundRun(slotsOnly);
+  const live = async (id: string) => (await s.q("select revoked_at is null as live from core.request_policies where id = $1", [id]))[0]?.live;
+  const file = join(s.root, "svc", "manifest.yaml");
+  const manifest = readFileSync(file, "utf8");
+  const revise = async (version: string, text: string) => {
+    writeFileSync(file, text.replace("version: 1.0.0", `version: ${version}`));
+    // A kernel that starts on the new revision drops what it no longer declares.
+    await (await s.restart()).close();
+  };
+  // The http connection goes: only the policy using it is revoked.
+  const noHttp = manifest.replace("      svchttp: [lookup]\n", "").replace(", svchttp.lookup: team", "").replace(/ {2}svchttp:\n[\s\S]*$/, "");
+  await revise("1.0.1", noHttp);
+  expect([await live(viaHttp.id), await live(slotsOnly.id)]).toEqual([false, true]);
+  // The agent goes: every policy of it is revoked, and its run's next call is refused.
+  await revise("1.0.2", noHttp.replace(/agents:\n[\s\S]*?(?=connections:\n {2}svc:)/, ""));
+  expect(await live(slotsOnly.id)).toBe(false);
+  expect(await step(ref, "svc", "slots")).toMatchObject({ kind: "refused", code: "request_revoked" });
+}, 60_000);
