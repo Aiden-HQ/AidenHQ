@@ -7,7 +7,7 @@ import { calendarWrites } from "./calendar-writes.ts";
 import { outsideReads, outsideWrites } from "./calendar-outside.ts";
 import { fileWrites } from "./file-writes.ts";
 import { gmailReads } from "./gmail.ts";
-import { gmailWrites } from "./gmail-writes.ts";
+import { gmailWrites, summonReads } from "./gmail-writes.ts";
 import { parseAddresses } from "./mail-map.ts";
 import { docsSource, gmailSource, labelNames } from "./source.ts";
 import { SUMMARIES, summaryTools } from "./summaries.ts";
@@ -20,7 +20,7 @@ export const CONNECTION = "google_workspace";
 const ZoneList = z.object({ timeZone: z.string() }).loose();
 
 export function google(api: Api): ModuleDef {
-  const reads: Record<string, Read> = { ...calendarReads, ...outsideReads, ...gmailReads, ...docsReads };
+  const reads: Record<string, Read> = { ...calendarReads, ...outsideReads, ...gmailReads, ...summonReads, ...docsReads };
   const writes: Record<string, Write> = { ...calendarWrites, ...outsideWrites, ...gmailWrites, ...fileWrites };
   const ctxOf = (ctx: HostApi): Ctx => {
     const g = client(ctx, api);

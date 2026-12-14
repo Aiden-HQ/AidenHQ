@@ -92,6 +92,24 @@ test("the owner addressed: the representative's claim holds no line, takes no re
   expect(s.reacts).toEqual([]);
 });
 
+test("an admitted representative files on the person's own line, its input bound to their ask, the line still triage's", async () => {
+  const s = await setup();
+  const aiden = await s.agent("aiden", "Aiden");
+  await s.w.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'represent', 1, 'cos', 'owner_addressed', 'anyone', 'b', 'none', 'conversation')", [s.w.ws, aiden]);
+  const seen: string[] = [];
+  s.ref.handle = async (events) => (seen.push(...events.map((e) => e.position)), []);
+  await s.send({ id: "m1", author: "UMARC", text: "<@UOWNER> is the release out?" }, channel);
+  await s.w.core.pass();
+  await until("filed", async () => (await s.claims())[0]?.state === "filed" || undefined);
+  const [c] = await s.claims();
+  expect(c).toMatchObject({ kind: "represent", agent_id: aiden, events: [] });
+  const [ask] = await s.w.q("select id from core.asks");
+  expect((await s.w.q("select ask_id from core.inputs where task_id = $1 and ask_id is not null", [c?.task_id])).map((r) => r.ask_id)).toContain(ask?.id);
+  expect(await s.w.q("select created_by->>'kind' as kind from core.tasks where id = $1", [c?.task_id])).toEqual([{ kind: "connector" }]);
+  await until("triage read it", async () => seen.length === 1 || undefined);
+  expect(s.reacts).toEqual([]);
+});
+
 test("a colleague's direct summons is admitted to the agent's service: filed under its policy, its input bound to the ask", async () => {
   const s = await setup();
   await s.send({ id: "a1", author: "UMARC", text: "@Ada can you look?" }, { to_agent: "ada" });
@@ -219,4 +237,12 @@ test("someone who names two agents is answered by the first one named; the other
   await until("filed", async () => (await s.claims())[0]?.state === "filed" || undefined);
   expect((await s.claims()).map((c) => c.agent_id)).toEqual([bob]);
   expect(await s.w.q("select outcome, why, detail->>'agent' as agent from core.dispositions where source_id = 'n1' and why = 'another_agent_addressed'")).toEqual([{ outcome: "refused", why: "another_agent_addressed", agent: "ada" }]);
+  // Named second on the next line, Bob's own claim here does not take it either: only Ada answers it.
+  const [held] = await s.claims();
+  await s.send({ id: "n2", author: "UMARC", text: "@Ada or @Bob, any news?" }, { to_agent: "*" });
+  await s.w.core.pass();
+  await until("Ada's claim filed", async () => (await s.claims()).some((c) => c.agent_id === s.ada && c.state === "filed") || undefined);
+  await s.w.core.pass();
+  expect(await s.w.q("select 1 from core.comments where task_id = $1 and body like '%any news%'", [held?.task_id])).toEqual([]);
+  expect(await s.w.q("select count(*)::int as n from core.comments c join core.summon_claims k on k.task_id = c.task_id where k.agent_id = $1 and c.body like '%any news%'", [s.ada])).toEqual([{ n: 1 }]);
 });

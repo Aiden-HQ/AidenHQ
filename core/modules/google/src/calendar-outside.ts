@@ -20,6 +20,8 @@ const DESCRIPTION_CHARS = 1_000;
 /** The private marks a booking carries on the owner's calendar: it is a service booking, and whose. */
 const MARK = "aidenhq_booking";
 const WHO = "aidenhq_principal";
+/** The asker's booking number (0, 1, ...): each booking's event id is made from it, so two booked at once name the same event. */
+const SEQ = "aidenhq_seq";
 
 const OUTSIDE_ONLY = "This tool answers a person the owner's agent serves, and this call serves no one. Use the owner's own calendar tools instead";
 const asker = (o: Outside) => `${o.principal.subject.issuer}:${o.principal.subject.id}`;
@@ -57,11 +59,44 @@ async function assertBookable(c: Ctx, { start, end }: { start: string; end: stri
 }
 
 const MarkedEvent = GEvent.extend({ extendedProperties: z.object({ private: z.record(z.string(), z.string()).optional() }).loose().optional() });
-const Marked = z.object({ items: z.array(MarkedEvent).optional() }).loose();
-// Every booking the asker ever made, cancelled ones too, by their private mark.
+const Marked = z.object({ items: z.array(MarkedEvent).optional(), nextPageToken: z.string().optional() }).loose();
+// Every booking the asker made that Google still holds, cancelled ones too, by their private mark, every page.
 async function bookingsOf(c: Ctx, who: string) {
-  const page = await c.g.get(Marked, eventsUrl(c.g), { privateExtendedProperty: `${WHO}=${who}`, showDeleted: true, maxResults: 2500 });
-  return page.items ?? [];
+  const out: z.infer<typeof MarkedEvent>[] = [];
+  let pageToken: string | undefined;
+  do {
+    const page = await c.g.get(Marked, eventsUrl(c.g), { privateExtendedProperty: `${WHO}=${who}`, showDeleted: true, maxResults: 2500, ...(pageToken ? { pageToken } : {}) });
+    out.push(...(page.items ?? []));
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return out;
+}
+// The asker's next booking number: one past the highest Google still holds, so a purged old booking never brings a used number back.
+const nextSeq = (all: z.infer<typeof MarkedEvent>[]) => all.reduce((n, e) => Math.max(n, (z.coerce.number().int().min(0).safeParse(e.extendedProperties?.private?.[SEQ]).data ?? -1) + 1), 0);
+
+// A new booking still fits right before it is sent: the asker holds none ahead, and the time is still open.
+async function checkBook(c: Ctx, a: { start: string; end: string }, o: Outside, now: number) {
+  const all = await bookingsOf(c, asker(o));
+  if (all.some((e) => e.status !== "cancelled" && Date.parse(e.end?.dateTime ?? "") > now)) throw new Refused("this person already has a meeting booked with the owner: move or cancel it with calendar_change_own_booking");
+  await assertBookable(c, a, { now });
+  return all;
+}
+// The booking a change acts on, still the asker's own and as it was booked; a move's new time still open.
+async function checkChange(c: Ctx, a: z.infer<typeof Change>, o: Outside, now: number) {
+  const held = await c.g.get(MarkedEvent, eventsUrl(c.g, a.id)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+  const marks = held?.extendedProperties?.private ?? {};
+  if (!held || held.status === "cancelled" || marks[MARK] !== "1" || marks[WHO] !== asker(o)) throw new Refused("not_own_booking: that isn't a meeting this person booked with the owner");
+  // Still the meeting it was booked as: the owner's own, one time, between the owner and this person only.
+  const owner = (await c.owner()).toLowerCase();
+  const people = (held.attendees ?? []).map((x) => String(x.email ?? "").toLowerCase());
+  const mine = emailOf(o).toLowerCase();
+  if (held.recurrence?.length || held.recurringEventId || (held.organizer && held.organizer.self !== true) || !people.includes(mine) || people.some((p) => p !== owner && p !== mine)) {
+    throw new Refused("not_own_booking: that meeting has changed since it was booked; the owner handles it now");
+  }
+  const start = held.start?.dateTime;
+  if (!start || Date.parse(start) <= now) throw new Refused("that meeting has already started or passed");
+  if (a.transition === "move") await assertBookable(c, a, { except: held.id, now });
+  return held;
 }
 
 const Slots = z.strictObject({ duration_min: duration, days: z.number().int().min(1).max(HORIZON_DAYS).optional().describe(`How many days ahead to look; at most ${HORIZON_DAYS}, default 7`) });
@@ -100,14 +135,10 @@ export const outsideWrites: Record<string, Write> = {
     async (a, c) => {
       const o = outsideOf(c);
       const email = emailOf(o);
-      const now = Date.now();
       const who = asker(o);
-      const all = await bookingsOf(c, who);
-      const ahead = all.filter((e) => e.status !== "cancelled" && Date.parse(e.end?.dateTime ?? "") > now);
-      if (ahead.length) throw new Refused("this person already has a meeting booked with the owner: move or cancel it with calendar_change_own_booking");
+      const seq = nextSeq(await checkBook(c, a, o, Date.now()));
       // The asker's next booking has one id: two bookings planned at once name the same event, and Google creates only the first.
-      const id = eventIdFor("primary", `outside:${who}:${all.length}`);
-      await assertBookable(c, a, { now });
+      const id = eventIdFor("primary", `outside:${who}:${seq}`);
       const owner = await c.owner();
       const body = {
         id,
@@ -116,34 +147,30 @@ export const outsideWrites: Record<string, Write> = {
         start: { dateTime: a.start },
         end: { dateTime: a.end },
         attendees: [{ email: owner, responseStatus: "accepted" }, { email }],
-        extendedProperties: { private: { [MARK]: "1", [WHO]: who } },
+        extendedProperties: { private: { [MARK]: "1", [WHO]: who, [SEQ]: String(seq) } },
       };
       return { requests: [request("POST", eventsUrl(c.g), { query: { sendUpdates: "all" }, body })] };
+    },
+    // Right before the send (`recheck`), after review: the asker still holds no booking ahead and the time is still open.
+    async (a, c, recheck) => {
+      if (recheck) await checkBook(c, a, outsideOf(c), Date.now());
+      return a;
     },
   ),
   calendar_change_own_booking: write(
     "Move (`transition: move`, to a time calendar_available_slots offered) or cancel (`transition: cancel`) a meeting the person you are helping booked with the owner through you. Only their own booking, by its id. Reviewed before it runs.",
     Change,
     async (a, c) => {
-      const o = outsideOf(c);
-      const now = Date.now();
-      const held = await c.g.get(MarkedEvent, eventsUrl(c.g, a.id)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
-      const marks = held?.extendedProperties?.private ?? {};
-      if (!held || held.status === "cancelled" || marks[MARK] !== "1" || marks[WHO] !== asker(o)) throw new Refused("not_own_booking: that isn't a meeting this person booked with the owner");
-      // Still the meeting it was booked as: the owner's own, one time, between the owner and this person only.
-      const owner = (await c.owner()).toLowerCase();
-      const people = (held.attendees ?? []).map((x) => String(x.email ?? "").toLowerCase());
-      const mine = emailOf(o).toLowerCase();
-      if (held.recurrence?.length || held.recurringEventId || (held.organizer && held.organizer.self !== true) || !people.includes(mine) || people.some((p) => p !== owner && p !== mine)) {
-        throw new Refused("not_own_booking: that meeting has changed since it was booked; the owner handles it now");
-      }
-      const start = held.start?.dateTime;
-      if (!start || Date.parse(start) <= now) throw new Refused("that meeting has already started or passed");
+      const held = await checkChange(c, a, outsideOf(c), Date.now());
       // The change applies only to the version checked here: Google answers 412 when the event moved on before the send.
       const ifMatch = held.etag ? { headers: { "if-match": held.etag } } : {};
       if (a.transition === "cancel") return { requests: [request("DELETE", eventsUrl(c.g, a.id), { query: { sendUpdates: "all" }, ...ifMatch })] };
-      await assertBookable(c, a, { except: held.id, now });
       return { requests: [request("PATCH", eventsUrl(c.g, a.id), { query: { sendUpdates: "all" }, body: { start: { dateTime: a.start }, end: { dateTime: a.end } }, ...ifMatch })] };
+    },
+    // Right before the send (`recheck`), after review: still the asker's own booking as booked, and a move's time still open.
+    async (a, c, recheck) => {
+      if (recheck) await checkChange(c, a, outsideOf(c), Date.now());
+      return a;
     },
   ),
 };

@@ -18,6 +18,11 @@ export const subjectKey = (p: Pick<Principal, "subject">): string => `${p.subjec
  * that is no capability (a kernel tool's own text, the bound reply's receipt) passes as it is when it succeeds; its failure,
  * which may be a vendor's, reaches the run only as a failure.
  */
+/** What a run reads of a released answer: the answer and, when it was released, the `rel:` ref a gated reply cites as its evidence. */
+export const evidenced = (r: { result: unknown; release: Release | null }): unknown => (r.release ? { result: r.result, evidence: `rel:${r.release.id}` } : r.result);
+/** A text answer with its `rel:` ref on a last line, when it was released. */
+export const evidencedText = (text: string, release: Release | null): string => (release ? `${text}\n\nevidence: rel:${release.id}` : text);
+
 export async function releaseResult(
   tx: Tx,
   ws: WorkspaceId,

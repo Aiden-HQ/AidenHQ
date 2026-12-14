@@ -775,6 +775,13 @@ function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: H
   );
 }
 
+// The line a representative's claim answers: the first of the ask admission bound to its policy.
+async function representedLine(tx: Tx, ws: WorkspaceId, c: Claim): Promise<bigint[]> {
+  if (!c.policy_id) return [];
+  const { rows } = await tx.query("select first_position from core.asks where workspace_id = $1 and policy_id = $2 order by first_position limit 1", [ws, c.policy_id]);
+  return rows[0] ? [z.coerce.bigint().parse(rows[0].first_position)] : [];
+}
+
 // The ask a logged message is (by its canonical key), if it is one.
 async function askOf(tx: Tx, ws: WorkspaceId, e: Logged | undefined): Promise<string | null> {
   const key = e ? askKeyOf(Fields.safeParse(e.body).data ?? {}) : undefined;
@@ -802,7 +809,11 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   const agent = await tx.query("select key, name from core.agents where workspace_id = $1 and id = $2", [ws, c.agent_id]);
   const key = z.string().parse(agent.rows[0]?.key);
   const marker = `summon:${c.connection}:${c.conversation}:${key}`;
-  const events = await eventsAt(tx, ws, c.events);
+  // A representative's claim holds no line (triage has it): its admitted ask names the person's line it answers, which opens
+  // the task as a summons' first line does, its route left to triage.
+  const represent = c.kind === "represent";
+  const events = await eventsAt(tx, ws, represent ? await representedLine(tx, ws, c) : c.events);
+  const route = async (position: bigint, onto: TaskId) => (represent ? undefined : setRoute(tx, ws, position, "held", onto));
   const first = events[0];
   const by: Actor = first?.actor ?? { kind: "system" };
   // The owner's own line opens their chat with the agent when the source declares chats (Slack): a channel thread is its own
@@ -866,12 +877,12 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   for (const e of events) {
     // A removal or a wordless revision is held with the claim and says nothing on the task.
     if (blank(Fields.safeParse(e.body).data ?? {})) {
-      await setRoute(tx, ws, e.position, "held", task);
+      await route(e.position, task);
       continue;
     }
     const lineAsk = c.principal !== null && e !== first && !(e.actor.kind === "connector" && e.actor.attestedOwner) ? await askOf(tx, ws, e) : null;
     if (lineAsk && lineAsk !== (await askOf(tx, ws, first))) {
-      await setRoute(tx, ws, e.position, "held", task);
+      await route(e.position, task);
       later.push({ claim: id, line: e.position.toString(), ask: lineAsk });
       continue;
     }
@@ -899,7 +910,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     // On a summons the owner opened, anyone else's lines are data: on the task, waking nothing.
     const data = !owner && first !== undefined && ownerOpened(first.actor);
     await comment(w, onto, aside ? { body: asideOf(line), by: { kind: "system" }, effect, attach: true } : data ? { body: lineOf(line, owner), by: head.actor, effect, attach: true } : { body: lineOf(line, owner), by: head.actor, effect, due, provenance });
-    for (const e of g.lines) await setRoute(tx, ws, e.position, "held", onto);
+    for (const e of g.lines) await route(e.position, onto);
   }
   await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = coalesce($4, reacted_at), react_result = coalesce($5::jsonb, react_result) where workspace_id = $1 and id = $2", [ws, id, task, reacted ? d.now() : null, reacted ? '"delivered"' : null]);
   for (const l of later) await spawnLine(d.engine, tx, ws, l);

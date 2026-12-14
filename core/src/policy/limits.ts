@@ -108,6 +108,12 @@ export async function outsideBudget(tx: Tx, _ws: WorkspaceId, policy: RequestPol
   // Taken first by triage too, so a refused reservation never misses the triage spend still being recorded.
   await lockOutsideSpend(tx);
   if (countedOnly(policy)) return OK;
+  return outsideShare(tx, delta);
+}
+
+/** Whether work for other people still fits its share of the day and month spend limits with `delta` more, under `lockOutsideSpend`. */
+export async function outsideShare(tx: Tx, delta: { day: number; month: number }): Promise<LimitVerdict> {
+  await lockOutsideSpend(tx);
   const l = await installLimits(tx);
   const { rows } = await tx.query(
     `with w as (select date_trunc('day', now() at time zone $1) at time zone $1 as day, date_trunc('month', now() at time zone $1) at time zone $1 as month)

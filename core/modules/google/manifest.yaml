@@ -92,6 +92,7 @@ connections:
         - drive_read_file
         - gmail_search
         - gmail_read_thread
+        - gmail_summon_audience
         - docs_read
         - docs_comments
         - sheets_read
@@ -144,6 +145,8 @@ connections:
       # move or cancel of a booking that asker made. Both reach the asker, so they are external.
       calendar_book_with_owner:
         signs: description
+        # Checked again right before the send: no booking ahead, the time still open.
+        recheck: true
         visibility: external
         verify:
           routes:
@@ -155,6 +158,8 @@ connections:
           requests: 1
       calendar_change_own_booking:
         none: moving or cancelling sends Google's standard notice, which carries no text of the agent's
+        # Checked again right before the send: still the asker's booking as booked, a move's time still open.
+        recheck: true
         visibility: external
         verify:
           routes:
@@ -549,24 +554,24 @@ connections:
         release: conversation
         consequential: true
         transitions: [move, cancel]
+        # One flat shape (the kernel binds no composition); a move's `start` and `end` are required by the module's own schema.
         args:
-          oneOf:
-            - type: object
-              additionalProperties: false
-              required: [transition, id, start, end]
-              properties:
-                transition: { const: move }
-                id: { type: string, maxLength: 1024 }
-                start: { type: string, maxLength: 40 }
-                end: { type: string, maxLength: 40 }
-            - type: object
-              additionalProperties: false
-              required: [transition, id]
-              properties:
-                transition: { const: cancel }
-                id: { type: string, maxLength: 1024 }
-        releases: "The asker's own booking, moved or cancelled."
-        result: {}
+          type: object
+          additionalProperties: false
+          required: [transition, id]
+          properties:
+            transition: { type: string, enum: [move, cancel] }
+            id: { type: string, maxLength: 1024 }
+            start: { type: string, maxLength: 40 }
+            end: { type: string, maxLength: 40 }
+        releases: "A receipt: the booking's id and status, and its new time when moved."
+        result:
+          type: object
+          properties:
+            id: { type: string }
+            status: { type: string }
+            start: { type: object, properties: { dateTime: { type: string } } }
+            end: { type: object, properties: { dateTime: { type: string } } }
     attests: true
     accounts: many
     no_effect:
@@ -722,7 +727,8 @@ sources:
       - gmail_read_thread
     # A summons by email is answered in its thread: from the agent's own address for mail that reached one, from the owner's
     # account for the owner's own `cc <agent>`.
-    summon: { reply: gmail_summon_reply }
+    # Who a summoned mail conversation's reply goes to (the audience a reply to someone else is checked against).
+    summon: { reply: gmail_summon_reply, audience: google_workspace.gmail_summon_audience }
   docs:
     connection: google_workspace
     reads:

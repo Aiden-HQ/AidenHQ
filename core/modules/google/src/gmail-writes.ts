@@ -4,7 +4,7 @@ import { threadMessageIds } from "./gmail.ts";
 import { GmailMessage, header } from "./mail.ts";
 import { createHash } from "node:crypto";
 import { fromOwner, isEmail, mailboxesIn, mayUse, parseAddresses } from "./mail-map.ts";
-import { account, write, type Ctx, type Write } from "./tool.ts";
+import { account, read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // Gmail drafts, sends and label changes as plans. A change to messages names exactly the ids the agent read (batchModify), never
 // the thread, so a reply that arrives between the read and the send is left alone.
@@ -216,6 +216,27 @@ async function messageIn(c: Ctx, thread: string, id: string): Promise<GmailMessa
   if (m.threadId !== thread) throw new Refused("that message is not in the conversation's thread");
   return m;
 }
+
+// The kernel's own read of a summoned mail conversation's audience (`sources.gmail.summon.audience`): the people a reply-all to the
+// summoning message goes to, from its own From/Reply-To, To and Cc, never this mailbox's own addresses. Mail says nothing of anyone's
+// workspace, so each is a person of the conversation only (`anyone`); the list is the reply's readers (`complete`), but never the
+// thread's whole readership: Bcc and later forwards are unseen.
+const SummonAudience = z.object({ conversation: SummonReply.shape.conversation, message: SummonReply.shape.message, account });
+export const summonReads: Record<string, Read> = {
+  gmail_summon_audience: read(
+    "The kernel's own: who a summoned mail conversation's reply goes to (the summoning message's sender, To and Cc). Agents never call it.",
+    SummonAudience,
+    async (a, c) => {
+      const at = summonedAt(a);
+      if ((await c.owner()).toLowerCase() !== at.email) throw new Refused("the conversation is another Google account's");
+      const { summoned } = await messagesOf(c, at);
+      const all = replyAll(summoned, new Set([at.email, ...(at.address ? [at.address] : [])]));
+      const ns = a.conversation.split("|")[1] ?? "";
+      const people = [...new Set([...all.to, ...all.cc])].slice(0, MAX_RECIPIENTS);
+      return { members: people.map((subject) => ({ subject, agent: false, member: false, guest: false, org: null, email: null, ns })), complete: people.length === all.to.length + all.cc.length, whole: false };
+    },
+  ),
+};
 
 /** The address a conversation at an agent's address is answered from: the calling agent's own, and one the mailbox may still send as. */
 async function sendingAs(c: Ctx, address: string): Promise<void> {

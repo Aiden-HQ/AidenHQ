@@ -239,7 +239,7 @@ describe("calendar as a service to other people", () => {
     expect(r?.method).toBe("POST");
     expect(r?.query).toEqual({ sendUpdates: "all" });
     expect(r?.body.attendees.map((a) => a.email)).toEqual(["owner@acme.test", "dana@acme.test"]);
-    expect(r?.body.extendedProperties.private).toEqual({ aidenhq_booking: "1", aidenhq_principal: "slack:T1:U-dana" });
+    expect(r?.body.extendedProperties.private).toEqual({ aidenhq_booking: "1", aidenhq_principal: "slack:T1:U-dana", aidenhq_seq: "0" });
   });
 
   test("a booking is refused without a verified email, outside the hours, on a taken time, or beyond one per asker", async () => {
@@ -256,6 +256,43 @@ describe("calendar as a service to other people", () => {
       await expect(book(dana, weekday(14))).rejects.toThrow(/already has a meeting booked/);
     } finally {
       delete events["booked"];
+    }
+  });
+
+  test("a new booking's number is one past the highest Google still holds, so a purged old one never brings a used id back", async () => {
+    const old = weekday(15, -10);
+    events["gone"] = { id: "gone", status: "cancelled", start: { dateTime: at(old) }, end: { dateTime: at(old, 30) }, extendedProperties: { private: { aidenhq_booking: "1", aidenhq_principal: "slack:T1:U-dana", aidenhq_seq: "4" } } };
+    try {
+      const plan = (await book(dana, weekday(14))) as { requests: { body: { id: string; extendedProperties: { private: Record<string, string> } } }[] };
+      expect(plan.requests[0]?.body.extendedProperties.private["aidenhq_seq"]).toBe("5");
+    } finally {
+      delete events["gone"];
+    }
+  });
+
+  test("right before the send, a booking or a move is checked again: a time taken since, or a booking made since, sends nothing", async () => {
+    const args = { start: at(weekday(14)), end: at(weekday(14), 30), title: "Intro", description: "Talk about the launch\n\n— Aria, the owner's AI assistant" };
+    const recheck = (a: Record<string, unknown>) => outsideWrites.calendar_book_with_owner!.args!(a, dana, true);
+    // Unchanged: the stored arguments come back as they are, so the kernel sends them.
+    expect(await recheck(args)).toEqual(args);
+    events["taken"] = { id: "taken", summary: "Board", status: "confirmed", start: { dateTime: args.start }, end: { dateTime: args.end }, organizer: { self: true } };
+    try {
+      await expect(recheck(args)).rejects.toThrow(/isn't open/);
+    } finally {
+      delete events["taken"];
+    }
+    const mine = weekday(15);
+    events["booked"] = { id: "booked", summary: "Intro", status: "confirmed", etag: '"b1"', start: { dateTime: at(mine) }, end: { dateTime: at(mine, 30) }, organizer: { self: true }, attendees: [{ email: "owner@acme.test" }, { email: "dana@acme.test" }], extendedProperties: { private: { aidenhq_booking: "1", aidenhq_principal: "slack:T1:U-dana" } } };
+    try {
+      await expect(recheck(args)).rejects.toThrow(/already has a meeting booked/);
+      const move = { transition: "move", id: "booked", start: at(weekday(16)), end: at(weekday(16), 30) };
+      const again = (a: Record<string, unknown>) => outsideWrites.calendar_change_own_booking!.args!(a, dana, true);
+      expect(await again(move)).toEqual(move);
+      events["later"] = { id: "later", summary: "Board", status: "confirmed", start: { dateTime: move.start }, end: { dateTime: move.end }, organizer: { self: true } };
+      await expect(again(move)).rejects.toThrow(/isn't open/);
+    } finally {
+      delete events["booked"];
+      delete events["later"];
     }
   });
 

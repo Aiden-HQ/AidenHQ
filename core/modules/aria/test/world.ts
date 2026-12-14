@@ -7,8 +7,8 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { CHIEF_OF_STAFF, moduleWorld, type Stub } from "../../../test/module-world.ts";
 import { boardPart } from "../../../src/board/index.ts";
 
-const READS = ["calendar_list_events", "calendar_search_events", "calendar_get_event", "calendar_find_occurrence", "calendar_find_times", "calendar_free_busy", "calendar_check_times", "drive_list_recent_files", "drive_list_meeting_documents", "drive_search_files", "drive_read_file", "gmail_search", "gmail_read_thread", "docs_read"];
-const WRITES = ["gmail_draft", "gmail_send", "calendar_create_event", "calendar_update_event", "calendar_delete_event", "calendar_respond"];
+const READS = ["calendar_list_events", "calendar_search_events", "calendar_get_event", "calendar_find_occurrence", "calendar_find_times", "calendar_free_busy", "calendar_check_times", "drive_list_recent_files", "drive_list_meeting_documents", "drive_search_files", "drive_read_file", "gmail_search", "gmail_read_thread", "docs_read", "calendar_available_slots"];
+const WRITES = ["gmail_draft", "gmail_send", "calendar_create_event", "calendar_update_event", "calendar_delete_event", "calendar_respond", "calendar_book_with_owner", "calendar_change_own_booking"];
 
 // A calendar with one free hour: find_times offers it, create_event books it and answers what it booked.
 const GOOGLE_MAIN = `export const booked = [];
@@ -35,6 +35,12 @@ export const STUBS: Record<string, Stub> = {
       calendar_respond: { none: "an invite answer carries no text" }
       gmail_draft: { none: "a draft reaches no one" }
       gmail_send: { signs: body }
+      calendar_book_with_owner: { signs: description }
+      calendar_change_own_booking: { none: "Google's standard notice" }
+    outside:
+      calendar_available_slots: { version: 1, max: anyone, credential: owner, release: conversation, args: { type: object }, releases: "open times", result: { type: object } }
+      calendar_book_with_owner: { version: 1, max: team, credential: owner, release: conversation, consequential: true, transitions: [book], args: { type: object }, releases: "the booking", result: { type: object } }
+      calendar_change_own_booking: { version: 1, max: team, credential: owner, release: conversation, consequential: true, transitions: [move, cancel], args: { type: object }, releases: "a receipt", result: { type: object } }
 worker: { entry: src/main.ts }`,
     main: GOOGLE_MAIN,
     skills: ["calendar-changes", "gmail-writes"],

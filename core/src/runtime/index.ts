@@ -529,7 +529,9 @@ export async function startCore(
       if (!models) return null;
       const pick = models.resolve("role:default");
       const request = { model: pick.model, effort: pick.effort, instructions: call.instructions, input: [{ role: "user" as const, content: call.input }], tools: [], affinity: "route", maxOutput: 100 };
-      const out = await keyedTurn({ store, models, billing }, ws, { key: call.key, component: "route", request, roomUsd: 0.05, timeoutMs: 60_000 });
+      // For someone else before their policy exists: the outsider share decides whether it runs at all.
+      const routing = { ...billing, reserveKeyed: (tx: Tx, w: WorkspaceId, o: { key: string; component: string; estimateUsd: number }) => reserveKeyed(tx, w, { ...o, outside: true }, limits) };
+      const out = await keyedTurn({ store, models, billing: routing }, ws, { key: call.key, component: "route", request, roomUsd: 0.05, timeoutMs: 60_000 });
       return "turn" in out && out.turn.kind === "final" ? out.turn.text : null;
     },
   };

@@ -12,11 +12,17 @@ let s: ServicesWorld;
 let helper: AgentId;
 let plain: AgentId;
 let routed: string | null = null;
+// The room the next admission reads, as the identity source would list it (Slack subjects of T1); null reads nothing.
+let room: string[] | null = null;
 const refreshed: { principals: string[]; audiences: { policy: string; ask: string | null }[] } = { principals: [], audiences: [] };
 const deps = (): AdmissionDeps => ({
   store: s.core.store,
   refreshPrincipal: async (_ws, sender) => void refreshed.principals.push(`${sender.issuer}:${sender.id}`),
-  refreshAudience: async (_ws, policy, ask) => void refreshed.audiences.push({ policy: policy.id, ask }),
+  refreshAudience: async (_ws, policy, ask) => {
+    refreshed.audiences.push({ policy: policy.id, ask });
+    for (const id of ask ? (room ?? []) : [])
+      await s.q("insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject, is_agent, whole, fetched_at) values ($1, $2, $3, 'slack:T1', $4, false, true, now())", [s.ws, policy.id, ask, id]);
+  },
   routeTurn: async () => routed,
 });
 beforeAll(async () => {
@@ -96,7 +102,10 @@ test("a teammate is admitted with booking, and a follow-up from someone else nev
   await fact("U-owner", "owner@acme.test");
   await fact("U-dana", "dana@acme.test");
   const c = await claim({ agent: helper, who: "U-dana", text: "book me 30 minutes with the owner" });
+  // Only Dana and the owner can read the reply.
+  room = ["U-dana", "U-owner"];
   expect(await admitSettle(deps(), ws(), c)).toMatchObject({ kind: "admit" });
+  room = null;
   const p = await claimPolicy(c);
   expect(p?.principal).toMatchObject({ team: true, email: "dana@acme.test" });
   expect(p?.uses.map((u) => u.name).sort()).toEqual(["svc.book", "svc.slots", "svchttp.lookup"]);
@@ -107,6 +116,16 @@ test("a teammate is admitted with booking, and a follow-up from someone else nev
   const other = await s.ask(`svc|other-${crypto.randomUUID()}`, { who: s.principal("U-stranger") });
   expect(await admitSettle(deps(), ws(), bound, other.id)).toMatchObject({ kind: "deny", code: "not_offered" });
   expect(await s.q("select policy_id from core.asks where id = any($1)", [[next.id, other.id]])).toEqual(expect.arrayContaining([{ policy_id: p?.id }, { policy_id: null }]));
+});
+
+test("a teammate in a room with a guest keeps the public slots, and booking is withheld", async () => {
+  await s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, org, email, verified_at) values ($1, 'slack:T1', 'U-erin', true, false, 'T1', 'erin@acme.test', now()) on conflict (workspace_id, issuer, subject) do update set verified_at = now()", [s.ws]);
+  await s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, org, email, verified_at) values ($1, 'slack:T1', 'U-guest', false, true, 'T1', null, now()) on conflict (workspace_id, issuer, subject) do update set verified_at = now()", [s.ws]);
+  const c = await claim({ agent: helper, who: "U-erin", text: "when could we meet?" });
+  room = ["U-erin", "U-guest"];
+  expect(await admitSettle(deps(), ws(), c)).toMatchObject({ kind: "admit", offer: { name: "scheduling" } });
+  room = null;
+  expect((await claimPolicy(c))?.uses.map((u) => `${u.name}:${u.tier}`)).toEqual(["svc.slots:anyone"]);
 });
 
 test("the cutover closes a legacy colleague claim and stops its work; the owner's claims stay", async () => {

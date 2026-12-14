@@ -80,9 +80,12 @@ export function route(i: RouteInput): Route {
   const keys = first;
   const wanted = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
   const opens = i.on ? wanted : [];
-  // A line reaches every teammate holding the conversation: attached to each pending claim, a comment on each filed task.
-  const pending = open.filter((c) => c.state === "pending").map((c) => c.id);
-  const filed = open.filter((c) => c.state === "filed").map((c) => c.id);
+  // A line reaches every teammate holding the conversation: attached to each pending claim, a comment on each filed task. A
+  // teammate named after the first is not answering this line, so its own claim here does not take it either.
+  const passed = new Set(i.roster.filter((t) => others.includes(t.key)).map((t) => t.id));
+  const holding = open.filter((c) => !passed.has(c.agent));
+  const pending = holding.filter((c) => c.state === "pending").map((c) => c.id);
+  const filed = holding.filter((c) => c.state === "filed").map((c) => c.id);
   const declined = wanted.length && !i.on ? { declined: true as const } : {};
   const ack = i.on && i.roster.some((t) => keys.includes(t.key) && busy.has(t.id)) ? { ack: true as const } : {};
   if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close, ...declined, ...ack, ...(others.length ? { others } : {}) };

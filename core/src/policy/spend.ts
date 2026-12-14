@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { refuse, WorkspaceId, type AttemptRef, type Refusal, type RequestPolicy, FAILED, OPEN_TASK, STANDING } from "../kinds/index.ts";
 import { afterCommit, type Store, type Tx, lockSpendKey } from "../store/index.ts";
-import { outsideBudget } from "./limits.ts";
+import { outsideBudget, outsideShare } from "./limits.ts";
 import { policyFor } from "./request.ts";
 import { held, holds, runOf } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
@@ -354,8 +354,9 @@ export type KeyedStatus = "reserved" | "settled" | "interrupted" | "estimated";
 export async function reserveKeyed(
   tx: Tx,
   ws: WorkspaceId,
-  // `policy`: the request policy the call is for (the routing step's, an outsider's item's triage), counted toward the outsider share.
-  o: { key: string; component: string; estimateUsd: number; policy?: string | null },
+  // `policy`: the request policy the call is for (an outsider's item's triage), counted toward the outsider share. `outside`: a
+  // call for someone else made before their policy exists (admission's routing step): refused once the outsider share is used.
+  o: { key: string; component: string; estimateUsd: number; policy?: string | null; outside?: true },
   limits: Limits | LimitsOf,
 ): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal> {
   checkUsd(o.estimateUsd);
@@ -366,6 +367,10 @@ export async function reserveKeyed(
   if (!fits(await totalsFor(tx, l, o.estimateUsd), o.estimateUsd, l)) return refuse("spend_limit", "the install's spend limit would be exceeded by this call");
   const by = await attributed(tx, ws, { policy: o.policy ?? null }, both(o.estimateUsd));
   if ("kind" in by) return by;
+  if (o.outside && by.policy === null) {
+    const v = await outsideShare(tx, both(o.estimateUsd));
+    if (!v.ok) return refuse("request_limit", v.why);
+  }
   const { rows } = await tx.query(
     "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component, policy_id) values ($1, $2, $3, 1, 'reserved', $4, $3, $5) returning id",
     [ws, o.key, o.component, o.estimateUsd, by.policy?.id ?? null],
