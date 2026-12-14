@@ -29,8 +29,7 @@ const NewBody = Viewer.extend({
   key: z.string().min(8).max(200).optional(),
 });
 const OneBody = Viewer.extend({ id: z.string().regex(/^req_[0-9a-f]{12}$/) });
-// `thread`: a resent request's own thread, which its comment goes to.
-const Made = z.union([z.object({ id: z.string(), status: z.string(), thread: TaskId.optional() }), z.object({ limited: z.string() })]);
+const Made = z.union([z.object({ id: z.string(), status: z.string() }), z.object({ limited: z.string() })]);
 
 const DECL = z.object({ actions: z.array(z.object({ name: z.string(), inputs: z.array(z.string()).default([]), does: z.string() })).optional() });
 
@@ -92,8 +91,6 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
   // The comment is what wakes the owning agent: it is posted last, once the request is stored and names this thread.
   async function post(task: TaskId, viewer: { email: string }, id: string, body: string): Promise<void> {
     await d.gate.store.tx(async (tx) => {
-      // A resent request whose comment was posted already: delivered, wherever its thread stands now.
-      if ((await tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [ws, `app-request:${id}`])).rowCount) return;
       // A thread its agent closed since is not woken by a comment: refused here, so the request is taken back and a retry starts a new one.
       const open = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and ${OPEN_TASK()} for no key update`, [ws, task]);
       if (!open.rowCount) throw new Error("the viewer's thread was closed");
@@ -133,7 +130,9 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
     const viewer = { email, name };
     let task: TaskId | undefined;
     try {
-      if (kind === "ask" || kind === "action") task = await thread(app, String(row.owner), viewer);
+      // A resent request whose comment was posted already keeps its thread: nothing is posted again.
+      const delivered = (await d.gate.store.pool.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [ws, `app-request:${id}`])).rowCount !== 0;
+      if ((kind === "ask" || kind === "action") && !delivered) task = await thread(app, String(row.owner), viewer);
       // The request is stored (and counted against the person's and the app's limits) before anything wakes the owning agent; a
       // request sent again under its key is the stored one, and its comment is posted at most once (its effect key).
       const made = Made.parse(
@@ -143,7 +142,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
       if (task) {
         const said = kind === "ask" ? text : `Action ${b.data.action ?? ""} (${action?.does ?? ""})\n${JSON.stringify(b.data.inputs ?? {})}`;
         try {
-          await post(made.thread ?? task, viewer, id, `Request ${id} (${kind}) from ${name || email}, role ${role}:\n${said}`);
+          await post(task, viewer, id, `Request ${id} (${kind}) from ${name || email}, role ${role}:\n${said}`);
         } catch (e) {
           // Nobody was told: the request goes too, so a retry does not leave a second one nobody will answer.
           await worker("request_drop", { id }).catch((err: unknown) => log("error", "apps", "app request drop failed", err));
