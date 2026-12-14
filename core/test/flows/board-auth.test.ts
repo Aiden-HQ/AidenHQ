@@ -139,6 +139,51 @@ test("sign-in needs TOTP", async () => {
   expect((await codes.json()).codes.length).toBeGreaterThan(0);
 });
 
+test("the greeting name is the display name setting, never a name that verifies as the password", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const name = async () => (await (await b.at("/api/session", { headers: { cookie } })).json()).name;
+  // First-run autofill once put the password in the name box, and that value reached core.users.name.
+  await b.w.db.owner.tx((tx) => tx.query("update core.users set name = $2 where id = $1", [b.user, owner.password]));
+  expect(await name()).toBe("Owner");
+  // Padding the stored name does not stop it reading as the password.
+  await b.w.db.owner.tx((tx) => tx.query("update core.users set name = $2 where id = $1", [b.user, `${owner.password} `]));
+  expect(await name()).toBe("Owner");
+  // The "Your name" setting is the greeting's source, unless it is the password too.
+  await b.set("owner_name", "Alice Example");
+  expect(await name()).toBe("Alice Example");
+  await b.set("owner_name", owner.password);
+  expect(await name()).toBe("Owner");
+  // The check runs through the password verifier, so an NFKC-equivalent setting is the same credential too.
+  const fullWidthSetting = owner.password.replace(/[a-z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+  await b.set("owner_name", fullWidthSetting);
+  expect(await name()).toBe("Owner");
+  await b.set("owner_name", "Alice Example");
+  // A new account can't store the password as its name in the first place.
+  const same = await b.post("/api/people", cookie, { email: "same@example.com", name: owner.password, password: owner.password });
+  expect([same.status, (await same.json()).code]).toEqual([422, "invalid"]);
+  expect((await b.w.q("select 1 from core.users where email = 'same@example.com'")).length).toBe(0);
+  // Better Auth hashes NFKC-normalized, so a full-width spelling of the password is the same credential.
+  const fullWidth = owner.password.replace(/[a-z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+  expect(fullWidth.normalize("NFKC")).toBe(owner.password);
+  const equiv = await b.post("/api/people", cookie, { email: "equiv@example.com", name: fullWidth, password: owner.password });
+  expect([equiv.status, (await equiv.json()).code]).toEqual([422, "invalid"]);
+  expect((await b.w.q("select 1 from core.users where email = 'equiv@example.com'")).length).toBe(0);
+});
+
+test("a cached name check is re-run after the password changes", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const name = "LongEnoughName";
+  await b.w.db.owner.tx((tx) => tx.query("update core.users set name = $2 where id = $1", [b.user, name]));
+  // The first read caches that the stored name is not the password.
+  expect((await (await b.at("/api/session", { headers: { cookie } })).json()).name).toBe(name);
+  const changed = await b.post("/api/password", cookie, { current: owner.password, password: name });
+  expect(changed.status).toBe(200);
+  // The new password is the stored name; the answer cached for the old hash must not be served.
+  expect((await (await b.at("/api/session", { headers: { cookie: cookieOf(changed) } })).json()).name).toBe("Owner");
+});
+
 test("over https the session cookies are __Host-, a planted plain one is ignored, and sign-out clears them", async () => {
   const b = await setup({ origin: "https://board.test" });
   const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp: await b.totp() }) });

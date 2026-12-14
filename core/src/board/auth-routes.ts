@@ -53,6 +53,18 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
   const audit = (ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }) =>
     d.store.tx((tx) => recordUserAction(tx, ws, user, a));
   const oidcMode = (ws: WorkspaceId) => d.settingOf(ws, "login") === "oidc";
+  // The owner's display name is the "Your name" setting (what the board and the agents call them). The account row is only what
+  // sign-up was given: first-run autofill once put the password in the name box, so any name that verifies as the password — the
+  // setting's or the stored row's — is never shown. "Owner" is the Board's fixed stand-in, never a value read from the credential.
+  const displayName = async (ws: WorkspaceId, user: UserId, stored: unknown) => {
+    const chosen = z.string().trim().min(1).max(500).safeParse(d.settingOf(ws, "owner_name"));
+    const name = chosen.success ? chosen.data : typeof stored === "string" && stored.trim() ? stored : undefined;
+    if (name === undefined) return "Owner";
+    const trimmed = name.trim();
+    // A padded spelling still reads as the password; check the displayed form and its trimmed form.
+    const secret = (await d.identity.nameIsCredential(user, name)) || (trimmed !== name && (await d.identity.nameIsCredential(user, trimmed)));
+    return secret ? "Owner" : name;
+  };
   // The committed sign-in policy, not the settings view (which follows a save a moment later): a recovery code is minted only for it.
   const committedOidc = async (ws: WorkspaceId) => (await d.store.tx((tx) => d.login(tx, ws))).oidc;
   const oidcSettings = (): OidcSettings | undefined => {
@@ -206,7 +218,7 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       const { rows } = await d.store.pool.query("select name, role from core.users where id = $1", [user]);
       // Every session the core holds is ready: TOTP confirmed at sign-in, or the OIDC provider's second factor.
       const oidc = oidcMode(ws);
-      return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidc ? "oidc" : "password", build: d.build ?? "", recoveryNeeded: oidc && (await d.identity.recoveryNeeded(ws, user)) };
+      return { user, name: await displayName(ws, user, rows[0]?.name), role: rows[0]?.role, ready: true, login: oidc ? "oidc" : "password", build: d.build ?? "", recoveryNeeded: oidc && (await d.identity.recoveryNeeded(ws, user)) };
     }),
     on("GET /api/sessions", async ({ user, req }) => ({ sessions: await d.identity.sessions(user, req.headers.get("cookie") ?? "") })),
     on("DELETE /api/sessions/:id", async ({ ws, user, params }) =>
