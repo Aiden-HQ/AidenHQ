@@ -181,9 +181,12 @@ const spawnLine = (engine: Engine, tx: Tx, ws: WorkspaceId, line: z.infer<typeof
   engine.spawn(tx, { kind: "summon", key: `summon-line:${line.claim}:${line.line}`, input: { ws, line }, contract: 1 });
 
 // The owner's representative (the one agent whose offer answers when the owner is addressed) gets a claim of its own on a case-1
-// message: keyed by the person, holding no line (triage has it), its settle run admits it or closes it. No representative, no claim.
+// message: keyed by the person, holding no line (triage has it), its settle run admits it or closes it. No representative, no claim,
+// and none unless the owner turned the setting `represent` on (default off): the message then goes to triage alone.
 async function openRepresent(d: RouterDeps, w: W, c: { connection: string; conversation: string; message: string; account: string; principal: string }): Promise<void> {
   const { tx, ws } = w;
+  const on = await tx.query("select value from core.settings where workspace_id = $1 and key = 'represent'", [ws]);
+  if (on.rows[0]?.value !== "on") return;
   const rep = await tx.query(
     `select o.agent_id from core.offers o join core.agents a on a.workspace_id = o.workspace_id and a.id = o.agent_id
      where o.workspace_id = $1 and o.when_ = 'owner_addressed' and a.enabled order by o.agent_id limit 1`,

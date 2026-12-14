@@ -109,7 +109,7 @@ agents:
       # The representative's shared facts for colleagues (offers below): a public channel of the workspace.
       slack_live?: [channel_read_public]
     # What Aiden does for people other than the owner (briefs in offers/). Represent: when a colleague addresses the owner,
-    # Aiden answers from shared facts only if the answer is useful (the gate), signed. Support: the same, asked by name.
+    # Aiden answers from shared facts only if the answer is useful (the gate), signed. Off until the owner turns on the core setting `represent`. Support: the same, asked by name.
     # Message: anyone may pass a request on to the owner.
     offers:
       represent:

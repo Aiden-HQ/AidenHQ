@@ -80,7 +80,7 @@ async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts,
   const { rows: waits } = await tx.query("select waiting from core.attempts where workspace_id = $1 and state = 'running' and waiting->'pause'->>'kind' = 'model'", [ws]);
   const paused = waits.some((w) => modelPauseOf(w.waiting)?.state === "quota");
   const model = paused ? { ...f.model, state: "quota" as const } : f.model;
-  return { phase: finished ? "done" : "open", steps, model, teammate: t ? { key: t.key, name: t.name, look: t.look } : null, reach: f.reach, tips: { hidden: mine?.tips_hidden === true, dismissed: z.array(z.string()).catch([]).parse(mine?.tips_dismissed) } };
+  return { phase: finished ? "done" : "open", steps, model, teammate: t ? { key: t.key, name: t.name, look: t.look } : null, reach: f.reach, represent: (await tx.query("select value from core.settings where workspace_id = $1 and key = 'represent'", [ws])).rows[0]?.value === "on", tips: { hidden: mine?.tips_hidden === true, dismissed: z.array(z.string()).catch([]).parse(mine?.tips_dismissed) } };
 }
 
 // Today's brief: the newest open task carrying the board's `daily-brief` label (marking it read closes it).
