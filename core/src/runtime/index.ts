@@ -9,11 +9,11 @@ import type { HostPorts } from "../loop/index.ts";
 import { localToolRows, upsertToolRows, webToolRows } from "../tool-rows/index.ts";
 import { CODE, onceEvery, OWNER_REPOS_SETTING, ownerRepoList, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId, log } from "../kinds/index.ts";
 import { channelReceipts, moduleRetention, appPasses, appSources, asText, createGate, gateSecret, PASS_DOOR, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
-import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
+import { EMBEDDING_MODEL, keyedTurn, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
 import { createNotices, type Channel, type HeldReview, type Notices } from "../notify/index.ts";
 import { serialLane, singleFlight } from "../proc/index.ts";
-import { authorize, authorizeAgent, billedCall, cutoverUnboundClaims, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
+import { admitSettle, authorize, authorizeAgent, billedCall, cutoverUnboundClaims, refreshAudience, refreshPrincipal, type AdmissionDeps, type AudienceDeps, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, coreToolRows, createSettings, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
@@ -75,6 +75,8 @@ type CoreDeps = {
   // Task search, indexed by the kernel whether or not a Board runs: its embeddings (`models.embed`; absent, search is
   // keyword-only) and, with `models`, its summaries (setting `search_summaries`). Absent, a keyword-only index is kept only when a Board runs.
   search?: { ws: WorkspaceId; model?: string; embed?: SearchPorts["embed"]; models?: Models; ready?: SearchPorts["ready"] };
+  // The models admission's routing step calls (a choice among several of an agent's services); absent, such a choice is denied quietly.
+  models?: Models;
   // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
   board?: BoardOpts;
   // Tool ports in place of the module host's (a build without it, or the recorded-task eval's replay, which serves some
@@ -495,6 +497,40 @@ export async function startCore(
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
+  // Admission's host facts: a connection's identity tool and its source's audience tool, each a read tool of that connection or
+  // `<connection>.<tool>` of another, read as the owner's own call; the routing step's one model call, billed under its key.
+  const readOf = (connection: string, ref: string) => (host?.registry.connection(connection)?.decl.tools.read.includes(ref) ? `${connection}.${ref}` : ref);
+  const identityDeps: AudienceDeps = {
+    store,
+    now: base.now,
+    identityOf: (c) => {
+      const ref = host?.registry.attests(c) ? host.registry.connection(c)?.decl.identity : undefined;
+      return ref === undefined ? undefined : readOf(c, ref);
+    },
+    audienceOf: (c) => {
+      const ref = summonOf(c)?.src.summon?.audience;
+      return ref === undefined ? undefined : readOf(c, ref);
+    },
+    read: async (ref, args) => {
+      const dot = ref.indexOf(".");
+      if (!host || dot <= 0) return undefined;
+      const r = await host.readOwner({ connection: ref.slice(0, dot), tool: ref.slice(dot + 1), args });
+      return r.kind === "ok" ? r.result : undefined;
+    },
+  };
+  const models = deps.models;
+  const admission: AdmissionDeps = {
+    store,
+    refreshPrincipal: (ws, sender) => refreshPrincipal(identityDeps, ws, sender),
+    refreshAudience: async (ws, policy, ask) => void (ask && (await refreshAudience(identityDeps, ws, policy, ask))),
+    routeTurn: async (ws, call) => {
+      if (!models) return null;
+      const pick = models.resolve("role:default");
+      const request = { model: pick.model, effort: pick.effort, instructions: call.instructions, input: [{ role: "user" as const, content: call.input }], tools: [], affinity: "route", maxOutput: 100 };
+      const out = await keyedTurn({ store, models, billing }, ws, { key: call.key, component: "route", request, roomUsd: 0.05, timeoutMs: 60_000 });
+      return "turn" in out && out.turn.kind === "final" ? out.turn.text : null;
+    },
+  };
   // Kernel receipts: each source's summon reaction and every channel's notice transport, typing and
   // unpaired line.
   // The summon reactions are this start's (a module reload keeps them); the channels' are read at each write, so a
@@ -578,7 +614,7 @@ export async function startCore(
       };
       const attempt = attemptHandler(attemptDeps, body);
       forBox = boxAttempt(attemptDeps);
-      const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
+      const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x), admission: (ws, claim, ask) => admitSettle(admission, ws, claim, ask) });
       return { attempt, summon, ...(sd ? { accounts: accountsHandler(sd, signedIn) } : {}) };
     },
     { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
