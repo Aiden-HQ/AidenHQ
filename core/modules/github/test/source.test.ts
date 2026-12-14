@@ -1,4 +1,4 @@
-import { readOwn, z, type HostApi, type SourceImpl } from "@aidenhq/core-sdk";
+import { readOwn, z, type Cursor, type HostApi, type SourceImpl } from "@aidenhq/core-sdk";
 import { sourceReader, validateDecl, type SourceCalls } from "../../../src/sources/index.ts";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -264,6 +264,141 @@ test("a repo declared in mixed case is written in lowercase, rows and coverage a
     await s.connect();
     await s.idle("velocity:o/r");
     expect(await s.w.q("select distinct repo from src_github.pr_stat union select repo from src_github.coverage_repo")).toEqual([{ repo: "o/r" }]);
+  }));
+
+test("an org scope declared in mixed case writes the canonical lowercase project key", () =>
+  run({ orgs: [] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    const items: { table?: string; row?: Record<string, unknown> }[] = [];
+    let state: Record<string, unknown> = {};
+    let cursor: Cursor = { kind: "time", high: iso(T - 60 * MIN) };
+    for (let pages = 0; pages < 20; pages++) {
+      const from = cursor.kind === "time" ? { since: cursor.high, ...(cursor.page ? { page: cursor.page } : {}) } : { token: "" };
+      const r = await s.source.fetch("org:O", from, "live", state);
+      if (!("page" in r)) throw new Error(`fetch answered ${JSON.stringify(r)}`);
+      items.push(...(r.page.items as { table?: string; row?: Record<string, unknown> }[]));
+      state = { ...state, ...(r.page.state?.set ?? {}) };
+      if (r.page.done || !r.page.next) break;
+      cursor = r.page.next;
+    }
+    expect(items.filter((i) => i.table === "project").map((i) => i.row?.project)).toEqual(["o/1"]);
+    expect([...new Set(items.filter((i) => i.table === "project_item").map((i) => i.row?.project))]).toEqual(["o/1"]);
+    expect((state["boards"] as Record<string, unknown>)["o/1"]).toBeDefined();
+  }));
+
+test("legacy mixed-case board rows reconcile to the canonical key without touching current rows", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    await s.connect();
+    await s.idle("org:o");
+    const projectRows = () => s.w.q("select project, org, title, source_updated_at, baseline, seq from src_github.project where workspace_id = $1 order by project", [s.w.ws]);
+    const itemRows = () => s.w.q("select project, item_id, title, state, fields, source_updated_at, baseline, seq from src_github.project_item where workspace_id = $1 order by project, item_id", [s.w.ws]);
+    const changeRows = () => s.w.q("select entity, entity_id, scope from src_github.change where workspace_id = $1 order by entity, entity_id", [s.w.ws]);
+    const beforeProject = await projectRows();
+    const beforeItems = await itemRows();
+    const scopeState = async () => (await s.w.q("select module_state from core.source_scopes where workspace_id = $1 and scope = 'org:o'", [s.w.ws]))[0]?.module_state as { boards: Record<string, { at: string; ids: string[] }> };
+    const beforeState = await scopeState();
+    expect(beforeProject.map((r) => r.project)).toEqual(["o/1"]);
+    await s.w.db.owner.pool.query(
+      `insert into src_github.project (workspace_id, project, org, number, title, url, closed, source_updated_at, baseline, ingested_at)
+       values ($1, 'O/1', 'O', 1, 'Stale title', 'https://github.com/orgs/o/projects/1', false, '2026-11-29T09:00:00Z', true, '2026-11-29T09:00:00Z'),
+              ($1, 'O/2', 'O', 2, 'Legacy only', 'https://github.com/orgs/o/projects/2', false, '2026-11-28T09:00:00Z', true, '2026-11-28T09:00:00Z')`,
+      [s.w.ws],
+    );
+    await s.w.db.owner.pool.query(
+      `insert into src_github.project_item (workspace_id, project, item_id, content_type, title, state, fields, archived, removed, source_updated_at, baseline, ingested_at)
+       values ($1, 'O/1', 'PVTI_1', 'Issue', 'Stale copy', 'CLOSED', '{"Status":"Todo"}'::jsonb, false, false, '2026-11-29T09:00:00Z', true, '2026-11-29T09:00:00Z'),
+              ($1, 'O/1', 'PVTI_OLD', 'Issue', 'Stale only', 'CLOSED', '{}'::jsonb, false, false, '2026-11-29T09:00:00Z', true, '2026-11-29T09:00:00Z'),
+              ($1, 'O/2', 'PVTI_9', 'Issue', 'Legacy item', 'OPEN', '{"Status":"Doing"}'::jsonb, false, false, '2026-11-28T09:00:00Z', true, '2026-11-28T09:00:00Z')`,
+      [s.w.ws],
+    );
+    await s.w.db.owner.pool.query(
+      `insert into src_github.change (workspace_id, entity, entity_id, scope, field, old_value, new_value, observed_at)
+       values ($1, 'project', 'O/1', 'O/1', 'title', 'Roadmap', 'Stale title', '2026-12-02T10:00:00Z'),
+              ($1, 'project_item', 'O/1/PVTI_1', 'O/1', 'fields.Status', 'Todo', 'Doing', '2026-12-02T10:00:00Z'),
+              ($1, 'issue', 'O/r/1', 'O/r', 'state', 'open', 'closed', '2026-12-02T10:00:00Z')`,
+      [s.w.ws],
+    );
+    const migration = readFileSync(new URL("../../../migrations/202612141625_github_project_key.sql", import.meta.url), "utf8");
+    await s.w.db.owner.pool.query(migration);
+    const afterProject = await projectRows();
+    const afterItems = await itemRows();
+    const afterChanges = await changeRows();
+    // Current canonical rows are untouched, down to their baseline, seq and state.
+    expect(afterProject.filter((r) => r.project === "o/1")).toEqual(beforeProject);
+    expect(afterItems.filter((r) => r.project === "o/1")).toEqual(beforeItems);
+    // Stale duplicates are gone; a board that existed only in mixed case keeps its row under the canonical key.
+    expect(afterProject.map((r) => r.project)).toEqual(["o/1", "o/2"]);
+    expect(afterProject.find((r) => r.project === "o/2")).toMatchObject({ org: "o", title: "Legacy only" });
+    expect(afterItems.map((r) => [r.project, r.item_id])).toEqual([
+      ["o/1", "PVTI_1"],
+      ["o/1", "PVTI_2"],
+      ["o/1", "PVTI_3"],
+      ["o/2", "PVTI_9"],
+    ]);
+    expect(afterChanges).toEqual([
+      { entity: "issue", entity_id: "O/r/1", scope: "O/r" },
+      { entity: "project", entity_id: "o/1", scope: "o/1" },
+      { entity: "project_item", entity_id: "o/1/PVTI_1", scope: "o/1" },
+    ]);
+    // The canonical board's read state is untouched, and the renamed legacy-only board gets its item ids into that state so
+    // the next complete read can still report items gone since the legacy read as removed.
+    const afterState = await scopeState();
+    expect(afterState.boards["o/1"]).toEqual(beforeState.boards["o/1"]);
+    expect(afterState.boards["o/2"]).toEqual({ at: "1970-01-01T00:00:00.000Z", ids: ["PVTI_9"] });
+    // Running the same reconciliation again changes nothing.
+    await s.w.db.owner.pool.query(migration);
+    expect({ project: await projectRows(), items: await itemRows(), changes: await changeRows() }).toEqual({ project: afterProject, items: afterItems, changes: afterChanges });
+  }));
+
+test("project reconciliation isolates workspaces, prefers dated rows and leaves non-board keys alone", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    await s.connect();
+    await s.idle("org:o");
+    const other = "00000000-0000-4000-8000-000000000002";
+    await s.w.db.owner.pool.query("insert into core.workspaces (id) values ($1)", [other]);
+    await s.w.db.owner.pool.query(
+      `insert into src_github.project (workspace_id, project, org, number, title, url, closed, source_updated_at, baseline, ingested_at)
+       values ($1, '0xPolygon/9', '0xPolygon', 9, 'Newer legacy', 'https://github.com/orgs/0xpolygon/projects/9', false, '2026-11-20T09:00:00Z', true, '2026-11-20T09:00:00Z'),
+              ($1, '0Xpolygon/9', '0Xpolygon', 9, 'Undated legacy', 'https://github.com/orgs/0xpolygon/projects/9', false, null, true, '2026-11-10T09:00:00Z'),
+              ($1, 'O/8', 'O', 8, 'Own workspace', 'https://github.com/orgs/o/projects/8', false, '2026-11-10T09:00:00Z', true, '2026-11-10T09:00:00Z'),
+              ($1, 'O/6', 'O', 6, 'Second own board', 'https://github.com/orgs/o/projects/6', false, '2026-11-10T09:00:00Z', true, '2026-11-10T09:00:00Z'),
+              ($1, 'Org/ABC', 'Org', 1, 'Not a board key', 'https://example.invalid', false, '2026-11-10T09:00:00Z', true, '2026-11-10T09:00:00Z'),
+              ($2, 'o/8', 'o', 8, 'Other workspace', 'https://github.com/orgs/o/projects/8', false, '2026-11-21T09:00:00Z', true, '2026-11-21T09:00:00Z')`,
+      [s.w.ws, other],
+    );
+    await s.w.db.owner.pool.query(
+      `insert into src_github.project_item (workspace_id, project, item_id, content_type, title, state, fields, archived, removed, source_updated_at, baseline, ingested_at)
+       values ($1, '0xPolygon/9', 'PVTI_9', 'Issue', 'Newer item', 'OPEN', '{}'::jsonb, false, false, '2026-11-20T09:00:00Z', true, '2026-11-20T09:00:00Z'),
+              ($1, '0Xpolygon/9', 'PVTI_9', 'Issue', 'Undated item', 'OPEN', '{}'::jsonb, false, false, null, true, '2026-11-10T09:00:00Z'),
+              ($1, 'O/8', 'PVTI_8', 'Issue', 'Own item', 'OPEN', '{}'::jsonb, false, false, '2026-11-10T09:00:00Z', true, '2026-11-10T09:00:00Z'),
+              ($1, 'O/6', 'PVTI_6', 'Issue', 'Second own item', 'OPEN', '{}'::jsonb, false, false, '2026-11-10T09:00:00Z', true, '2026-11-10T09:00:00Z'),
+              ($1, 'Org/ABC', 'PVTI_7', 'Issue', 'Not boarded', 'OPEN', '{}'::jsonb, false, false, '2026-11-10T09:00:00Z', true, '2026-11-10T09:00:00Z'),
+              ($2, 'o/8', 'PVTI_8', 'Issue', 'Other item', 'OPEN', '{}'::jsonb, false, false, '2026-11-21T09:00:00Z', true, '2026-11-21T09:00:00Z')`,
+      [s.w.ws, other],
+    );
+    const migration = readFileSync(new URL("../../../migrations/202612141625_github_project_key.sql", import.meta.url), "utf8");
+    await s.w.db.owner.pool.query(migration);
+    const projects = await s.w.q("select workspace_id, project, org, title from src_github.project where workspace_id = any($1::uuid[]) and project <> 'o/1'", [[s.w.ws, other]]);
+    const items = await s.w.q("select workspace_id, project, item_id, title from src_github.project_item where workspace_id = any($1::uuid[]) and project <> 'o/1'", [[s.w.ws, other]]);
+    expect(Object.fromEntries(projects.filter((r) => r.workspace_id === s.w.ws).map((r) => [r.project, `${r.org}|${r.title}`]))).toEqual({
+      "0xpolygon/9": "0xpolygon|Newer legacy",
+      "o/6": "o|Second own board",
+      "o/8": "o|Own workspace",
+      "Org/ABC": "Org|Not a board key",
+    });
+    expect(projects.filter((r) => r.workspace_id === other).map((r) => [r.project, r.org, r.title])).toEqual([["o/8", "o", "Other workspace"]]);
+    expect(items.filter((r) => r.workspace_id === s.w.ws).map((r) => [r.project, r.item_id, r.title]).sort()).toEqual([
+      ["0xpolygon/9", "PVTI_9", "Newer item"],
+      ["Org/ABC", "PVTI_7", "Not boarded"],
+      ["o/6", "PVTI_6", "Second own item"],
+      ["o/8", "PVTI_8", "Own item"],
+    ]);
+    expect(items.filter((r) => r.workspace_id === other).map((r) => [r.project, r.item_id, r.title])).toEqual([["o/8", "PVTI_8", "Other item"]]);
+    const state = (await s.w.q("select module_state from core.source_scopes where workspace_id = $1 and scope = 'org:o'", [s.w.ws]))[0]?.module_state as { boards: Record<string, { at: string; ids: string[] }> };
+    expect(state.boards["o/6"]).toEqual({ at: "1970-01-01T00:00:00.000Z", ids: ["PVTI_6"] });
+    expect(state.boards["o/8"]).toEqual({ at: "1970-01-01T00:00:00.000Z", ids: ["PVTI_8"] });
   }));
 
 test("workflow runs and jobs: jobs only for completed default-branch runs of the last 30 days", () =>

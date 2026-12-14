@@ -401,6 +401,81 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
 }, 120_000);
 
+test("a source_new projects filter reaches a canonical board key from either owner casing, while other scopes stay exact", async () => {
+  const a = await dataWorld();
+  await a.db.owner.pool.query(
+    `create view src_github.boards as
+       select 'polygon/28'::text as project, 1::bigint as seq, now() as ingested_at, false as baseline
+       union all select 'PRJ'::text, 2::bigint, now(), false`,
+  );
+  await a.db.owner.pool.query("grant select on src_github.boards to agents_open");
+  await a.db.owner.pool.query(
+    `create view src_test.boards as
+       select 'Roadmap/2026'::text as project, 1::bigint as seq, now() as ingested_at, false as baseline`,
+  );
+  await a.db.owner.pool.query("grant select on src_test.boards to agents_open");
+  try {
+    const agent = a.as("reader-bot");
+    const projects = async (view: string, values: string[]) => ((await a.read("source_new", { view, projects: values }, agent)) as { rows: { project: string }[] }).rows.map((r) => r.project);
+    const github = (values: string[]) => projects("src_github.boards", values);
+    expect(await github(["Polygon/28"])).toEqual(["polygon/28"]);
+    expect(await github(["polygon/28"])).toEqual(["polygon/28"]);
+    expect(await github(["PRJ"])).toEqual(["PRJ"]);
+    expect(await github(["Polygon/28", "PRJ"])).toEqual(["polygon/28", "PRJ"]);
+    // A non-GitHub project value stays case-sensitive, and a missing board names the value the caller asked for.
+    expect(await projects("src_test.boards", ["Roadmap/2026"])).toEqual(["Roadmap/2026"]);
+    expect(await a.fails(() => projects("src_test.boards", ["roadmap/2026"]))).toContain("nothing ingested for roadmap/2026");
+    expect(await a.fails(() => github(["prj"]))).toContain("nothing ingested for prj");
+    expect(await a.fails(() => github(["Polygon/29"]))).toContain("nothing ingested for Polygon/29");
+  } finally {
+    await a.db.owner.pool.query("drop view src_github.boards");
+    await a.db.owner.pool.query("drop view src_test.boards");
+  }
+}, 60_000);
+
+test("GitHub project cursors are canonical across owner casing and keep an existing mixed-case cursor", async () => {
+  const a = await dataWorld();
+  await a.db.owner.pool.query(
+    `create view src_github.boards_cursor as
+       select 'polygon/28'::text as project, 1::bigint as seq, now() - interval '2 days' as ingested_at, false as baseline
+       union all select 'polygon/28'::text, 2::bigint, now() - interval '2 days', false
+       union all select 'polygon/28'::text, 3::bigint, now(), false`,
+  );
+  await a.db.owner.pool.query("grant select on src_github.boards_cursor to agents_open");
+  try {
+    const agent = a.as("reader-bot");
+    const key = (projects: string[]) => createHash("sha256").update(JSON.stringify({ channels: [], repos: [], projects: [...new Set(projects)].sort(), q: "" })).digest("hex").slice(0, 16);
+    const read = async (projects: string[]) => (await a.read("source_new", { view: "src_github.boards_cursor", projects }, agent)) as { rows: { seq: number }[]; cursor: string };
+    const readAndAck = async (projects: string[]) => {
+      const page = await read(projects);
+      await a.write("source_ack", { view: "src_github.boards_cursor", cursor: page.cursor }, agent);
+      return page;
+    };
+    // A cursor stored under the pre-canonical mixed-case spelling still applies when the caller keeps that spelling, so the
+    // older backlog is not skipped by a fresh cursor's one-day lookback.
+    await a.mod("insert into <m>.cursors (agent, view, filter_key, seq) values ('reader-bot', 'src_github.boards_cursor', $1, 1)", [key(["Polygon/28"])]);
+    const first = await readAndAck(["Polygon/28"]);
+    expect(first.rows.map((r) => r.seq)).toEqual([2, 3]);
+    expect(first.cursor).toBe(`3.${key(["polygon/28"])}`);
+    // The ack advances the canonical key, so either owner casing continues from the same position.
+    expect(await a.mod("select filter_key, seq::int as seq from <m>.cursors where agent = 'reader-bot' and view = 'src_github.boards_cursor' and filter_key = $1", [key(["polygon/28"])])).toEqual([
+      { filter_key: key(["polygon/28"]), seq: 3 },
+    ]);
+    expect((await read(["polygon/28"])).rows).toEqual([]);
+    await a.db.owner.pool.query(
+      `create or replace view src_github.boards_cursor as
+         select 'polygon/28'::text as project, 1::bigint as seq, now() - interval '2 days' as ingested_at, false as baseline
+         union all select 'polygon/28'::text, 2::bigint, now() - interval '2 days', false
+         union all select 'polygon/28'::text, 3::bigint, now(), false
+         union all select 'polygon/28'::text, 4::bigint, now() - interval '2 days', false`,
+    );
+    expect((await readAndAck(["Polygon/28"])).rows.map((r) => r.seq)).toEqual([4]);
+    expect((await read(["polygon/28"])).rows).toEqual([]);
+  } finally {
+    await a.db.owner.pool.query("drop view src_github.boards_cursor");
+  }
+}, 60_000);
+
 test("a warehouse query's cursor reaches every row past the size caps, and a wide row keeps its continuation", async () => {
   const a = await dataWorld();
   const q = (sql: string, extra: Record<string, unknown> = {}) => a.read("warehouse_query", { sql, ...extra }) as Promise<{ rows: Record<string, unknown>[]; truncated: boolean; more?: string }>;
@@ -613,6 +688,31 @@ test("source_export writes one bounded JSON Lines batch into the attempt's works
   expect([...textsOf(a, firstPart), ...textsOf(a, rest)]).toEqual(Array.from({ length: 14 }, (_, i) => `big-${i}-${"x".repeat(19_000)}`));
   expect(rest.first_seq).toBe((firstPart.last_seq ?? 0) + 1);
 }, 120_000);
+
+test("source_export keeps an existing mixed-case GitHub project cursor and resumes under the canonical key", async () => {
+  const a = await dataWorld();
+  await a.db.owner.pool.query(
+    `create view src_github.boards_export as
+       select 'polygon/28'::text as project, 1::bigint as seq, now() - interval '2 days' as ingested_at, false as baseline
+       union all select 'polygon/28'::text, 2::bigint, now() - interval '2 days', false`,
+  );
+  await a.db.owner.pool.query("grant select on src_github.boards_export to agents_open");
+  try {
+    const reader = await exportBox(a, "reader-bot", "sbx-export-p", "ws-123456789abc");
+    const key = (projects: string[]) => createHash("sha256").update(JSON.stringify({ channels: [], repos: [], projects: [...new Set(projects)].sort(), q: "" })).digest("hex").slice(0, 16);
+    await a.mod("insert into <m>.cursors (agent, view, filter_key, seq) values ('reader-bot', 'src_github.boards_export', $1, 1)", [key(["Polygon/28"])]);
+    const out = await reader.run({ view: "src_github.boards_export", projects: ["Polygon/28"] });
+    expect(out.rows).toBe(1);
+    expect(out.first_seq).toBe(2);
+    expect(out.cursor).toBe(`2.${key(["polygon/28"])}`);
+    await a.write("source_ack", { view: "src_github.boards_export", cursor: String(out.cursor) }, a.as("reader-bot"));
+    expect(await a.mod("select filter_key, seq::int as seq from <m>.cursors where agent = 'reader-bot' and view = 'src_github.boards_export' and filter_key = $1", [key(["polygon/28"])])).toEqual([
+      { filter_key: key(["polygon/28"]), seq: 2 },
+    ]);
+  } finally {
+    await a.db.owner.pool.query("drop view src_github.boards_export");
+  }
+}, 60_000);
 
 test("source_export reads past the warehouse page's row cap in one bounded batch", async () => {
   const a = await dataWorld();
