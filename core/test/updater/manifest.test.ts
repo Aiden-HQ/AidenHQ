@@ -2,11 +2,11 @@
 // an install takes only what the stable channel names, reads each manifest from main, never moves to an older release, and takes
 // images only from the official namespace or their pinned upstream. Each refusal has its own reason. Driven through wire(): the
 // release the installer or an update names (`verified`), and what the stable channel offers (`api.check`, `newest`).
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, Refused, archKey, createApi, rerunPath, fileStore, pendingSelfUpdateStore, resumePending, runUpgrade, SelfUpdated, wire } from "../../src/updater/index.ts";
+import { CoreManifest, Refused, archKey, createApi, fileStore, pendingSelfUpdateStore, resumePending, runUpgrade, SelfUpdated, wire } from "../../src/updater/index.ts";
 import { fakeHost, h, manifest, memFs, PREVIOUS, TARGET, sha256, source, state } from "./world.ts";
 
 /** What `verified(release)` says about a manifest the distro serves under its own name, on a host running `running`. */
@@ -318,23 +318,28 @@ describe("discovery: the stable channel decides what an install takes", () => {
   });
 });
 
-// The installer's rerun after a self-update: the running binary has had a new one renamed over it (on Linux it is then
-// `<path> (deleted)`), and the same command must run again from the installed path, by the new binary.
-test("after a binary is renamed over the running one, the command runs again from the installed path", () => {
+// The installer's rerun after a self-update, in a compiled binary like the shipped updater: a new binary is renamed over the running
+// one (on Linux the running one then reads `<path> (deleted)`), and the same command runs again, with its arguments, by the new one.
+test("a binary that replaced itself runs the same command again by the new binary", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rerun-"));
-  const bin = join(dir, "aidenhq-updater");
-  writeFileSync(bin, readFileSync(process.execPath), { mode: 0o755 });
-  const script = join(dir, "swap.ts");
-  writeFileSync(
-    script,
-    `import { copyFileSync, renameSync } from "node:fs";
-import { rerunPath } from ${JSON.stringify(join(import.meta.dir, "../../src/updater/index.ts"))};
-copyFileSync(${JSON.stringify(bin)}, ${JSON.stringify(`${bin}.new`)});
-renameSync(${JSON.stringify(`${bin}.new`)}, ${JSON.stringify(bin)});
-const r = Bun.spawnSync([rerunPath(process.execPath), "--version"], { stdout: "pipe" });
-console.log(r.exitCode === 0 ? "ran" : "failed");`,
-  );
-  const r = Bun.spawnSync([bin, script], { stdout: "pipe", stderr: "pipe" });
-  expect(r.stdout.toString().trim()).toBe("ran");
-  expect(rerunPath("/usr/local/lib/aidenhq/aidenhq-updater (deleted)")).toBe("/usr/local/lib/aidenhq/aidenhq-updater");
-});
+  try {
+    const bin = join(dir, "aidenhq-updater");
+    const main = join(dir, "main.ts");
+    writeFileSync(
+      main,
+      `import { renameSync } from "node:fs";
+import { rerunSelf } from ${JSON.stringify(join(import.meta.dir, "../../src/updater/run.ts"))};
+renameSync(${JSON.stringify(join(dir, "replacement"))}, ${JSON.stringify(bin)});
+// Read only now, as a binary that reads its path late would: on Linux this is \`<path> (deleted)\`.
+process.exit(rerunSelf(process.execPath, process.argv.slice(2)));`,
+    );
+    const built = Bun.spawnSync([process.execPath, "build", "--compile", "--outfile", bin, main], { stdout: "pipe", stderr: "pipe" });
+    expect(built.stderr.toString()).not.toContain("error");
+    writeFileSync(join(dir, "replacement"), `#!/bin/sh\necho "new binary: $*"\n`, { mode: 0o755 });
+    const r = Bun.spawnSync([bin, "install", "--exposure", "auto"], { stdout: "pipe", stderr: "pipe" });
+    expect(r.stdout.toString().trim()).toBe("new binary: install --exposure auto");
+    expect(r.exitCode).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);

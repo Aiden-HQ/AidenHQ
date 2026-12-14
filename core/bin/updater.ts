@@ -13,7 +13,7 @@
 //   reconcile                                  hosted (Kubernetes): ask the running host for one pass to the release the platform names (exit 0 once it is settled)
 //   selftest [--dir <state dir>]               parse state.json and print the manifest format this binary reads
 import { z } from "zod";
-import { FORMAT, Restart, STATE_DIR, SelfUpdated, fileStore, install, ownerVerb, rerunPath, wire, withLock } from "../src/updater/index.ts";
+import { FORMAT, Restart, STATE_DIR, SelfUpdated, fileStore, install, ownerVerb, rerunPath, rerunSelf, wire, withLock } from "../src/updater/index.ts";
 
 // This binary's installed path, read before a self-update can rename a new binary over it.
 const self = rerunPath(process.execPath);
@@ -53,7 +53,7 @@ if (cmd === "selftest") {
   const code = await (dryRun ? run() : withLock(w.dir, run)).catch((e: unknown) => {
     // The new updater binary is on disk at this binary's installed path and the run is recorded: it carries on from there, with the
     // same arguments.
-    if (e instanceof Restart || e instanceof SelfUpdated) return Bun.spawnSync([self, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode ?? 1;
+    if (e instanceof Restart || e instanceof SelfUpdated) return rerunSelf(self, process.argv.slice(2));
     throw e;
   });
   // What the install journaled (its outcome, a failure the service may never start to send) goes now, outside the lock and bounded.
