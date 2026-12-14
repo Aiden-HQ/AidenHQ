@@ -116,10 +116,10 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
         return { c, spec: undefined, model: spec.success && spec.data.recipe.model === true, module: spec.success ? spec.data.module : undefined };
       }
       if (c.kind !== "session") return { c, spec: undefined };
-      const { rows } = await tx.query("select spec, provider, agent_id::text as agent_id from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [c.ws, c.sandbox, c.gen]);
+      const { rows } = await tx.query("select spec, provider, agent_id::text as agent_id, coalesce(run_state, '{}'::jsonb) ? 'spendLimit' as limited from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [c.ws, c.sandbox, c.gen]);
       if (!rows[0]) return { refused: "ended" };
       const spec = SessionRow.safeParse(rows[0].spec);
-      if (spec.success) return { c, spec: spec.data, provider: String(rows[0].provider), agentId: typeof rows[0].agent_id === "string" ? rows[0].agent_id : undefined };
+      if (spec.success) return { c, spec: spec.data, provider: String(rows[0].provider), agentId: typeof rows[0].agent_id === "string" ? rows[0].agent_id : undefined, limited: rows[0].limited === true };
       const why = `its session record no longer parses (${(sessionRowError(rows[0].spec) ?? "").slice(0, 300)})`;
       await tx.query(
         `update core.sandboxes set stop_reason = 'fault', run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $4::text), updated_at = now()
@@ -137,7 +137,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const out = await resolve(req);
     return "refused" in out ? undefined : out;
   };
-  type Who = { c: SandboxCaller; spec: SessionRow | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined };
+  type Who = { c: SandboxCaller; spec: SessionRow | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined; limited?: boolean | undefined };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await resolve(req);
@@ -153,7 +153,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   // An agent run on a plan calls its box tools' models (self-review) on that plan.
   const boxProvider = (s: { provider?: string | undefined }): BoxProvider | undefined =>
     s.provider === "openrouter" || s.provider === "chatgpt" || s.provider === "claude" ? s.provider : undefined;
-  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider, agentId: who.agentId } : undefined);
+  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider, agentId: who.agentId, limited: who.limited === true } : undefined);
 
   const models: SandboxRoute[] = MODEL_ROUTES.map((route) => ({
     method: "POST",
@@ -181,7 +181,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       const failed = (kind: string, message: string) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('provider', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify({ kind, message: message.slice(0, 300) })])));
       // The install's own spend refusal is kept in the box's run state so the run records the shared outcome.
       const spendLimit = (message: string) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('spendLimit', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify({ message: message.slice(0, 300) })])));
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), paused, failed, spendLimit }, { ...d.gateway, store });
+      // A later admitted call clears the earlier refusal's marker, so a still-later unrelated harness failure is not misread.
+      const admitted = s.limited ? () => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = run_state - 'spendLimit' where workspace_id = $1 and id = $2 and gen = $3 and run_state ? 'spendLimit'", [box.ws, box.id, box.gen]))) : undefined;
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), paused, failed, spendLimit, ...(admitted ? { admitted } : {}) }, { ...d.gateway, store });
     }),
   }));
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
+import { AgentId, OPEN_TASK, TaskId, WorkspaceId } from "../kinds/index.ts";
 import { cappedTasks, installLimitTasks, TASK_USD, type LimitsOf } from "../policy/index.ts";
 import { workspaces, type Store } from "../store/index.ts";
 import { backoffMs } from "./decide.ts";
@@ -37,8 +37,22 @@ export async function resumeInstallLimit(store: Store, deps: WorkDeps, limits: L
     const found = await store.tx(async (tx) => installLimitTasks(tx, ws, await limits(tx, ws)));
     for (const t of found) {
       if (t.fails > 1 && t.endedAt.getTime() + backoffMs(t.fails - 1) > now) continue;
-      await store.tx((tx) => retry({ ...deps, tx, ws }, AgentId.parse(t.agent), TaskId.parse(t.task), { kind: "system" }));
-      resumed++;
+      let retried = false;
+      await store.tx((tx) =>
+        retry({ ...deps, tx, ws }, AgentId.parse(t.agent), TaskId.parse(t.task), { kind: "system" }, async (loaded, q) => {
+          if (loaded.failedRev === null || loaded.liveRun !== null || loaded.item?.id !== t.item) return false;
+          const { rows } = await q.query(
+            `select ${OPEN_TASK("t")} as open,
+                    (select a.outcome->>'code' from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc, a.id desc limit 1) as code
+             from core.tasks t where t.workspace_id = $1 and t.id = $2`,
+            [ws, t.task],
+          );
+          if (rows[0]?.open !== true || rows[0]?.code !== "spend_limit") return false;
+          retried = true;
+          return true;
+        }),
+      );
+      if (retried) resumed++;
     }
   }
   return resumed;

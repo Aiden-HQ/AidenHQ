@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { pagedSince, recordNotice } from "../events/index.ts";
 import { refuse, STANDING, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
-import { taskSpentUsd, TASK_USD } from "../policy/index.ts";
+import { SPEND_DEFAULTS, taskSpentUsd, TASK_USD } from "../policy/index.ts";
 import { lockSigninPage, type Tx } from "../store/index.ts";
 
 // What reaches the owner from the fleet is only what the owner alone can do, named by type and checked against live state
@@ -50,14 +50,14 @@ const SPEND_LIMIT_SUBJECT = "spend-limit";
  */
 export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskId; agent: AgentId; attempt: AttemptId }): Promise<void> {
   const { rows: episodeRows } = await tx.query(
-    `select coalesce((select value #>> '{}' from core.settings where workspace_id = $1 and key = 'spend_day_usd'), 'default') as day,
-            coalesce((select value #>> '{}' from core.settings where workspace_id = $1 and key = 'spend_month_usd'), 'default') as month,
-            (select max(at) from core.spend where workspace_id = $1 and (outcome = 'ok' or (outcome is null and status = 'settled' and cost_usd > 0))) as ok_at,
+    `select (select min(coalesce((s.value #>> '{}')::numeric, $1)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_day_usd') as day,
+            (select min(coalesce((s.value #>> '{}')::numeric, $2)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_month_usd') as month,
+            (select max(at + make_interval(secs => coalesce(latency_ms, 0) / 1000.0)) from core.spend where outcome = 'ok' or (outcome is null and status = 'settled' and cost_usd > 0)) as ok_at,
             (select max(r.at) from core.revisions r join core.revision_changes c on c.workspace_id = r.workspace_id and c.revision_id = r.id
-              where r.workspace_id = $1 and c.subject_key in ('setting:spend_day_usd', 'setting:spend_month_usd')) as changed_at`,
-    [ws],
+              where c.subject_key in ('setting:spend_day_usd', 'setting:spend_month_usd')) as changed_at`,
+    [SPEND_DEFAULTS.dayUsd, SPEND_DEFAULTS.monthUsd],
   );
-  const episode = z.object({ day: z.string(), month: z.string(), ok_at: z.date().nullable(), changed_at: z.date().nullable() }).parse(episodeRows[0]);
+  const episode = z.object({ day: z.coerce.number(), month: z.coerce.number(), ok_at: z.date().nullable(), changed_at: z.date().nullable() }).parse(episodeRows[0]);
   const limits = `${episode.day}:${episode.month}`.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
   const at = new Date(Math.max(episode.ok_at?.getTime() ?? 0, episode.changed_at?.getTime() ?? 0));
   const subject = `${SPEND_LIMIT_SUBJECT}:${limits}`;
