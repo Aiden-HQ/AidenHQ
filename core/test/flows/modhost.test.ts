@@ -277,6 +277,26 @@ test("a published revision's code answers once its worker runs it, code that doe
   expect(await h.host.workers.invoke("probe", "tool:probe.retry", {}, 10_000, { bound: { connection: "probe", account: "default" } })).toEqual({ error: "failed", why: expect.stringContaining("resets at"), retryAt: 1796799145000 });
 }, 60_000);
 
+test("a worker started again for part of a pass is checked for each admitted module, so a revision that fails to load there changes nothing", async () => {
+  const h = await world();
+  const m = h.host.registry.modules.get("probe");
+  if (!m) throw new Error("probe did not load");
+  const peek = async () => {
+    const r = await h.host.workers.invoke("probe", "tool:probe.peek", { x: 1 }, 10_000, { bound: { connection: "probe", account: "default" } });
+    return r && "ok" in r ? r.value : r;
+  };
+  const before = await peek();
+  const dir = mkdtempSync(join(tmpdir(), "ahq-partial-"));
+  const write = (name: string, code: string) => (writeFileSync(join(dir, name), code), join(dir, name));
+  // Loads only beside its peer: staged together both answer, started again alone it fails at import.
+  const lonely = { ...m, digest: "lonely", bundle: write("lonely.js", 'for (let i = 0; i < 200 && !globalThis.peerHere; i++) await new Promise((r) => setTimeout(r, 10)); // sleep: waits on the peer import in the worker\nif (!globalThis.peerHere) throw new Error("second load failed");\nexport default { tools: { probe: { peek: () => ({ revision: "lonely" }) } } };\n') };
+  const peer = { ...m, name: "peer", digest: "peer", manifest: { ...m.manifest, name: "peer", pages: {} }, bundle: write("peer.js", "globalThis.peerHere = true;\nexport default { tools: {} };\n") };
+  const code = await h.host.workers.stage([lonely, peer]);
+  expect([...code.refused]).toEqual([]);
+  await expect(code.commit(new Set(["probe"]))).rejects.toThrow("second load failed");
+  expect(await peek()).toEqual(before);
+}, 60_000);
+
 test("a worker connection declared with no worker stays visibly unavailable", async () => {
   const h = await world();
   const m = h.host.registry.modules.get("probe");

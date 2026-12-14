@@ -558,7 +558,8 @@ export function startWorkers(d: WorkersDeps): Workers {
                 // Not all of the pass was admitted: the slot starts once more with what was (each answered already).
                 const again = spawnWorker(slot, want);
                 started.push(again);
-                const bad = await ready(again);
+                const bads = await Promise.all(want.map((m) => ready(again, m)));
+                const bad = bads.find((b) => b !== undefined);
                 if (bad) throw new Error(`modhost: the ${slot} worker did not start again with the admitted revisions: ${bad}`);
                 plan.push({ slot, cur, want, next: again });
               }
