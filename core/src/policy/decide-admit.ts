@@ -59,8 +59,9 @@ const sameSubject = (a: Principal, b: Principal): boolean => a.subject.issuer ==
  * found), the earliest wins. `snake_case` names match with spaces too ("between us").
  */
 export function namedOffer(text: string, names: readonly string[], mention?: string): string | null {
-  const at = mention ? text.indexOf(mention) : -1;
-  const tail = (at < 0 ? text : text.slice(at + (mention?.length ?? 0))).toLowerCase();
+  const lower = text.toLowerCase();
+  const at = mention ? lower.indexOf(mention.toLowerCase()) : -1;
+  const tail = at < 0 ? lower : lower.slice(at + (mention?.length ?? 0));
   let best: { name: string; at: number } | null = null;
   for (const name of names) {
     const words = name.toLowerCase().split(/[_-]+/).map(escape).join("[\\s_-]+");

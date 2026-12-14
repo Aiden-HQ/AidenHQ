@@ -81,9 +81,9 @@ export function route(i: RouteInput): Route {
   const wanted = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
   const opens = i.on ? wanted : [];
   // A line reaches every teammate holding the conversation: attached to each pending claim, a comment on each filed task. A
-  // teammate named after the first is not answering this line, so its own claim here does not take it either.
-  const passed = new Set(i.roster.filter((t) => others.includes(t.key)).map((t) => t.id));
-  const holding = open.filter((c) => !passed.has(c.agent));
+  // person who names several teammates is answered by the first alone, so only that one's claim here takes the line.
+  const chosen = new Set(i.roster.filter((t) => first.includes(t.key)).map((t) => t.id));
+  const holding = others.length ? open.filter((c) => chosen.has(c.agent)) : open;
   const pending = holding.filter((c) => c.state === "pending").map((c) => c.id);
   const filed = holding.filter((c) => c.state === "filed").map((c) => c.id);
   const declined = wanted.length && !i.on ? { declined: true as const } : {};

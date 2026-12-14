@@ -93,7 +93,8 @@ export async function admitClaim(tx: Tx, ws: WorkspaceId, claim: ClaimRef): Prom
     audienceFloor: floorOf(audience),
     limits: await admitLimits(tx, ws, who),
     offers,
-    named: namedOffer(first.text, offers.map((o) => o.name)),
+    // Words after the agent's own name pick the service: "about my message, Aiden, can you support me" asks for support.
+    named: namedOffer(first.text, offers.map((o) => o.name), claim.kind === "summon" ? await agentName(tx, ws, claim.agent) : undefined),
   });
   return land(tx, ws, claim, { principal, decision, ask });
 }
@@ -170,6 +171,9 @@ async function land(tx: Tx, ws: WorkspaceId, claim: ClaimRef, o: { principal: Pr
   }
   return d;
 }
+
+const agentName = async (tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<string | undefined> =>
+  z.string().optional().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [ws, agent])).rows[0]?.name);
 
 const lineWho = (p: Principal, claim: ClaimRef, ask: string) => ({ sender: subjectKey(p), conversation: claim.conversation, key: ask });
 

@@ -222,6 +222,21 @@ describe("calendar as a service to other people", () => {
     expect(Object.keys(out).sort()).toEqual(["slots", "timezone"]);
   });
 
+  test("a trip on the owner's calendar never moves the hours offered off the calendar's own clock", async () => {
+    const day = (d: number) => new Date(Date.now() + d * DAY).toISOString().slice(0, 10);
+    events["trip"] = { id: "trip", eventType: "workingLocation", status: "confirmed", transparency: "transparent", organizer: { self: true }, start: { date: day(0), timeZone: "Asia/Tokyo" }, end: { date: day(20), timeZone: "Asia/Tokyo" } };
+    try {
+      const out = await slots(dana);
+      expect(out.slots.length).toBeGreaterThan(0);
+      for (const x of out.slots) {
+        expect(new Date(x.start).getUTCHours()).toBeGreaterThanOrEqual(9);
+        expect(new Date(x.end).getUTCHours() * 60 + new Date(x.end).getUTCMinutes()).toBeLessThanOrEqual(18 * 60);
+      }
+    } finally {
+      delete events["trip"];
+    }
+  });
+
   test("every capability refuses a call that serves no one", async () => {
     const owner = ctxFor(undefined);
     await expect(slots(owner)).rejects.toThrow(/serves no one/);

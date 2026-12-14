@@ -237,12 +237,17 @@ test("someone who names two agents is answered by the first one named; the other
   await until("filed", async () => (await s.claims())[0]?.state === "filed" || undefined);
   expect((await s.claims()).map((c) => c.agent_id)).toEqual([bob]);
   expect(await s.w.q("select outcome, why, detail->>'agent' as agent from core.dispositions where source_id = 'n1' and why = 'another_agent_addressed'")).toEqual([{ outcome: "refused", why: "another_agent_addressed", agent: "ada" }]);
-  // Named second on the next line, Bob's own claim here does not take it either: only Ada answers it.
+  // Named second on the next line, Bob's own claim here does not take it either, nor does a third teammate's: only Ada answers it.
   const [held] = await s.claims();
+  const cy = await s.agent("cy", "Cy");
+  await s.offer(cy, "help");
+  await s.send({ id: "n1c", author: "UMARC", text: "@Cy can you check too?" }, { to_agent: "*" });
+  await s.w.core.pass();
+  const cyClaim = await until("Cy's claim filed", async () => (await s.claims()).find((c) => c.agent_id === cy && c.state === "filed"));
   await s.send({ id: "n2", author: "UMARC", text: "@Ada or @Bob, any news?" }, { to_agent: "*" });
   await s.w.core.pass();
   await until("Ada's claim filed", async () => (await s.claims()).some((c) => c.agent_id === s.ada && c.state === "filed") || undefined);
   await s.w.core.pass();
-  expect(await s.w.q("select 1 from core.comments where task_id = $1 and body like '%any news%'", [held?.task_id])).toEqual([]);
+  expect(await s.w.q("select 1 from core.comments where task_id = any($1) and body like '%any news%'", [[held?.task_id, cyClaim.task_id]])).toEqual([]);
   expect(await s.w.q("select count(*)::int as n from core.comments c join core.summon_claims k on k.task_id = c.task_id where k.agent_id = $1 and c.body like '%any news%'", [s.ada])).toEqual([{ n: 1 }]);
 });

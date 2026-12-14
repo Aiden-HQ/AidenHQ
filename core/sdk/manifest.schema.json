@@ -1567,6 +1567,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "serial": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                },
                 "visibility": {
                   "type": "string",
                   "enum": [

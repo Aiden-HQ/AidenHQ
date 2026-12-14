@@ -147,6 +147,8 @@ connections:
         signs: description
         # Checked again right before the send: no booking ahead, the time still open.
         recheck: true
+        # One booking or move at a time: two people never both get the same free time.
+        serial: calendar_slots
         visibility: external
         verify:
           routes:
@@ -160,6 +162,8 @@ connections:
         none: moving or cancelling sends Google's standard notice, which carries no text of the agent's
         # Checked again right before the send: still the asker's booking as booked, a move's time still open.
         recheck: true
+        # One booking or move at a time: two people never both get the same free time.
+        serial: calendar_slots
         visibility: external
         verify:
           routes:

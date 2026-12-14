@@ -159,6 +159,16 @@ test("a named service is chosen; otherwise the routing step picks, and abstainin
   routed = null;
 });
 
+test("the service named after the agent's own name is the one asked for", async () => {
+  const aiden = await s.tx((w) => createAgent(w, { key: "aiden", name: "Aiden", model: "m" }));
+  for (const offer of ["message", "support"])
+    await s.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, $3, 1, 'svc', 'addressed', 'anyone', 'b', 'none', 'conversation')", [s.ws, aiden, offer]);
+  routed = "should not be asked";
+  const c = await claim({ agent: aiden, who: "U-r2", text: "Regarding my message, @Aiden can you support me?" });
+  expect(await admitSettle(deps(), ws(), c)).toMatchObject({ kind: "admit", offer: { name: "support" } });
+  routed = null;
+});
+
 test("a Team service is withdrawn when the room has someone who is not Team", async () => {
   await s.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'support', 1, 'svc', 'addressed', 'team', 'Help a teammate.', 'none', 'conversation') on conflict do nothing", [s.ws, plain]);
   // Dana is Team, but the channel's audience was not read: someone unknown may see the answer.

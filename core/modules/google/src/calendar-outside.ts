@@ -41,11 +41,15 @@ const weekdays = { mon: HOURS, tue: HOURS, wed: HOURS, thu: HOURS, fri: HOURS, s
 const duration = z.number().int().refine((m) => DURATIONS.some((d) => d === m), `one of ${DURATIONS.join(", ")}`).describe(`Minutes: one of ${DURATIONS.join(", ")}`);
 const instant = z.iso.datetime({ offset: true }).describe("ISO-8601 date-time with offset, as calendar_available_slots answered it");
 
+// Every event on the calendar's own clock: the working hours offered are the calendar zone's, never a trip's or a stay's (an
+// event's own zone is only what findTimes reads the owner's whereabouts from; its instants stay as they are).
+const onCalendarClock = (events: GEvent[]): GEvent[] => events.map((e) => ({ ...e, ...(e.start ? { start: { ...e.start, timeZone: undefined } } : {}), ...(e.end ? { end: { ...e.end, timeZone: undefined } } : {}) }));
+
 /** The owner's open slots of `minutes` in `[from, to]`, each at most one per day, within the bookable hours. */
 async function openSlots(c: Ctx, minutes: number, { from, to, now }: { from: number; to: number; now: number }): Promise<{ timezone: string; slots: { start: string; end: string }[] }> {
-  const { events, timeZone } = await rawEvents(c.g, new Date(from - DAY_MS).toISOString(), new Date(to + DAY_MS).toISOString());
+  const { events: held, timeZone } = await rawEvents(c.g, new Date(from - DAY_MS).toISOString(), new Date(to + DAY_MS).toISOString());
   const args: FindTimesArgs = { duration_min: minutes, window_start: new Date(from).toISOString(), window_end: new Date(to).toISOString(), required: [], working_hours: weekdays, owner_hours: "strict", min_notice_hours: NOTICE_HOURS, one_per_day: true, timezone: timeZone };
-  return { timezone: timeZone, slots: findTimes(args, events, [], now, timeZone).map((s) => ({ start: s.start, end: s.end })) };
+  return { timezone: timeZone, slots: findTimes(args, onCalendarClock(held), [], now, timeZone).map((s) => ({ start: s.start, end: s.end })) };
 }
 // A time the asker may book: one the slots for its exact span would offer, inside the horizon.
 async function assertBookable(c: Ctx, { start, end }: { start: string; end: string }, { except, now }: { except?: string; now: number }): Promise<void> {
@@ -53,9 +57,9 @@ async function assertBookable(c: Ctx, { start, end }: { start: string; end: stri
   const minutes = (e - s) / 60_000;
   if (!DURATIONS.some((d) => d === minutes)) throw new Refused(`a booking lasts one of ${DURATIONS.join(", ")} minutes`);
   if (s < now + NOTICE_HOURS * 3_600_000 || e > now + HORIZON_DAYS * DAY_MS) throw new Refused(`a booking starts at least ${NOTICE_HOURS} hours from now and ends within ${HORIZON_DAYS} days`);
-  const { events, timeZone } = await rawEvents(c.g, new Date(s - DAY_MS).toISOString(), new Date(e + DAY_MS).toISOString());
+  const { events: held, timeZone } = await rawEvents(c.g, new Date(s - DAY_MS).toISOString(), new Date(e + DAY_MS).toISOString());
   const args: FindTimesArgs = { duration_min: minutes, window_start: start, window_end: end, required: [], working_hours: weekdays, owner_hours: "strict", min_notice_hours: NOTICE_HOURS, timezone: timeZone, ...(except ? { movable_event_ids: [except] } : {}) };
-  if (!findTimes(args, events, [], now, timeZone).some((x) => Date.parse(x.start) === s)) throw new Refused("that time isn't open on the owner's calendar: offer the times calendar_available_slots answers");
+  if (!findTimes(args, onCalendarClock(held), [], now, timeZone).some((x) => Date.parse(x.start) === s)) throw new Refused("that time isn't open on the owner's calendar: offer the times calendar_available_slots answers");
 }
 
 const MarkedEvent = GEvent.extend({ extendedProperties: z.object({ private: z.record(z.string(), z.string()).optional() }).loose().optional() });
