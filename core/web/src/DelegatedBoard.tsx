@@ -8,7 +8,8 @@ import { assignable, filerOf, personOf, progressOf, shortName, sourceOf, waiting
 import { Button, Monogram, Segmented, Tag } from "./ui";
 import { hueClass } from "./ui/hue";
 import { Icon } from "./ui/icons";
-import { ago, closestTo, nodeOf } from "./util";
+import { startCardDrag, useDropTargets } from "./task-drag";
+import { ago } from "./util";
 
 type LayoutMode = "list" | "board";
 
@@ -89,7 +90,7 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
       data-row={c.id}
       title={c.identifier}
       draggable={open}
-      onDragStart={(e) => (e.dataTransfer.setData("text/plain", c.id), (e.dataTransfer.effectAllowed = "move"))}
+      onDragStart={startCardDrag(c.id)}
       onClick={onOpen}
     >
       {(c.projectId || c.carried) && (
@@ -128,18 +129,6 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
 
 export type Column<C> = { id: string; name: string; cards: C[]; hint?: string; /** Quick add, under the header. */ add?: React.ReactNode; /** Above the cards (Today's carried-over bar). */ note?: React.ReactNode };
 
-/** Where a dragged card would land among a column's cards: before the first card whose middle is below the pointer, or last (null); `keep` while the pointer is on the marker itself. */
-const placeIn = (e: React.DragEvent<HTMLElement>, keep: string | null | undefined): string | null | undefined => {
-  if (closestTo(e.target, ".aw-gap")) return keep;
-  const lane = closestTo(e.target, ".aw-lane");
-  const rows = lane ? [...lane.querySelectorAll<HTMLElement>("[data-row]")] : [];
-  const below = rows.find((r) => {
-    const b = r.getBoundingClientRect();
-    return e.clientY < b.top + b.height / 2;
-  });
-  return below?.dataset.row ?? null;
-};
-
 /** A view's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them
  * and, in a column `ranks` names, to a place among its cards. */
 export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed, expanded, onFlip, limit, card, onDrop, droppable, ranks }: {
@@ -161,9 +150,7 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
   ranks?: (column: string) => boolean;
 }) {
   const on = columns.some((c) => c.id === phone) ? phone : columns[0]?.id;
-  const [over, setOver] = useState<string | null>(null);
-  // The gap a drag is over in a ranked column: before this card, or at the end (null).
-  const [gap, setGap] = useState<string | null | undefined>(undefined);
+  const drag = useDropTargets(onDrop, ".aw-lane-h", { canRank: (id) => !!ranks?.(id), ...(droppable ? { droppable } : {}) });
   return (
     <>
       <nav className="aw-phone-tabs" role="tablist" aria-label="Columns">
@@ -177,15 +164,12 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
       <div className="aw-lanes">
         {columns.map(({ id, name, cards, hint, add, note }) => {
           const cut = !expanded.has(id) && !narrowed && cards.length > limit;
-          const drops = onDrop && (!droppable || droppable(id)) ? onDrop : undefined;
           return (
             <section
               key={id}
-              className={`aw-lane l-${id}${id === on ? " on" : ""}${over === id ? " over" : ""}`}
+              className={`aw-lane l-${id}${id === on ? " on" : ""}${drag.over === id ? " over" : ""}`}
               aria-label={name}
-              onDragOver={drops && ((e) => (e.preventDefault(), setOver(id), setGap((g) => (ranks?.(id) ? placeIn(e, g) : undefined))))}
-              onDragLeave={drops && ((e) => !e.currentTarget.contains(nodeOf(e.relatedTarget)) && (setOver(null), setGap(undefined)))}
-              onDrop={drops && ((e) => (e.preventDefault(), setOver(null), setGap(undefined), drops(e.dataTransfer.getData("text/plain"), id, e.currentTarget.querySelector<HTMLElement>(".aw-lane-h")!, ranks?.(id) ? placeIn(e, gap) : undefined)))}
+              {...drag.target(id)}
             >
               <header className="aw-lane-h">
                 <h2>{name}</h2>
@@ -199,11 +183,11 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
                   <>
                     {(cut ? cards.slice(0, limit) : cards).map((c) => (
                       <Fragment key={c.id}>
-                        {over === id && gap === c.id && <div className="aw-gap" aria-hidden />}
+                        {drag.over === id && drag.gap === c.id && <div className="aw-gap" aria-hidden />}
                         {card(c)}
                       </Fragment>
                     ))}
-                    {over === id && gap === null && <div className="aw-gap" aria-hidden />}
+                    {drag.over === id && drag.gap === null && <div className="aw-gap" aria-hidden />}
                   </>
                 ) : (
                   <p className="aw-empty-lane">{narrowed ? "No matches." : "Nothing here."}</p>

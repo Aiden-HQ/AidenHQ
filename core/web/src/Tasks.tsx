@@ -4,7 +4,7 @@
 // where its view allows one; Scheduled is the fifth tab (Scheduled.tsx). One key map for all four (task-keys.ts). A click or
 // Enter opens the slide-over drawer; the drawer's "Open task" is the whole task page (Drawer.tsx). Every write goes through
 // tasks-state.ts, with its toast and Undo.
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
 import { Popover, useClampedOverflow } from "./components";
@@ -29,6 +29,7 @@ import type { DigestItem } from "./ui/DigestList";
 import { Icon, type IconName } from "./ui/icons";
 import { ago, agoLabel, clockTime, todayIn, when, useMobile, errText, cssVars } from "./util";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
+import { startCardDrag, useDropTargets } from "./task-drag";
 import "./tasks.css";
 import { toast } from "./toast";
 
@@ -373,44 +374,6 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
     };
   };
 
-  const list = (
-    <div className="tk-card">
-      {blocks.map((b) => {
-        const all = cardsIn(b);
-        const cut = b.limit && !narrowed && !expanded.has(b.id) ? b.limit : Infinity;
-        let left = cut;
-        return (
-          <section key={b.id} className="tk-grp" style={cssVars({ "--e": EDGE[b.glyph] })}>
-            <header className="tk-sh" onClick={() => setCollapsed((s) => { const n = new Set(s); if (!n.delete(b.id)) n.add(b.id); return n; })}>
-              <button type="button" className="tk-tog" aria-expanded={!collapsed.has(b.id)} aria-label={`${collapsed.has(b.id) ? "Expand" : "Collapse"} ${b.name}`}><Icon name="chevron" size={14} /></button>
-              <SectionGlyph glyph={b.glyph} />
-              <b>{b.name}</b>
-              <span className="tk-cnt">{all.length}</span>
-              {b.id === "new" && <span className="tk-note">filed by agents and Intake</span>}
-            </header>
-            {!collapsed.has(b.id) && (
-              <>
-                {!all.length && <p className="tk-none">{narrowed ? "No matches." : "Nothing here."}</p>}
-                {b.groups.map((g, gi) => {
-                  const cards = g.cards.slice(0, Math.max(0, left));
-                  left -= cards.length;
-                  return cards.length ? (
-                    <div key={g.label ?? gi} className="ui-digest" role="list" aria-label={g.label ?? b.name}>
-                      {g.label && <div className="tk-date">{g.label}</div>}
-                      {cards.map((c) => <DigestRow key={c.id} d={rowOf(c, b)} />)}
-                    </div>
-                  ) : null;
-                })}
-                {all.length > cut && <button type="button" className="tk-more" onClick={() => flip(b.id)}>Show all {all.length}</button>}
-                {expanded.has(b.id) && b.limit && all.length > b.limit && !narrowed && <button type="button" className="tk-more" onClick={() => flip(b.id)}>Show fewer</button>}
-              </>
-            )}
-          </section>
-        );
-      })}
-    </div>
-  );
-
   // The bucket a column's cards keep an order in, when they have one: All's buckets, and Mine's New, Today and Later (Upcoming
   // mixes buckets, so it has no order of its own).
   /** A board column that is a bucket carries its quick-add. */
@@ -475,6 +438,55 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
     if (!into) return;
     void (ranked || reset ? t.actions.place(c, into, placed(to, id, before ?? null), { reset, ...(left ? { source: left } : {}) }) : t.actions.move(c, into));
   };
+  const drag = useDropTargets(tab === "mine" ? drop : undefined, ".tk-sh", { canRank: (id) => !!bucketOfColumn(id) });
+  const list = (
+    <div className="tk-card">
+      {blocks.map((b) => {
+        const all = cardsIn(b);
+        const cut = b.limit && !narrowed && !expanded.has(b.id) ? b.limit : Infinity;
+        const lastShown = shown(b).at(-1)?.id;
+        const over = drag.over === b.id;
+        let left = cut;
+        return (
+          <section key={b.id} className={`tk-grp${over ? " over" : ""}`} style={cssVars({ "--e": EDGE[b.glyph] })} {...drag.target(b.id)}>
+            <header className="tk-sh" onClick={() => setCollapsed((s) => { const n = new Set(s); if (!n.delete(b.id)) n.add(b.id); return n; })}>
+              <button type="button" className="tk-tog" aria-expanded={!collapsed.has(b.id)} aria-label={`${collapsed.has(b.id) ? "Expand" : "Collapse"} ${b.name}`}><Icon name="chevron" size={14} /></button>
+              <SectionGlyph glyph={b.glyph} />
+              <b>{b.name}</b>
+              <span className="tk-cnt">{all.length}</span>
+              {b.id === "new" && <span className="tk-note">filed by agents and Intake</span>}
+            </header>
+            {!collapsed.has(b.id) && (
+              <>
+                {!all.length && <p className="tk-none">{narrowed ? "No matches." : "Nothing here."}</p>}
+                {b.groups.map((g, gi) => {
+                  const cards = g.cards.slice(0, Math.max(0, left));
+                  left -= cards.length;
+                  return cards.length ? (
+                    <div key={g.label ?? gi} className="ui-digest" role="list" aria-label={g.label ?? b.name}>
+                      {g.label && <div className="tk-date">{g.label}</div>}
+                      {cards.map((c) => {
+                        const canDrag = tab === "mine" && assignable(c);
+                        return (
+                          <Fragment key={c.id}>
+                            {over && drag.gap === c.id && <div className="aw-gap" aria-hidden />}
+                            <DigestRow d={rowOf(c, b)} draggable={canDrag} onDragStart={canDrag ? startCardDrag(c.id) : undefined} />
+                            {over && drag.gap === null && c.id === lastShown && <div className="aw-gap" aria-hidden />}
+                          </Fragment>
+                        );
+                      })}
+                    </div>
+                  ) : null;
+                })}
+                {all.length > cut && <button type="button" className="tk-more" onClick={() => flip(b.id)}>Show all {all.length}</button>}
+                {expanded.has(b.id) && b.limit && all.length > b.limit && !narrowed && <button type="button" className="tk-more" onClick={() => flip(b.id)}>Show fewer</button>}
+              </>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
   const carried = board.buckets.today.filter((c) => c.carried);
   const boardView = (
     <BoardColumns

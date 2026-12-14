@@ -32,13 +32,15 @@ export type DigestItem = {
 /** A click on the row opens it, unless it landed on a control inside it. */
 const skip = "button, a, input, textarea, select, label, form";
 
-export function DigestRow({ d }: { d: DigestItem }) {
+export function DigestRow({ d, draggable, onDragStart }: { d: DigestItem; draggable?: boolean; onDragStart?: React.DragEventHandler<HTMLElement> }) {
   const out = d.external && safeHref(d.external) !== "#" ? d.external : undefined;
   const open = d.onOpen ?? (d.open ? () => void (location.hash = safeHref(d.open!)) : out ? () => void window.open(out, "_blank", "noopener,noreferrer") : undefined);
   return (
     <div
       className={`ui-digest-row${d.cols ? " cols" : ""}${open ? " openable" : ""}${d.active ? " on" : ""}`}
       data-row={d.id}
+      draggable={draggable}
+      onDragStart={onDragStart}
       style={d.i === undefined ? undefined : (cssVars({ "--i": d.i }))}
       onClick={open && !d.receipt ? (e) => !closestTo(e.target, skip) && open() : undefined}
     >
