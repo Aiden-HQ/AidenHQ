@@ -542,8 +542,8 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     // A reviewed ask runs only over the generation its review read the change from: another deploy, restart or rollback since
     // changed what it would run over.
     if (ask.reviewed_from !== null) {
-      const now = await running(ctx, name);
-      if (now.gen !== Number(ask.reviewed_from)) return { ok: false, app: name, detail: `${name} changed since its deploy was reviewed (the review read the change from ${Number(ask.reviewed_from) ? `generation ${Number(ask.reviewed_from)}` : "no generation"}; ${now.gen ? `generation ${now.gen}` : "none"} runs now): nothing was started; ask for it again (app_deploy_stateful) to review the change from what runs now` };
+      const [from, now] = [Number(ask.reviewed_from), await running(ctx, name)];
+      if (now.gen !== from) return { ok: false, app: name, detail: `${name} changed since its deploy was reviewed (the review read the change from ${from ? `generation ${from}` : "no generation"}; ${now.gen ? `generation ${now.gen}` : "none"} runs now): nothing was started; ask for it again (app_deploy_stateful) to review the change from what runs now` };
     }
     // The reconcile pass's own deploy is what the post-deploy watch may roll back, unless its commit opts out. A trailer that
     // can't be read keeps the watch off.

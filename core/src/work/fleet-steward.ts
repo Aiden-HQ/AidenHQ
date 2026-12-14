@@ -242,7 +242,7 @@ const LINKS_SHOWN = 3;
  * owner review, `further` an ask that also names other work (a deployment, an announcement): neither the review nor the merge
  * settles it, and any other ask (`other`) only the item's merge or withdrawal. When the title names more than one of review,
  * approve and merge, the strictest wins ("Review and merge" closes only on the merge). */
-const ACTION = /^(?:also |to )?(?:deploy|ship|release|announce|notify|tell|post|send|publish|roll|verify|test|update|close|file|open|fix|check|document|write|run|restart|rebase|backport|tag|comment|reply|email|ping|monitor|confirm|schedule|cut|bump|clean|delete|remove|enable|disable|migrate|build|create|add|follow|share|merge)\b/;
+const ACTION = /^(?:also |to )?(?:deploy|ship|release|announce|notify|tell|post|send|publish|roll|verify|test|update|close|file|open|fix|check|document|write|run|restart|rebase|backport|tag|comment|reply|email|ping|monitor|confirm|schedule|cut|bump|clean|delete|remove|enable|disable|migrate|build|create|add|follow|share)\b/;
 const askOf = (title: string): "merge" | "approve" | "review" | "further" | "other" => {
   const t = title.toLowerCase();
   const compound = /\b(?:and|then|before|after|once)\b|[&,;]/;
