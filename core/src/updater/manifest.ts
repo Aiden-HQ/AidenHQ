@@ -75,7 +75,7 @@ type VerifyCtx = {
 };
 
 /** A release in a format newer than this binary reads: the updater replaces itself from it first, then verifies it again. */
-type NeedsSelfUpdate = { needsSelfUpdate: true; release: string; updater: CoreManifest["updater"] };
+type NeedsSelfUpdate = { needsSelfUpdate: true; release: string; kernel: string; updater: CoreManifest["updater"] };
 // The fields every format keeps: what a self-update needs before a newer binary runs.
 const Stable = z.object({ kernel: z.string().regex(/^[0-9a-f]{40}$/), updater: UpdaterDigests });
 
@@ -125,7 +125,7 @@ function verifyManifest(raw: unknown, ctx: VerifyCtx): CoreManifest | NeedsSelfU
   if (ctx.running && compareCore(name, ctx.running) < 0) throw new Refused(`${name} is older than the running ${ctx.running}: downgrades are refused`);
   const stable = Stable.safeParse(raw);
   if (!stable.success) throw new Refused(`${name}'s manifest names no kernel or updater binaries`);
-  if (typeof raw.format === "number" && Number.isInteger(raw.format) && raw.format > FORMAT) return { needsSelfUpdate: true, release: name, updater: stable.data.updater };
+  if (typeof raw.format === "number" && Number.isInteger(raw.format) && raw.format > FORMAT) return { needsSelfUpdate: true, release: name, kernel: stable.data.kernel, updater: stable.data.updater };
   const parsed = CoreManifest.safeParse(raw);
   if (!parsed.success) throw new Refused(`${name}'s manifest is invalid: ${parsed.error.issues[0]?.message ?? "unknown shape"}`);
   const m = parsed.data;
@@ -159,8 +159,13 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
  *  channel's pick for an update (`choose(false)`), or a fresh install's (`choose(true)`). A release in a newer format than this
  *  binary reads goes to `selfUpdate` (its updater digest for this host's `arch`), which never returns. */
 export function releaseChoice(d: { source: ReleaseSource; running(): Promise<CoreManifest | null>; arch: "linux-amd64" | "linux-arm64"; selfUpdate(release: string, sha256: string): Promise<never> }) {
-  /** A release, checked end to end (the owner's own authority for the root CLI and a named release). */
-  async function verified(release: string, selfUpdate = false, check?: (kernel: string) => Promise<void>, reviewSha256?: string) {
+  type Ready = { manifest: CoreManifest; sha256: string };
+  /** A newer-format release this binary cannot read: the contract-stable fields and the raw manifest for the kernel's review. */
+  type Discovery = { self: true; release: string; kernel: string; sha256: string; updater: CoreManifest["updater"]; raw: Record<string, unknown> };
+  type Choice = Ready | Discovery;
+
+  /** A listed release, read as far as this binary can: its full manifest, or a newer format's stable fields and raw manifest. */
+  async function inspect(release: string, check?: (kernel: string) => Promise<void>): Promise<Choice> {
     const { raw, sha256 } = await fetchPublished(d.source, release);
     // The caller's own check on this very manifest's kernel, before anything (a self-update) changes the host.
     if (check) {
@@ -169,39 +174,56 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<Cor
       await check(k.data.kernel);
     }
     const v = verifyManifest(raw, { assetSha256: sha256, running: (await d.running())?.release ?? null, origin: "cli", review: null });
-    if ("needsSelfUpdate" in v) {
-      // The updater service runs as root: it replaces itself from the manifest (a check, a dry run or an unreviewed request never
-      // changes the host). On the kernel path the reviewed digest must name this very manifest first.
-      if (reviewSha256 && reviewSha256 !== sha256) throw new Refused(`${release} needs a newer updater than this one reads, and the update review names another manifest: the update stays pending`);
-      // The kernel's /update replaces it under the lock once the request proves eligible; the CLI and installer replace it now.
-      if (reviewSha256) throw new SelfUpdateRequired(v.release, sha256, v.updater[d.arch]);
-      if (!selfUpdate) throw new Refused(`${release} needs a newer updater than this one reads: the update stays pending`);
-      return d.selfUpdate(v.release, v.updater[d.arch]);
-    }
+    if ("needsSelfUpdate" in v) return { self: true, release: v.release, kernel: v.kernel, sha256, updater: v.updater, raw: z.record(z.string(), z.unknown()).parse(raw) };
     return { manifest: v, sha256 };
   }
-  /** The stable channel's releases (its newest and its stops) that verify, newer than the running one unless `all`: each costs a
-   * download, so an up-to-date host reads none. A refused one is skipped. */
+
+  /** A release, checked end to end (the owner's own authority for the root CLI and a named release). */
+  async function verified(release: string, selfUpdate = false, check?: (kernel: string) => Promise<void>, reviewSha256?: string): Promise<Ready> {
+    const got = await inspect(release, check);
+    if ("self" in got) {
+      // The updater service runs as root: it replaces itself from the manifest (a check, a dry run or an unreviewed request never
+      // changes the host). On the kernel path the reviewed digest must name this very manifest first.
+      if (reviewSha256 && reviewSha256 !== got.sha256) throw new Refused(`${release} needs a newer updater than this one reads, and the update review names another manifest: the update stays pending`);
+      // The kernel's /update replaces it under the lock once the request proves eligible; the CLI and installer replace it now.
+      if (reviewSha256) throw new SelfUpdateRequired(got.release, got.sha256, got.updater[d.arch]);
+      if (!selfUpdate) throw new Refused(`${release} needs a newer updater than this one reads: the update stays pending`);
+      return d.selfUpdate(got.release, got.updater[d.arch]);
+    }
+    return got;
+  }
+  /** The stable channel's releases (its newest and its stops), newer than the running one unless `all`: each costs a download, so
+   *  an up-to-date host reads none. A refused one is skipped; a newer-format one is kept for discovery. */
   async function promoted(all: boolean) {
     const run = await d.running();
     const c = await readChannel(d.source);
     const names = [...new Set([...(c.newest ? [c.newest] : []), ...c.stops])].filter((n) => all || !run || compareCore(n, run.release) > 0);
-    const ok: { manifest: CoreManifest; sha256: string }[] = [];
+    const ok: Ready[] = [];
+    const self: Discovery[] = [];
     for (const n of names) {
       try {
-        ok.push(await verified(n));
+        const got = await inspect(n);
+        if ("self" in got) self.push(got);
+        else ok.push(got);
       } catch (e) {
         if (!(e instanceof Refused)) throw e;
       }
     }
-    return { run, ok, stops: c.stops };
+    return { run, ok, self, stops: c.stops };
+  }
+  /** The next release when no readable one is chosen: for a running host the earliest newer-format release (the next required
+   *  stop or the newest), and for a fresh install the newest. */
+  function nextSelf(self: Discovery[], run: { release: string } | null): Discovery | null {
+    const ordered = self.filter((x) => !run || compareCore(x.release, run.release) > 0).sort((a, b) => compareCore(a.release, b.release));
+    const pick = run ? ordered[0] : ordered[ordered.length - 1];
+    return pick ?? null;
   }
   /** The release an update takes (null: none), or the one a fresh install takes. */
-  async function choose(forInstall: boolean) {
+  async function choose(forInstall: boolean): Promise<Choice | null> {
     // A dev build is left only by the owner naming a release: no check offers one, and an installer rerun repairs the build it runs.
     const dev = await d.running();
     if (dev && isDev(dev.release)) return forInstall ? { manifest: dev, sha256: createHash("sha256").update(JSON.stringify(dev)).digest("hex") } : null;
-    const { run, ok: listed, stops } = await promoted(forInstall);
+    const { run, ok: listed, self, stops } = await promoted(forInstall);
     // A host takes every listed stop on its way, whatever a later release's own `min_from` says.
     const ok = run ? listed.filter((x) => !stops.some((s) => compareCore(s, run.release) > 0 && compareCore(s, x.manifest.release) < 0)) : listed;
     // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
@@ -209,13 +231,23 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<Cor
     const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
     const m = pick && "manual" in pick ? pick.manual : pick;
     const found = ok.find((x) => x.manifest.release === m?.release);
+    // The next release is in a newer format: surface it by its stable fields once no readable release comes first.
+    if (!found) {
+      const next = nextSelf(self, run);
+      if (next) return next;
+    }
     if (found || !forInstall || !run) return found ?? null;
     // The installer rerun with nothing newer stays on (and repairs) its release, listed or named by the owner.
     return ok.find((x) => x.manifest.release === run.release) ?? (await verified(run.release));
   }
-  async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
+  async function newest(forInstall = false): Promise<Ready> {
     const found = await choose(forInstall);
     const dev = (await d.running())?.release;
+    if (found && "self" in found) {
+      // The installer replaces the updater and runs again; a kernel update with no release named cannot bind a review to it.
+      if (forInstall) return verified(found.release, true);
+      throw new Refused(`${found.release} needs a newer updater than this one reads: name it in the update so its review binds the manifest`);
+    }
     if (!found && dev && isDev(dev)) throw new Refused(`this host runs the dev build ${dev}: this path does not move a dev build, so the update stays pending`);
     if (!found) throw new Refused("no promoted core release is newer than this one: name one with --release");
     return found;

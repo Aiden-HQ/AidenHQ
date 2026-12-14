@@ -14,6 +14,7 @@ export { Config, createApi, type ConfigResult } from "./api.ts";
 export { type Available } from "./api.ts"; // test seam: updater API tests name the availability port
 export { install } from "./install.ts";
 export { SelfUpdated, wire } from "./wire.ts";
+export { pendingSelfUpdateStore, resumePending } from "./pending.ts"; // test seam: the self-update resume flow drives its durable record through the real state machine with a fake host
 export { volumeOwners } from "./module-services.ts";
 export { planCompose, type ComposeDoc, type Service } from "./compose.ts";
 export { ownerVerb } from "./verbs.ts";

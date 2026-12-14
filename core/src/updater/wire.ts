@@ -23,6 +23,7 @@ import { CommandFailed, dockerHost, exec as realExec, writeWhole, type Exec, typ
 import { launcherPreparing, releaseDigests, rollbackManifests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, github, readChannel, releaseChoice, type ReleaseSource } from "./manifest.ts";
+import { pendingSelfUpdateStore, resumePending } from "./pending.ts";
 import { diskUsage, reclaim } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
@@ -66,6 +67,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
   const statfs = o.statfs ?? statfsSync;
   const paths = o.paths ?? Paths;
   const dir = o.dir ?? STATE_DIR;
+  const pending = pendingSelfUpdateStore(dir);
   const say = o.say ?? ((l: string) => console.log(l));
   const stream = o.stream ?? ((argv: string[], cwd: string) => Bun.spawn(argv, { cwd, stdout: "inherit", stderr: "inherit" }).exited);
   const source = o.source ?? github(doFetch);
@@ -301,6 +303,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     store,
     verify: async (release, review) => (release ? verified(release, true, undefined, review?.manifest_sha256) : newest()),
     selfUpdate,
+    pendingSelfUpdate: pending,
     lock: () =>
       new Promise((resolveLock) => {
         let free!: () => void;
@@ -323,7 +326,12 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       available = null;
       // Only a host that runs a release has an update; a fresh one installs through the installer.
       const got = (await running()) ? await choose(false) : null;
-      if (got) available = { release: got.manifest.release, kernel: got.manifest.kernel, manifest_sha256: got.sha256, upgrade: got.manifest.upgrade, notes: got.manifest.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(got.manifest))) };
+      if (got && "self" in got) {
+        // A newer format this binary cannot read: the review needs its raw manifest, and its stable fields are all it can trust.
+        available = { release: got.release, kernel: got.kernel, manifest_sha256: got.sha256, upgrade: got.raw.upgrade === "manual" ? "manual" : "auto", notes: Array.isArray(got.raw.notes) ? got.raw.notes.filter((n): n is string => typeof n === "string") : [], manifest: got.raw };
+      } else if (got) {
+        available = { release: got.manifest.release, kernel: got.manifest.kernel, manifest_sha256: got.sha256, upgrade: got.manifest.upgrade, notes: got.manifest.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(got.manifest))) };
+      }
       return available;
     },
     available: () => available,
@@ -678,7 +686,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     if (e instanceof Busy) return null;
     throw e;
   });
-  return { telemetry, grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
+  return { telemetry, grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets, resumePending: () => resumePending({ store, pending, verify: (release, sha256) => verified(release, true, undefined, sha256), upgrade: apiDeps.upgrade, selfUpdate }) };
 }
 
 export { chooseDefault };

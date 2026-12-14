@@ -56,6 +56,10 @@ here only once its pull-only retry is due and under the cap. The kernel keeps th
    candidate's own `min_from` says. An installer rerun with nothing newer repairs the running release, even one the owner
    named outside the channel.
 
+A release in a newer format than the running updater reads is offered for review with only the fields every format keeps
+(`kernel`, `updater`) and its raw manifest. The reviewed `/update` replaces the updater, and the restarted updater resumes
+that request from `self-update.json`.
+
 Before the night takes a release, the kernel checks the install's local modules against the module API the release's manifest
 names (`module_api`, written by the cut from the product's `MODULE_API`). Each whose `core:` range misses its new major is an
 incident for the fleet with the fix (`core/src/lifecycle/module-compat.ts`), as is a local module refused at load now; the

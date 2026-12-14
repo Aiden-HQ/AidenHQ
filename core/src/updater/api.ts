@@ -8,6 +8,7 @@ import type { CoreManifest, UpdaterState } from "./decide.ts";
 import { compareCore, isDev, lastRun, night, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused, SelfUpdateRequired } from "./manifest.ts";
+import type { PendingSelfUpdate, PendingSelfUpdateStore } from "./pending.ts";
 import { SelfUpdated } from "./run.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
@@ -62,6 +63,8 @@ export type ApiDeps = {
   verify(release: string | undefined, review?: { manifest_sha256: string }): Promise<{ manifest: CoreManifest; sha256: string }>;
   /** Replaces the updater binary for a verified newer-format release and restarts the service into it; never returns. */
   selfUpdate(release: string, sha256: string): Promise<never>;
+  /** The durable record that carries this approved request across the restart `selfUpdate` causes; absent on a platform-managed host. */
+  pendingSelfUpdate?: PendingSelfUpdateStore;
   /** Takes the updater's file lock for a run (null while an update or another updater command holds it); the run frees it when it settles. */
   lock(): Promise<(() => void) | null>;
   /** Runs the upgrade; the caller holds the lock. Resolves when the run settles. */
@@ -204,8 +207,18 @@ export function createApi(d: ApiDeps) {
         const n = await nightDue(name);
         if (!n.due) return stop(refuse(409, "not_due", { why: n.why }));
       }
-      // A newer-format manifest is read only by its own updater: replace it now that every request-level check passed, then restart.
-      if (self) await d.selfUpdate(self.release, self.updater);
+      // A newer-format manifest is read only by its own updater: record the approved run, replace it once every request-level check
+      // passed, then restart. The new updater carries the record on; a replacement that fails leaves nothing to resume.
+      if (self) {
+        const pending: PendingSelfUpdate = { release: name, manifest_sha256: verified, force: body.data.force === true, nightly: body.data.nightly };
+        await d.pendingSelfUpdate?.write(pending);
+        try {
+          await d.selfUpdate(self.release, self.updater);
+        } catch (e) {
+          if (!(e instanceof SelfUpdated)) await d.pendingSelfUpdate?.clear();
+          throw e;
+        }
+      }
       if (!target) return stop(refuse(500, "internal"));
       refused = null;
       const run = d

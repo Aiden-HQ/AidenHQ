@@ -2,12 +2,12 @@
 // an install takes only what the stable channel names, reads each manifest from main, never moves to an older release, and takes
 // images only from the official namespace or their pinned upstream. Each refusal has its own reason. Driven through wire(): the
 // release the installer or an update names (`verified`), and what the stable channel offers (`api.check`, `newest`).
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, Refused, archKey, createApi, fileStore, runUpgrade, SelfUpdated, wire } from "../../src/updater/index.ts";
-import { fakeHost, h, manifest, PREVIOUS, sha256, source, state } from "./world.ts";
+import { CoreManifest, Refused, archKey, createApi, fileStore, pendingSelfUpdateStore, resumePending, runUpgrade, SelfUpdated, wire } from "../../src/updater/index.ts";
+import { fakeHost, h, manifest, memFs, PREVIOUS, TARGET, sha256, source, state } from "./world.ts";
 
 /** What `verified(release)` says about a manifest the distro serves under its own name, on a host running `running`. */
 const refusal = async (raw: Record<string, unknown>, running?: string) => {
@@ -82,18 +82,84 @@ describe("a named release is verified before anything is pulled", () => {
       writeFileSync(bin, "the running updater", { mode: 0o755 });
       const api = createApi(wire({ source: source({ manifests: { [next.release]: next }, binaries: { [`aidenhq-updater-${arch}`]: bytes } }), dir, bin, say: () => {} }).api);
       const update = (review: string) => api.fetch(new Request("http://updater/update", { method: "POST", body: JSON.stringify({ release: next.release, nightly: false, review: { manifest_sha256: review, verdict: "approved" } }) }));
-      return { update, bin };
+      return { update, bin, dir };
     };
-    // The review names this manifest: the updater replaces itself, and the service restarts into it.
+    // The review names this manifest: the updater records the approved run, replaces itself, and the service restarts into it.
     const matching = world("self-update-match-");
     await expect(matching.update(reviewed)).rejects.toBeInstanceOf(SelfUpdated);
     expect(readFileSync(matching.bin, "utf8")).toBe(script);
-    // Another manifest's review is refused before anything is replaced.
+    expect(JSON.parse(readFileSync(join(matching.dir, "self-update.json"), "utf8"))).toEqual({ release: next.release, manifest_sha256: reviewed, force: false, nightly: false });
+    // Another manifest's review is refused before anything is recorded or replaced.
     const other = world("self-update-other-");
     const r = await other.update(h("8"));
     expect(r.status).toBe(409);
     expect((await r.json()) as { error?: string }).toMatchObject({ error: "refused" });
     expect(readFileSync(other.bin, "utf8")).toBe("the running updater");
+    expect(existsSync(join(other.dir, "self-update.json"))).toBe(false);
+  });
+
+  test("a newer-format release is offered for review by the fields every format keeps", async () => {
+    const next = { ...manifest(), format: 2, shape: "new" };
+    const dir = mkdtempSync(join(tmpdir(), "discover-"));
+    await fileStore(dir).write(state("good", { settled: true, to: PREVIOUS }));
+    const w = wire({ source: source({ channel: { newest: next.release, stops: [] }, manifests: { [next.release]: next } }), dir, say: () => {} });
+    const got = await w.api.check();
+    expect(got).toMatchObject({ release: next.release, kernel: next.kernel, manifest_sha256: sha256(JSON.stringify(next)), upgrade: "auto", notes: ["New: a thing"] });
+    expect(got?.manifest).toMatchObject({ release: next.release, format: 2, shape: "new" });
+  });
+
+  test("a newer-format stop is taken before the readable release after it", async () => {
+    const stop = { ...manifest({ release: "core-2026.12.15" }), format: 2, shape: "new" };
+    const newest = manifest();
+    const dir = mkdtempSync(join(tmpdir(), "discover-stop-"));
+    await fileStore(dir).write(state("good", { settled: true, to: PREVIOUS }));
+    const w = wire({ source: source({ channel: { newest: newest.release, stops: [stop.release] }, manifests: { [stop.release]: stop, [newest.release]: newest } }), dir, say: () => {} });
+    const got = await w.api.check();
+    expect(got).toMatchObject({ release: stop.release, kernel: stop.kernel });
+    expect(got?.manifest).toMatchObject({ release: stop.release, format: 2 });
+  });
+
+  test("an approved update recorded for the restart resumes, and a run that already owns it is not started twice", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "resume-self-"));
+    const store = fileStore(dir, memFs([]));
+    const pending = pendingSelfUpdateStore(dir);
+    const digest = sha256(JSON.stringify(TARGET));
+    await store.write(state("good", { settled: true, to: PREVIOUS }));
+    await pending.write({ release: TARGET.release, manifest_sha256: digest, force: false, nightly: false });
+    const host = fakeHost([]);
+    await resumePending({
+      store,
+      pending,
+      verify: async (release, sha256) => {
+        expect(release).toBe(TARGET.release);
+        expect(sha256).toBe(digest);
+        return { manifest: TARGET, sha256: digest };
+      },
+      upgrade: (m, o) => runUpgrade(host, store, m, { origin: "kernel", manifestSha256: o.sha256, force: o.force, nightly: o.nightly }),
+      selfUpdate: async () => {
+        throw new Error("no updater binary to replace");
+      },
+    });
+    expect(host.calls).toContain(`up ${TARGET.release}`);
+    expect(await pending.read()).toBeNull();
+    // state.json already records this request as a run: a startup after that only clears the record.
+    await store.write(state("verified", { to: TARGET, manifestSha256: digest }));
+    await pending.write({ release: TARGET.release, manifest_sha256: digest, force: false, nightly: false });
+    let started = 0;
+    await resumePending({
+      store,
+      pending,
+      verify: async () => {
+        started++;
+        return { manifest: TARGET, sha256: digest };
+      },
+      upgrade: async () => void started++,
+      selfUpdate: async () => {
+        throw new Error("no updater binary to replace");
+      },
+    });
+    expect(started).toBe(0);
+    expect(await pending.read()).toBeNull();
   });
 
   test("an upstream image is accepted only from its key's own repository", async () => {
