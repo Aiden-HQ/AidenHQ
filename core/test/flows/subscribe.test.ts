@@ -448,6 +448,8 @@ test("a subscriber's call is authorized like an agent's", () =>
     await drained(s, own);
     expect(s.sent.map((x) => x.tool)).toEqual(["post", "ownerpost"]);
     expect(await s.refused()).toEqual([expect.stringContaining("nogrant refused (not_granted)"), expect.stringContaining("ownerpost refused")]);
+    // `of` rides with each call to the module's own write and its authorization, which takes the request policy of those events.
+    expect((await s.w.q("select origin->'of' as of from core.writes where origin->>'kind' = 'module' order by created_at")).map((r) => r.of)).toEqual([[o1], [o1]]);
     // A re-run batch files nothing new: each call keeps its effect key.
     await s.w.q("update core.subscriptions set position = 0 where id = $1", [own]);
     await drained(s, own);

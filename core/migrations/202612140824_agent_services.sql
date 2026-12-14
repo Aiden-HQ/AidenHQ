@@ -177,5 +177,5 @@ create unique index summon_claims_open on core.summon_claims (workspace_id, conn
   where state in ('pending', 'filed');
 
 -- From the manifest: a tool's outside capability, where its writes can be seen, and whether a read fetches arbitrary addresses.
-alter table core.tools add column outside jsonb, add column visibility text check (visibility in ('workspace', 'external')),
+alter table core.tools add column outside jsonb, add column visibility text check (visibility in ('workspace', 'external', 'person')),
   add column egress boolean not null default false;

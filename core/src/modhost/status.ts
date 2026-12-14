@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { revokePolicies } from "../policy/index.ts";
 import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
@@ -113,6 +114,8 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   // The same eligibility `connectedValue` (services.ts) reads: connected, or a problem of a connection that worked.
   const serves = (status: string, ok: unknown) => status === "connected" || (status === "problem" && ok != null);
   if (serves(next.status, lastOk) !== serves(was.status, was.last_ok_at)) await tx.query("select pg_notify('core_settings', $1)", [ws]);
+  // The owner's off switch ends every service using the connection, in this transaction.
+  if (next.status === "disabled" && was.status !== "disabled") await revokePolicies(tx, ws, { connection });
   // `from`, `reason` and `scope` are product telemetry's (lifecycle/telemetry.ts): what moved, from what, and why as a literal.
   if (changed) await append(tx, ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: z.string().parse(got.rows[0].module), status: next.status, from: was.status, reason: reasonOf(s), scope: "connection" } });
   return { changed };

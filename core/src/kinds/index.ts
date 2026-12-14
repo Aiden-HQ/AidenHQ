@@ -436,4 +436,5 @@ export function readyState(status: number, body: string): ReadyState {
   return { state: "unknown" };
 }
 export type { RunEndCode, ToolFailure } from "./telemetry.ts";
-export { AnswerVerdict, Capability, Cell, EligibleOffer, isBound, POLICY_KINDS, Principal, REQUEST_CODES, RequestPolicy, Tier, Visibility, ToolOutside, type Delivery, type PolicyCall, type Provenance, type Release, type RequestCode, type RequestFacts, type RequestRefusal, UNBOUND } from "./request.ts";
+export { AnswerVerdict, Capability, EligibleOffer, isBound, Principal, RequestPolicy, Visibility, ToolOutside, type Delivery, type PolicyCall, type Provenance, type Release, type RequestCode, type RequestFacts, type RequestRefusal, UNBOUND } from "./request.ts";
+export { Cell, POLICY_KINDS, REQUEST_CODES, Tier } from "./request.ts"; // test seam: Lane 0 contract; the services card (L3) and the decision log (L1, L8) read them

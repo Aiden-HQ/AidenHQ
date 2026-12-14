@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { revokePolicies } from "../policy/index.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
@@ -181,7 +182,8 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     if (JSON.stringify(next) !== JSON.stringify(r.skills)) await tx.query("update core.agents set skills = $3 where workspace_id = $1 and key = $2", [ws, String(r.key), next]);
   }
   // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
-  await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null", [ws, m.name, keys]);
+  const stopped = await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null returning id", [ws, m.name, keys]);
+  for (const r of stopped.rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
   // `provides: [fleet_ops]`: the module's one agent is the fleet's settler (work/requester.ts); one module provides it.
   const settles = man.provides?.includes("fleet_ops") === true;
   if (settles && keys.length !== 1) refuse(`provides fleet_ops makes the module's one agent the settler: module ${m.name} declares ${keys.length} agents`);
@@ -720,6 +722,7 @@ export async function retractGrants(tx: Tx, ws: WorkspaceId, connection: string,
   await tx.query("insert into core.subject_revs (workspace_id, subject_key) select $1, k from unnest($2::text[]) k on conflict do nothing", [ws, keys]);
   await tx.query("select 1 from core.subject_revs where workspace_id = $1 and subject_key = any($2::text[]) order by subject_key for update", [ws, keys]);
   await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [ws, connection, tools]);
+  for (const tool of tools) await revokePolicies(tx, ws, { connection, tool });
   await tx.query("update core.subject_revs set rev = rev + 1 where workspace_id = $1 and subject_key = any($2::text[])", [ws, keys]);
 }
 
@@ -821,6 +824,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     const allowed = new Set(await ceilingFor(tx, ws, owners.get(a.id), held, loaded));
     const above = held.filter((t) => !allowed.has(t));
     if (above.length) await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection || '.' || tool = any($3)", [ws, a.id, above]);
+    for (const t of above) await revokePolicies(tx, ws, { agent: AgentId.parse(a.id), connection: t.slice(0, t.indexOf(".")), tool: t.slice(t.indexOf(".") + 1) });
   }
   // Team members (the `teams` setting) copy their templates as every grant pass leaves them.
   await syncTeams(tx, ws, seed);
@@ -878,7 +882,8 @@ export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: strin
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, module]);
-  await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2", [ws, module]);
+  const off = await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 returning id", [ws, module]);
+  for (const r of off.rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
 }
 
 // ---- Teams
@@ -952,6 +957,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
       for (const c of held.filter((x) => !grants.some((g) => g.connection === x))) await seed(tx, ws, { kind: "grant", agent: id, connection: c }, []);
       // Whatever was saved on it before, a member holds no more than its template: an adopted agent's other grants go now.
       await tx.query("delete from core.grants g where g.workspace_id = $1 and g.agent_id = $2 and not exists (select 1 from core.grants t where t.workspace_id = $1 and t.agent_id = $3 and t.connection = g.connection and t.tool = g.tool)", [ws, id, tpl.id]);
+      await revokePolicies(tx, ws, { agent: AgentId.parse(id) });
     }
   }
   // A member of a team that no longer lists it, or of a team that is gone, stops (it keeps its key and history).
@@ -961,5 +967,6 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
     // Off whatever was saved on it: a member gone from its team takes no more work.
     await seed(tx, ws, { kind: "agent", agent: r.id, field: "enabled" }, false);
     await tx.query("update core.agents set enabled = false where workspace_id = $1 and id = $2", [ws, r.id]);
+    await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
   }
 }

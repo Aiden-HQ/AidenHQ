@@ -1,4 +1,5 @@
 import { parseManifest, toolsOf, withLegacyLocalHeader, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
+import { revokePolicies } from "../policy/index.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
@@ -296,6 +297,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
       if (up.rows[0]?.created === true) {
         await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
         await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [ws, name]);
+        await revokePolicies(tx, ws, { connection: name });
       }
       const tools = toolsOf(c);
       await upsertTools(tx, ws, name, c, tools);
@@ -325,9 +327,11 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
   const rows = [...new Map(tools.map((t) => [t.tool, t])).values()];
   if (!rows.length) return;
   await tx.query(
-    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced, owner_actions)
-     select $1, $2, t.tool, t.access, t.signs, t.review, t.sends::jsonb, $8, t.owner_actions::jsonb from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $9::text[]) as t(tool, access, signs, review, sends, owner_actions)
-     on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends, fenced = excluded.fenced, owner_actions = excluded.owner_actions`,
+    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced, owner_actions, visibility, egress, outside)
+     select $1, $2, t.tool, t.access, t.signs, t.review, t.sends::jsonb, $8, t.owner_actions::jsonb, t.visibility, t.egress, t.outside::jsonb
+     from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $9::text[], $10::text[], $11::boolean[], $12::text[]) as t(tool, access, signs, review, sends, owner_actions, visibility, egress, outside)
+     on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends, fenced = excluded.fenced,
+       owner_actions = excluded.owner_actions, visibility = excluded.visibility, egress = excluded.egress, outside = excluded.outside`,
     [
       ws,
       connection,
@@ -339,6 +343,10 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
       rows.map((t) => (Object.hasOwn(c.sends, t.tool) ? JSON.stringify(c.sends[t.tool]) : null)),
       c.returns === "untrusted",
       rows.map((t) => JSON.stringify(c.tools.owner_actions?.[t.tool] ?? [])),
+      // Where a write can be seen: a message to a person, else as declared; undeclared reads as external.
+      rows.map((t) => (t.access === "read" ? null : c.sends[t.tool]?.to_person ? "person" : (c.sends[t.tool]?.visibility ?? "external"))),
+      rows.map((t) => c.tools.egress?.includes(t.tool) === true),
+      rows.map((t) => (c.outside?.[t.tool] ? JSON.stringify(c.outside[t.tool]) : null)),
     ],
   );
 }

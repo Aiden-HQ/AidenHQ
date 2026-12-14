@@ -4,7 +4,7 @@ import type { Tx } from "../store/index.ts";
 // Automatic outsider limits, counted durably (`core.request_usage`, `core.spend.policy_id`) before any model runs. Lane 0
 // stubs: every limit is ok and nothing is counted, so live behaviour is today's.
 
-export type LimitVerdict = { ok: true } | { ok: false; why: string };
+type LimitVerdict = { ok: true } | { ok: false; why: string };
 const OK: LimitVerdict = { ok: true };
 
 /** Admission: the sender's and the conversation's asks within their rolling windows. */
