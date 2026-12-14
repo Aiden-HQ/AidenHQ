@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createPublicKey, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { type Actor } from "../../src/kinds/index.ts";
@@ -680,6 +680,34 @@ test("source_export writes a row over 200,000 characters, or over 200,000 bytes,
     expect(await reader.run({ view: "src_test.messages", channels: [channel] })).toMatchObject({ file: null, rows: 0, cursor: null });
   }
 }, 120_000);
+
+test("a request the page sends again under its key is the same request: its stored row is woken once, and its retry is never throttled", async () => {
+  const a = await dataWorld();
+  await a.share();
+  const host = "tracker.team.example.com";
+  const send = (email: string, body: Record<string, unknown>) => a.gate("/v1/gate/app-request/new", { host, email, ...body });
+  const idOf = (email: string, key: string) => `req_${createHash("sha256").update(`tracker\n${email}\n${key}`).digest("hex").slice(0, 12)}`;
+  const comments = () => a.q("select c.body from core.comments c join core.task_markers m on m.task_id = c.task_id where m.marker = 'app-ask:tracker:k@x.test'");
+  // Its first send was stored, and its answer lost before anyone was told: the retry wakes the owner, once.
+  const lost = idOf("k@x.test", "key-lost-0001");
+  await a.mod("insert into <m>.requests (id, app, kind, email, text) values ($1, 'tracker', 'ask', 'k@x.test', 'Where is my export?')", [lost]);
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'k@x.test'")).toEqual([{ n: 1 }]);
+  expect((await comments()).filter((c) => String(c.body).includes(lost))).toHaveLength(1);
+  // A new submission is a new request.
+  const other = await send("k@x.test", { text: "And my invoice?", key: "key-new-00002" });
+  expect(other.body.id).toBe(idOf("k@x.test", "key-new-00002"));
+  // At the hourly limit, the retry of a request already counted is still taken; a new one is not.
+  await a.mod("insert into <m>.requests (id, app, kind, email, text) select 'req_' || lpad(to_hex(g), 12, '0'), 'tracker', 'access', 'k@x.test', 'x' from generate_series(1, 18) g");
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toMatchObject({ status: 200 });
+  expect(await send("k@x.test", { text: "Third thing", key: "key-third-003" })).toMatchObject({ status: 429 });
+  // An access request's retry is one row and one wake.
+  const access = await send("m@x.test", { kind: "access", text: "Make me an admin", key: "key-access-04" });
+  expect(await send("m@x.test", { kind: "access", text: "Make me an admin", key: "key-access-04" })).toEqual(access);
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'm@x.test'")).toEqual([{ n: 1 }]);
+  expect((await a.q("select 1 from events.log where kind = 'app.request' and source_id = $1", [`request:${String(access.body.id)}`])).length).toBe(1);
+}, 60_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
   const a = await dataWorld();

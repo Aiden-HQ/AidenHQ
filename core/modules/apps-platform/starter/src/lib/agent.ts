@@ -5,10 +5,15 @@ const POLL_MS = 2000
 
 export type Answer = { status: "open" | "answered" | "done" | "declined"; reply: string | null }
 
-async function post(body: unknown): Promise<{ id: string }> {
-  const r = await fetch(ASK, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
-  if (!r.ok) throw new Error(`the agent couldn't take that (${r.status})`)
-  return r.json()
+// One key per submission: sent again after a restart (a 5xx) or a dropped connection, it is the same request, never a second one.
+async function post(body: Record<string, unknown>): Promise<{ id: string }> {
+  const key = crypto.randomUUID()
+  for (let tries = 1; ; tries++) {
+    const r = await fetch(ASK, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, key }) }).catch(() => null)
+    if (r?.ok) return r.json()
+    if ((r && r.status < 500) || tries >= 3) throw new Error(`the agent couldn't take that (${r?.status ?? "no answer"})`)
+    await new Promise((ok) => setTimeout(ok, POLL_MS))
+  }
 }
 
 /** Free text to the app's agent; read its answer with reply(id). */

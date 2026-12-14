@@ -35,21 +35,25 @@ export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: st
   const r = parse(NewRequest, input, "request_new");
   if (r.kind === "feedback") return feedbackSignal(r, ctx);
   // The count and the insert are one transaction under one lock per app, so concurrent submissions at the limit are counted together.
-  const limited = await ctx.db.tx(async ({ query }) => {
+  return ctx.db.tx(async ({ query }) => {
     await query("select pg_advisory_xact_lock(hashtext($1))", [`requests:${r.app}`]);
-    const n = (await query("select count(*) filter (where email = $2 and at > now() - interval '1 hour')::int as mine, count(*) filter (where status = 'open' and kind <> 'feedback')::int as open from requests where app = $1", [r.app, r.email])).rows[0];
-    if (Number(n?.mine) >= PER_PERSON_HOUR) return `at most ${PER_PERSON_HOUR} requests an hour from one person: try again later`;
-    if (Number(n?.open) >= OPEN_PER_APP) return `${r.app} already has ${OPEN_PER_APP} open requests: try again once they are answered`;
+    // Sent again under its key: the stored request, already counted, is the answer.
+    const had = (await query("select status from requests where id = $1 and app = $2 and email = $3", [r.id, r.app, r.email])).rows[0];
+    if (!had) {
+      const n = (await query("select count(*) filter (where email = $2 and at > now() - interval '1 hour')::int as mine, count(*) filter (where status = 'open' and kind <> 'feedback')::int as open from requests where app = $1", [r.app, r.email])).rows[0];
+      if (Number(n?.mine) >= PER_PERSON_HOUR) return { limited: `at most ${PER_PERSON_HOUR} requests an hour from one person: try again later` };
+      if (Number(n?.open) >= OPEN_PER_APP) return { limited: `${r.app} already has ${OPEN_PER_APP} open requests: try again once they are answered` };
+    }
+    // An access request's wake is in the log before its row commits (a failed append stores nothing), and a resend adds none.
+    // The event's resource is the app, so a routine can subscribe to one app's requests.
+    if (r.kind === "access") await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
+    if (had) return { id: r.id, status: str(had.status) };
     await query(
       "insert into requests (id, app, kind, email, name, role, text, context, action, inputs, thread) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing",
       [r.id, r.app, r.kind, r.email, r.name, r.role, r.text ?? "", r.context ?? null, r.action ?? null, r.inputs ? JSON.stringify(r.inputs) : null, r.thread ?? null],
     );
-    return undefined;
+    return { id: r.id, status: "open" };
   });
-  if (limited) return { limited };
-  // The event's resource is the app, so a routine can subscribe to one app's requests.
-  if (r.kind === "access") await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
-  return { id: r.id, status: "open" };
 }
 
 /**

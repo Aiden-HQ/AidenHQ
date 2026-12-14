@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { AgentId, TaskId, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
 import type { Http } from "../http/index.ts";
@@ -25,6 +25,8 @@ const NewBody = Viewer.extend({
   context: z.string().max(500).optional(),
   action: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/).optional(),
   inputs: z.record(z.string().max(100), z.string().max(4000)).optional(),
+  // The page's own id for this one submission: sent again (a lost answer, a restart), it is the same request.
+  key: z.string().min(8).max(200).optional(),
 });
 const OneBody = Viewer.extend({ id: z.string().regex(/^req_[0-9a-f]{12}$/) });
 const Made = z.union([z.object({ id: z.string(), status: z.string() }), z.object({ limited: z.string() })]);
@@ -123,12 +125,14 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
       if (!declared || given.some((k) => !declared.inputs.includes(k)) || declared.inputs.some((k) => !given.includes(k))) return json(400, { error: `${app} declares no such action, or not with exactly those inputs` });
       action = declared;
     }
-    const id = `req_${randomBytes(6).toString("hex")}`;
+    // Scoped to the app and the verified viewer, so one person's key never names another's request.
+    const id = `req_${b.data.key ? createHash("sha256").update(`${app}\n${email}\n${b.data.key}`).digest("hex").slice(0, 12) : randomBytes(6).toString("hex")}`;
     const viewer = { email, name };
     let task: TaskId | undefined;
     try {
       if (kind === "ask" || kind === "action") task = await thread(app, String(row.owner), viewer);
-      // The request is stored (and counted against the person's and the app's limits) before anything wakes the owning agent.
+      // The request is stored (and counted against the person's and the app's limits) before anything wakes the owning agent; a
+      // request sent again under its key is the stored one, and its comment is posted at most once (its effect key).
       const made = Made.parse(
         await worker("request_new", { id, app, kind, email, name, role, ...(text ? { text } : {}), ...(b.data.context !== undefined ? { context: b.data.context } : {}), ...(b.data.action !== undefined ? { action: b.data.action, inputs: b.data.inputs ?? {} } : {}), ...(task ? { thread: task } : {}) }),
       );
