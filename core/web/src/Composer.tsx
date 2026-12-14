@@ -1,6 +1,7 @@
 // The chat composer: the box, its draft (kept per key), "@" mentions, attachments, and the send. Chat panes, a side chat and the Studio use it.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CloseIcon } from "./components";
+import { dropDraft, saveDraftFiles, savedDraft, savedDraftFiles } from "./drafts";
 import { HttpStatusError } from "./kernel";
 import { MAX_FILE, fileSize, useMobile, errText, nodeOf } from "./util";
 
@@ -13,38 +14,14 @@ export type Mate = { key: string; name: string; job?: string };
 export const jobOf = (mates: Mate[], key: string) => mates.find((m) => m.key === key)?.job;
 const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
 
-/** What a draft key holds, or nothing where there is no storage. */
-function savedDraft(key: string | undefined): string {
-  if (!key) return "";
-  try {
-    return localStorage.getItem(key) ?? "";
-  } catch {
-    return "";
-  }
+type ComposerProps = { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean };
+
+export function Composer(props: ComposerProps) {
+  // A draft key names one draft: changing it remounts the box, so its words and files belong to the key it shows.
+  return <ComposerBox key={props.draftKey} {...props} />;
 }
 
-/** Remove `key`'s draft while it still holds the words just sent (a composer mounted since may have saved newer ones). */
-export function dropDraft(key: string, text: string) {
-  try {
-    if (localStorage.getItem(key) === text) localStorage.removeItem(key);
-  } catch {
-    /* ignore: no storage: there is no draft to drop */
-  }
-}
-
-/** Move words typed while a failed send was retried into the chat that send opened, where its composer reads them. */
-export function carryDraft(from: string, to: string, sent: string) {
-  const newer = savedDraft(from);
-  if (!newer || newer === sent) return;
-  try {
-    localStorage.setItem(to, newer);
-    localStorage.removeItem(from);
-  } catch {
-    /* ignore: no storage: there is no draft to carry */
-  }
-}
-
-export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, crew = [], autoFocus, onSend, starters = [], dropZone, locked }: { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean }) {
+function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, crew = [], autoFocus, onSend, starters = [], dropZone, locked }: ComposerProps) {
   const mobile = useMobile();
   // The words taken from `draftFrom`, removed from it once they are saved under this box's own key.
   const migrated = useRef<string | null>(null);
@@ -60,7 +37,7 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFr
   });
   // Once per mount: a new seed remounts this box (the parents key it by the seed's number).
   useEffect(() => void (initialText && onSeeded?.()), []);
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<File[]>(() => savedDraftFiles(draftKey));
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   // The send was refused for want of a model: the note links where to connect one.
@@ -84,6 +61,9 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFr
     } catch {}
     shown.current = text;
   }, [draftKey, text, draftFrom]);
+  useEffect(() => {
+    saveDraftFiles(draftKey, files);
+  }, [draftKey, files]);
   useEffect(() => {
     if (!draftFrom || checkedFrom.current === draftFrom) return;
     checkedFrom.current = draftFrom;

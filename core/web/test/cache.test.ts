@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { clearCache, clearSession, setAccount, useQuery, type Persist } from "../src/cache";
+import { carryDraftFiles, dropDraftFiles, savedDraftFiles, saveDraftFiles } from "../src/drafts";
 import { fakeEvents, mountNode } from "./render";
 
 const tick = (ms = 30) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
@@ -16,6 +17,7 @@ const mount = async <T,>(key: string, fetch: () => Promise<T>, persist: Persist<
 
 beforeEach(() => {
   localStorage.clear();
+  dropDraftFiles();
   clearCache();
 });
 describe("device cache", () => {
@@ -32,15 +34,32 @@ describe("device cache", () => {
   it("keeps chat drafts when a session expires, drops them on sign-out or another account", () => {
     setAccount("acme");
     localStorage.setItem("draft:t1", "half a message");
+    saveDraftFiles("draft:t1", [new File(["log"], "build.log", { type: "text/plain" })]);
     clearCache();
     expect(localStorage.getItem("draft:t1")).toBe("half a message");
+    expect(savedDraftFiles("draft:t1").map((f) => f.name)).toEqual(["build.log"]);
     setAccount("acme");
     expect(localStorage.getItem("draft:t1")).toBe("half a message");
+    expect(savedDraftFiles("draft:t1").map((f) => f.name)).toEqual(["build.log"]);
     setAccount("other");
     expect(localStorage.getItem("draft:t1")).toBeNull();
+    expect(savedDraftFiles("draft:t1")).toEqual([]);
     localStorage.setItem("draft:t2", "next");
+    saveDraftFiles("draft:t2", [new File(["log"], "build.log", { type: "text/plain" })]);
     clearSession();
     expect(localStorage.getItem("draft:t2")).toBeNull();
+    expect(savedDraftFiles("draft:t2")).toEqual([]);
+  });
+
+  it("carries attachments into a draft without overwriting its files or using an empty key", () => {
+    saveDraftFiles("", [new File(["x"], "empty.log")]);
+    expect(savedDraftFiles("")).toEqual([]);
+    saveDraftFiles("draft:a", [new File(["a"], "a.log")]);
+    saveDraftFiles("draft:b", [new File(["b"], "b.log")]);
+    carryDraftFiles("draft:a", "draft:b");
+    expect(savedDraftFiles("draft:b").map((f) => f.name)).toEqual(["b.log", "a.log"]);
+    carryDraftFiles("draft:empty", "draft:c");
+    expect(savedDraftFiles("draft:c")).toEqual([]);
   });
 });
 

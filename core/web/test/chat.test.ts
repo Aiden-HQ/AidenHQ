@@ -7,7 +7,7 @@ import { openAsk, resetAskForTest } from "../src/AskAiden";
 import { clearCache } from "../src/cache";
 import { AgentChat } from "../src/ChatPane";
 import { refetchMounted, resetEventsForTest } from "../src/events";
-import { answer, home, key, mountApp, settle } from "./app-fixture";
+import { answer, board, home, key, mountApp, settle } from "./app-fixture";
 import { stubGlobal } from "./stubs";
 import { mountNode, stubApi, typeInto } from "./render";
 
@@ -174,6 +174,87 @@ describe("Ask Aiden", () => {
     expect(calls.indexOf("/api/tasks/t-chat/attachments")).toBeGreaterThanOrEqual(0);
     expect(calls.indexOf("/api/tasks/t-chat/attachments")).toBeLessThan(calls.indexOf("/api/tasks/t-chat/comments"));
     expect(sent.find((s) => s.path === "/api/tasks/t-chat/attachments")?.body).toMatchObject({ name: "build.log", mime: "text/plain", data: btoa("log") });
+  });
+});
+
+describe("selecting a task while Ask Aiden is open", () => {
+  const task = {
+    id: "t-1", identifier: "WOR-1", title: "Reply to Sam", status: "open", priority: "none", labels: [], assignee: "me", assigneeName: "You",
+    filedBy: null, unread: false, createdAt: "2026-12-01T00:00:00Z", activityAt: "2026-12-06T00:00:00Z", projectId: null, parent: null,
+  };
+  const issue = {
+    ...task, description: "", bucket: "triage", lane: null, failed: false, comments: [], files: [], parentRef: null, children: [], waiting: null,
+    decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null, modelPaused: null, lines: [],
+  };
+  const routesFor = (path: string, method: string) => {
+    if (path === "/api/board") return answer({ ...board, buckets: { ...board.buckets, triage: [task] } });
+    if (path === "/api/tasks/t-1" && method === "GET") return answer(issue);
+    if (path === "/api/tasks/t-1/read" && method === "POST") return answer({ ok: true });
+    return undefined;
+  };
+  const mountTasks = async () => {
+    stubGlobal("EventSource", FakeSource);
+    const m = await mountApp("#/tasks", routes({ thread: thread() }, routesFor));
+    await key("j", { metaKey: true });
+    await settle();
+    return m;
+  };
+  const askShown = (el: Element) => el.querySelector("#ask-aiden .ui-side:not(.leaving)");
+  const row = (el: Element) => el.querySelector<HTMLButtonElement>(".ui-digest-open")!;
+
+  it("closes Ask Aiden when a task row opens the slide-over", async () => {
+    expect(matchMedia("(max-width: 1000px)").matches).toBe(false);
+    const { el } = await mountTasks();
+    expect(askShown(el)).not.toBeNull();
+    await act(async () => row(el).click());
+    await settle();
+    expect(askShown(el)).toBeNull();
+    expect(el.querySelector(".tasks-drawer")).not.toBeNull();
+  });
+
+  it("closes Ask Aiden when O opens the task page", async () => {
+    const { el } = await mountTasks();
+    expect(askShown(el)).not.toBeNull();
+    row(el).focus();
+    await key("o");
+    await settle();
+    expect(location.hash).toBe("#/t/WOR-1");
+    expect(askShown(el)).toBeNull();
+    expect(el.querySelector(".tp-page")).not.toBeNull();
+  });
+
+  it("closes Ask Aiden when a task link is followed", async () => {
+    const { el } = await mountTasks();
+    expect(askShown(el)).not.toBeNull();
+    await act(async () => void (location.hash = "#/t/WOR-1"));
+    await settle();
+    expect(askShown(el)).toBeNull();
+    expect(el.querySelector(".tp-page")).not.toBeNull();
+  });
+
+  it("keeps unsent attachments when selecting a task or following a task link closes Ask Aiden", async () => {
+    const { el } = await mountTasks();
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
+    const close = async () => {
+      await act(async () => void el.querySelector("#ask-aiden .ui-side.leaving")!.dispatchEvent(new Event("animationend", { bubbles: true })));
+      await settle();
+      expect(el.querySelector("#ask-aiden .ui-side")).toBeNull();
+    };
+    await act(async () => row(el).click());
+    await settle();
+    await close();
+    await key("j", { metaKey: true });
+    await settle();
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
+    await act(async () => void (location.hash = "#/t/WOR-1"));
+    await settle();
+    await close();
+    await key("j", { metaKey: true });
+    await settle();
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
   });
 });
 
@@ -522,7 +603,7 @@ describe("a chat that doesn't exist yet", () => {
     await settle();
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("see the log");
     expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
-    expect(el.querySelector("#ask-aiden .attach-chip")).toBeNull();
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
   });
 
   it("keeps the unsent first-message draft when the chat appears", async () => {
@@ -823,6 +904,7 @@ describe("audit: handoffs and late completions", () => {
     await click(panel(el), "Open the chat");
     await settle();
     expect(panel(el).querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("and the plan");
+    expect(panel(el).querySelector(".attach-chip")?.textContent).toContain("build.log");
     expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
   });
 });
