@@ -187,7 +187,6 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
     const fix = r.fixes && has(r.fix_label);
     const build = decides && i.labels.includes(BUILD_LABEL);
     const decision = decides && i.labels.includes(DECISION_LABEL);
-    if (decision) await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [rk, i.number]);
     const s = seen.get(i.number);
     const changed = !s || i.updated_at > s.updated;
     const unlabelled = r.triage !== "off" && !has(r.fix_label) && !i.labels.includes(BUILD_LABEL) && !i.labels.includes(DECISION_LABEL);
@@ -242,9 +241,18 @@ async function sweepIssue(q: Query, ctx: HostApi, r: Repo, it: Item, position: s
     await seenAt(q, r.repo, it.number, f.updated_at);
     return out;
   };
+  const d = it.data;
+  // The event handler recognizes a decision wait from the `decisions` row, so the label's trust is read even when there is no new
+  // activity to review; a reporter's label is not the owner's decision.
+  let decision = false;
+  if (d.decision === true && f.state === "open") {
+    const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION_LABEL }));
+    decision = trusted(events, DECISION_LABEL);
+    if (decision) await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [r.repo.toLowerCase(), it.number]);
+    else await q("delete from decisions where repo = $1 and number = $2", [r.repo.toLowerCase(), it.number]);
+  }
   // Closed since the listing, or the Maintainer's own comment is the newest change: its last look saw everything before it.
   if (f.state !== "open" || (f.last?.ours && Date.parse(f.last.at) >= Date.parse(f.updated_at) - 60_000)) return looked([]);
-  const d = it.data;
   const out: Effect[] = [];
   if (d.fix === true || d.build === true) {
     const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number }));
@@ -252,7 +260,7 @@ async function sweepIssue(q: Query, ctx: HostApi, r: Repo, it: Item, position: s
   }
   // Someone wrote since the last look on an issue waiting on a decision (a bundle with a fix label too): a collaborator's answer
   // may be among the comments (a member's answer missed as an event).
-  if (d.decision === true && !(await openTask(ctx, [`maintainer-review:${ref}`]))) {
+  if (decision && !(await openTask(ctx, [`maintainer-review:${ref}`]))) {
     out.push(issueTask(position, "maintainer-review", ref, `Maintainer: new activity on ${ref} (needs-decision)`, `${ref} waits on a decision and changed since your last look. Read its new comments; for each one a member wrote, github_decision_comment says whether it is a trusted answer, and a trusted one is carried out as "A decision comment" says.`));
   }
   if (d.fix === true || d.build === true || d.decision === true) return looked(out);

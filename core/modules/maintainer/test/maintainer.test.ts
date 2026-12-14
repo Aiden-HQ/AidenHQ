@@ -221,8 +221,9 @@ test("the daily sweep files only what changed since the last look, never sweeps 
   const tick = () => invoke(h, "on_own", [own("maintainer.tick", { name: "daily", slot: String(pos) })]);
   const first = await tick();
   // One resolved-check task for the day; triage for 21, 40, 42, 44 and 46 (no fix label yet, never looked at); the labelled-issue task
-  // for the trusted 23; a review of the decision issue 25 (someone wrote since); the bundle 27 gets both its fix and its review;
-  // nothing for 31 (its newest change is the Maintainer's own comment); a no-reply proposal for the quiet 40, whose newest comment is
+  // for the trusted 23; a review of the decision issue 25 (someone wrote since); nothing for 26, whose needs-decision label an
+  // untrusted account applied; the bundle 27 gets both its fix and its review; nothing for 31 (its newest change is the Maintainer's
+  // own comment); a no-reply proposal for the quiet 40, whose newest comment is
   // the Maintainer's old ask, and none for 42 (protected), 44 (its history carries a removed needs-decision, which the verdict would
   // refuse) or 46 (quiet and unlabelled, but its newest comment is the reporter's, so the verdict would refuse it for good).
   // On acme/web (new issues only) the reply to the Maintainer's request on 33 is triaged again; 34 still waits on its reporter.
@@ -241,6 +242,14 @@ test("the daily sweep files only what changed since the last look, never sweeps 
   const ref = z.string().parse(again.find((e) => e.kind === "call")?.["ref" as keyof Eff]);
   await invoke(h, "on_own", [own("call.outcome", { ref, outcome: "refused", why: "#40's last comment is not the Maintainer's request for details" })]);
   expect((await tick()).filter((e) => e.kind === "call")).toEqual([]);
+});
+
+test("a trusted needs-decision label is recorded even when the Maintainer's own comment is the newest activity", async () => {
+  h = await fresh();
+  // Issue 31's newest comment is the Maintainer's own, so the sweep skips its review; its trusted label must still cache the row.
+  await h.db.owner.pool.query("insert into mod_maintainer.pending (position, kind, repo, number, data) values ('1', 'sweep_issue', 'acme/api', 31, $1)", [JSON.stringify({ fix: false, build: false, decision: true, untriaged: false })]);
+  expect(await work(h)).toEqual([]);
+  expect(await rows(h, "select number from mod_maintainer.decisions order by number")).toEqual([{ number: 31 }]);
 });
 
 test("a release that went good rechecks each open fleet-filed issue once per release, unless a task or a decision holds it", async () => {
