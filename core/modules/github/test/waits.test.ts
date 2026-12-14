@@ -165,7 +165,7 @@ test("a commit not yet on the default branch arms the wait; the branch move that
   // A move that does not bring it and another repo's move change nothing.
   expect(await deliver(w, [push("10", "0000000aaaa", ["0000000aaaa"]), push("11", SHA, [SHA], { resource: "acme/other" })])).toEqual([]);
   // An auto-deploying app's staging branch moves to it: that is no landing on the default branch.
-  expect(await deliver(w, [{ position: "12", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/staging", before: "t0", after: SHA, branch_scope: true } } }])).toEqual([]);
+  expect(await deliver(w, [{ position: "12", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/staging", before: "t0", after: SHA } } }])).toEqual([]);
   // It lands in the middle of a move: the move's commits carry it.
   const first = await deliver(w, [push("13", "9999999eeee", [SHA, "9999999eeee"])]);
   expect(first).toEqual([{ position: "13", kind: "comment", task, body: "GitHub: abc1234 is on acme/api's default branch.", wake: true }]);

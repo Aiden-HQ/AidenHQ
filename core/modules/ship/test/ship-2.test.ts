@@ -332,13 +332,8 @@ test("the branch sweep skips a repository GitHub refuses, sweeps the others and 
   await h.db.owner.pool.query("delete from mod_ship.duties");
   const first = await tick(h);
   expect(calls(first, "branch_delete").map((c) => c.repo)).toEqual(["acme/api", "acme/web"]);
-  // The sweep comes back to the refused repository in an hour, from there.
-  expect(await rows(h, "select repo from mod_ship.sweep_cursor")).toEqual([{ repo: "acme/bad" }]);
-  expect(await rows(h, "select 1 from mod_ship.duties where name = 'sweep' and wait_until > now() + interval '59 minutes'")).toHaveLength(1);
-  await h.facts({ sweepFailRepos: [] });
-  await h.db.owner.pool.query("update mod_ship.duties set wait_until = now()");
-  expect(calls(await tick(h), "branch_delete").map((c) => c.repo)).toEqual(["acme/bad", "acme/web"]);
-  await h.facts({ sweepFailRepos: ["acme/bad"] });
+  // The sweep is done for the day; the next one reads the refused repository again.
+  expect(await rows(h, "select 1 from mod_ship.duties where name = 'sweep' and wait_until is null")).toHaveLength(1);
   // GitHub's budget used up: the sweep stops at that repository and resumes there.
   await h.facts({ sweepRateLimitedUntil: new Date(Date.now() + 3_600_000).toISOString() });
   await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");

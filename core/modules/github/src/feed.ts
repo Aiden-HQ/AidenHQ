@@ -141,7 +141,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const m = /^reopen:(\d+):(.+)$/.exec(k);
     if (m && Number.isFinite(Date.parse(m[2] ?? ""))) noteReopen(Number(m[1]), Date.parse(m[2] ?? ""));
   }
-  const reopenedBetween = (n: number, a: number, b: number) => (reopenAt.get(n) ?? []).some((r) => r >= Math.min(a, b) && r <= Math.max(a, b));
+  const reopenedBetween = (n: number, a: number, b: number) => a !== b && (reopenAt.get(n) ?? []).some((r) => r >= Math.min(a, b) && r <= Math.max(a, b));
   const closeSeen = (n: number, at: string) => {
     const when = Date.parse(at);
     for (const k of Object.keys(rs.sent)) {
@@ -332,6 +332,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   const open = await snapshot(rs.pages, `/repos/${repo}/pulls?state=open`, { map: prOf, schema: Pr });
   const was = rs.prs;
   const now_: Record<string, Pr> = {};
+  const final: (() => void)[] = [];
   const emitClosed = (p: Pr, g: unknown) => {
     const at = closeStamp(dig(g, "closed_at"), isoZ(t));
     // One close an issue event announced first (its list page was stale) is not announced again.
@@ -340,7 +341,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     rs.closed = [...rs.closed, p.n].slice(-200);
     if (seen) return;
     const gg = { merged_at: dig(g, "merged_at"), merge_commit_sha: dig(g, "merge_commit_sha"), closed_at: at };
-    emit(closed(p, { ...(typeof g === "object" && g !== null ? g : {}), closed_at: at }, closedId(p.n, gg)));
+    // Said after the issue events below, which may hold earlier closes of the same PR: the final close is the last word.
+    final.push(() => emit(closed(p, { ...(typeof g === "object" && g !== null ? g : {}), closed_at: at }, closedId(p.n, gg))));
   };
   for (const p of open) {
     const before = was[String(p.n)];
@@ -525,6 +527,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
       emit({ ...base, kind: `issues.${event}`, data: { number: n, actor, state_reason: dig(e, "state_reason") ? short(dig(e, "state_reason")) : null, ...(event === "closed" ? { closed_at: str(dig(e, "created_at")) } : {}) } });
     }
   }
+
+  for (const say of final) say();
 
   // 4, 5. Comments: conversation and inline review comments (an edit emits nothing).
   const numberIn = (url: unknown) => Number(str(url).split("/").pop());

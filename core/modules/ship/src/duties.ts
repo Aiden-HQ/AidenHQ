@@ -179,7 +179,6 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   let left = SWEEP_PER_TICK;
   let stopped = false;
   let resume: { repo: string; page?: string | undefined } | undefined;
-  let failed: string | undefined;
   const out: Effect[] = [];
   for (let i = start; i < repos.length && !stopped; i++) {
     const repo = repos[i];
@@ -205,10 +204,9 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
           stopped = true;
           break;
         }
-        // One repository that fails (gone, no access, a hiccup) is skipped, never the sweep or the tick's other effects; the sweep
-        // comes back to it in an hour.
+        // One repository that fails (gone, no access, a hiccup) is skipped, never the sweep or the tick's other effects; the next
+        // daily sweep reads it again.
         console.error(`ship: the branch sweep skipped ${repo}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
-        failed ??= repo;
         break;
       }
       const fit = Math.min(page.branches.length, left);
@@ -224,14 +222,12 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
       if (after === undefined) break;
     }
   }
-  if (failed !== undefined && (resume === undefined || failed < resume.repo)) resume = { repo: failed };
   if (resume !== undefined) await reached(resume.repo, resume.page);
   else await q("delete from sweep_cursor");
   if (stopped) {
     halt.more = true;
     await deferDuty(q, "sweep", { backoff: true });
-  } else if (failed !== undefined) await q("update duties set wait_until = now() + interval '1 hour' where name = 'sweep'");
-  else await finishedDuty(q, "sweep");
+  } else await finishedDuty(q, "sweep");
   return out;
 }
 

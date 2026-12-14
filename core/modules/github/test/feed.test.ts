@@ -174,7 +174,8 @@ test("a pull request closed and reopened between polls says both, in order, and 
     { id: 33, event: "closed", created_at: a, actor: { login: "dev" }, issue },
   ]);
   const later = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened");
-  expect(later.map((e) => e.id).sort()).toEqual([`${s.repo}#1:closed:${a}`, `${s.repo}#1:merged:${"f".repeat(40)}`].sort());
+  // In order: the earlier close, then the merge as the PR's last word.
+  expect(later.map((e) => e.id)).toEqual([`${s.repo}#1:closed:${a}`, `${s.repo}#1:merged:${"f".repeat(40)}`]);
   expect(later.find((e) => e.id.includes(":closed:"))?.data).toMatchObject({ merged: false });
 });
 
