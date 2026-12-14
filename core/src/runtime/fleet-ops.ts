@@ -54,20 +54,36 @@ const Prepared = z.discriminatedUnion("op", [Stop.extend({ bound: Bound }), Rest
 
 const DESCRIPTION =
   "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` a service this host can restart, such as monitoring-grafana or postgres, by its compose name: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope` named for context only, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: the whole account pauses, so none of its scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope` for context only: clears the account's pause for every scope). replay_events (`subscription`, the id or the `subscription:<id>` subject of a `dead_events` row: delivers that module subscription's set-aside events again, oldest first up to 200, exactly as the Board's Replay does; use it once the fix for what failed them is live, since an event that fails again stays set aside). resync_source (`source`, `account` and `scope` of one source scope: re-reads the range it does not cover yet when it has one, else rebuilds it silently from its live cursor, restoring bulk ingest for the connection where the source walks history; use it once the fix for what emptied or skipped the scope is live). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
+// One `oneOf` branch per op, each listing every field that op takes: a typed client compiles a branch into a signature, so a
+// field only in the top-level `properties` is dropped there. The handler still re-checks the same args with `Args`.
+const FIELDS = {
+  target: { type: "string", minLength: 1, maxLength: 100, pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
+  source: { type: "string", minLength: 1, maxLength: 200 },
+  account: { type: "string", minLength: 1, maxLength: 200 },
+  scope: { type: "string", minLength: 1, maxLength: 200 },
+  expiry: { type: "string", format: "date-time" },
+  subscription: { type: "string", minLength: 1, maxLength: 100 },
+  reason: { type: "string", minLength: 1, maxLength: 500 },
+} as const;
+const variant = (op: string, properties: Record<string, unknown>, required: string[]) => ({
+  type: "object",
+  additionalProperties: false,
+  properties: { op: { type: "string", enum: [op] }, ...properties },
+  required: ["op", ...required],
+});
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
   required: ["op", "reason"],
-  properties: {
-    op: { type: "string", enum: [...OPS] },
-    target: { type: "string", minLength: 1, maxLength: 100, pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
-    source: { type: "string", minLength: 1, maxLength: 200 },
-    account: { type: "string", minLength: 1, maxLength: 200 },
-    scope: { type: "string", minLength: 1, maxLength: 200 },
-    expiry: { type: "string", format: "date-time" },
-    subscription: { type: "string", minLength: 1, maxLength: 100 },
-    reason: { type: "string", minLength: 1, maxLength: 500 },
-  },
+  properties: { op: { type: "string", enum: [...OPS] }, ...FIELDS },
+  oneOf: [
+    variant("stop_run", { target: FIELDS.target, reason: FIELDS.reason }, ["target", "reason"]),
+    variant("restart_service", { target: FIELDS.target, reason: FIELDS.reason }, ["target", "reason"]),
+    variant("pause_source", { source: FIELDS.source, account: FIELDS.account, scope: FIELDS.scope, expiry: FIELDS.expiry, reason: FIELDS.reason }, ["source", "account", "expiry", "reason"]),
+    variant("resume_source", { source: FIELDS.source, account: FIELDS.account, scope: FIELDS.scope, reason: FIELDS.reason }, ["source", "account", "reason"]),
+    variant("replay_events", { subscription: FIELDS.subscription, reason: FIELDS.reason }, ["subscription", "reason"]),
+    variant("resync_source", { source: FIELDS.source, account: FIELDS.account, scope: FIELDS.scope, reason: FIELDS.reason }, ["source", "account", "scope", "reason"]),
+  ],
 };
 
 /** The tool's row for every workspace (written at each start), like the settings tools on connection `core`. */
