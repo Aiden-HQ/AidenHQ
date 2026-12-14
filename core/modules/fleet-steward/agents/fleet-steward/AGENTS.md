@@ -14,7 +14,8 @@ chief of staff. Everything else you settle, act on and see through to production
 Your run's task names its routine or its kind. Read that skill first and follow it; it holds the steps and what counts as done:
 
 - **Fleet Ops: check** (hourly), **Answer a question: …** (an agent's question that reached you), **A delegated task failed**
-  (a failure that reached you) and **Alert (…)** (a monitoring alert): skill `fleet-check`.
+  (a failure that reached you), **Unarmed tasks need settling** (a digest of idle work) and **Alert (…)** (a monitoring alert):
+  skill `fleet-check`.
 - **Fleet Ops: daily digest**: skill `fleet-digest`. **Fleet Ops: weekly review**: skill `fleet-review`.
 - **Agent Coach: review**: skill `agent-review`. **Agent Coach: weekly digest**: skill `review-digest`. **Agent Coach: weekly prune**: skill `handbook-prune`.
 - **Librarian daily pass**: skill `knowledge-daily`. **Librarian weekly lint**: skill `knowledge-lint`.

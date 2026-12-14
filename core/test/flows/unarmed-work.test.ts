@@ -333,3 +333,93 @@ test("a parked failure's report carries no more authority than the task was file
   const told = await w.q("select authority from core.inputs where agent_id = $1 and task_id = $2 and body->>'kind' in ('child.unarmed', 'child.failed') order by revision", [f.parent, f.ptask]);
   expect(told.map((r) => r.authority)).toEqual(["external", "external"]);
 }, 30_000);
+
+test("ten unsettled settler-bound tasks file one digest naming all ten, and a second sweep files none", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const steward = await w.agent("steward", true);
+  w.bodies.set(a, async () => ({}));
+  w.bodies.set(steward, async () => ({}));
+  const made: TaskId[] = [];
+  for (let i = 0; i < 10; i++) made.push(await w.tx((x) => createTask(x, { title: `stalled routine ${i}`, assignee: { agent: a }, by: { kind: "system" }, authority: "owner" })));
+  await Promise.all(made.map((t) => w.settled(t)));
+  const digests = () => w.q("select t.id, t.body from core.tasks t join core.effects e on e.workspace_id = t.workspace_id and e.ref_id = t.id::text where e.kind = 'create_task' and e.effect_key like 'settle-digest:%'");
+  await quiet();
+  const [digest] = await digests();
+  expect(await digests()).toHaveLength(1);
+  for (const t of made) {
+    const [row] = await w.q("select number, title from core.tasks where id = $1", [t]);
+    expect(String(digest?.body)).toContain(`#${String(row?.number)} ${String(row?.title)}`);
+  }
+  expect(await w.q("select count(*)::int as n from core.tasks where assignee_agent_id = $1", [steward])).toEqual([{ n: 1 }]);
+  await quiet();
+  expect(await digests()).toHaveLength(1);
+  expect(await w.q("select count(*)::int as n from core.tasks where assignee_agent_id = $1", [steward])).toEqual([{ n: 1 }]);
+});
+
+test("a closed digest lets a later pass file a new one for its new items", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const steward = await w.agent("steward", true);
+  w.bodies.set(a, async () => ({}));
+  w.bodies.set(steward, async () => ({}));
+  const first = await w.tx((x) => createTask(x, { title: "first stalled routine", assignee: { agent: a }, by: { kind: "system" }, authority: "owner" }));
+  await w.settled(first);
+  await quiet();
+  const digests = () => w.q("select t.id, t.body, t.status from core.tasks t join core.effects e on e.workspace_id = t.workspace_id and e.ref_id = t.id::text where e.kind = 'create_task' and e.effect_key like 'settle-digest:%' order by t.number");
+  const [closed] = await digests();
+  await w.tx((x) => close(x, TaskId.parse(closed?.id), "done", w.owner));
+  const late = await w.tx((x) => createTask(x, { title: "late stalled routine", assignee: { agent: a }, by: { kind: "system" }, authority: "owner" }));
+  await w.settled(late);
+  await quiet();
+  const all = await digests();
+  expect(all).toHaveLength(2);
+  const open = all.find((d) => d.status === "open");
+  expect(String(open?.body)).toContain("late stalled routine");
+  expect(await w.q("select effect_key from core.effects where kind = 'create_task' and effect_key like $1 order by effect_key", [`settle-digest:${steward}:%`])).toEqual([
+    { effect_key: `settle-digest:${steward}:1` },
+    { effect_key: `settle-digest:${steward}:2` },
+  ]);
+});
+
+test("a settler notice task's failed run files no notice task and records the failure on the notice", async () => {
+  w = await world({ attempts: 1 });
+  const a = await w.agent("a");
+  const steward = await w.agent("steward", true);
+  w.bodies.set(a, async () => {
+    throw new Error("harness 403");
+  });
+  w.bodies.set(steward, async () => ({}));
+  const noticeTask = await w.tx((x) =>
+    createTask(x, { title: "A delegated task has nothing to move it", assignee: { agent: a }, by: { kind: "system" }, authority: "external", effect: { key: `settle:${randomUUID()}:${randomUUID()}`, item: `episode:${randomUUID()}` } }),
+  );
+  await w.settled(noticeTask);
+  await quiet();
+  await quiet();
+  expect(await w.q("select 1 from core.tasks where title = 'A delegated task failed'")).toEqual([]);
+  expect(await w.q("select count(*)::int as n from core.tasks where assignee_agent_id = $1", [steward])).toEqual([{ n: 0 }]);
+  const recorded = await w.q("select body from core.comments where task_id = $1 and kind = 'notice'", [noticeTask]);
+  expect(recorded).toHaveLength(1);
+  expect(String(recorded[0]?.body)).toContain("No further notice task was filed");
+});
+
+test("a settler notice task's spend-limit refusal files no notice task either", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const steward = await w.agent("steward", true);
+  w.bodies.set(a, async () => {
+    throw new PolicyRefused("spend_limit", "limit");
+  });
+  w.bodies.set(steward, async () => ({}));
+  const noticeTask = await w.tx((x) =>
+    createTask(x, { title: "A delegated task has nothing to move it", assignee: { agent: a }, by: { kind: "system" }, authority: "external", effect: { key: `settle:${randomUUID()}:${randomUUID()}`, item: `episode:${randomUUID()}` } }),
+  );
+  await w.settled(noticeTask);
+  await quiet();
+  await quiet();
+  expect(await w.q("select 1 from core.tasks where title = 'A delegated task was refused'")).toEqual([]);
+  expect(await w.q("select count(*)::int as n from core.tasks where assignee_agent_id = $1", [steward])).toEqual([{ n: 0 }]);
+  const recorded = await w.q("select body from core.comments where task_id = $1 and kind = 'notice'", [noticeTask]);
+  expect(recorded).toHaveLength(1);
+  expect(String(recorded[0]?.body)).toContain("No further notice task was filed");
+});

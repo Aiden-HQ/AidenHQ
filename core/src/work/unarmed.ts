@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { AgentId, Authority, TaskId, WorkspaceId, type Actor, log } from "../kinds/index.ts";
+import { AgentId, Authority, OPEN_TASK, TaskId, WorkspaceId, type Actor, log } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import { workspaces, type Store, type Tx, lockNumbering } from "../store/index.ts";
 import { episodeKey, unarmedSql } from "./unarmed-sql.ts";
 import { tellFiler, UNARMED_EVENT, unarmedFiler, type UnarmedWhy } from "./unarmed-event.ts";
-import { closeOneRun, ONE_RUN, ONE_RUN_IDLE, requestUnarmed, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
+import { closeOneRun, comment, createTask, notice, ONE_RUN, ONE_RUN_IDLE, requestUnarmed, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
+import { requesterOf } from "./requester.ts";
 import { claimOnce, recordEffect } from "../engine/index.ts";
 
 export { UNARMED_EVENT };
@@ -35,6 +36,15 @@ const parkedWhy = async (w: W, c: Candidate): Promise<{ kind: UnarmedWhy; reason
 };
 
 const IDLE_WHY = "its run ended with nothing left to carry it on: no reminder, no task or event it waits on, nothing owed";
+const DIGEST_TITLE = "Unarmed tasks need settling";
+const DIGEST_HEADER = "Tasks with nothing to move them, each to settle:";
+const SETTLE_NOTICE = "(e.effect_key like 'settle:%' or e.effect_key like 'settle-digest:%')";
+type DigestLine = { item: string; line: string };
+/** The digest lines one pass appended, flushed as one comment per digest after its item transactions commit. */
+type DigestBatch = Map<string, { ws: WorkspaceId; task: TaskId; lines: DigestLine[] }>;
+const digestLine = (number: number, title: string) => `- #${number} ${title.replace(/\s+/g, " ").trim().slice(0, 160)}`;
+const digestBody = (lines: string[]) => [DIGEST_HEADER, ...lines].join("\n");
+const digestAdded = (lines: string[]) => `${lines.length} more unarmed task${lines.length === 1 ? "" : "s"} added:\n${lines.join("\n")}`;
 /** What a requester hears of an idle item and of a parked failure (a refusal is told only to a filing module). */
 const TOLD = {
   idle: { title: "A delegated task has nothing to move it", body: "child.unarmed", notice: "decision", purpose: "idle", text: (number: number) => `Task #${number} stopped moving: ${IDLE_WHY}.` },
@@ -54,10 +64,10 @@ export type Episode = { task: TaskId; agent: AgentId; item: string; kind: Unarme
  * asked hears an idle item, or a failure when it parks: the asking agent's input, the settler's task, or, for the owner's own task,
  * nothing pushed (the claim's `owner` result is the "Needs you" line). Answers whether the filing module is the one told.
  */
-export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
-  const at = z.object({ number: z.coerce.number(), gen: z.coerce.number(), name: z.string() }).parse(
+export async function reportEpisode(w: W, e: Episode, digests?: DigestBatch): Promise<boolean> {
+  const at = z.object({ number: z.coerce.number(), gen: z.coerce.number(), name: z.string(), title: z.string() }).parse(
     (await w.tx.query(
-      `select t.number, wi.exec_gen as gen, g.name from core.tasks t, core.work_items wi, core.agents g
+      `select t.number, t.title, wi.exec_gen as gen, g.name from core.tasks t, core.work_items wi, core.agents g
        where t.workspace_id = $1 and t.id = $2 and wi.workspace_id = $1 and wi.id = $3 and g.workspace_id = $1 and g.id = $4`,
       [w.ws, e.task, e.item, e.agent],
     )).rows[0],
@@ -68,6 +78,15 @@ export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
     await requestUnarmed(w, [e.task]);
     return true;
   }
+  // A notice task's own failed or refused run is recorded on its own task, never routed as another notice: a mass pass cannot make a chain.
+  const noticeTask = e.kind !== "idle" && Boolean((await w.tx.query(`select 1 from core.effects e where e.workspace_id = $1 and e.ref_id = $2 and e.kind = 'create_task' and ${SETTLE_NOTICE} limit 1`, [w.ws, e.task])).rowCount);
+  if (!module && noticeTask) {
+    if (await claimOnce(w, episodeKey(e.item), e.item, "episode")) {
+      await notice(w, e.task, { body: `This notice's run ${e.kind === "refused" ? "was refused" : "failed"}: ${(e.reason ?? "").slice(0, 1000)}. No further notice task was filed.`, by: { kind: "system" }, effectKey: `settle-notice:${e.item}` });
+      await recordEffect(w, episodeKey(e.item), e.task, { to: "notice", why: e.kind, ...(e.reason ? { reason: e.reason.slice(0, 1000) } : {}) });
+    }
+    return true;
+  }
   // A refusal is told only to a filing module, and a parked item the check finds again was told to its requester when it parked.
   if (!module && (e.kind === "refused" || (e.kind === "parked" && e.from === "check"))) return false;
   if (!(await claimOnce(w, episodeKey(e.item), e.item, "episode"))) return Boolean(module);
@@ -76,6 +95,21 @@ export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
     return true;
   }
   const told = TOLD[e.kind === "idle" ? "idle" : "parked"];
+  const route = await requesterOf(w, e.task, told.purpose);
+  // An idle item with no asking agent is the settler's: one open digest holds every such item, so a mass pass files one task.
+  if (route.kind === "settler" && e.kind === "idle") {
+    const line = digestLine(at.number, at.title);
+    const digest = await addToSettlerDigest(w, route.agent, { task: e.task, item: e.item, number: at.number, title: at.title, line });
+    if (digest.appended) {
+      const key = `${w.ws}:${digest.task}`;
+      const pending = digests?.get(key) ?? { ws: w.ws, task: digest.task, lines: [] };
+      pending.lines.push({ item: e.item, line });
+      if (digests) digests.set(key, pending);
+      else await comment(w, digest.task, { body: digestAdded([line]), by: { kind: "system" }, effect: { key: `settle-digest-added:${e.item}`, item: e.item } });
+    }
+    await recordEffect(w, episodeKey(e.item), e.task, { to: "digest", digest: digest.task });
+    return false;
+  }
   const why = e.kind === "idle" ? IDLE_WHY : (e.reason ?? "");
   const earlier = await saidOn(w, e.task);
   // No more than the task was filed with or the run that ended held, whatever the earlier words carried.
@@ -93,6 +127,50 @@ export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
   return false;
 }
 
+/**
+ * The settler's one open digest: a task joined to an effect keyed `settle-digest:<settler>:<generation>`. A closed digest is not
+ * found, so the next generation files a new one. The body is the authoritative list; the pass's one comment wakes the settler.
+ */
+async function addToSettlerDigest(w: W, settler: AgentId, item: { task: TaskId; item: string; number: number; title: string; line: string }): Promise<{ task: TaskId; appended: boolean }> {
+  const prefix = `settle-digest:${settler}:`;
+  const open = (await w.tx.query(
+    `select t.id from core.effects e join core.tasks t on t.workspace_id = e.workspace_id and t.id::text = e.ref_id
+     where e.workspace_id = $1 and e.kind = 'create_task' and e.effect_key like $2 and ${OPEN_TASK("t")}
+     order by t.number desc limit 1`,
+    [w.ws, `${prefix}%`],
+  )).rows[0];
+  if (open) {
+    const task = TaskId.parse(open.id);
+    await w.tx.query("update core.tasks set body = case when body = '' then $3 else body || E'\\n' || $3 end, updated_at = now() where workspace_id = $1 and id = $2", [w.ws, task, item.line]);
+    return { task, appended: true };
+  }
+  const generation = z.coerce.number().parse((await w.tx.query("select count(*) as n from core.effects where workspace_id = $1 and kind = 'create_task' and effect_key like $2", [w.ws, `${prefix}%`])).rows[0]?.n);
+  const task = await createTask(w, {
+    title: DIGEST_TITLE,
+    body: digestBody([item.line]),
+    assignee: { agent: settler },
+    by: { kind: "system" },
+    authority: "external",
+    effect: { key: `${prefix}${generation + 1}`, item: settler },
+    input: { key: `${prefix}${generation + 1}`, body: { kind: "unarmed.digest", items: [{ task: item.task, number: item.number, title: item.title }] } },
+  });
+  return { task, appended: false };
+}
+
+/** One comment per digest for everything this pass appended to it; the body already holds each item. */
+async function flushDigests(store: Pick<Store, "tx">, deps: WorkDeps, digests: DigestBatch): Promise<void> {
+  for (const pending of digests.values()) {
+    if (!pending.lines.length) continue;
+    await store.tx(async (tx) => {
+      await comment({ ...deps, tx, ws: pending.ws }, pending.task, {
+        body: digestAdded(pending.lines.map((x) => x.line)),
+        by: { kind: "system" },
+        effect: { key: `settle-digest-added:${pending.lines[0]?.item}`, item: pending.lines[0]?.item ?? "" },
+      });
+    });
+  }
+}
+
 /** The task's filing authority and the ending run's (`ran`, else its newest attempt's). */
 const filedAndRan = async (w: W, e: Episode): Promise<Authority[]> => {
   const created = z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, e.task])).rows[0]);
@@ -106,11 +184,13 @@ const filedAndRan = async (w: W, e: Episode): Promise<Authority[]> => {
  * module-wait question runs between two transactions, never inside one; the second re-reads under the task lock, so a task that
  * got work, a wait or a close in between is left alone. Answers how many were reported.
  */
-async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws: WorkspaceId, task: TaskId | null): Promise<number> {
+async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws: WorkspaceId, task: TaskId | null, digests?: DigestBatch): Promise<number> {
   const found = await store.tx((tx) => candidates(tx, ws, task));
+  const batch = digests ?? new Map<string, { ws: WorkspaceId; task: TaskId; lines: DigestLine[] }>();
   let reported = 0;
   for (const c of found) {
     if (deps.waits && (await deps.waits(c.task).catch(() => true))) continue;
+    const pass: DigestBatch = new Map();
     await store.tx(async (tx) => {
       const w: W = { ...deps, tx, ws };
       // The task's lock, then the numbering lock (a child's filing holds it until it commits): the last read sees what is committed.
@@ -123,10 +203,17 @@ async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws: Worksp
         await closeOneRun(w, again.task, { kind: "system" });
         return;
       }
-      await reportEpisode(w, { task: again.task, agent: again.agent, item: again.item, from: "check", by: { kind: "system" }, ...(again.parked ? await parkedWhy(w, again) : { kind: "idle" as const }) });
+      await reportEpisode(w, { task: again.task, agent: again.agent, item: again.item, from: "check", by: { kind: "system" }, ...(again.parked ? await parkedWhy(w, again) : { kind: "idle" as const }) }, pass);
       reported++;
     });
+    // Only what committed: a rolled-back item is found again by the next pass, not announced by this one.
+    for (const [key, pending] of pass) {
+      const into = batch.get(key);
+      if (into) into.lines.push(...pending.lines);
+      else batch.set(key, pending);
+    }
   }
+  if (!digests) await flushDigests(store, deps, batch);
   return reported;
 }
 
@@ -134,20 +221,26 @@ async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws: Worksp
 export async function drainUnarmed(store: Store, deps: WorkDeps): Promise<void> {
   // Taken before it is run, so a request made while a check runs stays for the next pass; a check that fails puts its request back and the rest of the batch goes on.
   const rows = await store.pool.query("delete from core.unarmed_checks where (workspace_id, task_id) in (select workspace_id, task_id from core.unarmed_checks limit 200) returning workspace_id, task_id");
+  const digests: DigestBatch = new Map();
   for (const r of rows.rows.map((x) => z.object({ workspace_id: WorkspaceId, task_id: TaskId }).parse(x))) {
     try {
-      await checkUnarmed(store, deps, r.workspace_id, r.task_id);
+      await checkUnarmed(store, deps, r.workspace_id, r.task_id, digests);
     } catch (err) {
       // Put back for the next pass; the rest of the batch still runs.
       log("error", "unarmed", `the check of task ${r.task_id} failed, it runs again`, err);
       await store.pool.query("insert into core.unarmed_checks (workspace_id, task_id) values ($1, $2) on conflict do nothing", [r.workspace_id, r.task_id]);
     }
   }
+  await flushDigests(store, deps, digests);
 }
 
 /** The safety net: the tasks the predicate finds with no report, whatever the request path missed (normally none: it reports nothing). */
 export async function sweepUnarmed(store: Store, deps: WorkDeps): Promise<number> {
   let n = 0;
-  for (const ws of await workspaces(store)) n += await checkUnarmed(store, deps, ws, null);
+  for (const ws of await workspaces(store)) {
+    const digests: DigestBatch = new Map();
+    n += await checkUnarmed(store, deps, ws, null, digests);
+    await flushDigests(store, deps, digests);
+  }
   return n;
 }
