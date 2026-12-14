@@ -758,6 +758,14 @@ export const UNARMED = `not exists (select 1 from core.wakes k where k.workspace
   and not ${STANDING("t")}
   and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`;
 
+/**
+ * SQL over task `t`: work the agent `agent` (an SQL text expression) handed out from `t` and still waits on, whose close wakes
+ * `t` (`child.done`): an open task it filed under `t`, other than a stalled-work check (`check:`) or a standing task.
+ */
+export const HANDED_OUT = (agent: string) => `exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and ${OPEN_TASK("c")} and not ${STANDING("c")}
+  and c.created_by->>'kind' = 'agent' and c.created_by->>'agent' = ${agent}
+  and not exists (select 1 from core.task_markers m where m.workspace_id = c.workspace_id and m.task_id = c.id and m.marker like 'check:%'))`;
+
 export const ONE_RUN = "one-run";
 
 /** SQL over task `t`: the one-run close may end it: open, labelled one run, no requester or dependent, nothing armed. */

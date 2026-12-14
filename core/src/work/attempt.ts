@@ -14,7 +14,7 @@ import { lockHead, recordNotice } from "../events/index.ts";
 import { spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { reportEpisode } from "./unarmed.ts";
-import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, closeOneRun, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, ONE_RUN, ONE_RUN_IDLE, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, type W, type WorkDeps} from "./tasks.ts";
+import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, closeOneRun, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, HANDED_OUT, ONE_RUN, ONE_RUN_IDLE, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, type W, type WorkDeps} from "./tasks.ts";
 export { ONE_RUN } from "./tasks.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
 
@@ -80,7 +80,9 @@ export type AttemptCtx = {
   // A summoned task's answer, posted into the conversation it was summoned in through its source's signed reply tool (a
   // write of this attempt: the tool's review and the agent's signature apply). Undefined when the task answers nowhere else.
   // `answered`: the words went into an owner chat's own conversation (or may have, or a self-task holds them for the owner's word).
-  conversationReply(name: string, text: string): Promise<(ToolResult & { answered?: true }) | undefined>;
+  // `held`: nothing went out, as work the task handed out is still open (`replyHeld`); `closing`: this run closes its task, so no
+  // later run would answer, and its words go out now.
+  conversationReply(name: string, text: string, o?: { closing?: boolean }): Promise<(ToolResult & { answered?: true }) | "held" | undefined>;
   // A summoned answer that did not go out: the note on the task, and the owner told once per task (the people who summoned saw nothing).
   replyMissed(name: string, note: string): Promise<void>;
 };
@@ -434,6 +436,18 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
   });
 }
 
+// One reply, when done: a summoned task (`summoned`: it answers in a conversation; else one of its agent's claims is filed on it)
+// holds its conversation reply while work that agent handed out from it is still open. The close of the last of it wakes the task
+// (`child.done`), and that run posts the one reply; the summons' 👀 is the acknowledgement until then. Undefined on a task no summons filed.
+async function replyHeld(w: W, o: { task: TaskId; agent: AgentId; summoned: boolean }): Promise<boolean | undefined> {
+  const { rows } = await w.tx.query(
+    `select ${HANDED_OUT("$3::text")} as held from core.tasks t where t.workspace_id = $1 and t.id = $2
+       and ($4::boolean or exists (select 1 from core.summon_claims s where s.workspace_id = t.workspace_id and s.task_id = t.id and s.agent_id::text = $3::text and s.state = 'filed'))`,
+    [w.ws, o.task, o.agent, o.summoned],
+  );
+  return rows[0] ? z.boolean().parse(rows[0]["held"]) : undefined;
+}
+
 /** The calls one step context lends an attempt: the engine's, or, for a call from a box while the attempt waits on it, a shim. */
 type CtxStep = Pick<StepCtx, "runId" | "origKey" | "step" | "heartbeat" | "waitFor" | "sleepUntil">;
 
@@ -527,20 +541,25 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     heartbeat: () => ctx.heartbeat(),
     model: deps.model({ ref, item: i.item, step: ctx.step, effectKey: (name) => effectKey(i.item, name) }),
     tool,
-    async conversationReply(name, said) {
+    async conversationReply(name, said, o) {
       const replyTo = deps.replyTo;
       if (!replyTo) return undefined;
       // A plain read, not a journal step (every run's final would carry one): a replay that finds another target records a
       // different write under the same step, which the write record refuses as a conflict.
       const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt));
-      if (!to) return undefined;
       // An owner's chat answers from their account only where they wrote (a chat they continue on the Board, or answer an `ask` on it,
       // answers there): the same word the finish step's notice follows.
-      if (to.chat) {
+      if (to?.chat) {
         // The inputs as they stand now: a comment the run read mid-turn is one of them, as at the finish step.
         const asked = await tx(async (w) => askedBy(w, { task: i.task, origKey: ctx.origKey }, await inputsOf(w.tx, w.ws, i.item)));
         if (!(asked?.kind === "connector" && asked.connection === to.chat)) return undefined;
       }
+      // One reply, when done. Journaled on a summoned task only, so a replay after the work closed still holds what it held.
+      if (!o?.closing) {
+        const handed = await tx((w) => replyHeld(w, { task: i.task, agent: i.agent, summoned: to !== undefined }));
+        if (handed !== undefined && z.boolean().parse(await ctx.step(`${name}:held`, async () => handed))) return "held";
+      }
+      if (!to) return undefined;
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
       // A closed task the words name carries its status now.
