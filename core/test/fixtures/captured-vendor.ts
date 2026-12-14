@@ -318,7 +318,8 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
     // Passes run until nothing more lands: each round moves the clock past the next pass (and a short backoff) and waits
     // for every pass it made due. A round is short, so a pass's 10-minute budget is not spent by the clock jumping.
     // The oracle's sets: every captured event from its scope's Day 0 window (`live_since` less the history days) exactly
-    // once, nothing else; every row once, baseline exactly when it is older than that window, with the captured data.
+    // once, nothing else; every row once, baseline exactly when it is older than the scope's activation, with the captured
+    // data.
     const windowOf = (source: string) => cutoffOf(source) - historyDays * DAY_MS;
     const want = new Set(cap.events.filter((e) => e.at >= windowOf(sourceName(e.connection))).map((e) => e.key));
     const rowsWant = new Map(cap.rows.map((r) => [r.key, r]));
@@ -376,7 +377,7 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       rows: {
         missing: [...rowsWant.keys()].filter((k) => !rowsGot.has(k)).sort(),
         extra: [...rowsGot.keys()].filter((k) => !rowsWant.has(k)).sort(),
-        baselineWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && rowsGot.get(k)?.baseline !== r.at < windowOf(ROWS)).map(([k]) => k).sort(),
+        baselineWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && rowsGot.get(k)?.baseline !== r.at < cutoffOf(ROWS)).map(([k]) => k).sort(),
         dataWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && !isDeepStrictEqual(rowsGot.get(k)?.data, r.row)).map(([k]) => k).sort(),
       },
       day0Wrong: [...day0].filter(([k, d]) => beforeLive.has(k) && beforeLive.get(k) !== d).map(([k]) => k).sort(),

@@ -106,8 +106,9 @@ behind or has a gap.
 - **Change log.** Differences in a table's tracked fields are written to `<schema>.change`. Source times
   (`source_updated_at`) are kept separate and never invented.
 - **Baseline.** The first sync of a source, channel, org or board writes rows with `baseline = true` and no change-log entries.
-  Consumers skip baseline rows unless they ask for them, so backfill never looks like news.
-  History is never posted to the event log: it lives only as baseline rows.
+  Consumers skip baseline rows unless they ask for them, so backfill never looks like news. An owed recovery walk still
+  announces every item in its range as an event (`recovered: true`), but an item whose vendor time is before the scope's
+  activation is written as baseline, so `source_new` skips it while subscribers get the announcement.
 - **Ingest runs.** Each pass writes a `src_meta.ingest_run` row (source, scope, rows written, error, `status`), which the
   Board's Connections page reads for a source's last good pass.
 

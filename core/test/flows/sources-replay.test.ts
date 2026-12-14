@@ -344,7 +344,8 @@ test("captured traffic replays with no gaps or duplicates", async () => {
   expect(news.expected).toEqual({ events: 240, rows: 80 });
   // Each fault fired at least once.
   expect(Math.min(news.injected.deadCursor, news.injected.deadline, news.injected.late, news.injected.pushed)).toBeGreaterThan(0);
-  // From mid-capture: the half before `live_since` is the first connect's Day 0, announced once with `day0` (checked by `clean`).
+  // From mid-capture: the half before `live_since` is the first connect's Day 0, announced once with `day0` and kept baseline
+  // (checked by `clean`).
   expect(clean(mid)).toBe(true);
   expect(mid.expected.events).toBe(240);
 }, 240_000);

@@ -150,6 +150,30 @@ test("a history replay repairs a live row with a newer edit", () =>
     expect(await s.events()).toHaveLength(1);
   }));
 
+// An owed recovery walk announces every item it reads, but its rows are news only when their vendor time is at or after
+// live_since: a historical row stays baseline (its news watermark never moves), and a genuinely new row stays news.
+test("an owed recovery walk keeps historical rows baseline but announces them, and never hides a genuinely new row", () =>
+  run({ history: true }, async (s) => {
+    await s.commit([msg("old", at(-2 * HOUR), "v1")], { walk: "history", page: { silent: true } });
+    const [before] = await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'old'");
+    expect(before.baseline).toBe(true);
+    await s.q("update core.source_scopes set resync = $2 where workspace_id = $1 and scope = 'c1'", [s.w.ws, JSON.stringify({ from: at(-3 * HOUR), to: at(3 * HOUR), id: "w1", owed: true })]);
+    await s.commit([msg("old", at(-2 * HOUR), "v2"), msg("new", at(2 * HOUR), "fresh")], { walk: "history" });
+    // Both items are owed an announcement, so subscribers still receive recovered events.
+    expect(await s.q("select body->>'id' as id, body->>'recovered' as recovered from events.log where kind = 'message' order by position")).toEqual([
+      { id: "message:c1/old", recovered: "true" },
+      { id: "message:c1/new", recovered: "true" },
+    ]);
+    // The historical row is rewritten in place as history: baseline stays true and its news watermark never moves.
+    expect(await s.q("select text, seq, ingested_at, baseline from src_test.message where ts = 'old'")).toEqual([{ text: "v2", ...before }]);
+    // A genuinely new row in the same range is news, and the source_new predicate returns it with no historical row.
+    expect(await s.q("select ts, baseline from src_test.message order by ts")).toEqual([
+      { ts: "new", baseline: false },
+      { ts: "old", baseline: true },
+    ]);
+    expect((await s.q("select ts from src_test.messages where seq > 0 and not baseline order by seq")).map((r) => String(r.ts))).toEqual(["new"]);
+  }));
+
 test("a pushed first message in a new DM is news", () =>
   run({ liveSince: new Date(Date.now() - HOUR) }, async (s) => {
     const now = new Date().toISOString();
