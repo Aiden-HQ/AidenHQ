@@ -328,3 +328,24 @@ test("a cited thread's member word is found past the first 100 comments and in a
   expect(await decide(g, { decision_ref: "acme/api#4" })).toMatchObject({ kind: "ok" });
   expect(await decide(g, { decision_ref: "acme/api#5" })).toMatchObject({ kind: "refused", why: expect.stringContaining("no word of a member") });
 });
+
+test("a review pinned to a head or base the pull request has left is refused when it is sent, and nothing is posted", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  const OLD = "a".repeat(40);
+  const NEW = "b".repeat(40);
+  const serveReview = (head: string, base: string) => {
+    g!.vendor.state.answer = (r) => {
+      const p = path(r);
+      if (p === "/repos/acme/api/pulls/7" && r.method === "GET") return { status: 200, body: { state: "open", head: { sha: head }, base: { ref: base } } };
+      if (p === "/repos/acme/api/pulls/7/reviews" && r.method === "POST") return { status: 200, body: { id: 1 } };
+      return { status: 200, body: {} };
+    };
+  };
+  const review = (extra: Record<string, unknown>) => g!.call("github_pr_review", { repo: "acme/api", number: 7, event: "comment", body: "Looks fine.", commit_id: OLD, ...extra });
+  serveReview(NEW, "main");
+  expect(await review({})).toMatchObject({ kind: "refused", why: expect.stringContaining("moved to") });
+  serveReview(OLD, "release");
+  expect(await review({ base: "main" })).toMatchObject({ kind: "refused", why: expect.stringContaining("now targets release") });
+  expect(writes(g)).toEqual([]);
+});
