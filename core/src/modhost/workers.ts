@@ -69,6 +69,8 @@ export type Workers = {
   pid(worker: string): number | undefined;
   token(worker: string): string | undefined;
   workerOf(module: string): string | undefined;
+  /** The digest of the module's revision its worker runs now. */
+  digestOf(module: string): string | undefined;
   /**
    * Readies a pass of revisions' code before any of them publishes: each slot the pass touches gets one new worker serving
    * the pass's code beside its other modules, and answers for each revision, while the running workers keep serving.
@@ -483,6 +485,7 @@ export function startWorkers(d: WorkersDeps): Workers {
       return w ? d.mint(tokenId(w), w.gen) : undefined;
     },
     workerOf: (module) => byModule.get(module)?.id,
+    digestOf: (module) => byModule.get(module)?.modules.find((x) => x.name === module)?.digest,
     async stage(mods) {
       const pass = new Map(mods.map((m) => [m.name, m]));
       // What a slot serves once the `admitted` revisions are in: its running modules, each admitted revision in its own slot
