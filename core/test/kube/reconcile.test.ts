@@ -210,6 +210,18 @@ describe("holds", () => {
     await w.restart().rec.reconcile();
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(0);
   });
+  test("a module service restart answers once its replacement rolled out, and unknown when it did not in time", async () => {
+    const w = make();
+    await w.rec.reconcile();
+    w.k.objects.set("deployments/notes", { apiVersion: "apps/v1", kind: "Deployment", metadata: { name: "notes", labels: { "aidenhq.ai/owner": "host", "aidenhq.ai/part": "release" }, resourceVersion: "1" }, spec: { replicas: 1, template: { metadata: {}, spec: {} } }, status: { observedGeneration: 1, replicas: 1, updatedReplicas: 1, availableReplicas: 1 } });
+    // The replacement never becomes available (an image that can't be pulled).
+    w.k.rollout = (d) => d.spec?.template?.metadata?.annotations?.["aidenhq.ai/restarted"] === undefined;
+    const stuck = await call(w, "POST", "/restart", { service: "notes" });
+    expect([stuck.status, ((await stuck.json()) as { error: string }).error]).toEqual([409, "unknown"]);
+    w.k.rollout = () => true;
+    const done = await call(w, "POST", "/restart", { service: "notes" });
+    expect([done.status, await done.json()]).toEqual([200, { restarted: "notes" }]);
+  });
 });
 
 describe("node moves and restarts", () => {
