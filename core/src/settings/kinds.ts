@@ -26,7 +26,7 @@ export type SettingsPorts = {
   // The fetch a module's declared secret probe goes through (the global one when unset).
   fetch?: typeof fetch;
   // Whether `name` is the owner's password: the "Your name" setting reaches every agent's prompt, so it never holds it.
-  nameIsOwnerPassword?(ws: WorkspaceId, name: string): Promise<boolean>;
+  nameIsOwnerPassword?(tx: Tx, ws: WorkspaceId, name: string): Promise<boolean>;
   validate?(ws: WorkspaceId, module: string, input: { settings: Record<string, unknown> } | { secret: { name: string; key?: string; op: "set" | "clear" } }): Promise<{ ok: true } | { ok: false; errors: { field: string; message: string }[] }>;
 };
 export type KindCtx = { catalog: Catalog; ports: SettingsPorts; now: Date };
@@ -66,8 +66,8 @@ const testUser = shaped(TestUser, "test_user must be { email, apps }: an email a
 // The rules a core setting needs beyond its declared type, by key: shapes the gateway or the apps platform read, and the checks that need the database.
 const CORE_CHECKS = new Map<string, CoreCheck>(Object.entries<CoreCheck>({
   teams: (tx, ws, after) => teamsProblem(tx, ws, after),
-  async owner_name(_tx, ws, after, ctx) {
-    if (typeof after !== "string" || !(await ctx.ports.nameIsOwnerPassword?.(ws, after))) return undefined;
+  async owner_name(tx, ws, after, ctx) {
+    if (typeof after !== "string" || !(await ctx.ports.nameIsOwnerPassword?.(tx, ws, after))) return undefined;
     return refuse("invalid", "That looks like your password. Enter your name.");
   },
   async agent_offers(tx, ws, after) {

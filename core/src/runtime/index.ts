@@ -221,9 +221,9 @@ export async function startCore(
   const ports: SettingsPorts = {
     ...settingsBase,
     // A padded spelling still reads as the password, as in the board's greeting.
-    nameIsOwnerPassword: async (w, name) => {
-      const owner = await store.tx((tx) => ownerId(tx, w));
-      return owner !== undefined && ((await identity.nameIsCredential(owner, name)) || (name.trim() !== name && (await identity.nameIsCredential(owner, name.trim()))));
+    nameIsOwnerPassword: async (tx, w, name) => {
+      const owner = await ownerId(tx, w);
+      return owner !== undefined && ((await identity.nameIsCredential(owner, name, tx)) || (name.trim() !== name && (await identity.nameIsCredential(owner, name.trim(), tx))));
     },
   };
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
