@@ -285,15 +285,15 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       // An item's own `requiredBy` decides its row and its events alike (bulk ingest off keeps only what features need).
       if (item.requiredBy !== undefined && !ctx.writes(item.table ?? "", item.requiredBy)) return { up, appended };
       if (table && item.row && ctx.writes(table.name, item.requiredBy)) {
-        const { baseline } = classify(item, "new", liveSince, { silent, owed });
-        const born = classify(item, "new", liveSince, { silent, owed, late }).baseline;
+        const { baseline } = classify(item, "new", liveSince, { silent, owed, activation });
+        const born = classify(item, "new", liveSince, { silent, owed, late, activation }).baseline;
         ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, born, history, tombstone: item.tombstone === true, present: item.present === true }));
       }
       // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
       const t = r ? tables.get(r.table) : undefined;
       if (r && t && !history && ctx.writes(t.name)) await replaceIn(tx, ws, schemaOf(key.source), t, r);
-      const { announce, recovered } = classify(item, up, liveSince, { silent, owed, late });
+      const { announce, recovered } = classify(item, up, liveSince, { silent, owed, late, activation });
       if (!announce) return { up, appended };
       // Derived from the row as stored, when it moved or is owed; a tombstone's explicit events lose their text too.
       // A recovery re-read of an unchanged row keys as a new row: its first announcement, or the one a silent read never made.

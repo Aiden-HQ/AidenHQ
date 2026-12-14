@@ -150,28 +150,34 @@ test("a history replay repairs a live row with a newer edit", () =>
     expect(await s.events()).toHaveLength(1);
   }));
 
-// An owed recovery walk announces every item it reads, but its rows are news only when their vendor time is at or after
-// live_since: a historical row stays baseline (its news watermark never moves), and a genuinely new row stays news.
+// An owed recovery walk announces every item it reads, but its rows are news only when they happened after the account's
+// activation: a historical row stays baseline (its news watermark never moves), and a genuinely new row is never hidden, even
+// when it predates a scope discovered later.
 test("an owed recovery walk keeps historical rows baseline but announces them, and never hides a genuinely new row", () =>
   run({ history: true }, async (s) => {
-    await s.commit([msg("old", at(-2 * HOUR), "v1")], { walk: "history", page: { silent: true } });
+    // The account activated 10 hours before this scope started, so an item in between is new to the account but before the scope.
+    await s.q("update core.source_accounts set live_since = $1", [at(-10 * HOUR)]);
+    await s.commit([msg("old", at(-12 * HOUR), "v1")], { walk: "history", page: { silent: true } });
     const [before] = await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'old'");
     expect(before.baseline).toBe(true);
-    await s.q("update core.source_scopes set resync = $2 where workspace_id = $1 and scope = 'c1'", [s.w.ws, JSON.stringify({ from: at(-3 * HOUR), to: at(3 * HOUR), id: "w1", owed: true })]);
-    await s.commit([msg("old", at(-2 * HOUR), "v2"), msg("new", at(2 * HOUR), "fresh")], { walk: "history" });
-    // Both items are owed an announcement, so subscribers still receive recovered events.
-    expect(await s.q("select body->>'id' as id, body->>'recovered' as recovered from events.log where kind = 'message' order by position")).toEqual([
-      { id: "message:c1/old", recovered: "true" },
-      { id: "message:c1/new", recovered: "true" },
+    await s.q("update core.source_scopes set resync = $2 where workspace_id = $1 and scope = 'c1'", [s.w.ws, JSON.stringify({ from: at(-13 * HOUR), to: at(3 * HOUR), id: "w1", owed: true })]);
+    await s.commit([msg("old", at(-12 * HOUR), "v2"), msg("post", at(-5 * HOUR), "account news"), msg("new", at(2 * HOUR), "fresh")], { walk: "history" });
+    // All items are owed an announcement, so subscribers still receive recovered events; only items before activation are day0.
+    expect(await s.q("select body->>'id' as id, body->>'recovered' as recovered, body->>'day0' as day0 from events.log where kind = 'message' order by position")).toEqual([
+      { id: "message:c1/old", recovered: "true", day0: "true" },
+      { id: "message:c1/post", recovered: "true", day0: null },
+      { id: "message:c1/new", recovered: "true", day0: null },
     ]);
     // The historical row is rewritten in place as history: baseline stays true and its news watermark never moves.
     expect(await s.q("select text, seq, ingested_at, baseline from src_test.message where ts = 'old'")).toEqual([{ text: "v2", ...before }]);
-    // A genuinely new row in the same range is news, and the source_new predicate returns it with no historical row.
+    // Items after account activation are news, even before the later scope's own live_since, and the source_new predicate
+    // returns both without any historical row.
     expect(await s.q("select ts, baseline from src_test.message order by ts")).toEqual([
       { ts: "new", baseline: false },
       { ts: "old", baseline: true },
+      { ts: "post", baseline: false },
     ]);
-    expect((await s.q("select ts from src_test.messages where seq > 0 and not baseline order by seq")).map((r) => String(r.ts))).toEqual(["new"]);
+    expect((await s.q("select ts from src_test.messages where seq > 0 and not baseline order by seq")).map((r) => String(r.ts))).toEqual(["post", "new"]);
   }));
 
 test("a pushed first message in a new DM is news", () =>
