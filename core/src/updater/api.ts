@@ -9,7 +9,7 @@ import { compareCore, isDev, lastRun, night, runningOf, settled } from "./decide
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused, SelfUpdateRequired } from "./manifest.ts";
 import type { PendingSelfUpdate, PendingSelfUpdateStore } from "./pending.ts";
-import { SelfUpdated } from "./run.ts";
+import { Restart, SelfUpdated } from "./run.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
 import type { TelemetryHost } from "../kinds/telemetry.ts";
@@ -215,7 +215,7 @@ export function createApi(d: ApiDeps) {
         try {
           await d.selfUpdate(self.release, self.updater);
         } catch (e) {
-          if (!(e instanceof SelfUpdated)) await d.pendingSelfUpdate?.clear();
+          if (!(e instanceof SelfUpdated) && !(e instanceof Restart)) await d.pendingSelfUpdate?.clear();
           throw e;
         }
       }
@@ -305,7 +305,7 @@ export function createApi(d: ApiDeps) {
         return refuse(404, "not_found");
       } catch (e) {
         // The updater replaced its binary for this request: the service must restart into it, never answer 500.
-        if (e instanceof SelfUpdated) throw e;
+        if (e instanceof SelfUpdated || e instanceof Restart) throw e;
         if (e instanceof Busy) return refuse(409, "busy", { why: e.message });
         if (e instanceof RateLimited) return refuse(429, "rate_limited", { why: e.message, retry_at: e.resetAt });
         console.error(`updater api: ${req.method} ${pathname} failed`, e);
