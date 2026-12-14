@@ -1,8 +1,10 @@
 // Runs locally what CI would run for your diff: node scripts/ci-local.ts [--base <ref>] [--list] [--fast]
 // The selection and each command are CI's own (.github/ci/select.ts, areas.json, `run`): the suites the diff touches and core's
 // affected flow tests (`select.ts core`, on the Postgres `cd core && bun run db` starts). In an agent box (`AIDENHQ_SANDBOX_TOKEN` set)
-// or a checkout `aidenhq ship checkout` made (a ship fix round), core's flows are only the changed tests and the touched modules' own,
-// and CI runs the full import-graph set. The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only. --fast (`bun run aidenhq:fast-check`) is an agent's quick loop: the typecheck of each installed package the diff touches, then the lint.
+// or a checkout `aidenhq ship checkout` made (a ship fix round), ordinary changes run only the changed tests and the touched modules' own
+// flows, while shared-root changes still run every flow; CI runs the full import-graph set. The diff is the merge-base with the base
+// (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only. --fast
+// (`bun run aidenhq:fast-check`) is an agent's quick loop: the typecheck of each installed package the diff touches, then the lint.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,10 +95,13 @@ async function main() {
   const fix = fixBase !== undefined;
   const inBox = process.env["AIDENHQ_SANDBOX_TOKEN"] !== undefined;
   const narrow = fix || inBox;
-  const flows = scope === "none" ? [] : narrow ? coreExtra(files, coreTests(join(root, "core"))).map((f) => `./${f}`) : lines(selectCore("core"));
+  const allFlows = scope === "all";
+  const flows = scope === "none" ? [] : narrow && !allFlows ? coreExtra(files, coreTests(join(root, "core"))).map((f) => `./${f}`) : lines(selectCore("core"));
   if (narrow) {
     const where = [fix ? "ship fix round" : "", inBox ? "agent box" : ""].filter(Boolean).join("/");
-    console.log(`Narrow core flows (${where}): the changed tests and the touched modules' own, and CI runs the full import-graph set.`);
+    console.log(allFlows
+      ? `Full core flows (${where}): shared-root changes run every flow, as in CI.`
+      : `Narrow core flows (${where}): the changed tests and the touched modules' own, and CI runs the full import-graph set.`);
   }
   for (const f of flows) console.log(`  core flow ${f}`);
   console.log("  supply-chain (always): npm-age.ts, pins.ts");
