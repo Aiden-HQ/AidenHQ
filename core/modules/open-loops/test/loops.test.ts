@@ -139,7 +139,7 @@ test("a loop with no conversation (a meeting commitment) cannot be chased and sa
   expect((await x.q("select 1 from core.comments where task_id = $1 and body like '%cannot chase%'", [id])).length).toBe(1);
 }, 180_000);
 
-test("a conversation that cannot be read keeps the loop owed and forbids a chase", async () => {
+test("a conversation that cannot be read keeps the loop owed, backs off for a day and forbids a chase", async () => {
   h = await loopsWorld();
   const x = h;
   await waitingOn(x, "e", { origin: { ...ORIGIN, conversation: "slack:CFAIL:1700000000.000100", thread: "1700000000.000100" }, counterparty: { name: "Sam" } });
@@ -148,6 +148,10 @@ test("a conversation that cannot be read keeps the loop owed and forbids a chase
   const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
   const loop = (due?.loops as Dict[])[0] as Dict;
   expect(String(loop.read_failed)).toContain("channel_not_found");
+  const failed = await obligation(x, "test:e");
+  expect(failed.read_failed).toContain("channel_not_found");
+  // The failed read pushes the next look a day out instead of leaving the claim query's 30–60 minute cadence.
+  expect(Date.parse(String(failed.next_at)) - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
   const [refused] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:e", outcome: "chased", draft: "x" } }]);
   expect(String(refused?.refused)).toContain("could not be read");
   // No outcome is accepted on a read that failed: not delivered, and not a wait that would postpone the retry.
@@ -155,6 +159,40 @@ test("a conversation that cannot be read keeps the loop owed and forbids a chase
     const [r] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:e", outcome } }]);
     expect(String(r?.refused)).toContain("could not be read");
   }
+  // The claim's 30-minute lease lapsing does not wake another run for the same failed read.
+  await rows(x, "update mod_open_loops.obligations set claim_until = now() - interval '1 minute' where key = $1", ["test:e"]);
+  await tick(x, "5b");
+  const at = (await rows(x, "select position from events.log where source = 'open-loops' and source_id = $1", ["tick:work:5b"]))[0];
+  expect(at?.position).toBeTruthy();
+  await until("the dispatcher runs the tick", async () => {
+    await x.core.pass();
+    const own = (await rows(x, "select position from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = 'open-loops' and handler = 'own'", [x.ws]))[0];
+    return own && at && Number(own.position) >= Number(at.position);
+  }, 20_000);
+  const waiting = await obligation(x, "test:e");
+  expect(waiting.claim).toBe(claim);
+  expect(waiting.fails).toBe(failed.fails);
+  // A successful reread under the same claim clears the failure and restores the normal retry schedule.
+  await rows(x, "update mod_open_loops.obligations set resource = 'C1' where key = $1", ["test:e"]);
+  const [recovered] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const readable = (recovered?.loops as Dict[])[0] as Dict;
+  expect(readable.read_failed).toBeUndefined();
+  expect(JSON.stringify(readable.thread)).toContain("(C1:1700000000.000100)");
+  const recoveredRow = await obligation(x, "test:e");
+  expect(recoveredRow.read_failed).toBeNull();
+  expect(Date.parse(String(recoveredRow.next_at))).toBeLessThanOrEqual(Date.now() + 60_000);
+  // A fresh claim after the lease then lets a normal judgment settle the loop and resume its schedule.
+  await rows(x, "update mod_open_loops.obligations set claim = null, claim_until = null where key = $1", ["test:e"]);
+  const retry = await handOff(x, "test:e", "5c");
+  const [again] = await asAgent(x, [{ tool: "loops_due", args: { claim: retry } }]);
+  const reread = (again?.loops as Dict[])[0] as Dict;
+  expect(reread.read_failed).toBeUndefined();
+  const [accepted] = await asAgent(x, [{ tool: "loop_decide", args: { claim: retry, rev: reread.rev, key: "test:e", outcome: "waiting" } }]);
+  expect(accepted?.settled).toBe(true);
+  const resumed = await obligation(x, "test:e");
+  expect(resumed.claim).toBeNull();
+  expect(resumed.read_failed).toBeNull();
+  expect(Date.parse(String(resumed.next_at))).toBeGreaterThan(Date.now());
 }, 180_000);
 
 test("an ordinary message in the chat, with no thread root, is evidence for the open ask in that chat", async () => {

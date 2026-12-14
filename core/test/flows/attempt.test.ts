@@ -788,31 +788,36 @@ test("skip_if_active: an overlapping slot is skipped and recorded, a slot after 
   }
   let at = new Date(minute);
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
-  await s.pass();
-  const titles = async () => (await w.q("select id from core.tasks where title = 'daily'")).map((r) => r.id as TaskId);
-  // Three slots were due: the first filed, the others found it running.
-  expect(await titles()).toHaveLength(1);
-  expect(await w.events("schedule.skipped")).toHaveLength(2);
-  await entered.promise;
-  at = new Date(minute + 60_000);
-  await s.pass();
-  expect(await titles()).toHaveLength(1);
-  expect(await w.events("schedule.skipped")).toHaveLength(4);
-  const second = latch();
-  w.bodies.set(a, async () => {
-    await second.promise;
-    return {};
-  });
-  gate.resolve();
-  const [first] = await titles();
-  await w.settled(first as TaskId);
-  at = new Date(minute + 120_000);
-  await s.pass();
-  second.resolve();
-  await s.close();
-  // Both lines are due again: one files, the other sees it running.
-  expect(await titles()).toHaveLength(2);
-  expect(await w.events("schedule.skipped")).toHaveLength(5);
+  try {
+    const titles = async () => (await w.q("select id from core.tasks where title = 'daily'")).map((r) => r.id as TaskId);
+    const skipped = async () => (await w.events("schedule.skipped")).length;
+    // A slot whose routine a delivery is working defers to the next pass: pass until the expected state is reached.
+    const passUntil = (what: string, done: () => Promise<boolean>) =>
+      until(what, async () => {
+        await s.pass();
+        return await done();
+      });
+    // Three slots were due: the first filed, the others found it running.
+    await passUntil("the first slot files and the others skip", async () => (await titles()).length === 1 && (await skipped()) === 2);
+    await entered.promise;
+    at = new Date(minute + 60_000);
+    await passUntil("the next slots skip", async () => (await skipped()) === 4);
+    expect(await titles()).toHaveLength(1);
+    const second = latch();
+    w.bodies.set(a, async () => {
+      await second.promise;
+      return {};
+    });
+    gate.resolve();
+    const [first] = await titles();
+    await w.settled(first as TaskId);
+    at = new Date(minute + 120_000);
+    // Both lines are due again: one files, the other sees it running.
+    await passUntil("one line files and the other skips", async () => (await titles()).length === 2 && (await skipped()) === 5);
+    second.resolve();
+  } finally {
+    await s.close();
+  }
 });
 
 test("skip_if_active: a routine's subscription standing task holds its cron slot, which files once that run ends", async () => {
@@ -853,35 +858,35 @@ test("skip_if_active: a routine's subscription standing task holds its cron slot
   await entered.promise;
   let at = new Date(minute);
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
-  const cronRuns = async () => (await w.q("select id from core.tasks where title = 'daily' and schedule_id is not null")).map((r) => r.id as TaskId);
-  await s.pass();
-  // A consumer pass may hold the routine's lock and defer the slot to the next pass, so wait for the pass that takes it.
-  await until("the standing task holds its slot", async () => (await w.events("schedule.skipped")).length === 1, 5_000);
-  // The cron slot found the standing task live: it filed nothing and said why.
-  expect(await cronRuns()).toHaveLength(0);
-  // Once the standing run ends and answers its input, the next slot files a run of its own.
-  gate.resolve();
-  // The run's finish transaction also answers its input; wait for the run to end, or the next slot can still see it live.
-  await w.settled(standing);
-  await until(
-    "the standing run answers its input",
-    async () => {
-      const p = await w.pending(a, standing);
-      return p !== undefined && BigInt(p.revision) === BigInt(p.acked);
-    },
-    5_000,
-  );
-  at = new Date(minute + 60_000);
-  await until(
-    "the next slot files a run of its own",
-    async () => {
-      await s.pass();
-      return (await cronRuns()).length === 1;
-    },
-    5_000,
-  );
-  await s.close();
-  expect(await w.events("schedule.skipped")).toHaveLength(1);
+  try {
+    const cronRuns = async () => (await w.q("select id from core.tasks where title = 'daily' and schedule_id is not null")).map((r) => r.id as TaskId);
+    // A slot whose routine a delivery is working defers to the next pass: pass until the expected state is reached.
+    const passUntil = (what: string, done: () => Promise<boolean>) =>
+      until(what, async () => {
+        await s.pass();
+        return await done();
+      });
+    // The cron slot found the standing task live: it filed nothing and said why.
+    await passUntil("the cron slot skips", async () => (await w.events("schedule.skipped")).length === 1);
+    expect(await cronRuns()).toHaveLength(0);
+    // Once the standing run ends and answers its input, the next slot files a run of its own.
+    gate.resolve();
+    // The run's finish transaction also answers its input; wait for the run to end, or the next slot can still see it live.
+    await w.settled(standing);
+    await until(
+      "the standing run answers its input",
+      async () => {
+        const p = await w.pending(a, standing);
+        return p !== undefined && BigInt(p.revision) === BigInt(p.acked);
+      },
+      5_000,
+    );
+    at = new Date(minute + 60_000);
+    await passUntil("the next slot files a run", async () => (await cronRuns()).length === 1);
+    expect(await w.events("schedule.skipped")).toHaveLength(1);
+  } finally {
+    await s.close();
+  }
 });
 
 test("only_if open_work: a slot passes unrun, with its reason, until the agent has an open task of its own", async () => {
