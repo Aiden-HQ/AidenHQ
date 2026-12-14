@@ -86,6 +86,12 @@ test("gmail_label removing a mix plans only the existing user label's id", async
   expect(p).toEqual({ requests: [{ method: "POST", path: `${gmail}/threads/t-0001/modify`, body: { addLabelIds: [], removeLabelIds: ["Label_1"] } }] });
 });
 
+test("gmail_label resolves add and remove separately: a real add remains beside an absent remove", async () => {
+  const { g } = labelFake(LABELS);
+  const p = await gmailWrites.gmail_label!.plan({ thread_id: "t-0001", add: ["Clients"], remove: ["Aiden"] }, ctx(g));
+  expect(p).toEqual({ requests: [{ method: "POST", path: `${gmail}/threads/t-0001/modify`, body: { addLabelIds: ["Label_1"], removeLabelIds: [] } }] });
+});
+
 test("gmail_label removing an existing user label plans threads/modify with its id", async () => {
   const { g } = labelFake(LABELS);
   const p = await gmailWrites.gmail_label!.plan({ thread_id: "t-0002", remove: ["Follow up"] }, ctx(g));

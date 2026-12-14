@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { checkPlan } from "../../src/modhost/index.ts";
+import { checkPlan, Plan, Rendered } from "../../src/modhost/index.ts";
 
 // A plan's `expect` read-back: a GET after the plan's one write (one, or one per thread of a batch), so what each proves covers everything written before it.
 type PlanRequest = Extract<Parameters<typeof checkPlan>[1]["plan"], { requests: unknown }>["requests"][number];
@@ -21,6 +21,25 @@ const verify = { format: "json" as const, routes: ["POST /v1/labels", "GET /v1/l
 const write: PlanRequest = { method: "POST", path: "/v1/labels", body: { add: "INBOX" } };
 const readBack: PlanRequest = { method: "GET", path: "/v1/labels/x", expect: { at: "/labels", includes: "INBOX", why: "it did not land" } };
 const check = (requests: PlanRequest[]) => checkPlan(connection, { tool: { verify }, plan: { requests }, args: {}, allowHttp: false });
+
+test("empty plans parse for both the plan and its stored form, while malformed plans remain invalid", () => {
+  expect(Plan.parse({ requests: [] })).toEqual({ requests: [] });
+  expect(Rendered.parse({ requests: [] })).toEqual({ requests: [] });
+  expect(Plan.parse({ requests: [], report: { note: "nothing to do" } })).toEqual({ requests: [], report: { note: "nothing to do" } });
+  expect(Rendered.parse({ requests: [], report: { note: "nothing to do" } })).toEqual({ requests: [], report: { note: "nothing to do" } });
+  expect(() => Plan.parse({ requests: [{ method: "POST" }] })).toThrow();
+  expect(() => Rendered.parse({ requests: [{ method: "POST" }] })).toThrow();
+  expect(() => Plan.parse({ requests: [], unexpected: true })).toThrow();
+  expect(() => Rendered.parse({})).toThrow();
+});
+
+test("an empty plan still fails when the tool requires a request count or a route-scoped pointer", async () => {
+  const counted = { format: "json" as const, requests: 1 };
+  expect(await checkPlan(connection, { tool: { verify: counted }, plan: { requests: [] }, args: {}, allowHttp: false })).toContain("sends exactly 1");
+  const routed = { format: "json" as const, routes: ["POST /v1/labels"], content: { arg: "text", at: "/text", route: "POST /v1/labels" } };
+  expect(await checkPlan(connection, { tool: { verify: routed }, plan: { requests: [] }, args: { text: "hello" }, allowHttp: false })).toContain("text is given, and no request is on POST /v1/labels");
+  expect(await checkPlan(connection, { tool: { verify: routed }, plan: { requests: [] }, args: {}, allowHttp: false })).toBeUndefined();
+});
 
 test("read-backs are GETs after the plan's one write, one or many, and no write may follow one", async () => {
   // One write then one read-back (the single restore), and one write then a read-back per thread (a batch restore).
