@@ -48,8 +48,8 @@ function eventFields(e: { title?: string | undefined; start?: string | undefined
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-/** Refuses a timed change onto a time another event holds, so a time that filled up since the owner chose it is reported, never double-booked. `except` is the event being created or moved. All-day events are not checked. */
-async function assertFree(c: Ctx, e: { start: string; end: string; timezone?: string | undefined }, except: string, allow?: boolean): Promise<void> {
+/** Refuses a timed change onto a time another event holds, so a time that filled up since the owner chose it is reported, never double-booked. `except` is the event being created or moved, or the ids left out of the check. All-day events are not checked. */
+async function assertFree(c: Ctx, e: { start: string; end: string; timezone?: string | undefined }, except: string | readonly string[], allow?: boolean): Promise<void> {
   const range = conflictRange({ start: e.start, end: e.end, ...(e.timezone ? { timezone: e.timezone } : {}) });
   if (!range || allow) return;
   const { events, timeZone } = await rawEvents(c.g, iso(range[0]), iso(range[1]));
@@ -95,6 +95,7 @@ const Create = z.object({
   location,
   timezone,
   recurrence,
+  replaces: z.string().min(1).max(1024).optional().describe("The id of the recurring series this one replaces: the conflict check leaves that series' occurrences out, so a replacement can be created before the old series is deleted; every other event still counts as taken"),
   request_key: z.string().min(1).max(200).describe("One fixed string per booking you intend (e.g. the task id and the slot); reuse it when retrying"),
   allow_conflict: allowConflict,
   send_updates: sendUpdates,
@@ -120,7 +121,7 @@ const Update = z.object({
 
 export const calendarWrites: Record<string, Write> = {
   calendar_create_event: write(
-    "Create an event on your calendar and invite attendees (Google emails them per send_updates; you are always on the guest list). description (optional) is the event's agenda or notes; when given, code appends the agent signature to it. meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence, and a timed series needs timezone. A time another event holds is refused (nothing is created) unless allow_conflict: for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key names the same event. Reviewed before it runs. With attendees and send_updates other than none, description is required (it carries the signature).",
+    "Create an event on your calendar and invite attendees (Google emails them per send_updates; you are always on the guest list). description (optional) is the event's agenda or notes; when given, code appends the agent signature to it. meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence, and a timed series needs timezone. A time another event holds is refused (nothing is created) unless allow_conflict or replaces (the recurring series this one supersedes): for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key names the same event. Reviewed before it runs. With attendees and send_updates other than none, description is required (it carries the signature).",
     Create,
     async (a, c) => {
       const id = eventIdFor("primary", a.request_key);
@@ -131,7 +132,12 @@ export const calendarWrites: Record<string, Write> = {
       // The key names one event: one already made under it (a retry whose answer was lost) is reported, never made twice.
       const made = await c.g.get(GEvent, eventsUrl(c.g, id)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
       if (made) throw new Refused(made.status === "cancelled" ? `request_key ${a.request_key} names an event that was made and then cancelled (${id}): use a new key to book again` : `this booking already exists: event ${id} was made with request_key ${a.request_key}; read it with calendar_get_event`);
-      await assertFree(c, a, id, a.allow_conflict);
+      const replaced = a.replaces === undefined
+        ? undefined
+        : await c.g.get(GEvent, eventsUrl(c.g, a.replaces)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+      if (a.replaces !== undefined && replaced === undefined) throw new Refused(`there is no event ${a.replaces} on this calendar to replace: read the series with calendar_get_event and pass its id`);
+      if (replaced !== undefined && !replaced.recurrence?.length) throw new Refused(`${a.replaces} is not a repeating series: pass the series master's id in replaces, or leave replaces out`);
+      await assertFree(c, a, a.replaces ? [id, a.replaces] : id, a.allow_conflict);
       const body = {
         id,
         ...eventFields(a),
