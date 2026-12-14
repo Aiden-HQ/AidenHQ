@@ -252,8 +252,8 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         // A revision that reports failed leaves neither new host state nor new settings.
         const r = await d.apply(previous, next, commit);
         if (!r.ok) {
-          if (!isDeepStrictEqual(previous.exposure, next.exposure)) await d.alert(`exposure:${c.revision}`, `Switching to ${next.exposure.mode} failed (${r.hop}); the board stays on ${previous.exposure.mode}${r.restored ? "" : ", and it did not come back: run the installer again to repair access"}.`);
-          else if (!r.restored) await d.alert(`settings:${c.revision}`, `A settings change failed (${r.hop}), and the previous settings did not come back: run the installer again to repair the host.`);
+          if (!isDeepStrictEqual(previous.exposure, next.exposure)) await d.alert(`exposure:${c.revision}`, `Switching to ${next.exposure.mode} failed (${r.hop}); the board stays on ${previous.exposure.mode}${r.restored ? "" : ", and it did not come back"}.`);
+          else if (!r.restored) await d.alert(`settings:${c.revision}`, `A settings change failed (${r.hop}), and the previous settings did not come back.`);
           return failed(r.hop);
         }
       }

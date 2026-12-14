@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.3.0
 name: telegram
 title: Your Telegram account
 description: "Connects your own Telegram account (set up at my.telegram.org): your chats are stored and triaged for what you owe or are asked, and agents can read, draft and (reviewed) send as you."
@@ -48,11 +48,14 @@ connections:
         none: a draft is saved unsent in the owner's own input box and carries no agent signature
       telegram_send:
         signs: text
+        to_person: true
       telegram_reply:
         signs: text
+        to_person: true
       # The kernel's summoned reply (sources.telegram.summon.reply): bound to the conversation, never an agent's own call.
       telegram_summon_reply:
         signs: text
+        to_person: true
       telegram_react:
         none: an emoji reaction carries no message text
       telegram_summon_react:
@@ -61,6 +64,7 @@ connections:
         refuse: a native forward sends someone else's words and can carry no agent signature
       telegram_edit_own:
         signs: text
+        to_person: true
       telegram_delete_own:
         none: deletes the owner's own message; it sends no text
       telegram_delete_incoming:
