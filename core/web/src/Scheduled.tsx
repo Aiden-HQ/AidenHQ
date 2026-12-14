@@ -112,7 +112,7 @@ function ScheduleRow({ r, stale, reload }: { r: ScheduledRow; stale: boolean; re
       </div>
       {editing && (
         <form className="sched-change" onSubmit={(e) => (e.preventDefault(), readSchedule(text).ok && void change())}>
-          <ScheduleField value={text} onChange={setText} zone={r.tz} />
+          <ScheduleField value={text} onChange={setText} zone={r.tz} disabled={busy} />
           <div className="sched-change-actions">
             <button className="btn sm" type="button" onClick={() => setEditing(false)}>Cancel</button>
             <button className="btn sm primary" disabled={busy || !readSchedule(text).ok}>Save</button>

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { AddConnection } from "../src/AddConnection";
 import { ConnectionsView } from "../src/Connections";
-import { resetEventsForTest } from "../src/events";
+import { refetchMounted, resetEventsForTest } from "../src/events";
 import { stubGlobal } from "./stubs";
 import { fakeEvents, mountNode, settle, typeInto, unmount } from "./render";
 
@@ -91,6 +91,28 @@ describe("Add connection", () => {
 
 });
 
+describe("Add connection re-test", () => {
+  it("keeps a tool the owner switched off while the re-test was out", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let tries = 0;
+    const found = { ok: true, tools: [{ name: "search", description: "find", proposed: "read" }, { name: "post", description: "send", proposed: "write" }] };
+    const { el } = await mount(createElement(AddConnection, { prefill: new URLSearchParams("name=notes&url=https%3A%2F%2Fmcp.example.com%2Fmcp&header=X-Api-Key"), onDone: () => {}, onCancel: () => {} }), {
+      "GET /api/agents": () => roster,
+      "GET /api/connections": () => tile,
+      "POST /api/connections/added/try": async () => (++tries === 2 && (await gate), found),
+    });
+    await act(async () => button(el, "Key or token").click());
+    await typeInto(input(el, "Value"), KEY);
+    await act(async () => button(el, "Test").click());
+    await settle();
+    await act(async () => button(el, "Test").click());
+    await act(async () => el.querySelector<HTMLElement>("[aria-label='Use post']")!.click());
+    await act(async () => (release(), await settle()));
+    expect(el.querySelector<HTMLElement>("[aria-label='Use post']")?.getAttribute("aria-checked")).toBe("false");
+  });
+});
+
 describe("An added connection's detail", () => {
   const def = { label: "Notes", kind: "mcp", url: "https://mcp.example.com/mcp", auth: { mode: "header", header: "Authorization" }, tools: [{ name: "search", class: "read", on: true }, { name: "post", class: "write", on: true }, { name: "wipe", class: "destructive", on: true }], guide: null, reviewAll: false, testPath: null, revision: 5 };
   const added = { name: "notes", module: "added", title: "Notes", kind: "connection", view: { state: "connected", label: "Connected" }, account: null, lines: null, accounts: null, connectedAt: null, lastOkAt: null, signin: null, setup: null, bulkIngest: false, tools: { read: 0, write: 0 }, usedBy: [], def };
@@ -171,6 +193,28 @@ describe("An added connection's detail", () => {
     expect(document.body.textContent).toContain("changed since it was read");
     expect(stale.held.a1).toEqual([]);
     expect(again.sent.filter((s) => s.path === "/api/settings").map((s) => (s.body as { changes: { base: number }[] }).changes[0]!.base)).toEqual([2]);
+  });
+
+  it("keeps a grant the owner changed while a newer definition's access read was out", async () => {
+    const state = { held: { a1: ["search"] } as Record<string, string[]>, revs: { a1: 2 } as Record<string, number>, revision: 5, gate: null as Promise<void> | null };
+    const routes = routesFor(state);
+    const { sent } = await mount(createElement(ConnectionsView, {}), {
+      ...routes,
+      "GET /api/connections": () => ({ ...tile, added: [{ ...added, def: { ...def, revision: state.revision, tools: state.revision === 5 ? def.tools : [def.tools[0]!, def.tools[1]!, { ...def.tools[2]!, on: false }] } }] }),
+      "GET /api/connections/added/notes/access": async () => (state.gate && (await state.gate), access(state.held, state.revs)),
+    });
+    await act(async () => button(document.body, "Notes").click());
+    await settle();
+    // Another tab saves a newer definition: this clean dialog reads who uses it again, and that read is slow.
+    let release!: () => void;
+    state.gate = new Promise<void>((r) => (release = r));
+    state.revision = 6;
+    await act(async () => refetchMounted());
+    await settle();
+    await choose([...document.querySelectorAll<HTMLSelectElement>(".lc-who select")][1]!, "write");
+    await act(async () => (release(), await settle()));
+    expect([...document.querySelectorAll<HTMLSelectElement>(".lc-who select")].map((x) => x.value)).toEqual(["read", "write"]);
+    expect(sent.filter((x) => x.path.endsWith("/access")).length).toBeGreaterThan(1);
   });
 
   it("removes only after a confirm, naming the revision it read", async () => {

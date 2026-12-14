@@ -52,10 +52,22 @@ export function ListedPanel({ tile, primary, reload, onRemoved }: { tile: AddedT
   const fail = (e: unknown) => (setError(message(e)));
 
   // Who holds what now, as the kernel lists it: read on opening and after a save that left nothing unsaved.
+  // What lands replaces an agent's row only where the owner has not touched it since the last read.
+  const seenNow = useRef<Access[] | null>(null);
   const loadAccess = async () => {
     const a = await accessOf(name);
+    const fresh = grantsOf(a);
+    const before = grantsOf(seenNow.current ?? []);
+    setGrants((now) => {
+      const out: Grants = {};
+      for (const id of new Set([...Object.keys(fresh), ...Object.keys(now), ...Object.keys(before)])) {
+        const pick = same(now[id] ?? null, before[id] ?? null) ? fresh[id] : now[id];
+        if (pick) out[id] = pick;
+      }
+      return out;
+    });
+    seenNow.current = a;
     setSeen(a);
-    setGrants(grantsOf(a));
   };
   useEffect(() => void loadAccess().catch(fail), [name]);
 

@@ -64,7 +64,10 @@ Also `#/help`, `#/sign-in` and `#/consent` (no door).
   `base` revision of each subject the page showed. A card keeps one local draft and one Save/Discard bar; after Save the
   bar is a receipt ("Saved", with Undo for 30 s and in the page's History row; `POST /api/settings/undo`). A stale `base`
   is refused as `stale_base`: the card shows "Changed elsewhere: <value>" with "Use <theirs>" (drop the draft, take the
-  current value) and "Keep mine" (re-save the draft on the new base), and keeps the draft until one is chosen. A setting
+  current value) and "Keep mine" (re-save the draft on the new base), and keeps the draft until one is chosen. An agent's
+  text fields (rules, handbook, title, description) keep each edited field's text with the revision it was read at
+  (`useFieldDrafts`): an untouched field follows the page, an edited one stays and offers the same two choices alone. A map
+  or list setting edited as JSON holds Save while its text does not parse. A setting
   the host applies shows "Applying…", or "Saved. Applies when the updater is running." when no updater is connected.
   Forms render from the setting's declaration (`SettingDecl`): a segmented choice for two to four values, a number with its
   bounds checked before Save, a URL, a list.

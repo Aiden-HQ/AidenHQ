@@ -96,6 +96,19 @@ describe("Scheduled", () => {
     expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "cron" }, value: "0 9 * * *", base: 7 }] } }]);
   });
 
+  it("holds the time field while its save is out, so the closing save never hides a newer edit", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { el } = await mount(() => gate.then(() => reply(200, { revision: "r2", rev: {} })) as never);
+    await act(async () => button(el, "Change time").click());
+    const box = () => el.querySelector<HTMLInputElement>(".sched-change input")!;
+    await typeInto(box(), "every day at 9am");
+    await act(async () => button(el, "Save").click());
+    expect(box().disabled).toBe(true);
+    await act(async () => (release(), await settle()));
+    expect(el.querySelector(".sched-change")).toBeNull();
+  });
+
   it("reads plain English into the one cron line it saves, and refuses what it can't read with examples that work", async () => {
     const { el, posts } = await mount(() => reply(400, { code: "invalid", why: "not a cron expression" }));
     await act(async () => button(el, "Change time").click());

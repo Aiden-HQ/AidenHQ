@@ -56,9 +56,9 @@ export function SecretMaps({ page, reload }: { page: string; /** Changes when th
                         <Field key={f.name} label={f.label}>
                           {(id) =>
                             f.kind === "key" ? (
-                              <textarea id={id} name={f.name} rows={6} spellCheck={false} autoComplete="off" className="ui-input" value={values[f.name] ?? ""} onChange={(e) => setValues((x) => ({ ...x, [f.name]: e.target.value }))} />
+                              <textarea id={id} name={f.name} disabled={busy} rows={6} spellCheck={false} autoComplete="off" className="ui-input" value={values[f.name] ?? ""} onChange={(e) => setValues((x) => ({ ...x, [f.name]: e.target.value }))} />
                             ) : (
-                              <Input id={id} name={f.name} type={f.kind === "text" ? "text" : "password"} autoComplete="off" spellCheck={false} value={values[f.name] ?? ""} onChange={(e) => setValues((x) => ({ ...x, [f.name]: e.target.value }))} />
+                              <Input id={id} name={f.name} disabled={busy} type={f.kind === "text" ? "text" : "password"} autoComplete="off" spellCheck={false} value={values[f.name] ?? ""} onChange={(e) => setValues((x) => ({ ...x, [f.name]: e.target.value }))} />
                             )
                           }
                         </Field>

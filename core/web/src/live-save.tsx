@@ -90,3 +90,51 @@ export function SavedReceipt({ live }: { live: Pick<ReturnType<typeof useLiveSav
     </span>
   );
 }
+
+/** One text field as its page shows it: the text and the revision that text was read at. */
+type FieldSource = { key: string; value: string; base: number };
+type Draft = { draft: string; value: string; base: number };
+
+/**
+ * The drafts of text fields that save on the revision they were read at. An untouched field follows the page (a refresh, an
+ * Undo); an edited one keeps its own text and original revision, and when the page moves on without matching it the field is a
+ * conflict: Keep mine saves the draft on the new revision, Use theirs takes the page's text. Each field decides alone.
+ */
+export function useFieldDrafts(sources: FieldSource[]) {
+  const [held, setHeld] = useState<Record<string, Draft>>({});
+  const view = (s: FieldSource) => {
+    const h = held[s.key] ?? { draft: s.value, value: s.value, base: s.base };
+    const behind = h.value !== s.value || h.base !== s.base;
+    // Clean, or already the page's own text (this save landed): the field moves to the page's baseline.
+    if (behind && (h.draft === h.value || h.draft === s.value)) return { draft: s.value, value: s.value, base: s.base, behind: false };
+    return { ...h, behind };
+  };
+  const put = (s: FieldSource, d: Draft) => setHeld((p) => ({ ...p, [s.key]: d }));
+  return (key: string) => {
+    const s = sources.find((x) => x.key === key)!;
+    const v = view(s);
+    return {
+      draft: v.draft,
+      /** The revision a save of this draft is checked against. */
+      base: v.base,
+      /** The text the draft began from. */
+      value: v.value,
+      dirty: v.draft !== v.value,
+      conflict: v.behind,
+      set: (draft: string) => put(s, { ...v, draft }),
+      keepMine: () => put(s, { draft: v.draft, value: s.value, base: s.base }),
+      useTheirs: () => put(s, { draft: s.value, value: s.value, base: s.base }),
+    };
+  };
+}
+
+/** The note under a field whose page changed under an unsaved edit. */
+export function FieldConflict({ keepMine, useTheirs, disabled }: { keepMine: () => void; useTheirs: () => void; disabled?: boolean }) {
+  return (
+    <span className="live-note live-bad" role="status">
+      Changed elsewhere.{" "}
+      <button type="button" className="link-btn" disabled={disabled} onClick={keepMine}>Keep mine</button>{" "}
+      <button type="button" className="link-btn" disabled={disabled} onClick={useTheirs}>Use theirs</button>
+    </span>
+  );
+}

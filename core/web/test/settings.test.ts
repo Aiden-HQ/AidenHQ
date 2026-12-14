@@ -213,6 +213,15 @@ describe("Model and provider", () => {
     expect(claude.querySelector("button")?.textContent).toBe("Connect");
   });
 
+  it("keeps Disconnect off the provider the workspace still runs on, whatever is picked but unsaved", async () => {
+    const running = [row("model_provider", "chatgpt", { title: "Model provider", values: ["openrouter", "chatgpt", "claude"] }, { default: "openrouter" }), MODEL[1]!];
+    const el = await mount(kernel(running, { providers: PROVIDERS }), "model");
+    const chatgpt = () => [...el.querySelectorAll(".mp-provider")].find((li) => li.textContent?.includes("ChatGPT"))!;
+    expect([...chatgpt().querySelectorAll("button")].some((b) => b.textContent === "Disconnect")).toBe(false);
+    await click(el.querySelector<HTMLButtonElement>("[aria-label='Use OpenRouter']") ?? undefined);
+    expect([...chatgpt().querySelectorAll("button")].some((b) => b.textContent === "Disconnect")).toBe(false);
+  });
+
   it("saves the OpenRouter key through the provider's key route and reads the connections again", async () => {
     const k = kernel(MODEL, { providers: PROVIDERS });
     const el = await mount(k, "model");
@@ -237,5 +246,30 @@ describe("Model and provider", () => {
     await settle(3);
     await click(button(el, "Save"));
     expect(k.posts()[0]!.body.changes).toEqual([{ subject: { kind: "setting", key: "model_picks" }, value: { openrouter: { vision: { model: "or-model" } } }, base: 1 }]);
+  });
+});
+
+describe("a map setting edited as text", () => {
+  it("refuses Save while the text is not valid JSON, and sends the text once it is", async () => {
+    const { SettingsCard } = await import("../src/SettingsForm");
+    const r = row("labels_map", { a: "1" }, { title: "Label map", type: "object" });
+    const posts: unknown[] = [];
+    stubGlobal("fetch", vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === "POST") posts.push(JSON.parse(String(init.body)));
+      return body({ revision: "r1", rev: {} });
+    }));
+    stubGlobal("EventSource", class { addEventListener() {} close() {} });
+    const el = await mountNode(createElement(SettingsCard, { rows: [r as never], reload: async () => {} }));
+    const box = el.querySelector<HTMLTextAreaElement>("textarea[aria-label='Label map']")!;
+    const save = () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")!;
+    await typeInto(box, '{"a": "2"}');
+    expect(save().disabled).toBe(false);
+    await typeInto(box, '{"a": "2"');
+    expect(save().disabled).toBe(true);
+    expect(el.textContent).toContain("Needs valid JSON");
+    await typeInto(box, '{"a": "3"}');
+    await act(async () => save().click());
+    await settle();
+    expect(posts).toEqual([{ changes: [{ subject: { kind: "setting", key: "labels_map" }, value: { a: "3" }, base: 1 }] }]);
   });
 });

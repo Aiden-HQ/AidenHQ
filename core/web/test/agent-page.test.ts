@@ -6,6 +6,7 @@ import { AgentPage } from "../src/AgentPage";
 import { clearCache } from "../src/cache";
 import { CostsView } from "../src/Costs";
 import { setTimeFormat } from "../src/time-format";
+import { refetchMounted } from "../src/events";
 import { FlowView } from "../src/Flow";
 import { button, fakeEvents, mountNode, type Sent, settle, stubKernel, typeInto } from "./render";
 
@@ -165,6 +166,54 @@ describe("agent page", () => {
     await settle();
     expect(posts(sent, "/api/settings")[1]!.body).toMatchObject({ changes: [{ value: null }] });
     for (const word of ["Fork", "Update", "Diff", "Compiled"]) expect(el.textContent).not.toContain(word);
+  });
+
+  it("keeps an unsaved rules edit and its revision when the page changes elsewhere, and Keep mine saves it on the new revision", async () => {
+    const state = { rules: "Be brief", rev: 6 };
+    const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ rules: state.rules, settings: [...agentPage().settings.filter((r) => r.subject.field !== "rules"), field("rules", state.rules, state.rev)] }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "handbook" }));
+    const box = () => el.querySelector("textarea[aria-label='Your rules']") as HTMLTextAreaElement;
+    await typeInto(box(), "Be brief. Never guess.");
+    // Another tab changes the rules: a live settings event reads the page again.
+    state.rules = "Be brief. Ask first.";
+    state.rev = 7;
+    await act(async () => refetchMounted());
+    await settle();
+    expect(box().value).toBe("Be brief. Never guess.");
+    expect(el.textContent).toContain("Changed elsewhere");
+    expect(posts(sent, "/api/settings")).toHaveLength(0);
+    await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Keep mine")!.click());
+    await act(async () => button(el, "Save", 0).click());
+    await settle();
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ value: "Be brief. Never guess.", base: 7 }] });
+  });
+
+  it("shows the rules text read with the revision it saves on, not the page's separately read text", async () => {
+    // The page text was read before another tab saved: the settings row holds the newer text and revision together.
+    const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ rules: "Be brief", settings: [...agentPage().settings.filter((r) => r.subject.field !== "rules"), field("rules", "Be brief. Ask first.", 7)] }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "handbook" }));
+    const box = el.querySelector("textarea[aria-label='Your rules']") as HTMLTextAreaElement;
+    expect(box.value).toBe("Be brief. Ask first.");
+    await typeInto(box, "Be brief. Ask first. Never guess.");
+    await act(async () => button(el, "Save", 0).click());
+    await settle();
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ value: "Be brief. Ask first. Never guess.", base: 7 }] });
+  });
+
+  it("keeps an unsaved title when the page changes elsewhere, and refreshes the untouched description", async () => {
+    const state = { title: "Billing triager", description: "Module routing text.", rev: 8 };
+    const described = () => [{ ...field("title", state.title, state.rev), overridden: true, default: "Module role" }, { ...field("description", state.description, state.rev + 1), default: "Module routing text." }];
+    stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ settings: [...agentPage().settings, ...described()] }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
+    await typeInto(el.querySelector("input[aria-label='Title']") as HTMLInputElement, "Billing lead");
+    state.title = "Invoice triager";
+    state.description = "Routes invoices.";
+    state.rev = 9;
+    await act(async () => refetchMounted());
+    await settle();
+    expect((el.querySelector("input[aria-label='Title']") as HTMLInputElement).value).toBe("Billing lead");
+    expect((el.querySelector("textarea[aria-label='Description']") as HTMLTextAreaElement).value).toBe("Routes invoices.");
+    expect(el.textContent).toContain("Changed elsewhere");
   });
 
   it("describes the agent in the instance's words: one Save for what changed, the module's text shown, Reset per field", async () => {

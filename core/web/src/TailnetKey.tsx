@@ -38,7 +38,7 @@ export function TailnetKey() {
           </div>
           <form className="st-key-form" autoComplete="off" onSubmit={(e) => (e.preventDefault(), key.trim() && void save())}>
             {kept !== null && <StatusDot tone={kept ? "ok" : "idle"}>{kept ? "Set" : "Not set"}</StatusDot>}
-            <Input type="password" autoComplete="off" spellCheck={false} aria-label="Tailscale auth key" placeholder="tskey-auth-…" value={key} maxLength={512} onChange={(e) => setKey(e.target.value)} />
+            <Input type="password" autoComplete="off" spellCheck={false} aria-label="Tailscale auth key" disabled={busy} placeholder="tskey-auth-…" value={key} maxLength={512} onChange={(e) => setKey(e.target.value)} />
             <Button type="submit" variant="primary" disabled={busy || !key.trim()}>{busy ? "Saving…" : kept ? "Replace key" : "Save key"}</Button>
           </form>
           {said && <p className="st-hint" role="status">{said}</p>}

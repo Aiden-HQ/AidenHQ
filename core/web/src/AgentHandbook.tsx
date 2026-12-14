@@ -2,30 +2,41 @@
 // Both are text saved at once with "Saved · Undo"; Reset returns each to what its module ships. Memory is the agent's own: read-only.
 import { useEffect, useState } from "react";
 import { agentChange, agentRev, agentsApi, type AgentMemory, type AgentPage } from "./kernel-agents";
+import { effective } from "./settings-format";
 import { settingsApi, type RevisionRow } from "./kernel-settings";
-import type { useLiveSave } from "./live-save";
+import { FieldConflict, useFieldDrafts, type useLiveSave } from "./live-save";
 import { SkeletonLines } from "./Skeleton";
 import { Button, Disclosure, Section } from "./ui";
 import { ago, errText } from "./util";
 import "./modules.css";
 
+/** The field's text from its own settings row, which carries the revision it was read at; the page's text only when the row holds none. */
+const textAt = (page: AgentPage, field: "rules" | "handbook", fallback: string) => {
+  const row = page.settings.find((r) => r.subject.kind === "agent" && r.subject.field === field);
+  const v = row ? effective(row) : undefined;
+  return typeof v === "string" ? v : field === "rules" && row ? "" : fallback;
+};
+
 export function AgentHandbook({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
   const key = page.profile.key;
   const name = page.profile.name;
+  const drafts = useFieldDrafts([
+    { key: "rules", value: textAt(page, "rules", page.rules ?? ""), base: agentRev(page, "rules") },
+    { key: "handbook", value: textAt(page, "handbook", page.handbook), base: agentRev(page, "handbook") },
+  ]);
   return (
     <div className="agp-hb">
       <TextField
         title="Your rules"
         hint={`What you want ${name} to keep doing or never do. It adds these to its handbook.`}
         field="rules"
-        base={agentRev(page, "rules")}
+        d={drafts("rules")}
         agentId={page.profile.id}
-        value={page.rules ?? ""}
         resetNote="Removes your rules"
         live={live}
         rows={6}
       />
-      <TextField title="Handbook" hint={`How ${name} works. Your module ships it; edit it only when you want your own wording.`} field="handbook" base={agentRev(page, "handbook")} agentId={page.profile.id} value={page.handbook} resetNote="Back to what the module ships" live={live} rows={14} />
+      <TextField title="Handbook" hint={`How ${name} works. Your module ships it; edit it only when you want your own wording.`} field="handbook" d={drafts("handbook")} agentId={page.profile.id} resetNote="Back to what the module ships" live={live} rows={14} />
       <Memory agentKey={key} name={name} />
       <History page={page} live={live} />
     </div>
@@ -33,29 +44,23 @@ export function AgentHandbook({ page, live }: { page: AgentPage; live: ReturnTyp
 }
 
 /** One text setting: edit, Save (live, with Undo on the receipt), Reset to the default. */
-function TextField({ title, hint, field, value, base, agentId, resetNote, live, rows }: { title: string; hint: string; field: "rules" | "handbook"; value: string; base: number; agentId: string; resetNote: string; live: ReturnType<typeof useLiveSave>; rows: number }) {
-  const [draft, setDraft] = useState(value);
-  // What the page now holds replaces the draft (after a save, an undo, or a change from elsewhere); an edit in progress is kept.
-  // The draft saves on the revision it was started from, so a change saved elsewhere meanwhile is refused, not overwritten.
-  const [shown, setShown] = useState({ value, base });
-  useEffect(() => {
-    if (value !== shown.value) (setShown({ value, base }), setDraft(value));
-  }, [value, base, shown.value]);
-  const dirty = draft !== value;
+function TextField({ title, hint, field, d, agentId, resetNote, live, rows }: { title: string; hint: string; field: "rules" | "handbook"; d: ReturnType<ReturnType<typeof useFieldDrafts>>; agentId: string; resetNote: string; live: ReturnType<typeof useLiveSave>; rows: number }) {
   const send = async (v: string | null) => {
     try {
-      await live.save([agentChange(agentId, field, v, shown.base)]);
+      await live.save([agentChange(agentId, field, v, d.base)]);
     } catch (e) {
       live.fail(e);
     }
   };
+  const emptyRules = field === "rules" && d.draft.trim() === "";
   return (
     <Section title={title} hint={hint}>
-      <textarea className="ui-input agp-text" aria-label={title} rows={rows} spellCheck readOnly={live.busy} value={draft} onChange={(e) => setDraft(e.target.value)} />
+      <textarea className="ui-input agp-text" aria-label={title} rows={rows} spellCheck readOnly={live.busy} value={d.draft} onChange={(e) => d.set(e.target.value)} />
       <div className="agp-hb-actions">
-        <Button variant="quiet" title={resetNote} disabled={live.busy} onClick={() => void send(null)}>Reset</Button>
-        <Button variant="quiet" disabled={!dirty} onClick={() => setDraft(value)}>Discard</Button>
-        <Button variant="primary" disabled={live.busy || !dirty || (field === "rules" && draft.trim() === "" && value === "")} onClick={() => void send(field === "rules" && draft.trim() === "" ? null : draft)}>Save</Button>
+        {d.conflict && <FieldConflict keepMine={d.keepMine} useTheirs={d.useTheirs} disabled={live.busy} />}
+        <Button variant="quiet" title={resetNote} disabled={live.busy || d.conflict} onClick={() => (d.useTheirs(), void send(null))}>Reset</Button>
+        <Button variant="quiet" disabled={!d.dirty && !d.conflict} onClick={d.useTheirs}>Discard</Button>
+        <Button variant="primary" disabled={live.busy || d.conflict || !d.dirty || (emptyRules && d.value === "")} onClick={() => (emptyRules && d.set(""), void send(emptyRules ? null : d.draft))}>Save</Button>
       </div>
     </Section>
   );

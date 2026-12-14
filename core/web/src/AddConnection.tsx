@@ -131,9 +131,10 @@ export function AddConnection({ prefill, onDone, onCancel }: { prefill: URLSearc
           const here = `${kind} ${draft.url}`;
           const keep = testedAt === here;
           // The owner's switches stay only on a tool the server describes as before; a changed one is proposed afresh.
-          setTools(found.map((t) => {
+          // Against the choices as they stand when the answer lands, not as they stood when Test was pressed.
+          setTools((now) => found.map((t) => {
             const seen = `${t.proposed}\n${t.description}`;
-            const was = keep ? tools?.find((x) => x.name === t.name && x.seen === seen) : undefined;
+            const was = keep ? now?.find((x) => x.name === t.name && x.seen === seen) : undefined;
             return { name: t.name, description: t.description, class: was?.class ?? t.proposed, on: was?.on ?? true, seen };
           }));
           setTestedAt(here);

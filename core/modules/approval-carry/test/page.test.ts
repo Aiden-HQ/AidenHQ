@@ -11,12 +11,12 @@ const { browser, browserTest } = await withBrowser();
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const assembled = () => read("../src/page.html").replace("/*kit:css*/", () => read("../../../src/board/page-kit.css")).replace("/*kit:js*/", () => read("../../../src/board/page-kit.js"));
 
-async function open(): Promise<{ page: Frame; host: Page; proposals: unknown[] }> {
+async function open(repos: unknown[] = []): Promise<{ page: Frame; host: Page; proposals: unknown[] }> {
   const host = await browser!.newPage({ viewport: { width: 1512, height: 982 } });
   const proposals: unknown[] = [];
   await host.exposeFunction("hostCall", (name: string, args: unknown) => {
     if (name === "approval_carry_configure") proposals.push(args);
-    return name === "approval_carry_overview" ? { repos: [], problems: [] } : { changes: ["changed"], _aidenhq: { settings_change: [{}] } };
+    return name === "approval_carry_overview" ? { repos, problems: [] } : { changes: ["changed"], _aidenhq: { settings_change: [{}] } };
   });
   await host.route("http://carry.test/frame", (r) => r.fulfill({ contentType: "text/html", body: assembled() }));
   await host.route("http://carry.test/", (r) =>
@@ -46,5 +46,16 @@ browserTest("the repository field takes a pasted address and proposes owner/name
   await page.getByRole("button", { name: "Enable in observe" }).click();
   await page.getByText("acme/api or https://github.com/acme/api").waitFor();
   expect(proposals.length).toBe(1);
+  await host.close();
+});
+
+browserTest("a model edited after a mode keeps the mode in the proposal", async () => {
+  const { page, host, proposals } = await open([{ repo: "acme/api", mode: "observe", model: "m1", prs: [], needs_app: false }]);
+  await page.getByRole("radio", { name: "enforce" }).click();
+  await until("the mode proposal", async () => proposals.length === 1);
+  await page.getByLabel("acme/api model").fill("m2");
+  await page.getByLabel("acme/api model").blur();
+  await until("the model proposal", async () => proposals.length === 2);
+  expect(proposals[1]).toEqual({ repo: "acme/api", mode: "enforce", model: "m2" });
   await host.close();
 });
