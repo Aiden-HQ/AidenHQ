@@ -855,11 +855,14 @@ test("skip_if_active: a routine's subscription standing task holds its cron slot
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
   const cronRuns = async () => (await w.q("select id from core.tasks where title = 'daily' and schedule_id is not null")).map((r) => r.id as TaskId);
   await s.pass();
+  // A consumer pass may hold the routine's lock and defer the slot to the next pass, so wait for the pass that takes it.
+  await until("the standing task holds its slot", async () => (await w.events("schedule.skipped")).length === 1, 5_000);
   // The cron slot found the standing task live: it filed nothing and said why.
   expect(await cronRuns()).toHaveLength(0);
-  expect(await w.events("schedule.skipped")).toHaveLength(1);
   // Once the standing run ends and answers its input, the next slot files a run of its own.
   gate.resolve();
+  // The run's finish transaction also answers its input; wait for the run to end, or the next slot can still see it live.
+  await w.settled(standing);
   await until(
     "the standing run answers its input",
     async () => {
@@ -869,9 +872,15 @@ test("skip_if_active: a routine's subscription standing task holds its cron slot
     5_000,
   );
   at = new Date(minute + 60_000);
-  await s.pass();
+  await until(
+    "the next slot files a run of its own",
+    async () => {
+      await s.pass();
+      return (await cronRuns()).length === 1;
+    },
+    5_000,
+  );
   await s.close();
-  expect(await cronRuns()).toHaveLength(1);
   expect(await w.events("schedule.skipped")).toHaveLength(1);
 });
 
