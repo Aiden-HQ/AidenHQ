@@ -135,6 +135,19 @@ patch, and ask what design change would resolve it, instead of patching around i
 
 - Fixing #4755, the merge rule failing every PR over 100 changed files: a bug fix, built separately.
 
+## Revision after the first day (2026-12-14)
+
+In the first ~22 hours after #4767 went live (52 Engineer tasks), 21% of tasks asked the advisor (14% before), but
+every one asked once: about 4 at the plan stage, about 6 on review findings and none at the simplify stage, although
+`write-code` was read in 45 of 52 runs. Engineers read `write-code` at the start and are in `publish` by the time the
+diff exists, and `publish`'s self-review is the step they never skip. So:
+
+- The simplify step moves from `write-code` to `publish`, as step 1 before self-review, once per branch before its
+  first publish.
+- "Unless the fix is local and obvious" becomes a test a weaker model can check: the plan and simplify steps are skipped
+  only when the change stays in one file and changes no exported function, type or schema.
+- The re-grade samples diffs merged after this revision went live.
+
 ## Measuring
 
 After about a week:
