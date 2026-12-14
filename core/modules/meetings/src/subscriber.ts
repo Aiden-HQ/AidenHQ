@@ -220,9 +220,9 @@ async function onDrive(q: Query, e: Delivered): Promise<Out[]> {
   const data = isMap(b.data) ? b.data : {};
   const fileId = str(data.file_id) ?? str(b.object);
   if (!fileId || data.mime_type !== DOC_MIME || !MEET_NAME.test(str(b.text) ?? "")) return [];
-  // A replay's log time is not the file's time: the announcement's revision (or the modifiedTime standing for it) is.
+  // A replay's log time is not the file's time: the announcement's own revision decides, and the listing time only shows.
   const listed = str(data.modified_time) ?? str(b.occurred_at) ?? new Date().toISOString();
-  const announced = str(b.revision) ?? str(data.modified_time);
+  const announced = str(b.revision);
   const { rows } = await q("select listed_revision, read_revision from files where file_id = $1 for update", [fileId]);
   const current = rows[0];
   if (!current) {
