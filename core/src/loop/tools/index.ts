@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { inputSchema, isBound, type PolicyCall } from "../../kinds/index.ts";
 import { releaseResult, requestStep } from "../../policy/index.ts";
-import type { Tx } from "../../store/index.ts";
 import { toolView } from "../context.ts";
 import { error, refOf, type Args, type CoreCall, type CoreResult, type CoreToolView, type Handler, type Handlers, type ToolEnv } from "../core-kit.ts";
 import { CORE_DECLS, isCoreTool, type CoreDecl, type CoreToolName } from "../../tool-rows/index.ts";
@@ -63,13 +62,17 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
 /** The request step for one core tool call (`ask` too, which a Codex turn files outside `runCore`). */
 export async function coreRequest(e: ToolEnv, name: string, tool: CoreToolName, raw: unknown) {
   const t: CoreDecl = CORE_DECLS[tool];
-  return e.store.tx(async (tx) => requestStep(tx, refOf(e.a), { connection: "core", tool, args: raw, access: t.access, scope: () => scopeOf(tx, e, tool, raw), effect: `${e.a.item}:${name}` }));
+  // A task call's scope is resolved only for a run under a policy, and before the check's transaction: the holder's resolver
+  // takes a connection of its own.
+  const bound = (await e.store.pool.query("select 1 from core.attempts where workspace_id = $1 and id = $2 and policy_id is not null", [e.a.ws, e.a.attempt])).rowCount;
+  const scope = bound ? await scopeOf(e, tool, raw) : undefined;
+  return e.store.tx(async (tx) => requestStep(tx, refOf(e.a), { connection: "core", tool, args: raw, access: t.access, ...(scope ? { scope: async () => scope } : {}), effect: `${e.a.item}:${name}` }));
 }
 // What a task call touches, as the host resolves it: closing the run's own task, a child for an agent under it (never the
 // owner's board, a marker or a standing task), or blocking on the run's own children.
-async function scopeOf(tx: Tx, e: ToolEnv, tool: CoreToolName, raw: unknown): Promise<PolicyCall["scope"]> {
+async function scopeOf(e: ToolEnv, tool: CoreToolName, raw: unknown): Promise<PolicyCall["scope"]> {
   const none = { ownTask: false, agentChild: false };
-  const own = async (n: number) => Boolean((await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and number = $3", [e.a.ws, e.a.task, n])).rowCount);
+  const own = async (n: number) => Boolean((await e.store.pool.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and number = $3", [e.a.ws, e.a.task, n])).rowCount);
   if (tool === "task_close") {
     const p = CORE_DECLS.task_close.schema.parse(raw);
     return { ownTask: p.task === undefined || (await own(p.task)), agentChild: false };
@@ -84,7 +87,7 @@ async function scopeOf(tx: Tx, e: ToolEnv, tool: CoreToolName, raw: unknown): Pr
   }
   if (tool === "task_block") {
     const p = CORE_DECLS.task_block.schema.parse(raw);
-    const kids = await tx.query("select count(*)::int as n from core.tasks where workspace_id = $1 and parent_id = $2 and number = any($3::bigint[])", [e.a.ws, e.a.task, p.blocked_by]);
+    const kids = await e.store.pool.query("select count(*)::int as n from core.tasks where workspace_id = $1 and parent_id = $2 and number = any($3::bigint[])", [e.a.ws, e.a.task, p.blocked_by]);
     return { ownTask: false, agentChild: z.number().parse(kids.rows[0]?.n) === new Set(p.blocked_by).size };
   }
   return none;

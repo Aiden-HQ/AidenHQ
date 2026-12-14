@@ -518,8 +518,17 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         (
           await tx((w) =>
             "resume" in call
-              ? w.tx.query("select connection, tool, capability_version, effect_key from core.writes where workspace_id = $1 and id = $2", [w.ws, call.resume])
-              : w.tx.query("select connection, tool, capability_version, effect_key from core.writes where workspace_id = $1 and effect_key = any($2) order by updated_at desc limit 1", [w.ws, LEGS.map((l) => effectKey(i.item, `${name}${l}`))]),
+              ? // A resumed send's owner leg (its own step) ran after the approved first leg, when it went on.
+                w.tx.query(
+                  "select connection, tool, capability_version, effect_key from core.writes where workspace_id = $1 and (id = $2 or effect_key = $3) order by updated_at desc limit 1",
+                  [w.ws, call.resume, effectKey(i.item, `${name}:owner`)],
+                )
+              : // A step a later epoch replays maps to the earlier write through `write_ops`.
+                w.tx.query(
+                  `select connection, tool, capability_version, effect_key from core.writes w where w.workspace_id = $1 and (w.effect_key = any($2)
+                     or w.id in (select o.write_id from core.write_ops o where o.workspace_id = $1 and o.step_key = any($2))) order by w.updated_at desc limit 1`,
+                  [w.ws, LEGS.map((l) => effectKey(i.item, `${name}${l}`))],
+                ),
           )
         ).rows[0],
       );
