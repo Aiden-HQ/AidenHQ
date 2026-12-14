@@ -171,6 +171,38 @@ test("the greeting name is the display name setting, never a name that verifies 
   expect((await b.w.q("select 1 from core.users where email = 'equiv@example.com'")).length).toBe(0);
 });
 
+test("signing in replaces a stored name that is the password, or leaves any other name", async () => {
+  // One sign-in per world: a TOTP code is spent once per time step.
+  const run = async (stored: string, setting: string | undefined) => {
+    const b = await setup();
+    await b.w.db.owner.tx((tx) => tx.query("update core.users set name = $2 where id = $1", [b.user, stored]));
+    if (setting !== undefined) await b.set("owner_name", setting);
+    await b.signIn();
+    const name = (await b.w.q(`select name from core.users where id = '${b.user}'`))[0]?.name;
+    const audited = (await b.w.core.store.pool.query("select 1 from events.log where kind = 'account.name_replaced'")).rowCount;
+    return { name, audited };
+  };
+  expect(await run(owner.password, "Alice Example")).toEqual({ name: "Alice Example", audited: 1 });
+  // A padded spelling is replaced too; a setting that is the password is no stand-in, so "Owner" is.
+  expect(await run(`${owner.password} `, owner.password)).toEqual({ name: "Owner", audited: 1 });
+  expect(await run(owner.password, undefined)).toEqual({ name: "Owner", audited: 1 });
+  expect(await run("Someone Else", "Alice Example")).toEqual({ name: "Someone Else", audited: 0 });
+});
+
+test("the \"Your name\" setting refuses the owner's password, padded or not, and takes a name", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const save = async (value: string) => {
+    const r = await b.post("/api/settings", cookie, { changes: [{ subject: { kind: "setting", key: "owner_name" }, value, base: 0 }] });
+    return [r.status, JSON.stringify(await r.json())] as const;
+  };
+  const refused = await save(owner.password);
+  expect(refused[0]).toBe(422);
+  expect(refused[1]).toContain("That looks like your password. Enter your name.");
+  expect((await save(`${owner.password} `))[0]).toBe(422);
+  expect((await save("Alice Example"))[0]).toBe(200);
+});
+
 test("a cached name check is re-run after the password changes", async () => {
   const b = await setup();
   const cookie = await b.signIn();

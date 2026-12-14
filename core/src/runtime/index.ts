@@ -4,7 +4,7 @@ import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
 import type { AppsPart, AppsStart } from "../apps/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
-import { createIdentity, type Identity, type KeyWrapper } from "../identity/index.ts";
+import { createIdentity, ownerId, type Identity, type KeyWrapper } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import { localToolRows, upsertToolRows, webToolRows } from "../tool-rows/index.ts";
 import { CODE, onceEvery, OWNER_REPOS_SETTING, ownerRepoList, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId, log } from "../kinds/index.ts";
@@ -217,7 +217,15 @@ export async function startCore(
   const identity = createIdentity(store, deps.secret, boardHttps !== undefined, deps.wrapKey);
   // Absent an explicit port, settings read the module host started below (none: the core alone).
   let loadedHost: ModuleHost | undefined;
-  const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
+  const settingsBase = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
+  const ports: SettingsPorts = {
+    ...settingsBase,
+    // A padded spelling still reads as the password, as in the board's greeting.
+    nameIsOwnerPassword: async (w, name) => {
+      const owner = await store.tx((tx) => ownerId(tx, w));
+      return owner !== undefined && ((await identity.nameIsCredential(owner, name)) || (name.trim() !== name && (await identity.nameIsCredential(owner, name.trim()))));
+    },
+  };
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
   // Every built-in tool's row in one statement.
   await store.tx((tx) => upsertToolRows(tx, [...coreToolRows(), fleetToolRow(), sourceReplayToolRow(), ...localToolRows(), ...webToolRows()]));

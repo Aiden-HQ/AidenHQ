@@ -105,7 +105,8 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
     // a client with no browser headers (a script) passes. Every refusal but a closed door or the rate limit is a wrong credential.
     on("POST /api/sign-in", async ({ ws, input }) => {
       // An account of another workspace answers like a wrong password: this listener signs in its own workspace only.
-      const r = await d.identity.signIn(input, async (own) => (own !== ws ? WRONG : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
+      const r = await d.identity.signIn(input, async (own) => (own !== ws ? WRONG : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined), (w) => d.settingOf(w, "owner_name"));
+      if (!("kind" in r) && r.nameReplaced) await audit(r.nameReplaced.ws, r.nameReplaced.user, { kind: "account.name_replaced", target: input.email, detail: "Name was the password; replaced" });
       return "kind" in r ? r : new WithCookies({ ok: true }, setCookies(r.cookie));
     }),
     // A new account's first authenticator (a member the owner added): the answer's otpauth URI goes into an
