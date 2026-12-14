@@ -1,4 +1,5 @@
-import { defineModule, objectSchema } from "@aidenhq/core-sdk";
+import { defineModule, isMap, objectSchema } from "@aidenhq/core-sdk";
+import { readConfig } from "./config.ts";
 import { ENGINE_NAMES } from "../recipe/engine-types.ts";
 import { oneoff, runsOf } from "./oneoff.ts";
 import { configure, propose } from "./configure.ts";
@@ -102,7 +103,15 @@ export default defineModule({
       code_review_run_detail: runDetail,
     },
   },
-  hooks: { tools: () => DECLARED },
+  hooks: {
+    tools: () => DECLARED,
+    // `hook:validate`: every save of the setting, from any path, holds to what the module reads (each repo as owner/name).
+    validate: (input: unknown) => {
+      const settings = isMap(input) && isMap(input.settings) ? input.settings : {};
+      const errors = "code_review" in settings ? readConfig(settings.code_review).errors.map((message) => ({ field: "code_review", message })) : [];
+      return errors.length ? { ok: false, errors } : { ok: true };
+    },
+  },
   ops: {
     // The merge rule's one read: has the review gate passed for this repo, PR and head.
     review: (rest, input, ctx) => {

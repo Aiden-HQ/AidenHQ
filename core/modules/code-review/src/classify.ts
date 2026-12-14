@@ -152,13 +152,14 @@ export async function carry(tx: Tx, p: Pr, from: string): Promise<boolean> {
   // Only a head whose mandatory reviews are all finished and posted can stand for this one: else this head is reviewed on its own.
   const open = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and not (status = 'done' and posted = 'posted') limit 1", [p.repo, p.number, from])).rowCount;
   if (open) return false;
-  const { rows } = await tx.query("select id, moment, engine, model, effort, partial from runs where repo = $1 and number = $2 and head = $3 and mandatory and status = 'done' and posted = 'posted' and kind <> 'oneoff'", [p.repo, p.number, from]);
+  const { rows } = await tx.query("select id, moment, engine, model, effort, partial, base_ref from runs where repo = $1 and number = $2 and head = $3 and mandatory and status = 'done' and posted = 'posted' and kind <> 'oneoff'", [p.repo, p.number, from]);
   for (const r of rows) {
     const combo = { engine: text(r.engine), model: text(r.model), effort: text(r.effort) };
     const id = `cr-${createHash("sha256").update(JSON.stringify([p.repo, p.number, p.head, "carried", text(r.id)])).digest("hex").slice(0, 16)}`;
     await tx.query(
-      "insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, partial, ended_at) values ($1, $2, $3, $4, $5, 'carried', $6, $7, $8, true, 'done', 'posted', 'carried: only the base was merged', $9, now()) on conflict do nothing",
-      [id, p.repo, p.number, p.head, text(r.moment), combo.engine, combo.model, combo.effort, typeof r.partial === "string" ? r.partial : null],
+      // The carried review keeps the base branch it reviewed against: one of an earlier base never stands for this one.
+      "insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, partial, base_ref, ended_at) values ($1, $2, $3, $4, $5, 'carried', $6, $7, $8, true, 'done', 'posted', 'carried: only the base was merged', $9, $10, now()) on conflict do nothing",
+      [id, p.repo, p.number, p.head, text(r.moment), combo.engine, combo.model, combo.effort, typeof r.partial === "string" ? r.partial : null, typeof r.base_ref === "string" ? r.base_ref : null],
     );
   }
   return rows.length > 0;
