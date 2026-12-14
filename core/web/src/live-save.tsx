@@ -102,13 +102,21 @@ type Draft = { draft: string; value: string; base: number };
  */
 export function useFieldDrafts(sources: FieldSource[]) {
   const [held, setHeld] = useState<Record<string, Draft>>({});
-  const view = (s: FieldSource) => {
-    const h = held[s.key] ?? { draft: s.value, value: s.value, base: s.base };
-    const behind = h.value !== s.value || h.base !== s.base;
+  const viewOf = (h: Draft | undefined, s: FieldSource) => {
+    const d = h ?? { draft: s.value, value: s.value, base: s.base };
+    const behind = d.value !== s.value || d.base !== s.base;
     // Clean, or already the page's own text (this save landed): the field moves to the page's baseline.
-    if (behind && (h.draft === h.value || h.draft === s.value)) return { draft: s.value, value: s.value, base: s.base, behind: false };
-    return { ...h, behind };
+    if (behind && (d.draft === d.value || d.draft === s.value)) return { draft: s.value, value: s.value, base: s.base, behind: false, follows: true };
+    return { ...d, behind, follows: false };
   };
+  const view = (s: FieldSource) => viewOf(held[s.key], s);
+  // A kept draft the page has caught up with is let go, so the field follows every later change.
+  useEffect(() => {
+    setHeld((p) => {
+      const done = sources.filter((s) => p[s.key] && viewOf(p[s.key], s).follows);
+      return done.length ? Object.fromEntries(Object.entries(p).filter(([k]) => !done.some((s) => s.key === k))) : p;
+    });
+  });
   const put = (s: FieldSource, d: Draft) => setHeld((p) => ({ ...p, [s.key]: d }));
   return (key: string) => {
     const s = sources.find((x) => x.key === key)!;

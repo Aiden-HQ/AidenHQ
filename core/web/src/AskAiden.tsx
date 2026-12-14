@@ -95,13 +95,13 @@ function AskPanel() {
   const intercept = async (text: string, files: File[]) => {
     const m = /^@([^\s,:;.!?]+)[,:;.!?]?\s*([\s\S]*)$/.exec(text.trim());
     if (!m) return false;
+    const at = store.nav;
     // A typed "@name" stays the recipient while the roster loads: wait for it (a failed read refuses the send, keeping the words).
     const team = rosterQuery.data ?? (await load(QUERIES.chatAgents));
     const to = matesOf(team.roster).find((x) => x.name.replace(/\s+/g, "").toLowerCase() === m[1]!.toLowerCase());
     if (!to) return false;
     // A handoff carries words only: refuse before anything is uploaded to Aiden's chat.
     if (files.length) throw new Error(`Files can't go with an @${to.name.replace(/\s+/g, "")} handoff. Open ${to.name}'s chat to send them.`);
-    const at = store.nav;
     if (m[2]!.trim()) await chatApi.send(to.key, m[2]!.trim(), handoffs.current.idFor(m[2]!.trim()));
     handoffs.current.landed();
     // The owner may have opened another chat while it was sending: that choice stands.

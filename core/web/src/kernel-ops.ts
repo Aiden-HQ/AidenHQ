@@ -19,7 +19,7 @@ export const opsApi = {
     const request = runRequests.get(id) ?? uuid();
     runRequests.set(id, request);
     const started = await api("POST /api/schedules/:id/run", { params: { id }, input: { request } });
-    runRequests.delete(id);
+    if (runRequests.get(id) === request) runRequests.delete(id);
     return started;
   },
   /** `pending`: only the writes whose decision waits on the owner. */
