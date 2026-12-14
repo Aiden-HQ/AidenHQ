@@ -103,6 +103,13 @@ test("a tool call counts once despite rechecks and replays, per attempt", async 
   expect(Number((await s.q("select count(*) as n from core.request_usage where policy_id = $1 and kind = 'call'", [p.id]))[0].n)).toBe(3);
 });
 
+test("an owner timezone's case does not matter to the share's day", async () => {
+  await s.q("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"asia/dubai\"') on conflict (workspace_id, key) do update set value = excluded.value", [s.ws]);
+  const p = await policyOf();
+  expect((await budget(p, 0.01)).ok).toBe(true);
+  await s.q("delete from core.settings where workspace_id = $1 and key = 'timezone'", [s.ws]);
+});
+
 test("the 26th effect of an attempt is counted past the cap, so the request step refuses it", async () => {
   const p = await policyOf();
   let last = 0;
@@ -151,11 +158,11 @@ test("two conversations reserving at once never pass the share", async () => {
   const a = await policyOf();
   const b = await policyOf();
   const share = SPEND_DEFAULTS.dayUsd * OUTSIDE_SHARE;
-  const base = (await s.q("select coalesce(sum(case when status = 'reserved' then reserved_usd else cost_usd end), 0)::float8 as n from core.spend where policy_id is not null and at >= date_trunc('day', now())"))[0].n as number;
-  const usd = Math.max(0.5, (share - base) * 0.75);
+  await s.q("delete from core.spend where policy_id is not null");
+  const usd = share * 0.6; // each fits alone, both do not
   const go = (p: RequestPolicy) => s.tx((w) => reserveKeyed(w.tx, w.ws, { key: `race-${fresh()}`, component: "t", estimateUsd: usd, policy: p.id }, LIMITS));
   const out = await Promise.all([go(a), go(b)]);
-  expect(out.filter((r) => "id" in r).length).toBe(share - base >= usd ? 1 : 0);
+  expect(out.filter((r) => "id" in r).length).toBe(1);
 });
 
 test("triage of an outsider's item is attributed and counted but never refused by the share", async () => {
@@ -191,6 +198,23 @@ test("bound attempts start at most 3 install-wide and 1 per principal, counting 
   expect((await start(d)).ok).toBe(false);
   const bg = await policyOf({ kind: "background", provenance: "filing", offer: null, uses: [] });
   expect(await start(bg)).toEqual({ ok: true });
+});
+
+test("a live attempt's effect rows survive retention; a finished one's go", async () => {
+  const p = await policyOf();
+  await s.tx((w) => reserveCall(w.tx, w.ws, p, { effect: "e", attempt: "a" }));
+  await s.q("update core.request_usage set at = now() - interval '3 days' where policy_id = $1", [p.id]);
+  const t = await s.boundTask(agent, p);
+  const item = `work:${t}:7`;
+  await s.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [s.ws, item, agent, t]);
+  const id = crypto.randomUUID();
+  await s.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence, policy_id) values ($1, $2, $3, $4, $2, $5, 'external', 'running', 1, $6)", [s.ws, id, agent, t, item, p.id]);
+  const left = async () => Number((await s.q("select count(*) as n from core.request_usage where policy_id = $1", [p.id]))[0].n);
+  await pruneUsage({ query: (sql, q) => s.q(sql, q) }, s.ws, new Date());
+  expect(await left()).toBe(1);
+  await s.q("update core.attempts set state = 'done' where id = $1", [id]);
+  await pruneUsage({ query: (sql, q) => s.q(sql, q) }, s.ws, new Date());
+  expect(await left()).toBe(0);
 });
 
 test("usage rows are kept past the longest window and pruned after", async () => {

@@ -28,7 +28,12 @@ const KEYED_ABANDONED = "15 minutes";
 
 /** Drops usage past every window it is counted in (the retention pass's). */
 export async function pruneUsage(q: { query(sql: string, params?: unknown[]): Promise<unknown> }, ws: WorkspaceId, now: Date): Promise<void> {
-  await q.query("delete from core.request_usage where workspace_id = $1 and at < $2", [ws, new Date(now.getTime() - USAGE_DAYS * 86_400_000)]);
+  // A policy's effect rows stay while one of its attempts still runs: it can resume (a provider pause) and recheck or replay them.
+  await q.query(
+    `delete from core.request_usage u where u.workspace_id = $1 and u.at < $2
+       and (u.kind <> 'call' or not exists (select 1 from core.attempts a where a.workspace_id = u.workspace_id and a.policy_id = u.policy_id and a.state = 'running'))`,
+    [ws, new Date(now.getTime() - USAGE_DAYS * 86_400_000)],
+  );
 }
 
 const count = async (tx: Tx, sql: string, params: unknown[]): Promise<number> => z.coerce.number().parse((await tx.query(sql, params)).rows[0]?.n);
@@ -74,7 +79,7 @@ async function installLimits(tx: Tx): Promise<z.infer<typeof Limits>> {
     `select (select min(coalesce((s.value #>> '{}')::numeric, $1)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_day_usd') as day,
             (select min(coalesce((s.value #>> '{}')::numeric, $2)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_month_usd') as month,
             coalesce((select z.name from core.workspaces w join core.settings s on s.workspace_id = w.id and s.key = 'timezone'
-                      join pg_timezone_names z on z.name = s.value #>> '{}' order by w.created_at, w.id limit 1), 'UTC') as tz`,
+                      join pg_timezone_names z on lower(z.name) = lower(s.value #>> '{}') order by w.created_at, w.id limit 1), 'UTC') as tz`,
     [SPEND_DEFAULTS.dayUsd, SPEND_DEFAULTS.monthUsd],
   );
   return Limits.parse(rows[0]);
@@ -99,8 +104,9 @@ const countedOnly = (p: RequestPolicy) => p.kind === "background" && p.provenanc
  * outsiders together stays within `OUTSIDE_SHARE` of the day and month limits. Summed from `core.spend.policy_id`, never the meter.
  */
 export async function outsideBudget(tx: Tx, _ws: WorkspaceId, policy: RequestPolicy, usd: number): Promise<LimitVerdict> {
-  if (countedOnly(policy)) return OK;
+  // Taken first by triage too, so a refused reservation never misses the triage spend still being recorded.
   await lockOutsideSpend(tx);
+  if (countedOnly(policy)) return OK;
   const l = await installLimits(tx);
   const { rows } = await tx.query(
     `with w as (select date_trunc('day', now() at time zone $1) at time zone $1 as day, date_trunc('month', now() at time zone $1) at time zone $1 as month)
