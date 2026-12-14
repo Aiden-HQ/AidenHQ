@@ -640,6 +640,9 @@ export function settleSummon(d: SettleDeps) {
       if (!sum) return settle(d, ctx, ws, id, c.kind === "represent" ? { close: "no summon is declared for this connection" } : { release: "no summon is declared for this connection" });
       const checked = await exclusion(d, ctx, ws, sum, c);
       if (c.kind === "represent") {
+        // Turned off while the claim waited: it ends quietly.
+        const on = await d.store.tx((tx) => tx.query("select value from core.settings where workspace_id = $1 and key = 'represent'", [ws]));
+        if (on.rows[0]?.value !== "on") return settle(d, ctx, ws, id, { close: "represent is off" });
         if (checked.kind === "excluded" || checked.kind === "timeout") return settle(d, ctx, ws, id, { close: checked.kind });
         const dec = await admitted(d, ctx, ws, id, c);
         if (dec.kind === "deny") return settle(d, ctx, ws, id, { deny: true });

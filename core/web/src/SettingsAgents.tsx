@@ -40,7 +40,7 @@ export function AutonomyPage({ settings: { data, error, reload } }: { settings: 
          
           opts={{
             autonomy: { sub: "Off sends every write to you. Safe writes only runs the safe ones at once. Full lets the reviewer decide the rest.", labels: { off: "Off", tier0: "Safe writes only", full: "Full" } },
-            represent: { sub: "Aiden replies for you only when it has a confident, useful answer; otherwise it leaves the message for you.", labels: { on: "On", off: "Off" } },
+            represent: { sub: "Aiden replies for you only when it has a confident, useful answer; otherwise it leaves the message for you. Needs Summon agents on, in Notifications.", labels: { on: "On", off: "Off" } },
           }}
         />
       ) : <p className="muted">Loading…</p>}
