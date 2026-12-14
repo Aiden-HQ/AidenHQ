@@ -69,10 +69,10 @@ test("the codex catalog names the OpenRouter default alias and its argv points a
   const catalog = Catalog.parse(JSON.parse(readFileSync(join(import.meta.dirname, "../../image/codex-model-catalog.json"), "utf8")));
   const entry = catalog.models.find((m) => m.slug === OPENROUTER_PICKS.default.model);
   expect(entry?.supported_reasoning_levels.map((l) => l.effort)).toContain("high");
-  // Every `~` alias a pick names needs its own entry (else Codex falls back), and it must advertise the pick's effort.
-  const aliases = Object.values(OPENROUTER_PICKS).filter((p) => p.model.startsWith("~"));
-  expect(aliases.filter((p) => !catalog.models.some((m) => m.slug === p.model)).map((p) => p.model), "every `~` pick has a catalog entry").toEqual([]);
-  for (const pick of aliases) {
+  // Every pick needs its own entry (else Codex falls back), and it must advertise the pick's effort.
+  const picks = Object.values(OPENROUTER_PICKS);
+  expect(picks.filter((p) => !catalog.models.some((m) => m.slug === p.model)).map((p) => p.model), "every pick has a catalog entry").toEqual([]);
+  for (const pick of picks) {
     const model = catalog.models.find((m) => m.slug === pick.model);
     expect(model?.supported_reasoning_levels.map((l) => l.effort), `${pick.model} offers ${pick.effort}`).toContain(pick.effort);
   }
