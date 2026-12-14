@@ -3,13 +3,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
-import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
+import { Actor, AgentId, AttemptId, Authority, refuse, ToolOutside, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
+import { holds, PolicyRefused, provenanceOfWrite, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt, SIGN_AS, type SignAs } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
-import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
+import { defaultPorts, type AskSeams, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 import { isOwner, ownerId } from "../identity/index.ts";
 import { toPersonProblem } from "../text/index.ts";
 
@@ -21,6 +21,7 @@ type WriteDeps = {
   taskWaits: TaskWaits;
   executor: Executor;
   review: ReviewHook;
+  asks: AskSeams;
   // The recheck before `sending` for writes the owner did not approve; absent, every such write proceeds.
   gate?: SendGate;
   ports?: ToolPorts;
@@ -82,8 +83,11 @@ const WriteRow = z.object({
   outcome: z.unknown(),
   updated_at: z.date(),
   wait_task: TaskId.nullable(),
-  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional() }).nullable(),
+  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), gated: z.boolean().optional() }).nullable(),
   unreached: z.boolean(),
+  policy_id: z.uuid().nullable(),
+  ask_id: z.uuid().nullable(),
+  capability_version: z.number().nullable(),
 });
 type WriteRow = z.infer<typeof WriteRow>;
 const DecisionRow = z.object({
@@ -138,7 +142,7 @@ type Owner =
   | { kind: "attempt"; ref: AttemptRef; authority: Authority }
   | { kind: "system"; run: string }
   | { kind: "owner"; user: UserId }
-  | { kind: "module"; module: string; agent: string; authority: Authority; app?: string };
+  | { kind: "module"; module: string; agent: string; authority: Authority; app?: string; of?: string[] };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 /** An app write's effect key: one per app and request id, whoever owns the app now, so a retry never sends twice. */
@@ -186,7 +190,7 @@ async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: stri
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, wait_task, rules, unreached from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -194,7 +198,7 @@ async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow>
 
 // One write transition: the reducer says where it may go, the conditional UPDATE makes sure nobody moved it first.
 // `body`: typed facts on the transition's event (never text): `by: "reviewer"` on a write the AI reviewer refused.
-async function move(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState; task_id: TaskId | null }, e: WriteEvent, actor: Actor, outcome?: unknown, body?: { by: "reviewer" }): Promise<void> {
+async function moveRow(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState; task_id: TaskId | null }, e: WriteEvent, actor: Actor, outcome?: unknown, body?: { by: "reviewer" }): Promise<string> {
   const t = writeStep(w.state, e);
   if (t.kind === "refused") throw new Error(`write ${w.id}: ${t.why}`);
   const r = await tx.query(
@@ -204,6 +208,7 @@ async function move(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState;
   if (!r.rowCount) throw new Error(`write ${w.id} moved away from ${t.from} concurrently`);
   // Events carry the state only: the vendor's result stays on the write row, behind the write's own access.
   if (t.event) await event(tx, ws, t.event, w.id, actor, w.task_id, body);
+  return t.state;
 }
 
 /**
@@ -221,7 +226,8 @@ export async function cancelForRun(tx: Tx, ws: WorkspaceId, run: string): Promis
   );
   const writes = await tx.query("select id, task_id from core.writes where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision' and wait_task is null order by id for no key update", [ws, run]);
   const system: Actor = { kind: "system" };
-  for (const r of writes.rows) await move(tx, ws, { id: String(r.id), state: "awaiting_decision", task_id: TaskId.nullable().parse(r.task_id) }, { kind: "decided", decision: "cancelled" }, system);
+  // A write under a request policy never awaits a decision, so these settle no ask.
+  for (const r of writes.rows) await moveRow(tx, ws, { id: String(r.id), state: "awaiting_decision", task_id: TaskId.nullable().parse(r.task_id) }, { kind: "decided", decision: "cancelled" }, system);
   for (const r of decisions.rows) await event(tx, ws, "decision.cancelled", String(r.id), system, TaskId.parse(r.task_id), { write: String(r.write_id) });
 }
 
@@ -305,11 +311,19 @@ function actorOf(o: Owner): Actor {
   }
 }
 
+// What a write is rechecked as at claim: the stored request under its stored policy and ask, never the run's word.
+const storedCall = (w: WriteRow) => ({ connection: w.connection, tool: w.tool, args: w.args, account: w.account ?? "default", effect: w.effect_key, gated: w.rules?.gated === true, write: { policy: w.policy_id, ask: w.ask_id } });
+const noCard = { kind: "refused" as const, code: "review_refused", why: "work for someone other than the owner is never held for the owner's decision" };
+
 /** How a refusal that is the owner's own decision on a write (rejected, expired, cancelled) begins its words. */
 export const OWNER_DECISION = "the owner's decision is ";
 
 export function createWrites(d: WriteDeps) {
   const { store } = d;
+  // Every write transition, then its ask's settlement in the same transaction.
+  const move = async (tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState; task_id: TaskId | null }, e: WriteEvent, actor: Actor, outcome?: unknown, body?: { by: "reviewer" }): Promise<void> => {
+    await d.asks.settleAskOfWrite(tx, ws, { id: w.id, state: await moveRow(tx, ws, w, e, actor, outcome, body) });
+  };
   const ports = d.ports ?? defaultPorts;
 
   // The one way the owner is asked about a write: a new decision row (`reason`), or a carried approval that lapsed and
@@ -385,12 +399,25 @@ export function createWrites(d: WriteDeps) {
     return { kind: "request", call, account, args, rendered: sent, digest, signed: s.signed, as };
   }
 
+  async function reservations(tx: Tx, ws: WorkspaceId, ask: string, key: string, r: Request): Promise<"owned" | "lost"> {
+    if (r.signed && (await d.asks.reserveReply(tx, ws, ask, key)) === "lost") return "lost";
+    const { rows } = await tx.query("select outside from core.tools where workspace_id = $1 and connection = $2 and tool = $3 and (outside->>'consequential')::boolean", [ws, r.call.connection, r.call.tool]);
+    if (!rows[0]) return "owned";
+    const o = ToolOutside.parse(rows[0].outside);
+    // The connector's own resource and transition come with the capability's lane (L2); the digest binds the normalized arguments.
+    return d.asks.reserveAction(tx, ws, ask, key, { capability: `${r.call.connection}.${r.call.tool}`, version: o.version, resource: "", transition: o.transitions[0] ?? "", argsDigest: r.digest });
+  }
+
   // Inserts the intent or retrieves it by its effect key, so a replay finds the same write and a different request is refused.
   async function record(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules?: Rules): Promise<{ kind: "write"; id: WriteId } | Refusal> {
     if (r.signed && r.signed.signature !== "" && (await signAsOf(tx, ws, r.call)) !== r.as) return changed();
+    const prov = await provenanceOfWrite(tx, ws, owner.kind === "attempt" ? { attempt: owner.ref.attempt } : { of: owner.kind === "module" ? owner.of : undefined }, r.call);
+    // A write answering an ask owns the ask's one reply (a signed send) or one action (a consequential capability), or is refused;
+    // its own replay (the same effect key) owns it again.
+    if (prov.ask !== null && (await reservations(tx, ws, prov.ask, key, r)) === "lost") return refuse("action_taken", "this ask already has its reply or its action");
     const ins = await tx.query(
-      `insert into core.writes (workspace_id, attempt_id, task_id, agent_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority, rules, signed)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) on conflict (workspace_id, effect_key) do nothing returning id`,
+      `insert into core.writes (workspace_id, attempt_id, task_id, agent_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority, rules, signed, policy_id, ask_id, capability_version)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) on conflict (workspace_id, effect_key) do nothing returning id`,
       [
         ws,
         owner.kind === "attempt" ? owner.ref.attempt : null,
@@ -407,6 +434,9 @@ export function createWrites(d: WriteDeps) {
         owner.kind === "attempt" || owner.kind === "module" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
         rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs, ...(rules.via ? { via: rules.via } : {}), ...(rules.pin ? { pin: rules.pin } : {}) }) : null,
         r.signed ? JSON.stringify(r.signed) : null,
+        prov.policy,
+        prov.ask,
+        prov.capabilityVersion,
       ],
     );
     if (ins.rows[0]) {
@@ -616,6 +646,11 @@ export function createWrites(d: WriteDeps) {
             await move(tx, a.ws, now, { kind: "refuse" }, agent, verdict.reason, { by: "reviewer" });
             return { kind: "refused", code: "rejected", why: verdict.reason };
           }
+          // Work under a request policy never asks the owner: an escalation or a hold refuses it.
+          if (now.policy_id !== null) {
+            await move(tx, a.ws, now, { kind: "refuse" }, agent, noCard.why, { by: "reviewer" });
+            return noCard;
+          }
           return { kind: "decision", id: await openDecision(tx, now, verdict.reason, detach, said.decision === "approve" ? "autonomy" : "reviewer") };
         });
       });
@@ -672,11 +707,14 @@ export function createWrites(d: WriteDeps) {
       if (w.wait_task && w.wait_task !== ref.task) return refuse("stale_authority", "a self-task holds this write");
       const approval = await approvalOf(tx, a.ws, w);
       const approved = approval?.state === "approved";
-      const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args, ...(f.via ? { via: f.via } : {}) });
+      const v = await d.authorize(tx, ref, { ...storedCall(w), ...(f.via ? { via: f.via } : {}) });
       if (v.kind === "refused") return v;
       if (!sameRules(v, f)) return changed();
+      // The ask's reply is still this write's (a competing sender's took it: this leg drops).
+      if (w.ask_id !== null && w.rules?.signs && (await d.asks.reserveReply(tx, a.ws, w.ask_id, w.effect_key)) === "lost") return refuse("action_taken", "this ask was already answered");
       if (!d.gate) return undefined;
       if (approved || (await d.gate(tx, a.ws, recordOf(w))) === "proceed") return undefined;
+      if (w.policy_id !== null) return noCard;
       return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", detach, "autonomy") };
     };
 
@@ -731,7 +769,7 @@ export function createWrites(d: WriteDeps) {
             const own = w.wait_task === null && w.attempt_id === ref.attempt && w.task_id === ref.task;
             if ((w.wait_task !== ref.task && !own) || !w.rules) return refuse("not_held", "this task does not hold that write");
             // Authorized before anything about the write is returned, and under the rules it was recorded by.
-            const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args, ...(w.rules.via ? { via: w.rules.via } : {}) });
+            const v = await d.authorize(tx, ref, { ...storedCall(w), ...(w.rules.via ? { via: w.rules.via } : {}) });
             if (v.kind === "refused") return v;
             if (!sameRules(v, w.rules)) return changed();
             const approval = await approvalOf(tx, a.ws, w);
@@ -874,11 +912,11 @@ export function createWrites(d: WriteDeps) {
   // listed under the calling module's own `calls`): it goes with no review, its check being the gate.
   // `resumed`: the kernel filing again a call whose own write the autonomy already let through (an app deploy whose build
   // outlasted its call, `apps.deploy_when_built`): not held for the owner a second time.
-  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; gated?: boolean; resumed?: boolean; pausedBy?: { key: string; default: boolean } | undefined; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
+  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; of?: string[]; gated?: boolean; resumed?: boolean; pausedBy?: { key: string; default: boolean } | undefined; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     const authorizeAgent = d.authorizeAgent;
     if (!authorizeAgent) return refuse("not_wired", "module calls are not wired in this build");
-    const owner = { kind: "module" as const, module: w.module, agent: w.agent, authority: w.authority, ...(w.app ? { app: w.app.name } : {}) };
+    const owner = { kind: "module" as const, module: w.module, agent: w.agent, authority: w.authority, ...(w.app ? { app: w.app.name } : {}), ...(w.of ? { of: w.of } : {}) };
     const check = async (tx: Tx): Promise<Refusal | undefined> => {
       const gone = await w.app?.live(tx);
       if (gone) return gone;
@@ -887,7 +925,7 @@ export function createWrites(d: WriteDeps) {
         const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, w.pausedBy.key]);
         if ((rows.length ? rows[0]?.value : w.pausedBy.default) === true) return refuse("paused", `${w.module} is paused (${w.pausedBy.key}): its own writes wait for the resume`);
       }
-      const v = await authorizeAgent(tx, ws, { module: w.module, agent: w.agent }, call, w.authority);
+      const v = await authorizeAgent(tx, ws, { module: w.module, agent: w.agent, ...(w.of ? { of: w.of } : {}) }, call, w.authority);
       if (v.kind === "refused") return v;
       if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
       if (v.access === "destructive" && v.rule !== "none" && w.gated !== true) return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);

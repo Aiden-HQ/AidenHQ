@@ -27,7 +27,7 @@ import { applySchema, recordConnection, accountsHandler, connectAccount, disconn
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startDeliveryHealth, startScheduler, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { askSeams, attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startDeliveryHealth, startScheduler, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -535,6 +535,7 @@ export async function startCore(
         taskWaits: taskWaits(work),
         executor,
         review: reviewWrapper(host ? host.review(review) : review),
+        asks: askSeams,
         gate: deps.gate ?? settings.gate,
         route: settings.route,
         ports: tools,

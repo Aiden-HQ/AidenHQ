@@ -57,6 +57,12 @@ export type TaskWaits = {
   report(tx: Tx, ws: WorkspaceId, task: TaskId, o: { body: string; by: Actor; key: string }): Promise<void>;
 };
 // `ref` is the current, fenced attempt running the review step, not the write row's original attempt.
+/** The ask seams a write record calls (`work/asks.ts`): one reply and one action per ask, owned by the write's effect key. */
+export type AskSeams = {
+  reserveReply(tx: Tx, ws: WorkspaceId, ask: string, effect: string): Promise<"owned" | "lost">;
+  reserveAction(tx: Tx, ws: WorkspaceId, ask: string, effect: string, action: { capability: string; version: number; resource: string; transition: string; argsDigest: string }): Promise<"owned" | "lost">;
+  settleAskOfWrite(tx: Tx, ws: WorkspaceId, write: { id: string; state: string }): Promise<void>;
+};
 export type ReviewHook = (r: { write: WriteRecord; authority: Authority; inputs: Input[]; ref: AttemptRef }) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string }>;
 // The recheck before `sending` for a write the owner did not approve; `escalate` makes it an owner decision.
 export type SendGate = (tx: Tx, ws: WorkspaceId, write: WriteRecord) => Promise<"proceed" | "escalate">;

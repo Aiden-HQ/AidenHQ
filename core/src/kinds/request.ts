@@ -83,3 +83,37 @@ export type PolicyCall = {
 
 export const REQUEST_CODES = ["not_offered", "outside_bounds", "request_revoked", "request_limit", "background_silent", "policy_mismatch", "review_refused", "action_taken"] as const;
 export type RequestCode = (typeof REQUEST_CODES)[number];
+
+/** The policy (and the ask it answers) a row carries; both null for every row the owner's own work causes. */
+export type Provenance = { policy: string | null; ask: string | null };
+export const UNBOUND: Provenance = { policy: null, ask: null };
+
+/** A tool's `outside` capability as its manifest declares it (`core.tools.outside`). */
+export const ToolOutside = z.object({
+  version: z.number().int().positive(),
+  max: Tier,
+  credential: z.enum(["owner", "service"]),
+  release: ReleaseMode,
+  consequential: z.boolean(),
+  transitions: z.array(z.string()),
+  args: z.record(z.string(), z.unknown()),
+  releases: z.string(),
+  result: z.record(z.string(), z.unknown()),
+});
+export type ToolOutside = z.infer<typeof ToolOutside>;
+
+/** Whether the bound reply may reach its actual recipients (`deliverable`); only a bound reply's claim checks it. */
+export type Delivery = { ok: true } | { ok: false; why: string };
+
+/** What the request step decides a call on, beside the run's own facts. */
+export type RequestFacts = {
+  policy: RequestPolicy | null;
+  call: PolicyCall;
+  access: "read" | "write" | "destructive";
+  visibility: Visibility | null;
+  egress: boolean;
+  outside: ToolOutside | null;
+  callsReserved: number;
+  delivery: Delivery;
+};
+export type RequestRefusal = { code: RequestCode; why: string };
