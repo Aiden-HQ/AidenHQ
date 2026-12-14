@@ -150,7 +150,8 @@ The views `source_new` serves are the `VIEWS` table built from the contributed s
 by the agent's identity (the kernel's assertion, never a tool argument), the view and the filter (`filter_key`: empty when
 unfiltered, else a hash of the scopes and `q`, carried in the cursor token as `<seq>.<key>`), and only the apps-platform module writes them.
 Acking a filtered read therefore never moves another read's cursor past rows it didn't return; a filtered read starts after the
-later of its own cursor and the unfiltered one. A channel, repo or project with no row in any view of that source is refused,
+later of its own cursor and the unfiltered one. GitHub project scopes hash their canonical `org/number` key, and a read also
+consults the pre-canonical spelling so an existing mixed-case cursor keeps its position. A channel, repo or project with no row in any view of that source is refused,
 with the nearest real values, so a guessed scope can't read nothing silently.
 
 ## People
