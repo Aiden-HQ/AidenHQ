@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { OFFER_ONLY } from "../tool-rows/index.ts";
-import { revokePolicies } from "../policy/index.ts";
+import { localToolRows, OFFER_ONLY, webToolRows } from "../tool-rows/index.ts";
+import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, thirdPartyProblem, wider, type Declared } from "../policy/index.ts";
+import { recordNotice } from "../events/index.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { AgentId, errText, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
+import { AgentId, Cell, errText, Tier, ToolOutside, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
@@ -216,6 +217,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   // (6) Every module agent's grants, (7) the skills this module's agents list can reach their tools, (8) routines, whose
   // recipe tools resolve against their agent's grants.
   await seedGrants(c, o.seed, m);
+  await writeOffers(c, m, agents);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
   await writeTicks(c, m, o);
@@ -298,6 +300,8 @@ async function recipeTools(l: Load, man: Manifest, agent: string, routine?: Rout
 // A contribution whose point owner ended unadmitted (refused or absent) leaves no row. Publish validated what stays.
 export async function settleContributions({ tx, ws, admitted }: Load) {
   await tx.query("delete from core.module_contributions where workspace_id = $1 and not (split_part(point, '.', 1) = any($2))", [ws, [...admitted.keys()]]);
+  // The boot's last pass also closes the services' introduction (below): it needs every module's offers in.
+  await settleOffers(tx, ws);
 }
 
 // Every other recipe's (and scoped routine's) tools resolve again against today's tools and grants, so a tool reclassified
@@ -886,6 +890,7 @@ export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: strin
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, module]);
   const off = await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 returning id", [ws, module]);
   for (const r of off.rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
+  // Its offer rows stay (its agents are off, so nothing resolves): when the module returns, an offer already declared is not new.
 }
 
 // ---- Teams
@@ -971,4 +976,132 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
     await tx.query("update core.agents set enabled = false where workspace_id = $1 and id = $2", [ws, r.id]);
     await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
   }
+}
+
+// ---- Offers (the services an agent gives people outside the team)
+
+/** The longest brief a module may give an offer (characters): it rides into every bound run's context. */
+const BRIEF_MAX = 4_000;
+
+/** A tool's `outside` as its module or the kernel declares it: undefined when no loaded module declares the connection (it may be absent). */
+function outsideOfTool(c: Pick<Load, "admitted">, connection: string, tool: string): { found: boolean; max?: "team" | "anyone" } {
+  if (connection === "core" || connection === "web") {
+    const row = [...localToolRows(), ...webToolRows()].find((r) => r.connection === connection && r.tool === tool);
+    const max = ToolOutside.safeParse(row?.outside);
+    return { found: true, ...(max.success ? { max: max.data.max } : {}) };
+  }
+  for (const x of c.admitted.values()) {
+    const conn = x.manifest.connections?.[connection];
+    if (conn) return { found: true, ...(conn.outside?.[tool] ? { max: conn.outside[tool].max } : {}) };
+  }
+  return { found: false };
+}
+
+/** Checks one module agent's offers and returns them as ceilings with their brief text. */
+function checkOffers(c: Pick<Load, "admitted">, m: LoadedModule, key: string, a: AgentDecl): Map<string, Declared & { version: number; when: string; gate: string; context: string; brief: string }> {
+  const out = new Map<string, Declared & { version: number; when: string; gate: string; context: string; brief: string }>();
+  for (const [name, d] of Object.entries(a.offers ?? {})) {
+    const at = `agent ${key}'s offer ${name}`;
+    const brief = readFileSync(inside(m, d.brief, `${at}'s brief`), "utf8").trim();
+    if (!brief) refuse(`${at}'s brief ${d.brief} is empty: say in a few lines what the agent does for the person who asks`);
+    if (brief.length > BRIEF_MAX) refuse(`${at}'s brief ${d.brief} is ${brief.length} characters: keep it under ${BRIEF_MAX}`);
+    const tp = m.tier === "third-party" ? thirdPartyProblem({ to: d.to, uses: d.uses }) : undefined;
+    if (tp) refuse(`${at}: ${tp}`);
+    for (const [use, cell] of Object.entries(d.uses)) {
+      const dot = use.indexOf(".");
+      const conn = use.slice(0, dot);
+      const tool = use.slice(dot + 1);
+      const o = outsideOfTool(c, conn, tool);
+      // A connection no loaded module declares may only be absent for now (its module is off): its capability waits.
+      if (!o.found) continue;
+      if (!o.max) return refuse(`${at} uses ${use}, which declares no outside capability: add connections.${conn}.outside.${tool}, or drop it`);
+      if (wider(cell, o.max)) refuse(`${at} lets ${use} reach ${cell}, wider than its outside.max ${o.max}: narrow the cell`);
+    }
+    out.set(name, { to: d.to, uses: d.uses, version: d.version, when: d.when, gate: d.gate, context: d.context, brief });
+  }
+  return out;
+}
+
+/**
+ * Writes this revision's offers to `core.offers` and keeps the owner's cells from ever widening. Until the services are
+ * introduced on the install (settleOffers: the first start with an offer), every offer opens with its module's defaults. After
+ * it, a new offer starts off and a wider audience, wider cell or new capability keeps its old value, and one `info` line says so.
+ */
+async function writeOffers(c: Load, m: LoadedModule, agents: [string, AgentDecl][]): Promise<void> {
+  const { tx, ws } = c;
+  const opened = await introduced(tx, ws);
+  const ids = new Map((await tx.query("select id, key, name from core.agents where workspace_id = $1 and module = $2 and template is null", [ws, m.name])).rows.map((r) => [String(r.key), { id: AgentId.parse(r.id), name: String(r.name) }]));
+  const fresh: string[] = [];
+  const held: string[] = [];
+  const PrevRow = z.object({ to_: Tier, uses: z.record(z.string(), Cell) });
+  const prevOf = (r: unknown): Declared | undefined => {
+    const p = PrevRow.safeParse(r);
+    return p.success ? { to: p.data.to_, uses: p.data.uses } : undefined;
+  };
+  const declared = agents.map(([key, a]) => ({ key, offers: checkOffers(c, m, key, a) }));
+  for (const { key, offers } of declared) {
+    // One agent per install speaks for the owner: another enabled agent's owner_addressed offer refuses this one.
+    for (const [name, o] of offers) {
+      if (o.when !== "owner_addressed") continue;
+      const other = await tx.query("select a.key, a.module from core.offers x join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id where x.workspace_id = $1 and x.when_ = 'owner_addressed' and a.enabled and a.template is null and a.module <> $2", [ws, m.name]);
+      if (other.rows[0]) refuse(`agent ${key}'s offer ${name} is owner_addressed, which agent ${String(other.rows[0].key)} (module ${String(other.rows[0].module)}) already is: one agent speaks for the owner`);
+    }
+  }
+  for (const { key, offers } of declared) {
+    const agent = ids.get(key);
+    if (!agent) continue;
+    const prev = new Map((await tx.query("select offer, version, to_, uses, gate, context, when_ from core.offers where workspace_id = $1 and agent_id = $2", [ws, agent.id])).rows.map((r) => [String(r.offer), r]));
+    for (const [name, o] of offers) {
+      const before = prev.get(name);
+      const next: Declared = { to: o.to, uses: o.uses };
+      if (opened) {
+        const pin = pinFor(prevOf(before), next);
+        await pinOffer(tx, ws, key, name, pin);
+        if (Object.keys(pin).length) (before ? held : fresh).push(`${agent.name}: ${name.replace(/_/g, " ")}`);
+      }
+      await tx.query(
+        `insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context, uses) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         on conflict (workspace_id, agent_id, offer) do update set version = excluded.version, module = excluded.module, when_ = excluded.when_, to_ = excluded.to_, brief = excluded.brief, gate = excluded.gate, context = excluded.context, uses = excluded.uses`,
+        [ws, agent.id, name, o.version, m.name, o.when, o.to, o.brief, o.gate, o.context, JSON.stringify(o.uses)],
+      );
+      // A narrower declaration ends what the wider one let through.
+      const was = prevOf(before);
+      const narrowed = before && was && (before.version !== o.version || wider(was.to, o.to) || before.gate !== o.gate || before.context !== o.context || Object.entries(was.uses).some(([t, cell]) => (o.uses[t] ?? "off") !== cell));
+      if (narrowed) await revokeOffer(tx, ws, key, name);
+    }
+    const gone = [...prev.keys()].filter((n) => !offers.has(n));
+    for (const n of gone) {
+      await tx.query("delete from core.offers where workspace_id = $1 and agent_id = $2 and offer = $3", [ws, agent.id, n]);
+      await revokeOffer(tx, ws, key, n);
+    }
+  }
+  // An agent this revision no longer declares gives nothing.
+  await tx.query("delete from core.offers where workspace_id = $1 and module = $2 and agent_id not in (select id from core.agents where workspace_id = $1 and module = $2 and key = any($3))", [ws, m.name, declared.map((d) => d.key)]);
+  if ((fresh.length || held.length) && TIER[m.tier].ownerNotices) {
+    const text = [
+      fresh.length ? `${fresh.length === 1 ? "A new service your agents could offer people outside your team is" : "New services your agents could offer people outside your team are"} off until you turn ${fresh.length === 1 ? "it" : "them"} on: ${fresh.join("; ")}.` : "",
+      held.length ? `A module widened who may use ${held.join("; ")}: it stays as you had it until you widen it.` : "",
+      "Open the agent's page to choose.",
+    ].filter(Boolean).join(" ");
+    await recordNotice(tx, ws, { source: "core", key: `services:available:${m.name}:${sha256(text).slice(0, 16)}`, actor: { kind: "system" }, notice: { kind: "info", text } });
+  }
+}
+
+/** The audience a person reads: who may use a service. */
+const WHO = { team: "your team", anyone: "anyone" } as const;
+
+/**
+ * The boot's last pass: the first start with at least one offer opens them all with their module defaults (they already stand
+ * so: no owner narrowing) and says so once; from then on a new offer starts off (writeOffers). With no offer nothing is marked,
+ * so the release that ships the first offers is the one that opens them.
+ */
+async function settleOffers(tx: Tx, ws: WorkspaceId): Promise<void> {
+  if (await introduced(tx, ws)) return;
+  const { rows } = await tx.query("select a.id, a.name from core.agents a where a.workspace_id = $1 and a.enabled and a.template is null and exists (select 1 from core.offers o where o.workspace_id = a.workspace_id and o.agent_id = a.id) order by a.name", [ws]);
+  const lines: string[] = [];
+  for (const r of rows) for (const s of await offerStates(tx, ws, AgentId.parse(r.id))) lines.push(`${String(r.name)}: ${s.name.replace(/_/g, " ")} (${WHO[s.now.to]})`);
+  if (!lines.length) return;
+  const text = `Your agents now offer services to people outside your team, each to the audience shown: ${lines.join("; ")}. Open an agent's page to narrow or switch one off.`;
+  await recordNotice(tx, ws, { source: "core", key: "services:introduced", actor: { kind: "system" }, notice: { kind: "info", text } });
+  await markIntroduced(tx, ws);
 }

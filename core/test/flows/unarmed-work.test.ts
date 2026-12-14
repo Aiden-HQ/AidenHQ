@@ -3,12 +3,14 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type pg from "pg";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
 import { block, close, comment, createTask, retry, Selector, startScheduler, stop, unarmedSql, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
 
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { fileVault } from "../file-vault.ts";
+import { lockNumbering } from "../../src/store/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -375,6 +377,61 @@ test("unsettled settler-bound tasks file digests naming every one, and a second 
     release();
   }
   await until("the settler's digest runs finish", async () => (await w.q("select 1 from core.attempts x join core.tasks t on t.id = x.task_id where t.assignee_agent_id = $1 and x.state = 'running'", [steward])).length === 0);
+});
+
+// A check that found no digest before it took the numbering lock never waits on a digest row after it: a digest a moment ago
+// reopened and row-locked by one that then asks for the number would otherwise deadlock with it.
+test("a digest that appears while a check waits for the numbering lock never deadlocks the check", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const steward = await w.agent("steward", true);
+  let finish!: () => void;
+  const gate = new Promise<void>((r) => (finish = r));
+  w.bodies.set(a, async () => {
+    await gate;
+    return {};
+  });
+  w.bodies.set(steward, async () => ({}));
+  const digest = await w.tx((x) => createTask(x, { title: "Unarmed tasks need settling", assignee: { agent: steward }, by: { kind: "system" }, authority: "external", effect: { key: `settle-digest:${steward}:1`, item: steward } }));
+  await w.settled(digest);
+  await w.tx((x) => close(x, digest, "done", w.owner));
+  const stalled = await w.tx((x) => createTask(x, { title: "stalled routine", assignee: { agent: a }, by: { kind: "system" }, authority: "owner" }));
+  await until("the run starts", async () => (await w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [stalled])).length > 0);
+  // Sessions queued for an advisory lock in this test's database (pg_locks needs no privilege to read other sessions).
+  const numberingWaits = async () => z.coerce.number().parse((await w.q("select count(*) as n from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())"))[0]?.n);
+  let numbering: pg.PoolClient | undefined;
+  let other: pg.PoolClient | undefined;
+  try {
+    numbering = await w.core.store.pool.connect();
+    other = await w.core.store.pool.connect();
+    await numbering.query("begin");
+    await lockNumbering(numbering, w.ws);
+    // The run ends with nothing armed: its check finds no open digest and queues behind the numbering lock.
+    finish();
+    await until("the check waits for the numbering lock", async () => (await numberingWaits()) > 0);
+    await w.q("update core.tasks set status = 'open' where id = $1", [digest]);
+    // Another writer takes the digest's row, then asks for the number: the order every task update uses.
+    await other.query("begin");
+    await other.query("select 1 from core.tasks where id = $1 for no key update", [digest]);
+    const numbered = other.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+    await until("the writer waits for the numbering lock", async () => (await numberingWaits()) > 1);
+    await numbering.query("commit");
+    await numbered;
+    await other.query("commit");
+  } finally {
+    finish();
+    await numbering?.query("rollback").catch(() => undefined);
+    await other?.query("rollback").catch(() => undefined);
+    numbering?.release();
+    other?.release();
+  }
+  // The check went through on its first try: the digest it did not lock is untouched and the item opened the next generation (a
+  // check that deadlocked and ran again would have found the reopened digest and appended to it).
+  const [row] = await w.q("select number from core.tasks where id = $1", [stalled]);
+  const line = `#${String(row?.number)} stalled routine`;
+  const next = await until("the stalled task is in a digest", async () => (await w.q("select e.effect_key from core.tasks t join core.effects e on e.ref_id = t.id::text where e.kind = 'create_task' and e.effect_key like 'settle-digest:%' and t.body like $1", [`%${line}%`]))[0]);
+  expect(next.effect_key).toBe(`settle-digest:${steward}:2`);
+  expect(z.string().parse((await w.q("select body from core.tasks where id = $1", [digest]))[0]?.body)).not.toContain(line);
 });
 
 test("a closed digest lets a later pass file a new one for its new items", async () => {
