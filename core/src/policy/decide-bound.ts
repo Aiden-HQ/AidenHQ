@@ -78,6 +78,7 @@ export const UNENFORCEABLE: unique symbol = Symbol("unenforceable");
 // The JSON Schema subset a capability's `args` and `result` may use, so validation and projection agree on which fields exist:
 // no references, compositions, tuples or schema-valued `additionalProperties`. `default` is dropped (zod would fill it in).
 const KEYWORDS = new Set(["type", "properties", "required", "items", "additionalProperties", "enum", "const", "description", "title", "examples", "format", "pattern", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties", "$schema", "$comment", "deprecated", "readOnly", "writeOnly", "default"]);
+const TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"]);
 const LITERAL_SIBLINGS = new Set(["enum", "const", "type", "description", "title", "examples", "$schema", "$comment", "deprecated", "readOnly", "writeOnly", "default"]);
 // Keywords that constrain only one type: a schema using them names that type, or zod would read it as unconstrained.
 const TYPED: Record<string, string[]> = {
@@ -89,7 +90,8 @@ const TYPED: Record<string, string[]> = {
 /** The schema as the kernel enforces it (its `default`s dropped), or null when it uses anything outside the subset. */
 export function enforced(schema: unknown): Record<string, unknown> | null {
   if (!isMap(schema) || Object.keys(schema).some((k) => !KEYWORDS.has(k))) return null;
-  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  const types: unknown[] = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if ("type" in schema && !types.every((t) => typeof t === "string" && TYPES.has(t))) return null;
   for (const [type, keys] of Object.entries(TYPED)) {
     const named = types.includes(type) || (type === "number" && types.includes("integer"));
     if (keys.some((k) => k in schema) && !named) return null;

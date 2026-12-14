@@ -149,6 +149,9 @@ test("prepared arguments outside the capability's own are refused", async () => 
     await setOutside("slots", { args: { type: "object", properties: { day: { type: ["string", "null"], maxLength: 9 } } } });
     expect(await step(ref, "svc", "slots", { day: null })).toMatchObject({ kind: "allow" });
     expect(await step(ref, "svc", "slots", { day: "a very long day" })).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    // A type list with a member that is no type name (YAML's bare null) passes nothing.
+    await setOutside("slots", { args: { type: "object", properties: { day: { type: ["string", null], maxLength: 9 } } } });
+    expect(await step(ref, "svc", "slots", { day: "monday" })).toMatchObject({ kind: "refused", code: "outside_bounds" });
     // A property named `default` is a property, not the annotation.
     await setOutside("slots", { args: { type: "object", properties: { default: { type: "boolean" } }, required: ["default"] } });
     expect(await step(ref, "svc", "slots", { default: true })).toMatchObject({ kind: "allow" });
