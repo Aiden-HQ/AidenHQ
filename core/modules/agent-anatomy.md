@@ -40,7 +40,10 @@ Read this before changing an agent, skill, routine or memory.
     chat that came in through a bot or an app answers through its entry's notice; an email summons is answered in its thread
     (`gmail_summon_reply`: reply-all recipients frozen from the message answered, from the agent's address or the account).
     A chat source acknowledges the summons in code with 👀 on the summoning message as it is routed (`summon.react`, after
-    `summon_check` unless the source declares `check: false`); the reply answers that message, or the summoner's line that stands when it
+    `summon_check` unless the source declares `check: false`), and the conversation gets one reply, when done: while work the agent
+    handed out from the task is open (a task it filed under it, other than a `check:` or standing one), a run's words stay on the task
+    as a note, and the run the last of it closing starts posts the reply (a run that closes its own task posts at once:
+    `core/src/work/attempt.ts` `replyHeld`); the reply answers that message, or the summoner's line that stands when it
     was deleted (a source posts it without a reply-to when none stands); an answer that still does not go out is noted on the task
     and the owner is told once (`replyMissed`). A deletion or wordless revision is held with the claim and says nothing on the task;
   - a routine or delegated task: a report on its task. The owner hears of it only through `notify`;
