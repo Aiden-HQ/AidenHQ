@@ -28,6 +28,9 @@ function setup(o: { check?: ApiDeps["check"]; verify?: ApiDeps["verify"]; lock?:
       if (release && release !== TARGET.release) throw new Refused(`${release} is not a published release`);
       return { manifest: TARGET, sha256: SHA };
     }),
+    selfUpdate: async () => {
+      throw new Error("no updater binary to replace");
+    },
     lock: o.lock ?? (async () => (locked ? null : ((locked = true), () => void (locked = false)))),
     upgrade: async (m, x) => {
       started.push(`${m.release}${x.force ? " force" : ""}`);

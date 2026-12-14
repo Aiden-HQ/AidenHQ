@@ -7,7 +7,9 @@ import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
 import { compareCore, isDev, lastRun, night, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
-import { RateLimited, Refused } from "./manifest.ts";
+import { RateLimited, Refused, SelfUpdateRequired } from "./manifest.ts";
+import type { PendingSelfUpdate, PendingSelfUpdateStore } from "./pending.ts";
+import { Restart, SelfUpdated } from "./run.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
 import type { TelemetryHost } from "../kinds/telemetry.ts";
@@ -55,8 +57,14 @@ const RestartBody = z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Z
 /** What the verbs need from the machine; the service wires the real ones and the tests fake them. */
 export type ApiDeps = {
   store: StateStore;
-  /** The named release verified for an update, or the stable channel's pick; throws Refused with the reason. */
-  verify(release: string | undefined): Promise<{ manifest: CoreManifest; sha256: string }>;
+  /** The named release verified for an update, or the stable channel's pick; throws Refused with the reason. On the kernel's
+   *  `/update` the verified manifest is the one `review.manifest_sha256` names; a newer-format release throws SelfUpdateRequired
+   *  so the route runs its checks before `selfUpdate` changes the host. */
+  verify(release: string | undefined, review?: { manifest_sha256: string }): Promise<{ manifest: CoreManifest; sha256: string }>;
+  /** Replaces the updater binary for a verified newer-format release and restarts the service into it; never returns. */
+  selfUpdate(release: string, sha256: string): Promise<never>;
+  /** The durable record that carries this approved request across the restart `selfUpdate` causes; absent on a platform-managed host. */
+  pendingSelfUpdate?: PendingSelfUpdateStore;
   /** Takes the updater's file lock for a run (null while an update or another updater command holds it); the run frees it when it settles. */
   lock(): Promise<(() => void) | null>;
   /** Runs the upgrade; the caller holds the lock. Resolves when the run settles. */
@@ -150,56 +158,87 @@ export function createApi(d: ApiDeps) {
     };
   }
 
+  /** Whether the night files `release` now, and why not (the judgement `/status.night` and a run make). */
+  async function nightDue(release: string) {
+    const cur = await d.store.read();
+    const cfg = await d.settings();
+    const rec = (await d.store.retries())[release];
+    return night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release, ...rec } : null });
+  }
+
   async function update(req: Request): Promise<Response> {
     const body = UpdateBody.safeParse(await req.json().catch(() => null));
     if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
     if (running) return refuse(409, "busy", { why: "an update is running" });
-    let target: { manifest: CoreManifest; sha256: string };
-    try {
-      target = await d.verify(body.data.release);
-    } catch (e) {
-      if (e instanceof Refused) return refuse(409, "refused", { why: e.message });
-      throw e;
-    }
-    // The review must name the manifest the updater verified: a review of one release never starts another.
-    if (body.data.review.manifest_sha256 !== target.sha256) return refuse(409, "review_mismatch", { why: `the review names ${body.data.review.manifest_sha256.slice(0, 12)}, the verified ${target.manifest.release} is ${target.sha256.slice(0, 12)}` });
-    if (body.data.force === true) {
+    // A forced request re-runs only the running release: check before verification, which may replace the updater for a newer
+    // manifest format.
+    if (body.data.force === true && body.data.release) {
       const cur = await d.store.read();
-      if (!cur || runningOf(cur)?.release !== target.manifest.release) return refuse(409, "refused", { why: "force re-runs only the running release" });
+      if (!cur || runningOf(cur)?.release !== body.data.release) return refuse(409, "refused", { why: "force re-runs only the running release" });
     }
+    // `withSettled`: an unfinished run is busy before anything is verified or replaced, and the run keeps the lock until it settles.
     const release = await d.lock();
     if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
-    // The night's filing is judged again under the lock, for the release verified: a failure since the kernel read /status (the
-    // owner's own try) may have put it in backoff. Update now (`false`) always starts.
-    if (body.data.nightly) {
-      const n = await (async () => {
-        const cur = await d.store.read();
-        const cfg = await d.settings();
-        const rec = (await d.store.retries())[target.manifest.release];
-        return night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: target.manifest.release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release: target.manifest.release, ...rec } : null });
-      })().catch((e: unknown) => {
-        release();
-        throw e;
-      });
-      if (!n.due) {
-        release();
-        return refuse(409, "not_due", { why: n.why });
+    /** A refusal while the lock is held frees it; the started run keeps it until it settles. */
+    const stop = (res: Response): Response => (release(), res);
+    try {
+      let target: { manifest: CoreManifest; sha256: string } | undefined;
+      let self: SelfUpdateRequired | undefined;
+      try {
+        target = await d.verify(body.data.release, body.data.review);
+      } catch (e) {
+        if (e instanceof Refused) return stop(refuse(409, "refused", { why: e.message }));
+        if (e instanceof SelfUpdateRequired) self = e;
+        else throw e;
       }
+      // A newer-format manifest names only what a self-update needs; the rest of the request judges that release by name and digest.
+      const name = self?.release ?? target?.manifest.release;
+      const verified = self?.sha256 ?? target?.sha256;
+      if (!name || !verified) return stop(refuse(500, "internal"));
+      // The review must name the manifest the updater verified: a review of one release never starts another.
+      if (body.data.review.manifest_sha256 !== verified) return stop(refuse(409, "review_mismatch", { why: `the review names ${body.data.review.manifest_sha256.slice(0, 12)}, the verified ${name} is ${verified.slice(0, 12)}` }));
+      if (body.data.force === true) {
+        const cur = await d.store.read();
+        if (!cur || runningOf(cur)?.release !== name) return stop(refuse(409, "refused", { why: "force re-runs only the running release" }));
+      }
+      // The night's filing is judged again under the lock for the release verified: a failure since the kernel read /status (the
+      // owner's own try) may have put it in backoff. Update now (`false`) always starts.
+      if (body.data.nightly) {
+        const n = await nightDue(name);
+        if (!n.due) return stop(refuse(409, "not_due", { why: n.why }));
+      }
+      // A newer-format manifest is read only by its own updater: record the approved run, replace it once every request-level check
+      // passed, then restart. The new updater carries the record on; a replacement that fails leaves nothing to resume.
+      if (self) {
+        const pending: PendingSelfUpdate = { release: name, manifest_sha256: verified, force: body.data.force === true, nightly: body.data.nightly };
+        await d.pendingSelfUpdate?.write(pending);
+        try {
+          await d.selfUpdate(self.release, self.updater);
+        } catch (e) {
+          if (!(e instanceof SelfUpdated) && !(e instanceof Restart)) await d.pendingSelfUpdate?.clear();
+          throw e;
+        }
+      }
+      if (!target) return stop(refuse(500, "internal"));
+      refused = null;
+      const run = d
+        .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true, nightly: body.data.nightly })
+        // The outcome is state.json's; a run that stopped short (a database not up yet) is resumed from it.
+        .catch((e: unknown) => {
+          if (e instanceof Refused || e instanceof Busy) refused = errText(e);
+          console.error("updater: the update stopped:", errText(e));
+        })
+        .finally(() => {
+          release();
+          running = undefined;
+        });
+      running = run;
+      return json({ started: target.manifest.release }, 202);
+    } catch (e) {
+      // A replacement (`SelfUpdated`) or any other throw still frees the lock before it propagates.
+      release();
+      throw e;
     }
-    refused = null;
-    const run = d
-      .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true, nightly: body.data.nightly })
-      // The outcome is state.json's; a run that stopped short (a database not up yet) is resumed from it.
-      .catch((e: unknown) => {
-        if (e instanceof Refused || e instanceof Busy) refused = errText(e);
-        console.error("updater: the update stopped:", errText(e));
-      })
-      .finally(() => {
-        release();
-        running = undefined;
-      });
-    running = run;
-    return json({ started: target.manifest.release }, 202);
   }
 
   async function config(req: Request): Promise<Response> {
@@ -265,6 +304,8 @@ export function createApi(d: ApiDeps) {
         }
         return refuse(404, "not_found");
       } catch (e) {
+        // The updater replaced its binary for this request: the service must restart into it, never answer 500.
+        if (e instanceof SelfUpdated || e instanceof Restart) throw e;
         if (e instanceof Busy) return refuse(409, "busy", { why: e.message });
         if (e instanceof RateLimited) return refuse(429, "rate_limited", { why: e.message, retry_at: e.resetAt });
         console.error(`updater api: ${req.method} ${pathname} failed`, e);

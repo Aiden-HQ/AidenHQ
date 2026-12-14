@@ -42,6 +42,9 @@ function pair(o: { fail?: (c: Config) => boolean; applied?: Config[]; available?
       if (release === avail?.release) return { manifest: { ...TARGET, release }, sha256: avail.manifest_sha256 };
       throw new Refused("no such release");
     },
+    selfUpdate: async () => {
+      throw new Error("no updater binary to replace");
+    },
     lock: async () => () => undefined,
     upgrade: async (m) => (o.updateStarted?.push(m.release), state("good", { to: m, from: PREVIOUS, settled: true })),
     check: async () => avail,
@@ -366,10 +369,12 @@ test("a manual release is never run by the loop, and Update now still says it ne
   const p = pair({ updateStarted: started, available: { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "manual", notes: [], manifest: { release: TARGET.release } } });
   const x = loop(p);
   // The hourly check never runs it; Update now cannot either: the updater refuses a manual release from the kernel, so the
-  // owner is told to run the installer rather than "started" for nothing.
+  // owner reads the condition and that it stays pending, never a command to run.
   await x.l.tick();
   expect([started.length, x.reviewed.length]).toEqual([0, 0]);
-  expect(await x.l.updateNow()).toBe(`${TARGET.release} needs the installer: run it again`);
+  const manual = await x.l.updateNow();
+  expect(manual).toBe(`${TARGET.release} is a manual upgrade and stays pending; it needs the installer path`);
+  for (const banned of [/aidenhq-updater/, /sudo/, /as root/, /run it again/, /<release>/]) expect(manual).not.toMatch(banned);
   expect([started.length, x.reviewed.length]).toEqual([0, 0]);
 });
 

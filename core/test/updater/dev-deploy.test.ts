@@ -454,7 +454,7 @@ test("guards: the installer reruns the dev build, a forced other commit, a skipp
   expect(await api.api.check()).toBeNull();
   expect((await api.newest(true)).manifest.release).toBe(dev.release);
   const other = { ...dev, release: devName(DEV_B), kernel: DEV_B };
-  await expect(runUpgrade(w.host, w.store, other, { origin: "install", manifestSha256: h("9") })).rejects.toThrow(`${other.release} is a dev build: only the root`);
+  await expect(runUpgrade(w.host, w.store, other, { origin: "install", manifestSha256: h("9") })).rejects.toThrow(`${other.release} is a dev build: this path does not install a dev build`);
   expect((await w.run("--build", DEV_B, "--force")).err).toContain(`--force re-runs only the running build: ${DEV_B.slice(0, 12)} is not running`);
   // A release taken from a dev build may not jump a stop past the dev build's base either; the stop itself may be taken.
   w.stops.push(STOP.release);
@@ -502,7 +502,7 @@ test("a host on a dev build refuses the night's update and offers nothing on the
     const store = fileStore(dir);
     const next = manifest({ release: "core-2026.12.21", kernel: h("c", 40), schema: 19 });
     await expect(runUpgrade(fakeHost([]), store, next, { origin: "kernel", manifestSha256: h("9") })).rejects.toThrow(`this host runs the dev build ${dev.release}`);
-    const api = createApi({ store, verify: async () => ({ manifest: next, sha256: h("9") }), lock: async () => () => undefined, upgrade: async () => (await store.read())!, check: async () => null, settings: async () => ({ auto_update: true, timezone: "UTC" }), available: () => ({ release: next.release, kernel: next.kernel, manifest_sha256: h("9"), upgrade: "auto", notes: [], manifest: {} }), config: async () => ({ revision: "1", state: "applied" }), disk: async () => ({ free: 1, reserve: 1 }), moduleServices: async () => [], restart: async () => undefined });
+    const api = createApi({ store, verify: async () => ({ manifest: next, sha256: h("9") }), selfUpdate: async () => { throw new Error("no updater binary to replace"); }, lock: async () => () => undefined, upgrade: async () => (await store.read())!, check: async () => null, settings: async () => ({ auto_update: true, timezone: "UTC" }), available: () => ({ release: next.release, kernel: next.kernel, manifest_sha256: h("9"), upgrade: "auto", notes: [], manifest: {} }), config: async () => ({ revision: "1", state: "applied" }), disk: async () => ({ free: 1, reserve: 1 }), moduleServices: async () => [], restart: async () => undefined });
     expect(await (await api.fetch(new Request("http://x/status"))).json()).toMatchObject({ running: dev.release, available: null, retry: null });
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -52,6 +52,9 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
     verify: async () => {
       throw new Refused("updated by its platform: the release is the platform's to promote");
     },
+    selfUpdate: async () => {
+      throw new Refused("updated by its platform: the release is the platform's to promote");
+    },
     lock: () => rec.lock.tryLock(),
     upgrade: async () => {
       throw new Refused("updated by its platform");

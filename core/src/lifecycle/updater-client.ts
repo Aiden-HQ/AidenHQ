@@ -265,9 +265,9 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     const a = retry ?? s.available;
     if (!a) return "nothing available";
     // A retry or Update now names the release itself, so its upgrade mode is not what stands: the owner asked for it. A manual
-    // release still needs the installer (the updater refuses it with origin "kernel"), so the owner is told that, not "started".
+    // release stays pending on the installer path (the updater refuses it with origin "kernel"), never "started".
     const asked = Boolean(retry) || ownerAsked;
-    if (!retry && "upgrade" in a && a.upgrade === "manual") return `${a.release} needs the installer: run it again`;
+    if (!retry && "upgrade" in a && a.upgrade === "manual") return `${a.release} is a manual upgrade and stays pending; it needs the installer path`;
     const digest = retry ? retry.manifestSha256 : (a as { manifest_sha256: string }).manifest_sha256; // as: not a retry, `a` is the updater's Available
     const kernel = retry ? retry.kernel : (a as { kernel: string }).kernel; // as: not a retry, `a` is the updater's Available
     // A refusal is kept by digest in the database: a rejected release is never installed by forgetting. The owner's Retry

@@ -9,7 +9,7 @@ import { recoverHost } from "./config.ts";
 import { syncFirewall } from "./exposure.ts";
 import { GRAFANA_TOKEN_MS } from "./grafana-token.ts";
 import { HOST_METRICS_MS } from "./host-metrics.ts";
-import { EXIT_RESTART, Restart, resume, unfinished } from "./run.ts";
+import { EXIT_RESTART, Restart, SelfUpdated, resume, unfinished } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
 import { wire } from "./wire.ts";
 import { errText, every } from "../kinds/index.ts";
@@ -38,6 +38,12 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
       });
     }
     done = true;
+    // The approved self-update that replaced the updater: start its run once any earlier run has settled. A failure is kept for
+    // the next start, never a boot that never finishes.
+    await withLock(w.dir, () => w.resumePending()).catch((e: unknown) => {
+      if (e instanceof SelfUpdated || e instanceof Restart) throw e;
+      console.error("updater: carrying on the approved self-update failed (tried again on the next start):", errText(e));
+    });
   };
   return async () => {
     if (running || (done && !(await unfinished(w.store)))) return;
@@ -79,7 +85,16 @@ export async function serve(): Promise<void> {
   const socket = join(dir, "updater.sock");
   rmSync(socket, { force: true });
   const api = createApi(w.api);
-  const server = serveSocket(socket, (req) => api.fetch(req), { gid: UID });
+  // A newer-format update replaces the updater before the run: the request's answer is the restart systemd takes, never a 500.
+  const server = serveSocket(
+    socket,
+    (req) =>
+      api.fetch(req).catch((e: unknown) => {
+        if (e instanceof SelfUpdated || e instanceof Restart) process.exit(EXIT_RESTART);
+        throw e;
+      }),
+    { gid: UID },
+  );
   const resumeIfDue = carryOn(w);
   // Every background job and how often it runs. Each is its own: a slow one (a reboot's hold, a long sweep) delays no other.
   const jobs = [

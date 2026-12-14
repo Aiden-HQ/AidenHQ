@@ -519,10 +519,10 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   // A dev build is the owner's own: the kernel (its night, Update now) never installs one or moves a host off one; the root
   // commands do. Their order against a release is the product's git history, which they check (dev-build.ts `forward`).
   const onDev = from !== null && isDev(from.release);
-  if ((onDev || isDev(target.release)) && o.origin === "kernel") throw new Refused(onDev ? `this host runs the dev build ${from.release}: only the root \`aidenhq-updater update <release>\` moves it` : `${target.release} is a dev build: only the root \`aidenhq-updater update --build\` installs it`);
+  if ((onDev || isDev(target.release)) && o.origin === "kernel") throw new Refused(onDev ? `this host runs the dev build ${from.release}: this path does not move a dev build, so the update stays pending` : `${target.release} is a dev build: this path does not install a dev build, so the update stays pending`);
   // Outside the root `update --build`, a dev build is only ever re-run (an installer repair), never newly installed.
-  if (isDev(target.release) && o.origin !== "cli" && target.release !== from?.release) throw new Refused(`${target.release} is a dev build: only the root \`aidenhq-updater update --build\` installs it`);
-  if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
+  if (isDev(target.release) && o.origin !== "cli" && target.release !== from?.release) throw new Refused(`${target.release} is a dev build: this path does not install a dev build, so the update stays pending`);
+  if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade and stays pending; it needs the installer path`);
   // A dev build stands for its base release in a later release's prerequisite, or for the newest stop its commit contains.
   const ran = from && (onDev ? (o.reached ?? from.base) : from.release);
   if (ran && target.min_from && compareCore(ran, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
