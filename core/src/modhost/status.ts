@@ -43,6 +43,10 @@ const newestObservedAt = new Map<string, number>();
 // agrees with it (a check's own probe, recorded where it was made, is newer than the check that started it). A report that
 // names the account stays strictly ordered: a newer one may name another.
 const newestFailedAt = new Map<string, number>();
+// Consecutive no-answer exchanges per connection with no answer between. In memory only: a restart forgetting it is fine.
+const unavailableStreak = new Map<string, number>();
+/** How many exchanges in a row must find the vendor not answering before the connection reads as an outage. One failed call among answered ones is a blip, not an outage. */
+export const OUTAGE_AFTER_FAILURES = 2;
 
 // Whether an observation begun at `observedAt` is the newest for the connection, recording it as such when it is. Called with
 // the row's lock held, so the check and the record are one step for every writer.
@@ -168,7 +172,7 @@ export const OUTAGE_NOTICE_MS = 24 * 3_600_000;
 
 /**
  * A vendor exchange's health, applied under the row's lock in observation order. Only the outage moves: `unavailable` opens
- * one on a connected row (keeping when it began), `ok` clears one. A sign-out, an owner's `disabled` and a problem the
+ * one on a connected row (keeping when it began) once `OUTAGE_AFTER_FAILURES` in a row found no answer, `ok` clears one and resets the count. A sign-out, an owner's `disabled` and a problem the
  * module raised are never touched. An exchange that changes nothing still counts as the newest observation, so an older
  * failure that lands after it changes nothing either.
  */
@@ -176,10 +180,13 @@ export async function reportHealth(tx: Tx, ws: WorkspaceId, connection: string, 
   const got = await tx.query("select status, outage_since from core.connections where workspace_id = $1 and name = $2 for update", [ws, connection]);
   const row = got.rows[0] === undefined ? undefined : StatusRow.pick({ status: true, outage_since: true }).parse(got.rows[0]);
   if (!row || !ordered(ws, connection, h.observedAt, h.health === "ok")) return { changed: false };
+  const key = `${ws}/${connection}`;
+  if (h.health === "ok") unavailableStreak.delete(key);
+  else if (row.status === "connected") unavailableStreak.set(key, (unavailableStreak.get(key) ?? 0) + 1);
   const r =
     h.health === "ok"
       ? row.status === "problem" && row.outage_since ? await reportStatus(tx, ws, connection, { status: "connected", observedAt: h.observedAt }) : { changed: false }
-      : row.status === "connected" ? await reportStatus(tx, ws, connection, { status: "problem", problem: h.why, outage: true, observedAt: h.observedAt }) : { changed: false };
+      : row.status === "connected" && (unavailableStreak.get(key) ?? 0) >= OUTAGE_AFTER_FAILURES ? await reportStatus(tx, ws, connection, { status: "problem", problem: h.why, outage: true, observedAt: h.observedAt }) : { changed: false };
   return "kind" in r ? { changed: false } : r;
 }
 

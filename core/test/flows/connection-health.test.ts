@@ -6,7 +6,8 @@ import { until } from "../until.ts";
 import { closeSignin, setup } from "../signin-world.ts";
 
 // A connection's health comes from real use: every vendor exchange says whether the vendor answered. Not answering opens an
-// outage (`problem` with when it began) that the next answer clears; only a refused sign-in asks for a reconnect; a 401
+// outage (`problem` with when it began) once two exchanges in a row found no answer, and the next answer clears it (and the
+// count); a single failed call among answered ones is a blip and changes nothing; only a refused sign-in asks for a reconnect; a 401
 // renews the exact credential sent once, and a write is never sent twice.
 
 afterEach(closeSignin);
@@ -40,6 +41,8 @@ test("a vendor that answers 502 reads Not answering, retrying, and its next answ
   const c = await connected();
   c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 502 } : undefined);
   expect(await c.read()).toMatchObject({ kind: "failed" });
+  expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
+  await c.read();
   expect(await c.row()).toMatchObject({ status: "problem", outage_since: expect.any(Date) });
   // Still failing keeps when it began.
   const since = (await c.row())?.outage_since;
@@ -57,6 +60,7 @@ test("a rate limit is the vendor answering: it opens no outage and clears one", 
   expect(await c.row()).toMatchObject({ status: "connected", problem: null, outage_since: null });
   c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 502 } : undefined);
   await c.read();
+  await c.read();
   expect(await c.row()).toMatchObject({ status: "problem" });
   c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 429 } : undefined);
   await c.read();
@@ -67,6 +71,8 @@ test("a tool-level error is the vendor answering, and clears an outage", async (
   const c = await connected();
   c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 503 } : undefined);
   await c.read();
+  await c.read();
+  expect(await c.row()).toMatchObject({ status: "problem" });
   delete c.s.v.cfg.mcp;
   c.s.v.cfg.toolResult = { isError: true, content: [{ type: "text", text: "no such channel" }] };
   expect(await c.read()).toMatchObject({ kind: "failed", answered: true });
@@ -95,6 +101,7 @@ test("no answer within the connection's own time is unavailable; a caller's end 
   expect((await call({ timeoutMs: 50 })).kind).not.toBe("ok");
   expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
   // The connection's whole time ran out: the vendor is not answering.
+  expect((await call({}, 200)).kind).not.toBe("ok");
   expect((await call({}, 200)).kind).not.toBe("ok");
   expect(await c.row()).toMatchObject({ status: "problem", outage_since: expect.any(Date) });
   release();
@@ -158,13 +165,15 @@ test("a 401 whose refresh is not answered, or a renewed sign-in refused again, i
   c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 401 } : undefined);
   c.s.v.cfg.failRefresh = 99;
   await c.read();
+  await c.read();
   expect(await c.row()).toMatchObject({ status: "problem", outage_since: expect.any(Date) });
   // The vendor is back but refuses every token: one refresh, then not a reconnect.
   await c.s.w.q("update core.connections set status = 'connected', problem = null, outage_since = null where workspace_id = $1 and name = 'sgn-dyn'", [c.s.w.ws]);
   c.s.v.cfg.failRefresh = 0;
   const before = c.s.v.stats.refresh;
   await c.read();
-  expect(c.s.v.stats.refresh).toBe(before + 1);
+  await c.read();
+  expect(c.s.v.stats.refresh).toBe(before + 2);
   expect(await c.row()).toMatchObject({ status: "problem", outage_since: expect.any(Date) });
 });
 
@@ -177,8 +186,9 @@ test("an older failure that lands after a newer answer changes nothing, and a li
   await observe("sgn-dyn", "unavailable", t0, "late");
   expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
   await observe("sgn-dyn", "unavailable", t0 + 20, "down");
+  await observe("sgn-dyn", "unavailable", t0 + 30, "down");
   const since = (await c.row())?.outage_since;
-  expect(since).toEqual(new Date(t0 + 20));
+  expect(since).toEqual(new Date(t0 + 30));
   await c.s.w.core.store.tx((tx) => reportNeed(tx, ws, "sgn-dyn", "sso", { label: "SSO", value: "authorize it" }));
   expect(await c.row()).toMatchObject({ status: "problem", outage_since: since });
 });
@@ -241,4 +251,35 @@ test("a rate-limited MCP opening leaves the connection's health alone", async ()
   c.s.v.cfg.mcp = () => ({ status: 429 });
   expect(await c.read()).toMatchObject({ kind: "failed" });
   expect(await c.row()).toMatchObject({ status: "connected", problem: null, outage_since: null });
+});
+
+test("one failed call among answered ones is a blip: no outage, and an answer between resets the count", async () => {
+  const c = await connected();
+  const t0 = Date.now();
+  const observe = c.s.w.host.credentials.observe;
+  await observe("sgn-dyn", "unavailable", t0, "blip");
+  expect(await c.row()).toMatchObject({ status: "connected", problem: null, outage_since: null });
+  await observe("sgn-dyn", "ok", t0 + 10, "it answered");
+  await observe("sgn-dyn", "unavailable", t0 + 20, "blip");
+  expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
+  await observe("sgn-dyn", "ok", t0 + 30, "it answered");
+  await observe("sgn-dyn", "unavailable", t0 + 40, "blip");
+  expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
+});
+
+test("two no-answer failures in a row open the outage", async () => {
+  const c = await connected();
+  const t0 = Date.now();
+  const observe = c.s.w.host.credentials.observe;
+  await observe("sgn-dyn", "unavailable", t0, "down");
+  await observe("sgn-dyn", "unavailable", t0 + 10, "down");
+  expect(await c.row()).toMatchObject({ status: "problem", outage_since: expect.any(Date) });
+});
+
+test("a refused sign-in asks for a reconnect at once, not after a second failure", async () => {
+  const c = await connected();
+  c.s.v.cfg.mcp = (r) => (r.token === c.token ? { status: 401 } : undefined);
+  c.s.v.cfg.revoked = true;
+  expect(await c.read()).toMatchObject({ kind: "failed", unauthorized: true });
+  expect(await c.row()).toMatchObject({ status: "needs_connect" });
 });
