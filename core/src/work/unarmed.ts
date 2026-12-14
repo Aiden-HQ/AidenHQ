@@ -60,7 +60,7 @@ export type Episode = { task: TaskId; agent: AgentId; item: string; kind: Unarme
  * asked hears an idle item, or a failure when it parks: the asking agent's input, the settler's task, or, for the owner's own task,
  * nothing pushed (the claim's `owner` result is the "Needs you" line). Answers whether the filing module is the one told.
  */
-export async function reportEpisode(w: W, e: Episode, lockedDigest?: TaskId): Promise<boolean> {
+export async function reportEpisode(w: W, e: Episode, digest?: TaskId): Promise<boolean> {
   const at = z.object({ number: z.coerce.number(), gen: z.coerce.number(), name: z.string(), title: z.string() }).parse(
     (await w.tx.query(
       `select t.number, t.title, wi.exec_gen as gen, g.name from core.tasks t, core.work_items wi, core.agents g
@@ -95,10 +95,10 @@ export async function reportEpisode(w: W, e: Episode, lockedDigest?: TaskId): Pr
   // An idle item with no asking agent is the settler's: one open digest holds every such item, so a mass pass files one task.
   if (route.kind === "settler" && e.kind === "idle") {
     const line = digestLine(at.number, at.title);
-    const digest = await addToSettlerDigest(w, route.agent, { task: e.task, item: e.item, number: at.number, title: at.title, line }, lockedDigest);
+    const added = await addToSettlerDigest(w, route.agent, { task: e.task, item: e.item, number: at.number, title: at.title, line }, digest);
     // The append and its wake commit together: a lost wake would leave the item claimed but never announced.
-    if (digest.appended) await comment(w, digest.task, { body: `Added to the settle digest:\n${line}`, by: { kind: "system" }, effect: { key: `settle-digest-added:${e.item}`, item: e.item } });
-    await recordEffect(w, episodeKey(e.item), e.task, { to: "digest", digest: digest.task });
+    if (added.appended) await comment(w, added.task, { body: `Added to the settle digest:\n${line}`, by: { kind: "system" }, effect: { key: `settle-digest-added:${e.item}`, item: e.item } });
+    await recordEffect(w, episodeKey(e.item), e.task, { to: "digest", digest: added.task });
     return false;
   }
   const why = e.kind === "idle" ? IDLE_WHY : (e.reason ?? "");
@@ -121,10 +121,11 @@ export async function reportEpisode(w: W, e: Episode, lockedDigest?: TaskId): Pr
 /**
  * The settler's one open digest: a task joined to an effect keyed `settle-digest:<settler>:<generation>`. A closed digest is not
  * found, so the next generation files a new one. The body is the authoritative list; the pass's one comment wakes the settler.
+ * `open` is the digest the check row-locked before the numbering lock; it is never looked up again here, under that lock, since a
+ * wait on a task row there would invert the order (a digest that appeared since takes the next generation instead).
  */
-async function addToSettlerDigest(w: W, settler: AgentId, item: { task: TaskId; item: string; number: number; title: string; line: string }, locked?: TaskId): Promise<{ task: TaskId; appended: boolean }> {
+async function addToSettlerDigest(w: W, settler: AgentId, item: { task: TaskId; item: string; number: number; title: string; line: string }, open: TaskId | undefined): Promise<{ task: TaskId; appended: boolean }> {
   const prefix = `settle-digest:${settler}:`;
-  const open = locked ?? (await lockedDigest(w, settler));
   if (open) {
     const task = open;
     // A settler already running this digest has read its body; a line appended now would be lost when that run closes the task
