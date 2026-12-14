@@ -98,11 +98,20 @@ type Wire = {
   unanswered(why: string): void;
 };
 type Session = { client: Client; transport: StreamableHTTPClientTransport };
+// A session is the target it was opened to: a revision that moves the server is a new entry, never the old session.
+type Entry = { target: string; opening: Promise<Session> };
+const targetOf = (t: McpTarget) => JSON.stringify([t.url, t.headers, t.own === true]);
 
 const ok = (status: number) => status >= 200 && status <= 299;
 
 export function createMcp(d: { target(connection: string): McpTarget | undefined; credentials: Credentials; net: NetPolicy }): Mcp {
-  const sessions = new Map<string, Promise<Session>>();
+  const sessions = new Map<string, Entry>();
+  // Retired by identity: a call that ends one never takes a replacement opened since. `close` also ends calls still on it.
+  const retire = (key: string, e: Entry, close: boolean) => {
+    if (sessions.get(key) !== e) return;
+    sessions.delete(key);
+    if (close) void e.opening.then((v) => v.client.close()).catch(() => undefined);
+  };
   const wires = new AsyncLocalStorage<Wire>();
 
   // The SDK's fetch: every request goes through the net policy, records what it can on the call's wire record, and is
@@ -297,10 +306,14 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         }
       };
       type Unopened = { why: string; status?: number; cred?: Sent };
+      // The entry this call's latest attempt used, so a 401 or a lost request retires that one only.
+      let used: Entry | undefined;
       const session = async (): Promise<Session | Unopened> => {
         if (ended()) return { why: "the call ended before a session was opened" };
-        let s = sessions.get(key);
-        if (!s) {
+        let e = sessions.get(key);
+        if (e && e.target !== targetOf(target)) retire(key, e, true);
+        e = sessions.get(key);
+        if (!e) {
           const opener = cred;
           const opening = (async () => {
             const a = await attempt(undefined, (w) => open(target, w));
@@ -309,21 +322,21 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
             const why = redactText(errText(a.error), secretsOf(a.w.auth));
             throw new OpenFailed(why, a.w.http?.status, opener);
           })();
-          s = opening;
-          sessions.set(key, opening);
+          const fresh: Entry = { target: targetOf(target), opening };
+          e = fresh;
+          sessions.set(key, fresh);
           // A failed open is let go whoever is still waiting on it, never a replacement opened since.
           opening.catch(() => {
-            if (sessions.get(key) === opening) sessions.delete(key);
+            if (sessions.get(key) === fresh) sessions.delete(key);
           });
         }
+        used = e;
         // A session other calls share is waited for only until this call's own deadline or end.
-        const got = await bounded(s.then((v): Session | Unopened => v, (err: unknown) => (err instanceof OpenFailed ? { why: err.message, ...(err.status === undefined ? {} : { status: err.status }), ...(err.cred ? { cred: err.cred } : {}) } : { why: errText(err) })));
+        const got = await bounded(e.opening.then((v): Session | Unopened => v, (err: unknown) => (err instanceof OpenFailed ? { why: err.message, ...(err.status === undefined ? {} : { status: err.status }), ...(err.cred ? { cred: err.cred } : {}) } : { why: errText(err) })));
         return got ?? { why: "the call ended while its session was opening" };
       };
-      const drop = (s: Session) => {
-        void sessions.get(key)?.then((cur) => {
-          if (cur === s) sessions.delete(key);
-        });
+      const drop = () => {
+        if (used) retire(key, used, false);
       };
       // The session's opening as it failed for the latest attempt: its answer is the vendor's health, and a 401 to it is renewed.
       let unopened: Unopened | undefined;
@@ -342,7 +355,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         if (w.http) {
           // A dead session starts a new one next time.
           if (w.http.status === 404 && sessionId !== undefined) {
-            drop(s);
+            drop();
             return { kind: "session_ended" };
           }
           return { kind: "http", status: w.http.status, body: w.http.body };
@@ -350,7 +363,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         if (w.reply && "error" in w.reply) return { kind: "rpc_error", code: w.reply.error.code, message: w.reply.error.message };
         if (w.reply) return { kind: "ok", result: w.reply.result };
         // A request that may have died with its session starts a new session next time.
-        drop(s);
+        drop();
         const why = a.error === undefined ? "the server answered without a reply to the request" : errText(a.error);
         return w.sent ? { kind: "lost", why } : { kind: "not_sent", why };
       };
@@ -380,7 +393,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       let health: Health | undefined;
       if (refused) {
         // The session may be bound to the refused credential: the next request opens a new one.
-        sessions.delete(key);
+        drop();
         // Held to this call's own deadline and end, like everything else it waits on.
         const renewal = await bounded(renewOn401(d.credentials, connection, refused, startedAt));
         const renewed = renewal && "sent" in renewal ? renewal.sent : undefined;
@@ -409,11 +422,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       return out;
     },
     reset: (connection) => {
-      for (const [k, s] of sessions) {
-        if (connection !== undefined && !k.startsWith(`${connection}\0`)) continue;
-        void s.then((v) => v.client.close()).catch(() => undefined);
-        sessions.delete(k);
-      }
+      for (const [k, e] of sessions) if (connection === undefined || k.startsWith(`${connection}\0`)) retire(k, e, true);
     },
   };
 }
