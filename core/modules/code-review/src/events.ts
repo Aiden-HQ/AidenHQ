@@ -295,7 +295,8 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
       return [];
     }
     // A comment on a watched repo is handled by the work pass, in log order: an answer or `aiden review` may read GitHub.
-    if (entry && entry.repo === repo) await tx.query("insert into inbox (position, kind, body) values ($1, $2, $3) on conflict do nothing", [e.position, e.kind, JSON.stringify(e.body)]);
+    // A fleet-org repo not added yet is added by the work pass before it reads the inbox.
+    if ((entry && entry.repo === repo) || (!entry && awaitsAdd(cfg, repo ?? ""))) await tx.query("insert into inbox (position, kind, body) values ($1, $2, $3) on conflict do nothing", [e.position, e.kind, JSON.stringify(e.body)]);
     return [];
   });
   return [...out, ...(await wake(ctx, delivered.at(-1)?.position))];

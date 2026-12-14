@@ -1,6 +1,6 @@
 // The work pass, the module's one worker: what the event path and the kernel's word left is done here, with the call's room.
 import { isMap, readTool, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
-import { entryOf, gatesAny, rowAuthorKind, tierStamp } from "./config.ts";
+import { awaitsAdd, entryOf, gatesAny, rowAuthorKind, tierStamp } from "./config.ts";
 import { backoffSecs } from "./coverage.ts";
 import { addFleetRepos, loadConfig } from "./settings.ts";
 import { LINE, postOwed, unplacedOf } from "./post.ts";
@@ -111,6 +111,11 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     const key: [string, number] = [text(d.repo), Number(d.number)];
     const row: Record<string, unknown> | undefined = d.has_row === true ? { ...d, author_pos: d.row_author_pos } : undefined;
     return { key, run: async () => {
+      // Its repo couldn't be added to the setting this pass (addFleetRepos said why): the mark waits a minute for the next try.
+      if (awaitsAdd(cfg, key[0])) {
+        await tx.query("update due set ready_at = now() + interval '1 minute' where repo = $1 and number = $2", key);
+        return [];
+      }
       await tx.query("delete from due where repo = $1 and number = $2", key);
       // The heads whose verdict events owe written again (`owe`); a pending state is sent by the pass's own step before this.
       const owed = (await tx.query("update owed_status set verdict = false where repo = $1 and number = $2 and verdict returning head, seq", key)).rows.sort((a, b) => Number(a.seq) - Number(b.seq));
