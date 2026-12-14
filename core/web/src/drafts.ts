@@ -15,13 +15,22 @@ export function savedDraft(key: string | undefined): string {
 
 /** The files attached to a draft key, for a composer mounting again. */
 export function savedDraftFiles(key: string): File[] {
-  return [...(filesByDraft.get(key) ?? [])];
+  return key ? [...(filesByDraft.get(key) ?? [])] : [];
 }
 
 /** Keep a draft key's unsent files, or forget them once the last one is removed or sent. */
 export function saveDraftFiles(key: string, files: File[]): void {
+  if (!key) return;
   if (files.length) filesByDraft.set(key, files);
   else filesByDraft.delete(key);
+}
+
+/** Move a draft key's unsent files into the draft its words are carried to, where the new chat's composer reads them. */
+export function carryDraftFiles(from: string, to: string): void {
+  if (!from || !to) return;
+  const files = savedDraftFiles(from);
+  if (!files.length) return;
+  saveDraftFiles(to, [...savedDraftFiles(to), ...files]);
 }
 
 /** Forget a draft key's unsent files when its draft is explicitly discarded. */

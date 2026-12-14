@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { clearCache, clearSession, setAccount, useQuery, type Persist } from "../src/cache";
-import { dropDraftFiles, savedDraftFiles, saveDraftFiles } from "../src/drafts";
+import { carryDraftFiles, dropDraftFiles, savedDraftFiles, saveDraftFiles } from "../src/drafts";
 import { fakeEvents, mountNode } from "./render";
 
 const tick = (ms = 30) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
@@ -49,6 +49,17 @@ describe("device cache", () => {
     clearSession();
     expect(localStorage.getItem("draft:t2")).toBeNull();
     expect(savedDraftFiles("draft:t2")).toEqual([]);
+  });
+
+  it("carries attachments into a draft without overwriting its files or using an empty key", () => {
+    saveDraftFiles("", [new File(["x"], "empty.log")]);
+    expect(savedDraftFiles("")).toEqual([]);
+    saveDraftFiles("draft:a", [new File(["a"], "a.log")]);
+    saveDraftFiles("draft:b", [new File(["b"], "b.log")]);
+    carryDraftFiles("draft:a", "draft:b");
+    expect(savedDraftFiles("draft:b").map((f) => f.name)).toEqual(["b.log", "a.log"]);
+    carryDraftFiles("draft:empty", "draft:c");
+    expect(savedDraftFiles("draft:c")).toEqual([]);
   });
 });
 

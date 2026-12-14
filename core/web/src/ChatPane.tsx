@@ -16,7 +16,7 @@ import { QUERIES, chatsQuery, threadQuery } from "./queries";
 import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Composer, UnconfirmedSend, jobOf, type Mate } from "./Composer";
-import { carryDraft, dropDraft, dropDraftFile } from "./drafts";
+import { carryDraft, carryDraftFiles, dropDraft, dropDraftFile } from "./drafts";
 import { Face, Tag } from "./ui";
 import { clockTime as clock, elapsed, fileSize, stamp, useMobile, errText, frameOf } from "./util";
 import { toast } from "./toast";
@@ -473,7 +473,7 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
         </div>
       </div>
       {unattached && (
-        <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => (carryDraft(draftKey, `draft:${unattached}`, ""), dropDraftFile(draftKey), started(unattached))}>Open the chat</button></div>
+        <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => (carryDraft(draftKey, `draft:${unattached}`, ""), carryDraftFiles(draftKey, `draft:${unattached}`), dropDraftFile(draftKey), started(unattached))}>Open the chat</button></div>
       )}
       {notice && <div className="alert" role="status">{notice}</div>}
       <Composer key={`${agent.key}:${seed?.n ?? 0}`} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={draftKey} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} accepted={accepted} locked={pending?.state === "sending"} />

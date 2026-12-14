@@ -603,7 +603,7 @@ describe("a chat that doesn't exist yet", () => {
     await settle();
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("see the log");
     expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
-    expect(el.querySelector("#ask-aiden .attach-chip")).toBeNull();
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
   });
 
   it("keeps the unsent first-message draft when the chat appears", async () => {
@@ -904,6 +904,7 @@ describe("audit: handoffs and late completions", () => {
     await click(panel(el), "Open the chat");
     await settle();
     expect(panel(el).querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("and the plan");
+    expect(panel(el).querySelector(".attach-chip")?.textContent).toContain("build.log");
     expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
   });
 });
