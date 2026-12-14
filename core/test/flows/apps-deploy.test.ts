@@ -519,6 +519,37 @@ test("an auto-deploy whose build a newer push overtook never goes live, and its 
   expect(a.fake.starts).toHaveLength(1);
 }, 120_000);
 
+test("an auto-deploy a newer push replaced while it proved itself is never routed: the serving generation stays, and the newer push deploys", async () => {
+  const a = await runWorld();
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: true, gen: 1 });
+  await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const tick = await healthTicks(a);
+  // b is pushed while c's generation starts: c passed its ask check before the start and its health after it.
+  const start = a.fake.port.start;
+  a.fake.port.start = async (name, gen, spec) => {
+    const s = await start(name, gen, spec);
+    if (gen === 2) {
+      branch.head = "b".repeat(40);
+      const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: "7002", kind: "push", body: { resource: "Example-Org/Dash", data: { ref: "refs/heads/main", before: "0".repeat(40), after: "b".repeat(40) } } }] }, 30_000);
+      if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
+    }
+    return s;
+  };
+  try {
+    expect(await pushed(a, 7001, "c".repeat(40))).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  } finally {
+    a.fake.port.start = start;
+  }
+  // c never took the route: generation 1 serves again, and a replaced ask is no incident.
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 1 }]);
+  expect(await mod(a, "select gen, sha, state from <m>.deploys order by gen")).toMatchObject([{ gen: 1, state: "healthy" }, { gen: 2, sha: "c".repeat(40), state: "failed" }]);
+  expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
+  // The newer push is still owed, and deploys.
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 3 }]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
+}, 120_000);
+
 test("both code hosts' branch moves are subscribed, and a deploy under way never settles the ask it serves", async () => {
   const a = await runWorld();
   // The change feed's push rides its PR subscription; the local code host's merge has its own (the event's connection).

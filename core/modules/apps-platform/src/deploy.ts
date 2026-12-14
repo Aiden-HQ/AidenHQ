@@ -20,7 +20,8 @@ type Kind = "deploy" | "restart" | "rollback";
 type Gen = { image: string; sha: string | null; kind: Kind; shorter?: number | undefined; endsAt: number; autoAsk?: string | null; run: unknown };
 // `restored`: the generation it replaced serves again; `forward`: that generation did not come back healthy (the failed start may
 // have changed its data), so the fix goes forward, with a new deploy.
-type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; restored?: boolean; forward?: boolean; config?: string };
+// `superseded`: a newer deploy was asked for while it proved itself, so the kernel never routed it.
+type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; restored?: boolean; forward?: boolean; superseded?: boolean; config?: string };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
@@ -231,7 +232,19 @@ async function record(ctx: HostApi, name: string, gen: number, image: string, se
   // An image found serving without sign-in is never routed again, whatever brought it back: every healthy record of it goes.
   if (v.open === true) await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, image, "answers without the platform's sign-in"]);
   await ctx.db.query("update deploys set state = 'failed', detail = $3, config = coalesce($4, config) where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000), config]);
-  return { gen, image, healthy: false, started: true, detail, restored: v.restored === true, forward: v.forward === true };
+  return { gen, image, healthy: false, started: true, detail, restored: v.restored === true, forward: v.forward === true, ...(v.superseded === true ? { superseded: true } : {}) };
+}
+
+/**
+ * The kernel's call right before it routes a generation (`tool:apps.deploy_current`, never an agent's tool): whether it still
+ * serves the app's newest ask. An auto-deploy whose ask a newer push replaced (or whose app stopped deploying itself) does not.
+ */
+export async function deployCurrent(input: unknown, ctx: HostApi): Promise<{ current: boolean }> {
+  const name = nameOf(input);
+  const gen = isMap(input) ? input.gen : undefined;
+  if (typeof gen !== "number") throw new Error("pass { name, gen }");
+  const token = strOrNull((await ctx.db.query("select auto_token from deploys where app = $1 and gen = $2", [name, gen])).rows[0]?.auto_token);
+  return { current: token === null || (await stillAuto(ctx, name, token)) };
 }
 
 /**
@@ -341,7 +354,7 @@ async function exclusive(ctx: HostApi, name: string, op: (endsAt: number, cut: O
     if (cut?.healthy) {
       await close(ctx, name);
       await deployed(ctx, name, { gen: cut.gen, image: cut.image });
-    } else if (cut?.started) await failedIncident(ctx, name, cut, "deploy_failed");
+    } else if (cut?.started && !cut.superseded) await failedIncident(ctx, name, cut, "deploy_failed");
     return await op(endsAt, cut);
   } finally {
     clearInterval(renew);
@@ -540,6 +553,7 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     }
     const opt = auto && commit ? await ctx.host("apps.no_auto_rollback", { name, sha: commit }).catch((err: unknown) => (console.error(`apps: reading ${name}'s commit trailers failed`, err), { no_auto_rollback: true })) : undefined;
     const r = await run(ctx, name, { image, sha: commit, kind: "deploy", shorter, endsAt, autoAsk, run: settings });
+    if (r.superseded) return superseded;
     if (!r.healthy) {
       // A start the launcher refused counts against the auto ask like a failed build (a started one settles it).
       if (!r.started) await failedTry(ctx.db.query, name, autoAsk);

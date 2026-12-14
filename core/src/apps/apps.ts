@@ -562,7 +562,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   // A generation the launcher runs, judged for the app: routed by `core.apps` once proven, its credential then the app's only one;
   // a failed one goes with its staged credential, and the generation it replaced (`prev`, kept by the launcher and still holding the
   // app's credential) runs again at its own address.
-  const deployJudging = (name: string, gen: number, decl: Decl, prev: number | null): Judging => ({
+  const deployJudging = (module: string, name: string, gen: number, decl: Decl, prev: number | null): Judging => ({
     port: d.port,
     name,
     gen,
@@ -575,6 +575,13 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     },
     forged: forged(name),
     route: async (address) => {
+      // Right before the route: the deploying module says whether the generation still serves the app's newest deploy ask (an
+      // auto-deploy a newer push replaced while it proved itself does not).
+      const now = await host.workers.invoke(module, "tool:apps.deploy_current", { name, gen }, 30_000, { bound: { connection: "apps", account: "default" } });
+      if (!("ok" in now)) return `whether generation ${gen} is still ${name}'s newest deploy could not be read: ${now.why}`.slice(0, 400);
+      const current = z.object({ current: z.boolean() }).safeParse(now.value);
+      if (!current.success) return `whether generation ${gen} is still ${name}'s newest deploy could not be read`;
+      if (!current.data.current) return { superseded: `a newer deploy of ${name} was asked for while generation ${gen} proved itself: it runs instead` };
       const row = (await d.store.pool.query("select address, gen from core.apps where workspace_id = $1 and name = $2", [d.ws, name])).rows[0];
       const routed = await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4) returning name", [d.ws, name, address, gen]);
       if (!routed.rowCount) return `a newer generation of ${name} is routed`;
@@ -659,7 +666,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       } catch (e) {
         return { healthy: false, started: false, detail: errText(e) };
       }
-      const v = await rollout({ ...deployJudging(a.name, a.gen, decl, a.prev), start: () => startGen(a.name, a.gen, spec), grace: decl.health?.grace_sec ?? DEFAULT_GRACE_S, shorter: a.grace_sec, until: a.until });
+      const v = await rollout({ ...deployJudging(call.module.name, a.name, a.gen, decl, a.prev), start: () => startGen(a.name, a.gen, spec), grace: decl.health?.grace_sec ?? DEFAULT_GRACE_S, shorter: a.grace_sec, until: a.until });
       return v.started ? { ...v, config: configOf(spec) } : v;
     });
   });
@@ -681,7 +688,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const s = await d.port.status(a.name);
     // What it would replace: the routed generation (the route stays on it through the rollout), else the one running now.
     const prev = routed !== null && routed < a.gen ? routed : s && s.gen < a.gen && s.state === "running" ? s.gen : null;
-    const o = deployJudging(a.name, a.gen, decl, prev);
+    const o = deployJudging(call.module.name, a.name, a.gen, decl, prev);
     if (s?.gen !== a.gen) {
       // It never got a container, and the generation it would replace still runs and is routed (or there is none): nothing replaced
       // it. One the launcher already stopped for it, or that runs again unrouted (a restore cut off before its route), is restored, as

@@ -1,5 +1,5 @@
 import { defineModule } from "@aidenhq/core-sdk";
-import { deploy, list, logs, restart, rollback, show } from "./deploy.ts";
+import { deploy, deployCurrent, list, logs, restart, rollback, show } from "./deploy.ts";
 import { dataDeclared, dataTools } from "./data.ts";
 import { appIncident } from "./incidents.ts";
 import { writeStatus } from "./status.ts";
@@ -23,6 +23,7 @@ export default defineModule({
       app_restart: (input, ctx) => restart(input, ctx),
       app_rollback: (input, ctx) => rollback(input, ctx),
       app_incident: (input, ctx) => appIncident(input, ctx),
+      deploy_current: (input, ctx) => deployCurrent(input, ctx),
       ...dataTools,
     },
   },

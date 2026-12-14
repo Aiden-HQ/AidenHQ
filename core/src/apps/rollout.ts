@@ -18,7 +18,7 @@ const IDENTITY_MS = 30_000;
 /**
  * `seen`: what the verdict last saw of the app and whether that answered (a deploy keeps it as the health tick's last look).
  * `open`: the generation served a request without sign-in; `unchecked`: the platform couldn't check it (a preview tries the same head
- * again, never fails it).
+ * again, never fails it); `superseded`: a newer deploy was asked for while it proved itself, so it was not routed.
  */
 export type Verdict = {
   healthy: boolean;
@@ -29,6 +29,7 @@ export type Verdict = {
   forward?: boolean;
   open?: boolean;
   unchecked?: boolean;
+  superseded?: boolean;
   seen?: { status: AppStatus; healthy: boolean };
 };
 
@@ -41,8 +42,8 @@ export type Judging = {
   liveness: boolean;
   probes: () => Promise<IdentityProbe[]>;
   forged: () => string;
-  /** Routes the proven generation at `address`; answers why not, when it can't. */
-  route(address: string): Promise<string | undefined>;
+  /** Routes the proven generation at `address`; answers why not, when it can't (`superseded`: a newer deploy replaced it). */
+  route(address: string): Promise<string | { superseded: string } | undefined>;
   /** What a failed verdict brings back (the generation it replaced, kept by the launcher); absent, the failed one is retired. */
   restore?: { gen: number; run(): Promise<unknown> } | undefined;
   retire(): Promise<void>;
@@ -102,18 +103,19 @@ export async function judge(o: Judging, t: { baseline: number; deadline: number;
   }
   const address = now.address;
   if (!still(again) || again.address !== address) return failed(o, `generation ${o.gen} changed while its identity was checked`);
-  let refused: string | undefined;
+  let refused: string | { superseded: string } | undefined;
   try {
     refused = await o.route(address);
   } catch (e) {
     return failed(o, `healthy, but not routed: ${errText(e)}`);
   }
-  if (refused) return failed(o, refused);
+  if (typeof refused === "string") return failed(o, refused);
+  if (refused) return failed(o, refused.superseded, { superseded: true });
   return { healthy: true, started: true, identity: gate.findings.map((f) => f.what).join("; "), seen: { status: s, healthy: true } };
 }
 
 /** A started generation that failed its verdict: the one it replaced serves again, checked for a short while, or it is retired. */
-export async function failed(o: Judging, detail: string, x: { open?: boolean; unchecked?: boolean } = {}): Promise<Verdict> {
+export async function failed(o: Judging, detail: string, x: { open?: boolean; unchecked?: boolean; superseded?: boolean } = {}): Promise<Verdict> {
   const retire = async () => {
     try {
       await o.retire();
