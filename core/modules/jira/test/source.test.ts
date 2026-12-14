@@ -142,7 +142,7 @@ test("a rejected nextPageToken restarts the walk with no gap or duplicate", () =
       pin: true,
       wrap: (vendor) => (tool, args) => {
         if (tool === "searchJiraIssuesUsingJql") {
-          if (refusedJql === undefined && args.nextPageToken !== undefined && typeof args.jql === "string") {
+          if (refusedJql === undefined && args.nextPageToken !== undefined && args.view === "full" && typeof args.jql === "string") {
             refusedJql = args.jql;
             throw new Error("The nextPageToken is invalid or has expired");
           }
