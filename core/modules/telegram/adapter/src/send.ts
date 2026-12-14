@@ -162,7 +162,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
               chat_id: chatId,
               draft_message: {
                 _: "draftMessage",
-                ...(a.reply_to_message_id ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(a.reply_to_message_id) } } : {}),
+                ...(a.reply_to_message_id !== undefined ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(a.reply_to_message_id) } } : {}),
                 content: { _: "draftMessageContentText", text: { _: "formattedText", ...text! } },
               },
             });

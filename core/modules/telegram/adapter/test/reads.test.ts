@@ -147,6 +147,10 @@ test("numeric ids returned by a tool are accepted back as number inputs", async 
   expect(found).toHaveLength(1);
   expect(fake.calls.filter((c) => c._ === "searchChatMessages").at(-1)).toMatchObject({ chat_id: chat.id });
 
+  // A numeric zero chat_id is still a scoped search, never an all-chats search.
+  await call("telegram_search", { query: "hello", chat_id: 0 });
+  expect(fake.calls.filter((c) => c._ === "searchChatMessages").at(-1)).toMatchObject({ chat_id: 0 });
+
   const got = (JSON.parse(await call("telegram_get_message", { chat_id, message_id })) as { message: { id: number; chat_id: number } }).message;
   expect(got).toMatchObject({ id: message_id, chat_id });
   expect(fake.calls.filter((c) => c._ === "getMessage").at(-1)).toMatchObject({ chat_id: chat.id, message_id });

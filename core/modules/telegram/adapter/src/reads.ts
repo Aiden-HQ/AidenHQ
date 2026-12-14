@@ -190,7 +190,7 @@ export function registerReads(server: McpServer, d: { td: () => TdClient | undef
     z.strictObject({ chat_id: chatId, before_message_id: msgId.optional(), limit: z.number().int().min(1).max(100).optional() }),
     async (td, a) => {
       // TDLib's history starts AT from_message_id: ask for one more and drop the boundary, so a page never repeats its cursor.
-      const before = a.before_message_id ? Number(a.before_message_id) : 0;
+      const before = a.before_message_id !== undefined ? Number(a.before_message_id) : 0;
       const limit = a.limit ?? 30;
       const r = await td.invoke<{ messages: Msg[] | null }>({ _: "getChatHistory", chat_id: Number(a.chat_id), from_message_id: before, offset: 0, limit: before ? Math.min(limit + 1, 100) : limit, only_local: false });
       return { messages: await Promise.all((r.messages ?? []).filter((m) => !before || m.id < before).slice(0, limit).map((m) => fmtMsg(td, m))) };
@@ -203,7 +203,7 @@ export function registerReads(server: McpServer, d: { td: () => TdClient | undef
     z.strictObject({ query: z.string().min(1).max(200), chat_id: chatId.optional(), limit: z.number().int().min(1).max(50).optional() }),
     async (td, a) => {
       const limit = a.limit ?? 20;
-      const r = a.chat_id
+      const r = a.chat_id !== undefined
         ? await td.invoke<{ messages: Msg[] }>({ _: "searchChatMessages", chat_id: Number(a.chat_id), query: a.query, from_message_id: 0, offset: 0, limit })
         : await td.invoke<{ messages: Msg[] }>({ _: "searchMessages", query: a.query, offset: "", limit });
       // A service notification (login codes) is left out: a match against its hidden text would still reveal it.
