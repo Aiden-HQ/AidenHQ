@@ -4,6 +4,7 @@ import { client, gmailRoot, Profile, Refused, type Api } from "./client.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { docsReads } from "./docs.ts";
 import { calendarWrites } from "./calendar-writes.ts";
+import { outsideReads, outsideWrites } from "./calendar-outside.ts";
 import { fileWrites } from "./file-writes.ts";
 import { gmailReads } from "./gmail.ts";
 import { gmailWrites } from "./gmail-writes.ts";
@@ -19,8 +20,8 @@ export const CONNECTION = "google_workspace";
 const ZoneList = z.object({ timeZone: z.string() }).loose();
 
 export function google(api: Api): ModuleDef {
-  const reads: Record<string, Read> = { ...calendarReads, ...gmailReads, ...docsReads };
-  const writes: Record<string, Write> = { ...calendarWrites, ...gmailWrites, ...fileWrites };
+  const reads: Record<string, Read> = { ...calendarReads, ...outsideReads, ...gmailReads, ...docsReads };
+  const writes: Record<string, Write> = { ...calendarWrites, ...outsideWrites, ...gmailWrites, ...fileWrites };
   const ctxOf = (ctx: HostApi): Ctx => {
     const g = client(ctx, api);
     const once = <T>(f: () => Promise<T>) => {
