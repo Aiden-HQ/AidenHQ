@@ -33,8 +33,8 @@ type WorkEffect = Effect | CallEffect | Comment | Emit;
  * room is taken by the next pass, asked for at once.
  */
 async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
-  // A fleet-org repo an event marked due (events.ts markUnlisted) joins the setting before its mark is claimed.
-  const cfg = await addFleetRepos(ctx, await loadConfig(ctx), (await ctx.db.query("select distinct repo from due")).rows.map((r) => text(r.repo)));
+  // A fleet-org repo an event marked due or left a comment on (events.ts) joins the setting before either is claimed.
+  const cfg = await addFleetRepos(ctx, await loadConfig(ctx), (await ctx.db.query("select repo from due union select lower(body->>'resource') from inbox")).rows.map((r) => text(r.repo)));
   // Pages and spec pieces a pass read before it stopped are resumed from for a while; older ones are dropped.
   await ctx.db.query("delete from pass_cache where at < now() - interval '1 hour'");
   // No room means the next item waits, owed, for the continuation pass.
