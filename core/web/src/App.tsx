@@ -90,8 +90,8 @@ export function App() {
         underHash.current = location.hash || "#/";
         setView(v, r);
       } else setRoute(r);
-      // Below 1000px Ask Aiden is a full-screen sheet (shell.css): a link followed from it (a task, a run) shows at once.
-      if (matchMedia("(max-width: 1000px)").matches) closeAsk();
+      // A task opens inside .app-main, under Ask Aiden's panel; and below 1000px Ask Aiden is a full-screen sheet.
+      if (r.kind === "task" || matchMedia("(max-width: 1000px)").matches) closeAsk();
     };
     hash();
     window.addEventListener("hashchange", hash);

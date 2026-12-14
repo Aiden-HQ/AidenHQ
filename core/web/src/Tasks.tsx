@@ -7,6 +7,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
+import { closeAsk } from "./AskAiden";
 import { Popover, useClampedOverflow } from "./components";
 import { BoardCard, BoardColumns, LayoutSwitch, MineCard, useLayoutMode, type AssignOpen } from "./DelegatedBoard";
 import { AnswerForm } from "./AnswerForm";
@@ -264,19 +265,23 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
   const cardOf = (id: string | null) => (id ? rows.find((c) => c.id === id) ?? null : null);
   const columns = tab === "mine" ? SECTIONS.map((s) => s.name) : tab === "planning" ? BUCKETS.map((b) => BUCKET_NAMES[b]) : tab === "all" ? ["Needs attention", ...BUCKETS.map((b) => BUCKET_NAMES[b]), ...(showDone ? ["Done"] : [])] : [];
   const owned = (c: Card) => c.assignee === "me";
+  const openTask = (id: string) => {
+    closeAsk();
+    setAt(id);
+    setOpen(id);
+  };
 
   const act = (action: Exclude<TaskAction, "down" | "up" | "left" | "right">, id: string, anchor: HTMLElement | null) => {
     if (action === "showDone") return void ((tab === "planning" || tab === "all") && setShowDone((x) => !x));
     const c = cardOf(id);
     if (!c) return;
-    if (action === "open") return (setAt(id), setOpen(id));
+    if (action === "open") return openTask(id);
     if (action === "page") return void (location.hash = `#/t/${c.identifier}`);
     if (!assignable(c)) return;
     if (action === "rankUp" || action === "rankDown") return nudge(c, action === "rankUp" ? -1 : 1);
     if (action === "merge" && owned(c)) {
       // The merge picker lives in the task's drawer: open it there.
-      setAt(id);
-      setOpen(id);
+      openTask(id);
       return void requestAnimationFrame(() => requestAnimationFrame(() => [...document.querySelectorAll<HTMLButtonElement>(".tasks-drawer button[aria-haspopup=menu]")].find((b) => b.textContent?.startsWith("Merge"))?.click()));
     }
     if (action === "done") return void t.actions.done(c);
@@ -303,8 +308,8 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
     return null;
   };
   const setAtKey = (id: string) => {
-    setAt(id);
-    if (open) setOpen(id);
+    if (open) openTask(id);
+    else setAt(id);
     if (phoneBoard) setPhoneCol(blocks.find((b) => cardsIn(b).some((c) => c.id === id))?.id ?? onCol);
   };
   useTaskKeys({ rows: rows.map((c) => c.id), at, setAt: setAtKey, act, columns, toColumn, hop: mode === "board" ? hop : undefined, drawer: !!open }, !creating);
@@ -338,7 +343,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
       ),
       text: c.title,
       title: `${c.identifier} · ${c.title}`,
-      onOpen: () => (setAt(c.id), setOpen(c.id)),
+      onOpen: () => openTask(c.id),
       meta: (
         <>
           <span className={`tk-ctx${wait || w?.lane === "needs_you" ? " warn" : w?.failed ? " bad" : ""}`}>{w ? progressOf(w) : (wait ?? src.name ?? "")}</span>
@@ -496,10 +501,11 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
       droppable={tab === "all" ? (col) => BUCKETS.some((b) => b === col) : undefined}
       ranks={(col) => !!bucketOfColumn(col)}
       card={(c) => {
+        const onOpen = () => openTask(c.id);
         // as: every Delegated block holds the board's work cards.
-        if (tab === "delegated") return <BoardCard key={c.id} c={c as WorkCard} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} />;
-        if (isWork(c)) return <BoardCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} queuedBadge={tab === "all"} />;
-        return <MineCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onDone={() => void t.actions.done(c)} />;
+        if (tab === "delegated") return <BoardCard key={c.id} c={c as WorkCard} board={board} active={at === c.id} onOpen={onOpen} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} />;
+        if (isWork(c)) return <BoardCard key={c.id} c={c} board={board} active={at === c.id} onOpen={onOpen} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} queuedBadge={tab === "all"} />;
+        return <MineCard key={c.id} c={c} board={board} active={at === c.id} onOpen={onOpen} onAssign={onAssign} assigning={assigning?.card.id} onDone={() => void t.actions.done(c)} />;
       }}
     />
   );
