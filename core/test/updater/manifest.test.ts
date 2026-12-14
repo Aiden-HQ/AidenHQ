@@ -2,12 +2,12 @@
 // an install takes only what the stable channel names, reads each manifest from main, never moves to an older release, and takes
 // images only from the official namespace or their pinned upstream. Each refusal has its own reason. Driven through wire(): the
 // release the installer or an update names (`verified`), and what the stable channel offers (`api.check`, `newest`).
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, Refused, fileStore, wire } from "../../src/updater/index.ts";
-import { h, manifest, sha256, source, state } from "./world.ts";
+import { CoreManifest, Refused, archKey, createApi, fileStore, runUpgrade, SelfUpdated, wire } from "../../src/updater/index.ts";
+import { fakeHost, h, manifest, PREVIOUS, sha256, source, state } from "./world.ts";
 
 /** What `verified(release)` says about a manifest the distro serves under its own name, on a host running `running`. */
 const refusal = async (raw: Record<string, unknown>, running?: string) => {
@@ -41,11 +41,59 @@ describe("a named release is verified before anything is pulled", () => {
     expect(await verifies(manifest())).toMatchObject({ release: "core-2026.12.20" });
   });
 
-  test("a newer format asks for the owner's root self-update, and only once its updater digests are named", async () => {
+  test("a newer format stays pending unless the updater can replace itself, and only once its updater digests are named", async () => {
     const next = { ...manifest(), format: 2, shape: "new" };
-    expect(await refusal(next)).toMatch(/needs a newer updater: run `aidenhq-updater update core-2026.12.20` as root/);
+    expect(await refusal(next)).toMatch(/needs a newer updater than this one reads: the update stays pending/);
     expect(await refusal({ ...next, updater: {} })).toMatch(/names no kernel or updater/);
     expect(await refusal({ ...next, release: "core-2026.12.1" }, "core-2026.12.13")).toMatch(/downgrades are refused/);
+  });
+
+  test("the updater's refusals name the condition, never a root command", async () => {
+    const banned = [/aidenhq-updater/, /sudo/, /as root/, /run it again/, /<release>/];
+    const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    const refused = (p: Promise<unknown>) => p.then(() => "", text);
+    // A newer manifest format, a dev-build host and a manual release: each names the condition and stays pending.
+    const messages = [await refusal({ ...manifest(), format: 2, shape: "new" })];
+    const dev = manifest({ release: `dev-${h("c", 40).slice(0, 12)}`, kernel: h("c", 40), base: PREVIOUS.release });
+    const devDir = mkdtempSync(join(tmpdir(), "messages-dev-"));
+    await fileStore(devDir).write(state("good", { settled: true, to: dev }));
+    messages.push(await refused(wire({ source: source(), dir: devDir, say: () => {} }).newest()));
+    messages.push(await refused(runUpgrade(fakeHost([]), fileStore(devDir), manifest(), { origin: "kernel", manifestSha256: h("9") })));
+    const lineDir = mkdtempSync(join(tmpdir(), "messages-line-"));
+    await fileStore(lineDir).write(state("good", { settled: true, to: manifest() }));
+    messages.push(await refused(runUpgrade(fakeHost([]), fileStore(lineDir), dev, { origin: "kernel", manifestSha256: h("9") })));
+    messages.push(await refused(runUpgrade(fakeHost([]), fileStore(lineDir), manifest({ upgrade: "manual" }), { origin: "kernel", manifestSha256: h("9") })));
+    for (const m of messages) {
+      expect(m.length).toBeGreaterThan(0);
+      for (const b of banned) expect(m).not.toMatch(b);
+    }
+  });
+
+  test("a kernel /update replaces the updater only for the reviewed manifest", async () => {
+    const script = "#!/bin/sh\nexit 0\n";
+    const bytes = new TextEncoder().encode(script);
+    const digest = `sha256:${sha256(bytes)}`;
+    const next = { ...manifest({ updater: { "linux-amd64": digest, "linux-arm64": digest } }), format: 2, shape: "new" };
+    const reviewed = sha256(JSON.stringify(next));
+    const arch = archKey();
+    const world = (prefix: string) => {
+      const dir = mkdtempSync(join(tmpdir(), prefix));
+      const bin = join(dir, "aidenhq-updater");
+      writeFileSync(bin, "the running updater", { mode: 0o755 });
+      const api = createApi(wire({ source: source({ manifests: { [next.release]: next }, binaries: { [`aidenhq-updater-${arch}`]: bytes } }), dir, bin, say: () => {} }).api);
+      const update = (review: string) => api.fetch(new Request("http://updater/update", { method: "POST", body: JSON.stringify({ release: next.release, nightly: false, review: { manifest_sha256: review, verdict: "approved" } }) }));
+      return { update, bin };
+    };
+    // The review names this manifest: the updater replaces itself, and the service restarts into it.
+    const matching = world("self-update-match-");
+    await expect(matching.update(reviewed)).rejects.toBeInstanceOf(SelfUpdated);
+    expect(readFileSync(matching.bin, "utf8")).toBe(script);
+    // Another manifest's review is refused before anything is replaced.
+    const other = world("self-update-other-");
+    const r = await other.update(h("8"));
+    expect(r.status).toBe(409);
+    expect((await r.json()) as { error?: string }).toMatchObject({ error: "refused" });
+    expect(readFileSync(other.bin, "utf8")).toBe("the running updater");
   });
 
   test("an upstream image is accepted only from its key's own repository", async () => {

@@ -303,7 +303,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
   let listing: Promise<string[]> | undefined;
   const apiDeps: ApiDeps = {
     store,
-    verify: async (release) => (release ? verified(release) : newest()),
+    verify: async (release, review) => (release ? verified(release, true, undefined, review?.manifest_sha256) : newest()),
     lock: () =>
       new Promise((resolveLock) => {
         let free!: () => void;

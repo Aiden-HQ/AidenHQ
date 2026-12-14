@@ -454,7 +454,7 @@ test("guards: the installer reruns the dev build, a forced other commit, a skipp
   expect(await api.api.check()).toBeNull();
   expect((await api.newest(true)).manifest.release).toBe(dev.release);
   const other = { ...dev, release: devName(DEV_B), kernel: DEV_B };
-  await expect(runUpgrade(w.host, w.store, other, { origin: "install", manifestSha256: h("9") })).rejects.toThrow(`${other.release} is a dev build: only the root`);
+  await expect(runUpgrade(w.host, w.store, other, { origin: "install", manifestSha256: h("9") })).rejects.toThrow(`${other.release} is a dev build: this path does not install a dev build`);
   expect((await w.run("--build", DEV_B, "--force")).err).toContain(`--force re-runs only the running build: ${DEV_B.slice(0, 12)} is not running`);
   // A release taken from a dev build may not jump a stop past the dev build's base either; the stop itself may be taken.
   w.stops.push(STOP.release);

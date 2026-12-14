@@ -8,6 +8,7 @@ import type { CoreManifest, UpdaterState } from "./decide.ts";
 import { compareCore, isDev, lastRun, night, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused } from "./manifest.ts";
+import { SelfUpdated } from "./run.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
 import type { TelemetryHost } from "../kinds/telemetry.ts";
@@ -55,8 +56,10 @@ const RestartBody = z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Z
 /** What the verbs need from the machine; the service wires the real ones and the tests fake them. */
 export type ApiDeps = {
   store: StateStore;
-  /** The named release verified for an update, or the stable channel's pick; throws Refused with the reason. */
-  verify(release: string | undefined): Promise<{ manifest: CoreManifest; sha256: string }>;
+  /** The named release verified for an update, or the stable channel's pick; throws Refused with the reason. On the kernel's
+   *  `/update` the verified manifest is the one `review.manifest_sha256` names, so a newer-format updater replaces itself only
+   *  for a reviewed manifest. */
+  verify(release: string | undefined, review?: { manifest_sha256: string }): Promise<{ manifest: CoreManifest; sha256: string }>;
   /** Takes the updater's file lock for a run (null while an update or another updater command holds it); the run frees it when it settles. */
   lock(): Promise<(() => void) | null>;
   /** Runs the upgrade; the caller holds the lock. Resolves when the run settles. */
@@ -156,7 +159,7 @@ export function createApi(d: ApiDeps) {
     if (running) return refuse(409, "busy", { why: "an update is running" });
     let target: { manifest: CoreManifest; sha256: string };
     try {
-      target = await d.verify(body.data.release);
+      target = await d.verify(body.data.release, body.data.review);
     } catch (e) {
       if (e instanceof Refused) return refuse(409, "refused", { why: e.message });
       throw e;
@@ -265,6 +268,8 @@ export function createApi(d: ApiDeps) {
         }
         return refuse(404, "not_found");
       } catch (e) {
+        // The updater replaced its binary for this request: the service must restart into it, never answer 500.
+        if (e instanceof SelfUpdated) throw e;
         if (e instanceof Busy) return refuse(409, "busy", { why: e.message });
         if (e instanceof RateLimited) return refuse(429, "rate_limited", { why: e.message, retry_at: e.resetAt });
         console.error(`updater api: ${req.method} ${pathname} failed`, e);

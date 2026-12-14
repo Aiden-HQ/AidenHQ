@@ -147,7 +147,7 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
  *  binary reads goes to `selfUpdate` (its updater digest for this host's `arch`), which never returns. */
 export function releaseChoice(d: { source: ReleaseSource; running(): Promise<CoreManifest | null>; arch: "linux-amd64" | "linux-arm64"; selfUpdate(release: string, sha256: string): Promise<never> }) {
   /** A release, checked end to end (the owner's own authority for the root CLI and a named release). */
-  async function verified(release: string, selfUpdate = false, check?: (kernel: string) => Promise<void>) {
+  async function verified(release: string, selfUpdate = false, check?: (kernel: string) => Promise<void>, reviewSha256?: string) {
     const { raw, sha256 } = await fetchPublished(d.source, release);
     // The caller's own check on this very manifest's kernel, before anything (a self-update) changes the host.
     if (check) {
@@ -157,9 +157,10 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<Cor
     }
     const v = verifyManifest(raw, { assetSha256: sha256, running: (await d.running())?.release ?? null, origin: "cli", review: null });
     if ("needsSelfUpdate" in v) {
-      // A release in a newer format than this binary reads: only the owner's own root command replaces the updater (never a check, a
-      // dry run, or a request whose review has not been matched yet).
-      if (!selfUpdate) throw new Refused(`${release} needs a newer updater: run \`aidenhq-updater update ${release}\` as root`);
+      // The updater service runs as root: it replaces itself from the manifest (a check, a dry run or an unreviewed request never
+      // changes the host). On the kernel path the reviewed digest must name this very manifest first.
+      if (reviewSha256 && reviewSha256 !== sha256) throw new Refused(`${release} needs a newer updater than this one reads, and the update review names another manifest: the update stays pending`);
+      if (!selfUpdate) throw new Refused(`${release} needs a newer updater than this one reads: the update stays pending`);
       return d.selfUpdate(v.release, v.updater[d.arch]);
     }
     return { manifest: v, sha256 };
@@ -200,7 +201,7 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<Cor
   async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
     const found = await choose(forInstall);
     const dev = (await d.running())?.release;
-    if (!found && dev && isDev(dev)) throw new Refused(`this host runs the dev build ${dev}: only the root \`aidenhq-updater update <release>\` moves it`);
+    if (!found && dev && isDev(dev)) throw new Refused(`this host runs the dev build ${dev}: this path does not move a dev build, so the update stays pending`);
     if (!found) throw new Refused("no promoted core release is newer than this one: name one with --release");
     return found;
   }
