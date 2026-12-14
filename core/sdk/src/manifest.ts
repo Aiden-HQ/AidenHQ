@@ -212,8 +212,9 @@ const Verify = z.strictObject({
   // `clip`: the request carries the argument cut to that many bytes by `clipText` (a webpush payload's size limit).
   content: Pointer.extend({ clip: z.number().int().min(64).optional() }).optional(),
   raw: z.union([text, z.array(RoutedRaw).min(1)]).optional(),
-  // The route whose mime message may carry attachments after its text part (a send through a draft the owner attached files to).
-  attachments: Regex.optional(),
+  // The route whose mime message may carry attachments after its text part (a send through a draft the owner attached files to), and
+  // the argument that lists them ({ name, sha256 } each): the message carries exactly those files, in that order.
+  attachments: z.strictObject({ route: Regex, arg: text }).optional(),
   // `METHOD /path` patterns (regular expressions, whole match) each request must fit: a tool reaches only its own routes.
   // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values; `{ route, when: { present } }`
   // only while that argument is given (a draft's send only with a draft id, its plain send without).

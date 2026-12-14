@@ -1,4 +1,5 @@
 import { clipText, expandField, fieldAt, signedPaths, type Connection } from "@aidenhq/core-sdk";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import PostalMime, { type Address } from "postal-mime";
 import { generateRequestDetails } from "web-push";
@@ -38,8 +39,9 @@ export const Verify = z.object({
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
   content: Pointer.extend({ clip: z.number().int().optional() }).optional(),
   raw: z.union([z.string(), z.array(RoutedRaw).min(1)]).optional(),
-  // The route whose mime message may carry attachments after its text part (a send through a draft the owner attached files to).
-  attachments: z.string().optional(),
+  // The route whose mime message may carry attachments after its text part (a send through a draft the owner attached files to), and
+  // the argument that lists them ({ name, sha256 } each): the message carries exactly those files, in that order.
+  attachments: z.object({ route: z.string(), arg: z.string() }).optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in` (Drive takes sendNotificationEmail only on
   // a user or group grant, the only kinds that mail anyone).
@@ -209,6 +211,8 @@ const addresses = (list: Address[] | undefined): string[] =>
 const addressOf = (s: string) => mailbox((/<([^>]+)>/.exec(s)?.[1] ?? s).trim());
 const lines = (t: string) => t.replace(/\r\n/g, "\n").trimEnd();
 const RECIPIENTS = ["to", "cc", "bcc"];
+/** The files an argument lists, or none when it lists none. */
+const listed = (v: unknown): { name: string; sha256: string }[] => (Array.isArray(v) ? v.flatMap((f) => (isMap(f) && typeof f.name === "string" && typeof f.sha256 === "string" ? [{ name: f.name, sha256: f.sha256 }] : [])) : []);
 
 /** One request decoded with the declared format, as the document its pointers read. A MIME message decodes to the
  *  header and text views `at` names. */
@@ -333,7 +337,7 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   if (typeof d === "string") return d;
   // A MIME message is checked by its headers and text: recipient and content are its own. A message carried in a JSON body (Gmail's
   // `{ raw, threadId }`) also falls through to the body-field checks, where a pin binds a field such as the draft id it consumes.
-  if (d.mime) return checkMime(v, d.mime, args, v.attachments !== undefined && onRoute(v.attachments, req, url)) ?? (isMap(req.body) ? checkFields(v, d.doc, req, args, url, openers, true) : undefined);
+  if (d.mime) return checkMime(v, d.mime, args, v.attachments !== undefined && onRoute(v.attachments.route, req, url) ? listed(args[v.attachments.arg]) : undefined) ?? (isMap(req.body) ? checkFields(v, d.doc, req, args, url, openers, true) : undefined);
   return checkFields(v, d.doc, req, args, url, openers);
 }
 
@@ -410,10 +414,13 @@ function checkPins(v: Verify, doc: unknown, url: URL): string | undefined {
   return undefined;
 }
 
-function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, args: Record<string, unknown>, attachable: boolean): string | undefined {
+function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, args: Record<string, unknown>, files: { name: string; sha256: string }[] | undefined): string | undefined {
   // The reader sees the html part, so a message may carry only the text the check read.
   if (m.html) return "a mime message carries a text part only: an html part is not what was checked";
-  if (m.attachments?.length && !attachable) return "a mime message carries no attachments";
+  const sent = m.attachments ?? [];
+  if (sent.length && files === undefined) return "a mime message carries no attachments";
+  // Where files are allowed, they are exactly the ones the arguments list (what the reviewer was shown): name and bytes, in order.
+  if (files !== undefined && (sent.length !== files.length || sent.some((a, i) => a.filename !== files[i]!.name || createHash("sha256").update(typeof a.content === "string" ? a.content : new Uint8Array(a.content)).digest("hex") !== files[i]!.sha256))) return "the message's attachments are not the files its arguments list";
   const headerOf = (name: string) => m.headers.find((h) => h.key === name.toLowerCase())?.value;
   const count = (name: string) => m.headers.filter((h) => h.key === name.toLowerCase()).length;
   // One text/plain part: a multipart message could show its reader an alternative the check never compared. Where attachments are

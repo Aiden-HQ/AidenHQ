@@ -50,6 +50,7 @@ const Mail = z.object({
   account,
 });
 type Mail = z.infer<typeof Mail>;
+const SendMail = Mail.extend({ attachments: z.array(z.object({ name: z.string().max(500), size: z.number().int().min(0), sha256: z.string().length(64) })).max(100).optional().describe("Set by the code host from the draft's own files (name, size, hash): never given") });
 
 const FOLD = "\r\n ";
 /** Refused if it could end the header (CR or LF). */
@@ -116,11 +117,12 @@ const AttachmentBody = z.object({ data: z.string() }).loose();
 async function draftAttachments(g: Google, draftId: string, messageId: string, root: Part | undefined): Promise<Attachment[]> {
   const found: Part[] = [];
   const walk = (p: Part) => {
-    if (p.parts?.length) return p.parts.forEach(walk);
     const disposition = p.headers?.find((h) => h.name.toLowerCase() === "content-disposition")?.value ?? "";
-    // A text part with no file name is the draft's own body, whether Gmail stored it inline or by attachment id.
-    const textBody = /^text\/(plain|html)\b/i.test(p.mimeType ?? "") && !p.filename && !/^\s*attachment/i.test(disposition);
-    if (!textBody && (p.filename || p.body?.attachmentId || /^\s*attachment/i.test(disposition))) found.push(p);
+    // A part marked as a file, or an attached message, is one attachment whatever its children are.
+    if (p.filename || /^\s*attachment/i.test(disposition) || /^message\/rfc822/i.test(p.mimeType ?? "")) return void found.push(p);
+    if (p.parts?.length) return p.parts.forEach(walk);
+    // An unnamed text part is the draft's own body, whether Gmail stored it inline or by attachment id; any other leaf Gmail stores by id is a file.
+    if (!/^text\/(plain|html)\b/i.test(p.mimeType ?? "") && p.body?.attachmentId) found.push(p);
   };
   if (root) walk(root);
   return Promise.all(found.map(async (p): Promise<Attachment> => {
@@ -139,6 +141,21 @@ async function draftAttachments(g: Google, draftId: string, messageId: string, r
   }));
 }
 
+
+/** What a reviewer is shown of the files a draft carries (and what the verifier binds the message to): name, size and a hash of the bytes. */
+const FileFact = z.object({ name: z.string().max(500), size: z.number().int().min(0), sha256: z.string().length(64) });
+type FileFact = z.infer<typeof FileFact>;
+const factsOf = (files: Attachment[]): FileFact[] => files.map((f) => ({ name: f.name, size: f.data.length, sha256: createHash("sha256").update(f.data).digest("hex") }));
+const sameFiles = (a: readonly FileFact[], b: readonly FileFact[]) => a.length === b.length && a.every((f, i) => f.name === b[i]!.name && f.sha256 === b[i]!.sha256);
+
+const DraftRead = z.object({ message: z.object({ id: z.string().optional(), threadId: z.string(), payload: DraftPart.optional() }).loose().optional() }).loose();
+/** A draft as Gmail holds it: its message and its files, read in full. */
+async function readDraft(g: Google, draftId: string) {
+  const d = await g.get(DraftRead, `${gmailRoot(g)}/drafts/${encodeURIComponent(draftId)}`, { format: "full" });
+  const held = d.message;
+  if (!held) throw new Refused(`draft ${draftId} has no message: nothing was sent`);
+  return { held, files: await draftAttachments(g, draftId, held.id ?? "", held.payload) };
+}
 
 // --- A summoned agent's reply by email (`sources.gmail.summon.reply`): the kernel names the conversation and the message it answers and
 // gives the agent's words; the recipients are the anchor's own, frozen when the write is decided (a Cc added while it waits for review
@@ -350,15 +367,14 @@ export const gmailWrites: Record<string, Write> = {
 
   gmail_send: write(
     "Send an email from your account (a new message, or a reply in thread_id). Pass draft_id (the id gmail_draft returned) to send through that draft: Gmail's drafts/send sends the approved text and removes the draft, so it is not left behind to be sent twice; the draft's own thread and subject are kept. An agent's body ends with its signature, added by code: end it with your last line of content. The body is sent as plain text exactly as given. Reviewed before it runs.",
-    Mail,
+    SendMail,
     async (a, c) => {
       if (a.draft_id === undefined) return { requests: [request("POST", `${gmailRoot(c.g)}/messages/send`, { body: await outgoing(c.g, a) })] };
       // The draft's own stored thread and subject keep the sent message in its conversation. The approved (signed) text replaces the
       // draft's body as drafts/send sends it; Gmail deletes the draft as it sends, so nothing is left to be sent again.
-      const Draft = z.object({ message: z.object({ id: z.string().optional(), threadId: z.string(), payload: DraftPart.optional() }).loose().optional() }).loose();
-      const d = await c.g.get(Draft, `${gmailRoot(c.g)}/drafts/${encodeURIComponent(a.draft_id)}`, { format: "full" });
-      const held = d.message;
-      if (!held) throw new Refused(`draft ${a.draft_id} has no message: nothing was sent`);
+      const { held, files } = await readDraft(c.g, a.draft_id);
+      // The files that go out are the ones the review listed (`attachments`, set by the code host from this draft before review).
+      if (!sameFiles(a.attachments ?? [], factsOf(files))) throw new Refused(`the files of draft ${a.draft_id} are not the ones this send was reviewed with: nothing was sent`);
       if (a.thread_id !== undefined && a.thread_id !== held.threadId) throw new Refused(`draft ${a.draft_id} is in thread ${held.threadId}, not ${a.thread_id}: nothing was sent`);
       if (a.subject !== undefined) throw new Refused("a send through draft_id keeps the draft's own subject: leave subject out");
       const heldHeader = (name: string) => held.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value;
@@ -367,9 +383,17 @@ export const gmailWrites: Record<string, Write> = {
       // The draft's own reply headers are kept, so a draft written as a reply still quotes the message it answers.
       const inReplyTo = heldHeader("in-reply-to"), references = heldHeader("references");
       // The files the owner attached in Gmail go out with the approved text: the text part is what the checks read.
-      const attachments = await draftAttachments(c.g, a.draft_id, held.id ?? "", held.payload);
-      const raw = mimeMessage({ to: a.to, cc: a.cc, bcc: a.bcc, subject, body: a.body, attachments, ...(inReplyTo ? { inReplyTo } : {}), ...(references ? { references } : {}) });
+      const raw = mimeMessage({ to: a.to, cc: a.cc, bcc: a.bcc, subject, body: a.body, attachments: files, ...(inReplyTo ? { inReplyTo } : {}), ...(references ? { references } : {}) });
       return { requests: [request("POST", `${gmailRoot(c.g)}/drafts/send`, { body: { id: a.draft_id, message: { raw, threadId: held.threadId } } })] };
+    },
+    // Before review: the files the draft carries are listed in the arguments (a caller's list is dropped), so the reviewer sees them and
+    // the verifier binds the message to them; right before the send they are read again and must be the same.
+    async (a, c, recheck) => {
+      const { attachments: _theirs, ...rest } = a;
+      if (a.draft_id === undefined) return rest;
+      const files = factsOf((await readDraft(c.g, a.draft_id)).files);
+      if (recheck && !sameFiles(a.attachments ?? [], files)) throw new Refused(`the files of draft ${a.draft_id} changed since this send was reviewed: nothing was sent`);
+      return { ...rest, ...(files.length ? { attachments: files } : {}) };
     },
   ),
 

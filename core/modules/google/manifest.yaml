@@ -226,7 +226,9 @@ connections:
             at: /raw
           - route: "POST /gmail/v1/users/me/drafts/send"
             at: /message/raw
-          attachments: "POST /gmail/v1/users/me/drafts/send"
+          attachments:
+            route: "POST /gmail/v1/users/me/drafts/send"
+            arg: attachments
           recipient:
             - arg: to
               at: To
