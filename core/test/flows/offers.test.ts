@@ -11,7 +11,7 @@ import { servicesWorld, type ServicesWorld } from "../services-world.ts";
 const OBJECT = "{ type: object }";
 const outside = (tool: string, max: string, extra = "") => `      ${tool}: { version: 1, max: ${max}, credential: owner, release: conversation, args: ${OBJECT}, releases: "Releases ${tool}.", result: ${OBJECT}${extra} }`;
 /** One official module `name`: an agent `helper` with the given offers over a worker connection `vend` (slots, book, peek). */
-function module(root: string, name: string, o: { offers: string; outside?: string[]; agent?: string; extraAgents?: string }) {
+function module(root: string, name: string, o: { offers: string; outside?: string[]; agent?: string; extraAgents?: string; grants?: string }) {
   const dir = join(root, name);
   mkdirSync(join(dir, "src"), { recursive: true });
   mkdirSync(join(dir, "offers"), { recursive: true });
@@ -32,7 +32,7 @@ agents:
   ${agent}:
     name: ${name} helper
     description: Helps.
-    connections: { ${name}c: [slots, book, peek] }
+    connections: { ${name}c: [slots, book, peek]${o.grants ?? ""} }
     offers:
 ${o.offers}
 ${o.extraAgents ?? ""}
@@ -270,3 +270,32 @@ test("a module that returns after being turned off keeps what its offers were", 
   await loadOnce(w, { official: root });
   expect((await w.tx((x) => resolveOffers(x.tx, x.ws, agent.id))).map((o) => o.name)).toEqual(["scheduling"]);
 });
+
+test("a module refused in the boot's final pass is never announced as an offer", async () => {
+  const root = dirOf();
+  const local = dirOf();
+  const put = (module: string, files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(local, module, path.split("/").slice(0, -1).join("/")), { recursive: true });
+      writeFileSync(join(local, module, path), text);
+    }
+  };
+  const header = (name: string, extra: string[]) => ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} test module.`, ...extra, ""].join("\n");
+  // alpha offers a service and is granted zeta's connection, so it publishes against zeta's prospective manifest; zeta then fails its
+  // own publish (no handbook), and only the final pass finds alpha's required connection unmade.
+  put("alpha", {
+    "manifest.yaml": header("alpha", ["agents:", "  alpha-bot:", "    name: Alpha", "    connections:", "      vendor: [echo]", "    offers:", "      scheduling: { version: 1, to: team, brief: offers/scheduling.md }"]),
+    "agents/alpha-bot/AGENTS.md": "You test a required connection.\n",
+    "offers/scheduling.md": "Find a time.\n",
+  });
+  put("zeta", {
+    "manifest.yaml": header("zeta", ["connections:", "  vendor:", '    transport: { kind: http, base: "https://example.com/api", auth: { kind: none } }', "    tools:", "      read: [echo]", "agents:", "  zeta-bot:", "    name: Zeta", "    reports_to: alpha-bot"]),
+  });
+  module(root, "other", { offers: offer("notes", { brief: "notes", uses: "otherc.slots: anyone" }, "otherc"), agent: "second" });
+  w = await hostWorld({ dirs: { official: root, local } });
+  expect(w.host.registry.refused.get("alpha")).toContain("agent alpha-bot is granted vendor, which no loaded module declares");
+  const lines = await notices(w);
+  expect(lines).toHaveLength(1);
+  expect(JSON.stringify(lines[0]?.body)).toContain("other helper");
+  expect(JSON.stringify(lines[0]?.body)).not.toContain("Alpha");
+}, 60_000);

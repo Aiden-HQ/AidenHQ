@@ -1,6 +1,7 @@
 import { engineUpkeep } from "../engine/index.ts";
 import { LOG_DAYS, prune, pruneKeys } from "../events/index.ts";
 import { RECORD_DAYS, type WorkspaceId } from "../kinds/index.ts";
+import { pruneUsage } from "../policy/index.ts";
 import { workspaces, type Store } from "../store/index.ts";
 import type { W, WorkDeps } from "./tasks.ts";
 
@@ -51,6 +52,8 @@ export async function retain(store: Store, deps: WorkDeps, inWs: InWs, o: { owne
     await pruneKeys(store, ws, new Date(now - 30 * DAY));
     // The tool ranking reads the 30 days before a run's day (the loop's tail.ts RANK_DAYS); older counts go.
     await store.pool.query("delete from core.tool_use where workspace_id = $1 and day < $2::date", [ws, new Date(now - 31 * DAY).toISOString().slice(0, 10)]);
+    // Outsider limits count rolling windows of at most a day.
+    await pruneUsage(store.pool, ws, new Date(now));
     // A file staged for a message that never landed (its reply refused) goes after a day.
     await store.pool.query("delete from core.staged_files where workspace_id = $1 and created_at < $2", [ws, new Date(now - DAY)]);
     await inWs(ws, async (w) => {

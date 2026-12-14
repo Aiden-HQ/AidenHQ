@@ -297,6 +297,8 @@ test("the bound rule's table", () => {
   expect(core("notify")).toBe("not_offered");
   // A policy is honoured only for its own agent.
   expect(code({ ...facts({ cap: slots }), agent: AgentId.parse(crypto.randomUUID()) })).toBe("policy_mismatch");
+  // With no policy at all the bound rule allows nothing.
+  expect(code({ ...facts({ cap: slots }), policy: null })).toBe("not_offered");
   // Revoked beats everything.
   expect(code(facts({ policy: { revoked: true } }))).toBe("request_revoked");
 });

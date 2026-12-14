@@ -298,10 +298,10 @@ async function recipeTools(l: Load, man: Manifest, agent: string, routine?: Rout
 }
 
 // A contribution whose point owner ended unadmitted (refused or absent) leaves no row. Publish validated what stays.
-export async function settleContributions({ tx, ws, admitted }: Load) {
+export async function settleContributions({ tx, ws, admitted }: Load, o: { offers: boolean } = { offers: true }) {
   await tx.query("delete from core.module_contributions where workspace_id = $1 and not (split_part(point, '.', 1) = any($2))", [ws, [...admitted.keys()]]);
-  // The boot's last pass also closes the services' introduction (below): it needs every module's offers in.
-  await settleOffers(tx, ws);
+  // The services' introduction (below) needs every module's offers in and admission final: the boot's last settle asks for it.
+  if (o.offers) await settleOffers(tx, ws);
 }
 
 // Every other recipe's (and scoped routine's) tools resolve again against today's tools and grants, so a tool reclassified
@@ -1095,7 +1095,7 @@ const WHO = { team: "your team", anyone: "anyone" } as const;
  * so: no owner narrowing) and says so once; from then on a new offer starts off (writeOffers). With no offer nothing is marked,
  * so the release that ships the first offers is the one that opens them.
  */
-async function settleOffers(tx: Tx, ws: WorkspaceId): Promise<void> {
+export async function settleOffers(tx: Tx, ws: WorkspaceId): Promise<void> {
   if (await introduced(tx, ws)) return;
   const { rows } = await tx.query("select a.id, a.name from core.agents a where a.workspace_id = $1 and a.enabled and a.template is null and exists (select 1 from core.offers o where o.workspace_id = a.workspace_id and o.agent_id = a.id) order by a.name", [ws]);
   const lines: string[] = [];

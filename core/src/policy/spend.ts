@@ -538,16 +538,17 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
             ? await taskOver(tx, env.ws, e.task_id, 0, limits, since)
             : undefined
           : refuse("spend_limit", "the install's spend limit would be exceeded by this model call");
+        // The outsider share is a limit like the others: a full step that passes it falls back to the exact shortfall.
+        if (!refusal && by.policy) {
+          // The child and the raise are already in the ledger the share sums, so nothing more is added to it.
+          const v = await outsideBudget(tx, env.ws, by.policy, { day: 0, month: 0 });
+          if (!v.ok) refusal = refuse("request_limit", v.why);
+        }
         if (!refusal) break;
         await tx.query("rollback to savepoint envelope_raise");
       }
       if (refusal) throw new OverLimit(refusal);
       const added = adds(raised);
-      // The outsider share sees what this charge adds: nothing for a call its envelope already covers, the raise otherwise.
-      if (by.policy) {
-        const v = await outsideBudget(tx, env.ws, by.policy, added);
-        if (!v.ok) throw new OverLimit(refuse("request_limit", v.why));
-      }
       // The meter counts one amount toward both windows: the larger keeps neither short (an over-count only reads again first).
       return { id: z.string().parse(child[0]?.id), added: Math.max(added.day, added.month), meter: limits.meter };
     });

@@ -1,8 +1,9 @@
 import { z } from "zod";
 import type { Capability, RequestFacts, RequestRefusal, Tier, ToolOutside } from "../kinds/index.ts";
 
-/** Most tool calls a bound attempt makes: one `call` usage row per logical tool effect, this one included. TODO: import from limits.ts once L7 merges. */
+/** Tool effects one bound attempt may reserve: one `call` usage row per logical tool effect, this one included. */
 export const BOUND_CALLS = 25;
+
 
 // Tiers as audiences: `anyone` is the wider cell, `team` the more trusted asker.
 /** Whether `who` (a principal's or an audience's tier) may use a cell offered at `cell`. */
@@ -19,7 +20,7 @@ const bounds = (why: string): RequestRefusal => ({ code: "outside_bounds", why }
  */
 export function boundRule(c: RequestFacts): RequestRefusal | undefined {
   const p = c.policy;
-  if (!p) return undefined;
+  if (!p) return notOffered(c);
   if (p.revoked) return { code: "request_revoked", why: "this conversation's service was switched off or narrowed" };
   if (p.agent !== c.agent) return { code: "policy_mismatch", why: "this conversation's service belongs to another agent" };
   if (c.callsReserved > BOUND_CALLS) return { code: "request_limit", why: `this run has made its ${BOUND_CALLS} tool calls` };
