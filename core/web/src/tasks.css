@@ -22,6 +22,8 @@
 
 /* A row: id, glyph, source icon, title, source or waiting text, project, agent, time. Each fact once. */
 .tk-card .ui-digest-row { border-top: 1px solid var(--border); }
+.tk-card .ui-digest-row[draggable="true"] { cursor: grab; }
+.tk-card .ui-digest-row[draggable="true"]:active { cursor: grabbing; }
 .tk-card .ui-digest > .tk-date + .ui-digest-row, .tk-card .ui-digest > .ui-digest-row:first-child { border-top: 1px solid var(--border); }
 .tk-g { display: grid; place-items: center; }
 .tk-kind { display: grid; place-items: center; color: var(--faint); }
@@ -144,12 +146,13 @@
 .aw-n { margin-left: auto; color: var(--muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .l-working { --c: var(--working); } .l-attention, .l-waiting, .l-needs_you { --c: var(--warn); } .l-blocked { --c: var(--urgent); } .l-queued { --c: var(--later); } .l-done, .l-done_today { --c: var(--backlog); }
 .l-new, .l-triage { --c: var(--triage); } .l-today { --c: var(--today); } .l-upcoming, .l-tomorrow { --c: var(--tomorrow); } .l-later { --c: var(--later); } .l-backlog { --c: var(--backlog); }
-.aw-lane.over { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.aw-lane.over, .tk-grp.over { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .aw-lane.l-done h2::before, .aw-lane.l-done_today h2::before { background: transparent; border: 2px solid var(--c); width: 6px; height: 6px; }
 .aw-cards { display: grid; gap: 8px; padding: 2px 8px 8px; overflow-y: auto; align-content: start; }
 .aw-more { margin: 0 8px 8px; border: 0; background: none; color: var(--accent); font-size: var(--text-base); font-weight: 600; padding: 7px; border-radius: var(--radius-md); cursor: pointer; }
 .aw-more:hover { background: var(--hover); }
 .aw-gap { height: 3px; border-radius: 2px; background: var(--accent); margin: -5px 0; }
+.tk-card .aw-gap { margin: 0 8px; }
 .aw-empty-lane { margin: 0; padding: 18px 12px 22px; color: var(--muted); font-size: var(--text-base); text-align: center; border: 1px dashed var(--border-strong); border-radius: var(--radius); }
 .aw-card { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px 10px 14px; box-shadow: var(--shadow); display: grid; gap: 7px; cursor: pointer; min-width: 0; transition: box-shadow var(--fast) var(--ease), border-color var(--fast) var(--ease); }
 .aw-card:hover, .aw-card.active { box-shadow: var(--shadow-hover); border-color: var(--border-strong); }

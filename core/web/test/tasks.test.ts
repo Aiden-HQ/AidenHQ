@@ -89,6 +89,25 @@ async function mount(view: TasksTab | "task", route: (path: string, method: stri
 const posts = (sent: Sent[]) => sent.filter((s) => s.method === "POST").map((s) => ({ path: s.path, body: s.body }));
 const section = (el: Element, name: string) => [...el.querySelectorAll<HTMLElement>(".tk-grp, .aw-lane")].find((s) => (s.querySelector(".tk-sh b, .aw-lane-h h2")?.textContent ?? "") === name)!;
 const titles = (s: Element) => [...s.querySelectorAll(".ui-digest-open, .aw-title")].map((x) => x.textContent);
+type DragEventWith = Event & { dataTransfer: unknown; clientY: number };
+const dragEvent = (type: "dragover" | "drop", id: string, y: number): DragEventWith => {
+  const e = new Event(type, { bubbles: true, cancelable: true }) as DragEventWith;
+  Object.defineProperty(e, "dataTransfer", { value: { getData: () => id } });
+  Object.defineProperty(e, "clientY", { value: y });
+  return e;
+};
+const dropOn = async (target: Element, id: string, y: number) => {
+  await act(async () => void (target.dispatchEvent(dragEvent("dragover", id, y)), target.dispatchEvent(dragEvent("drop", id, y))));
+  await settle();
+};
+const dragOver = async (target: Element, y: number) => {
+  await act(async () => void target.dispatchEvent(dragEvent("dragover", "", y)));
+  await settle(2);
+};
+const dropAt = async (target: Element, id: string, y: number) => {
+  await act(async () => void target.dispatchEvent(dragEvent("drop", id, y)));
+  await settle();
+};
 
 describe("Tasks › Mine", () => {
   it("lists the owner's tasks by section: New, Today, Upcoming by date, and Later without a date", async () => {
@@ -102,6 +121,78 @@ describe("Tasks › Mine", () => {
     expect(titles(section(el, "Later"))).toEqual(["Read the paper"]);
     // The task's reference is a tooltip, never a column.
     expect(el.textContent).not.toContain("WOR-1");
+  });
+
+  it("makes open owner rows draggable in the list and leaves finished ones read-only", async () => {
+    const b = board();
+    b.buckets.triage = [card(1, "Triage the inbox"), card(20, "Closed task", { status: "done" })];
+    const { el } = await mount("mine", (path) => (path === "/api/board" ? answer(b) : undefined));
+    const rows = [...section(el, "New").querySelectorAll<HTMLElement>("[data-row]")];
+    expect(rows.map((r) => r.getAttribute("draggable"))).toEqual(["true", "false"]);
+    const data: Record<string, string> = {};
+    const transfer = { setData: (k: string, v: string) => (data[k] = v), effectAllowed: "" };
+    await act(async () => {
+      const start = new Event("dragstart", { bubbles: true });
+      Object.defineProperty(start, "dataTransfer", { value: transfer });
+      rows[0]!.dispatchEvent(start);
+    });
+    expect(data["text/plain"]).toBe(uuid(1));
+    expect(transfer.effectAllowed).toBe("move");
+  });
+
+  it("marks the row under the pointer and inserts a dragged task there", async () => {
+    const b = board();
+    b.buckets.today = [card(2, "Write the plan"), card(7, "Pay rent"), card(8, "Book the venue")];
+    const { el, sent } = await mount("mine", (path) => (path === "/api/board" ? answer(b) : undefined));
+    const today = section(el, "Today");
+    const rows = [...today.querySelectorAll<HTMLElement>("[data-row]")];
+    rows.forEach((r, i) => (r.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    await dragOver(today, 300);
+    expect(today.querySelector<HTMLElement>(".ui-digest")!.lastElementChild?.classList.contains("aw-gap")).toBe(true);
+    await dragOver(today, 90);
+    expect(today.classList.contains("over")).toBe(true);
+    const gap = today.querySelector(".aw-gap")!;
+    expect(gap.nextElementSibling?.getAttribute("data-row")).toBe(uuid(7));
+    await dropAt(gap, uuid(1), 90);
+    expect(today.classList.contains("over")).toBe(false);
+    expect(today.querySelector(".aw-gap")).toBeNull();
+    expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(2), uuid(1), uuid(7), uuid(8)], move: { task: uuid(1), bucket: "today", planOn: null } });
+    expect(posts(sent).some((p) => p.path.endsWith("/plan"))).toBe(false);
+  });
+
+  it("moves a dated Today task into Later in one ranked write, clearing its date, and Undo restores it", async () => {
+    const b = board();
+    b.buckets.today = [card(2, "Write the plan", { scheduled: { date: TODAY, bucket: "today" } })];
+    const undo = { bucket: "today", planOn: TODAY, rank: null, labels: [], priority: "none", since: null };
+    const { el, sent } = await mount("mine", (path) => (path === "/api/board/order" ? answer({ undo }) : path === "/api/board" ? answer(b) : undefined));
+    const orders = () => sent.filter((s) => s.path === "/api/board/order");
+    await dropOn(section(el, "Later"), uuid(2), 0);
+    expect(orders()).toHaveLength(1);
+    expect(orders()[0]?.body).toEqual({ ids: [uuid(5), uuid(2)], move: { task: uuid(2), bucket: "backlog", planOn: null } });
+    expect(posts(sent).some((p) => p.path.endsWith("/plan"))).toBe(false);
+    await act(async () => toastAction()!.run());
+    await settle();
+    expect(orders()).toHaveLength(2);
+    expect(orders()[1]?.body).toEqual({ ids: [uuid(2)], move: { task: uuid(2), bucket: "today", planOn: TODAY, since: null } });
+  });
+
+  it("opens the day picker when a task drops on Upcoming, writing only once a day is picked", async () => {
+    const { el, sent } = await mount("mine");
+    await dropOn(section(el, "Upcoming"), uuid(2), 0);
+    const labels = () => [...document.querySelectorAll(".popover [role=menuitem]")].map((b) => b.querySelector("span")?.textContent);
+    expect(labels()).toEqual(["Today", "Tomorrow", "Next week", "Pick a date…"]);
+    expect(posts(sent)).toEqual([]);
+    await click([...document.querySelectorAll<HTMLButtonElement>(".popover [role=menuitem]")].find((b) => b.textContent?.startsWith("Tomorrow")));
+    expect(posts(sent)).toEqual([{ path: `/api/tasks/${uuid(2)}/plan`, body: { bucket: "tomorrow", planOn: plus(1) } }]);
+  });
+
+  it("sends nothing when a task drops on its own place", async () => {
+    const { el, sent } = await mount("mine");
+    const today = section(el, "Today");
+    const row = today.querySelector<HTMLElement>(`[data-row="${uuid(2)}"]`)!;
+    row.getBoundingClientRect = () => ({ top: 0, height: 80, bottom: 80 }) as DOMRect;
+    await dropOn(today, uuid(2), 10);
+    expect(posts(sent)).toEqual([]);
   });
 
   it("plans a card dropped on a column there, and Undo plans it back", async () => {
@@ -130,15 +221,6 @@ describe("Tasks › ranking", () => {
   const orders = (sent: Sent[]) => sent.filter((s) => s.path === "/api/board/order").map((s) => (s.body as { ids: string[] }).ids);
   const moves = (sent: Sent[]) => sent.filter((s) => s.path === "/api/board/order").map((s) => (s.body as { move?: unknown }).move);
   const route = (path: string) => (path === "/api/board" ? answer(ranked()) : undefined);
-  const dropOn = async (target: Element, id: string, y: number) => {
-    const over = new Event("dragover", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown; clientY: number };
-    Object.defineProperty(over, "clientY", { value: y });
-    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown; clientY: number };
-    Object.defineProperty(drop, "dataTransfer", { value: { getData: () => id } });
-    Object.defineProperty(drop, "clientY", { value: y });
-    await act(async () => void (target.dispatchEvent(over), target.dispatchEvent(drop)));
-    await settle();
-  };
 
   it("Shift+J and Shift+K rank the selected task one place down or up its column, and Undo puts the order back", async () => {
     localStorage.setItem("aidenhq.tasks.mine", "list");
@@ -189,6 +271,18 @@ describe("Tasks › ranking", () => {
 });
 
 describe("Tasks › Delegated", () => {
+  it("keeps its list non-draggable and takes no drops", async () => {
+    localStorage.setItem("aidenhq.tasks.delegated", "list");
+    const { el, sent } = await mount("delegated");
+    const working = section(el, "Working");
+    const row = working.querySelector<HTMLElement>(`[data-row="${uuid(10)}"]`)!;
+    expect(row.getAttribute("draggable")).toBe("false");
+    await dropOn(working, uuid(10), 0);
+    expect(working.classList.contains("over")).toBe(false);
+    expect(working.querySelector(".aw-gap")).toBeNull();
+    expect(posts(sent)).toEqual([]);
+  });
+
   it("puts each agent task in its kernel lane, and a failed one offers Try again", async () => {
     expect(Object.fromEntries(Object.entries(delegatedOf(board().work)).map(([k, v]) => [k, v.map((c) => c.title)]))).toEqual({
       working: ["Ship invoices"], needs_you: ["Pick a week"], blocked: ["Fix the build"], queued: ["Draft notes"], done_today: ["Sort labels"],
