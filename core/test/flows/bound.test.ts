@@ -123,6 +123,15 @@ test("prepared arguments outside the capability's own are refused", async () => 
     expect(await step(ref, "svc", "slots", { day: "monday" })).toMatchObject({ kind: "refused", code: "outside_bounds" });
     await setOutside("slots", { args: { type: "object", $comment: "days only", properties: { day: { type: "string", maxLength: 9 } } } });
     expect(await step(ref, "svc", "slots", { day: "monday" })).toMatchObject({ kind: "allow" });
+    // A literal list with other constraints, or a required field it never declares, would be read loosely: they pass nothing.
+    for (const args of [{ type: "object", properties: { n: { type: "integer", enum: [1, 99], maximum: 5 } } }, { type: "object", required: ["day"] }]) {
+      await setOutside("slots", { args });
+      expect(await step(ref, "svc", "slots", { n: 1 })).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    }
+    // A nullable field names its type among others.
+    await setOutside("slots", { args: { type: "object", properties: { day: { type: ["string", "null"], maxLength: 9 } } } });
+    expect(await step(ref, "svc", "slots", { day: null })).toMatchObject({ kind: "allow" });
+    expect(await step(ref, "svc", "slots", { day: "a very long day" })).toMatchObject({ kind: "refused", code: "outside_bounds" });
     // A property named `default` is a property, not the annotation.
     await setOutside("slots", { args: { type: "object", properties: { default: { type: "boolean" } }, required: ["default"] } });
     expect(await step(ref, "svc", "slots", { default: true })).toMatchObject({ kind: "allow" });
