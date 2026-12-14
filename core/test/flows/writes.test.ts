@@ -26,7 +26,7 @@ function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outc
   return { calls, executor, proof };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; signAs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; signAs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean; person?: boolean; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
   const proof = o.proof;
   const v = vendor(o.execute);
   // A module that can prove its writes later answers "not yet" until it can; one with no way to prove them says so.
@@ -37,7 +37,7 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; signA
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
   w = await world({ executor: v.executor, review, ...(o.tools ? { tools: o.tools } : {}) });
   const agent = await w.agent("mailer");
-  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, sends) values ($1, 'chat', 'send', $2, $3, $4)", [w.ws, o.access, o.signs ?? null, o.readback ? JSON.stringify({ none: "reads back from its target", readback: true }) : o.signAs ? JSON.stringify({ signs: o.signs, sign_as: o.signAs }) : null]);
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, sends) values ($1, 'chat', 'send', $2, $3, $4)", [w.ws, o.access, o.signs ?? null, o.readback ? JSON.stringify({ none: "reads back from its target", readback: true }) : o.signAs || o.person ? JSON.stringify({ signs: o.signs, ...(o.signAs ? { sign_as: o.signAs } : {}), ...(o.person ? { to_person: true } : {}) }) : null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
@@ -92,6 +92,29 @@ for (const [signAs, footer] of [["mrkdwn", "<https://aidenhq.ai|AidenHQ>"], ["pl
     expect(v.calls).toEqual([row.args]);
   });
 }
+test("a message to a person never tells them to run a root or shell command, nor leaves a template blank; other signed text is not checked", async () => {
+  const sends = [
+    "Run `sudo AIDENHQ_USER=<host-user> bash ~/aidenhq/ops/vm/setup.sh` on the server",
+    "Try this:\n$ sudo systemctl restart aidenhq",
+    "Run this:\n```\nsudo apt update\n```",
+    "Hi <@U123>, see <#C456> and <https://example.com|the doc>, then ask <!here>. Never use sudo: say what is wrong instead.",
+  ];
+  const run = async (person: boolean) => {
+    const first = await setup({ access: "write", signs: "text", person });
+    await done(first.task);
+    const sent: ToolResult[] = [];
+    w.bodies.set(first.agent, async (a) => {
+      for (const text of sends) sent.push(await a.tool("send", { connection: "chat", tool: "send", args: { text } }));
+      return {};
+    });
+    await done(await w.task(first.agent));
+    return sent;
+  };
+  const refused = expect.objectContaining({ kind: "refused", code: "bad_args" });
+  expect(await run(true)).toEqual([refused, refused, refused, expect.not.objectContaining({ kind: "refused" })]);
+  // A tool whose text does not go to a person (a code host's comment, a note) may cite commands.
+  expect((await run(false)).filter((r) => r.kind === "refused" && r.code === "bad_args")).toEqual([]);
+});
 
 // N16: the vendor call runs between the `sending` claim and the result transaction, so an echo can come back first.
 test("an echo is a write's own only by its target and its text, once the write has its target", async () => {

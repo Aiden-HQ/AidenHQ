@@ -79,6 +79,7 @@ connections:
       outlook_send:
         signs: body
         sign_as: plain
+        to_person: true
         verify:
           format: json
           routes:

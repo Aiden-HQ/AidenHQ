@@ -258,15 +258,14 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
     // Never quiet: whatever the route step ends with is an alert in `aidenhq-updater status` and on the board, said once the board's route is known.
     const told = (text: string) => d.store.alert(`${manifest.release}:install:${Date.now()}:route`, text);
     if (f.oneClick) {
-      await told(`${mode} could not be set up (${failed}): the install stopped without a fallback. Run the installer again to retry.`);
+      await told(`${mode} could not be set up (${failed}): the install stopped without a fallback.`);
       return 1;
     }
-    const retry = `Run the installer again with --exposure ${mode} to retry.`;
     // A rerun keeps the configured exposure: a route that fails here (a certificate, DNS or a tunnel) is said with its hop and the
     // installer exits non-zero, never moving an existing board to local. Only a first install, or a switch whose previous mode could
     // not be restored, falls back to local (switched to and verified, never assumed).
     if (!route.ok && !first && !unrestored) {
-      await told(`${mode} did not verify (${failed}): the board keeps its ${live.mode} address. ${retry}`);
+      await told(`${mode} did not verify (${failed}): the board keeps its ${live.mode} address.`);
       d.say(`the board keeps its ${live.mode} address; fix the failed hop and run the installer again`);
       return 1;
     }
@@ -275,13 +274,13 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
       const r = await d.exposure.switch(live, home).catch((e: unknown) => ({ ok: false as const, hop: errText(e) }));
       if (!r.ok) {
         d.say(`putting the board back on local failed too (${r.hop}): run the installer again to repair access`);
-        await told(`${mode} could not be set up (${failed}), and the board could not be put back on local (${r.hop}): run the installer again to repair access.`);
+        await told(`${mode} could not be set up (${failed}), and the board could not be put back on local (${r.hop}): access is not restored.`);
         return 1;
       }
       live = home;
       route = await checked(live);
     }
-    await told(`${mode} could not be set up (${failed}): ${route.ok ? `the board is on ${live.mode === "local" ? "local only (reach it over an SSH tunnel)" : live.mode}. ${retry}` : `and no route could be verified (${route.hop}): run the installer again to repair access.`}`);
+    await told(`${mode} could not be set up (${failed}): ${route.ok ? `the board is on ${live.mode === "local" ? "local only (reach it over an SSH tunnel)" : live.mode}.` : `and no route could be verified (${route.hop}): access is not restored.`}`);
   }
   if (!route.ok) {
     d.say(`no route could be verified: ${route.hop}`);

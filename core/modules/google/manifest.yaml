@@ -211,6 +211,7 @@ connections:
       gmail_send:
         signs: body
         sign_as: plain
+        to_person: true
         verify:
           routes:
           - route: "POST /gmail/v1/users/me/messages/send"
@@ -244,6 +245,7 @@ connections:
       gmail_summon_reply:
         signs: text
         sign_as: plain
+        to_person: true
         recheck: true
         verify:
           routes:

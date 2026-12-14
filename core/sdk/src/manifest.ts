@@ -248,6 +248,8 @@ const Send = z
     // The text format the signed fields are written in (`mrkdwn`: Slack, `plain`: a plain-text email); the kernel signs in it so the
     // footer's link renders in the channel. Default `markdown`.
     sign_as: z.enum(SIGN_AS).optional(),
+    // The signed text goes to a person (a chat or an email): the kernel refuses an agent's text that tells them to run a command.
+    to_person: z.literal(true).optional(),
     none: z.string().optional(),
     refuse: z.string().optional(),
     verify: Verify.optional(),

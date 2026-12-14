@@ -7,6 +7,7 @@ import { PolicyRefused, scopeOf } from "../policy/index.ts";
 import { fromComputer, sandboxIdOf, grantOnly, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx, Unfinished } from "../work/index.ts";
+import { toPersonProblem } from "../text/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
 import { codexPrompt } from "./codex-prompt.ts";
@@ -305,6 +306,17 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         if (end.exit === "done" && !out.failed) await settleReads(turn);
         // A chat is told how its run failed where it asked; a task gets the notice.
         if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}), unfinished: { why: out.failed, code, cause: "failed" as const } };
+        // A Board chat answer is words to a person: one that tells them to run a command, or leaves a template blank, goes back to be
+        // reworded, then is withheld.
+        const unfit = chat && end.exit === "done" && !out.failed ? toPersonProblem(end.final) : null;
+        if (unfit) {
+          if (replyTries++ < REPLY_TRIES) {
+            carried = carryOf(state, steps);
+            continueWith(replyRefused(`bad_args: the reply ${unfit}`));
+            continue;
+          }
+          return await stopWith({ said: `The reply was withheld: ${unfit}.`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why: "the reply told the person to run a command", code: "failed", cause: "failed" } });
+        }
         // A summoned task's answer goes into its conversation; what the conversation refuses goes back, on the same thread, to fix.
         // Only the run's final words go out: never a report or a close note, and nothing for NO_REPLY.
         const words = end.final.trim();

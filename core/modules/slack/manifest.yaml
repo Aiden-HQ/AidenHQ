@@ -181,6 +181,7 @@ connections:
       post:
         signs: text
         sign_as: mrkdwn
+        to_person: true
         route:
           first: slack_bot.slack_post
           then: slack_user.post
@@ -221,6 +222,7 @@ connections:
       summon_reply:
         signs: text
         sign_as: mrkdwn
+        to_person: true
         verify:
           format: json
           content:
@@ -235,6 +237,7 @@ connections:
       post:
         signs: text
         sign_as: mrkdwn
+        to_person: true
         listed:
           arg: channel
           setting: slack_post_channels
@@ -293,6 +296,7 @@ connections:
       summon_reply:
         signs: text
         sign_as: mrkdwn
+        to_person: true
         recheck: true
         verify:
           format: json
@@ -335,6 +339,7 @@ connections:
       post:
         signs: text
         sign_as: mrkdwn
+        to_person: true
         recheck: true
         listed:
           arg: channel
@@ -399,6 +404,7 @@ connections:
       summon_reply:
         signs: text
         sign_as: mrkdwn
+        to_person: true
         verify:
           format: json
           content:
@@ -413,6 +419,7 @@ connections:
       slack_post:
         signs: text
         sign_as: mrkdwn
+        to_person: true
         listed:
           arg: channel
           setting: slack_post_channels

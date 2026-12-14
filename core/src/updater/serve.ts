@@ -28,7 +28,7 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
   const pass = async () => {
     // Under the updater lock: an apply the root installer is making now is not an interrupted one.
     const undone = await withLock(w.dir, () => recoverHost(w.hostDeps));
-    if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `A settings change (exposure ${undone.undone}) was cut short and has been undone: the board is back on its previous settings.` : `A settings change (exposure ${undone.undone}) was cut short and could not be undone: run the installer again to repair access.`);
+    if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `A settings change (exposure ${undone.undone}) was cut short and has been undone: the board is back on its previous settings.` : `A settings change (exposure ${undone.undone}) was cut short and could not be undone: access may need repair.`);
     await withLock(w.dir, () => resume(w.host, w.store));
     if (!done) {
       // A boot rendered the public firewall afresh (a host moved from the old install keeps it): the published ports go back into it.
