@@ -11,6 +11,7 @@ import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 import { isOwner, ownerId } from "../identity/index.ts";
+import { toPersonProblem } from "../text/index.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
 type WriteDeps = {
@@ -274,6 +275,18 @@ function signed(args: unknown, field: string | null, template: string, agent: st
   return { kind: "signed", args: out, signed: { field, signature: agentSignature(template, agent) } };
 }
 
+/** The refusal for a signed text an agent may not send to a person, or undefined when every text may go. */
+async function unfit(store: Store, ws: WorkspaceId, call: ToolCall, args: unknown, field: string): Promise<Refusal | undefined> {
+  const { rows } = await store.pool.query("select sends->>'to_person' = 'true' as person from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
+  if (rows[0]?.person !== true) return undefined;
+  for (const at of signedFieldsIn(args, field)) {
+    const text = fieldAt(args, at);
+    const problem = typeof text === "string" ? toPersonProblem(text) : null;
+    if (problem) return refuse("bad_args", `${at} may not go out as written: ${problem}`);
+  }
+  return undefined;
+}
+
 function actorOf(o: Owner): Actor {
   switch (o.kind) {
     case "attempt":
@@ -339,6 +352,9 @@ export function createWrites(d: WriteDeps) {
   async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
     const prepared = await ports.prepare(ref, { ...call, ws });
     if ("kind" in prepared) return prepared;
+    // What an agent says to people (its own step, before signing): never a root or shell command, never a template blank.
+    const said = ref && signs ? await unfit(store, ws, call, prepared.args, signs) : undefined;
+    if (said) return said;
     let s = signed(prepared.args, signs, d.signature(ws), signer);
     if (s.kind === "refused") return s;
     const renderOf = (args: unknown) => (ports.render ? ports.render(ref, { connection: call.connection, tool: call.tool, args, ...(prepared.account ? { account: prepared.account } : {}) }) : Promise.resolve(undefined));

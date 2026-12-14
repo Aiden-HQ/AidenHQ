@@ -292,7 +292,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       // Only a stop before the release can be jumped or be its `min_from`: a later one is never looked up.
       at = await reached(run, stops.filter((s) => compareCore(s, release) < 0), (sha, r) => holdsRelease(doFetch, sha, r, source));
       const stop = skippedStop(at, stops, release);
-      if (stop) throw new Refused(`the release line's required stop ${stop} comes before ${release}, and ${run.release} does not contain it: \`aidenhq-updater update ${stop}\` first`);
+      if (stop) throw new Refused(`the release line's required stop ${stop} comes before ${release}, and ${run.release} does not contain it: ${stop} has to be installed first, so the update stays pending`);
     });
     return at ? { ...got, reached: at } : got;
   };
@@ -658,7 +658,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     },
     exposure: { recover: async () => {
         const r = await recoverHost(hostDeps);
-        if (r && !r.restored) throw new Error(`a settings change (exposure ${r.undone}) the updater was making was cut short and could not be undone: fix what failed and run the installer again`);
+        if (r && !r.restored) throw new Error(`a settings change (exposure ${r.undone}) the updater was making was cut short and could not be undone: fix what failed first`);
       }, read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode) => (await joinTailnet(f), resolve(mode)), switch: switchTo, verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
     kernel,
     down: async () => {

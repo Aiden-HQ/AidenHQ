@@ -373,7 +373,7 @@ test("a manual release is never run by the loop, and Update now still says it ne
   await x.l.tick();
   expect([started.length, x.reviewed.length]).toEqual([0, 0]);
   const manual = await x.l.updateNow();
-  expect(manual).toBe(`${TARGET.release} is a manual upgrade and stays pending; it needs the installer path`);
+  expect(manual).toBe(`${TARGET.release} is a manual upgrade and stays pending`);
   for (const banned of [/aidenhq-updater/, /sudo/, /as root/, /run it again/, /<release>/]) expect(manual).not.toMatch(banned);
   expect([started.length, x.reviewed.length]).toEqual([0, 0]);
 });

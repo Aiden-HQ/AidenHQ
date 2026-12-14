@@ -23,7 +23,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.2.0";
+export const MODULE_API = "3.3.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -244,6 +244,8 @@ const Send = z
     // The signed text fields: one path, or a list (`[body, comments[].body]`; `[]` after a key is every item of that list),
     // kept as one comma-separated string. The first is the tool's main text.
     signs: z.union([text, z.array(text).min(1)]).transform((v) => (typeof v === "string" ? v : v.join(","))).optional(),
+    // The signed text goes to a person (a chat or an email): the kernel refuses an agent's text that tells them to run a command.
+    to_person: z.literal(true).optional(),
     none: z.string().optional(),
     refuse: z.string().optional(),
     verify: Verify.optional(),

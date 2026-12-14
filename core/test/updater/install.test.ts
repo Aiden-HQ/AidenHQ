@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dockerHost, fileStore, install, Restart, SelfUpdated, wire, type Exposure, type Paths } from "../../src/updater/index.ts";
+import { toPersonProblem } from "../../src/text/index.ts";
 import { PREVIOUS, fakeHost, manifest, memFs, state } from "./world.ts";
 
 type InstallDeps = Parameters<typeof install>[0];
@@ -76,9 +77,9 @@ test("a failed public route ends in local, names the hop and exits 0; --one-clic
   // The restored route is what is reported, and it was verified.
   expect(w.out).toContain("AIDENHQ_BOARD_URL=http://localhost:3121");
   expect(w.out.some((l) => l.startsWith("AIDENHQ_SETUP_URL=https://"))).toBe(false);
-  // Never quiet: `aidenhq-updater status` carries an alert that names the hop and how to retry.
+  // Never quiet: `aidenhq-updater status` carries an alert that names the hop.
   const alerts = await w.store.alerts();
-  expect(alerts.filter((a) => a.text.includes("no certificate for 203.0.113.7") && a.text.includes("--exposure public"))).toHaveLength(1);
+  expect(alerts.filter((a) => a.text.includes("no certificate for 203.0.113.7") && a.text.includes("local only"))).toHaveLength(1);
   const one = world({ routeFail: "public: down" });
   expect(await install(one.deps, { ...FLAGS, exposure: "public", oneClick: true, setupTokenHash: "b".repeat(64) })).toBe(1);
   expect((await one.store.alerts()).some((a) => a.text.includes("public: down") && a.text.includes("without a fallback"))).toBe(true);
@@ -209,4 +210,17 @@ test("a first install's rerun writes auth_secret again; once a release has run, 
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("every alert an install's failed route raises names the condition, never a root command", async () => {
+  const texts: string[] = [];
+  const a = world({ routeFail: "public: no certificate" });
+  await install(a.deps, { ...FLAGS, exposure: "public" });
+  const b = world({ routeFail: "public: down" });
+  await install(b.deps, { ...FLAGS, exposure: "public", oneClick: true, setupTokenHash: "b".repeat(64) });
+  const c = world({ routeFail: "public: down", localFail: true });
+  await install(c.deps, { ...FLAGS, exposure: "public" });
+  for (const w of [a, b, c]) texts.push(...(await w.store.alerts()).map((x) => x.text));
+  expect(texts.length).toBeGreaterThanOrEqual(3);
+  for (const t of texts) expect([t, toPersonProblem(t)]).toEqual([t, null]);
 });

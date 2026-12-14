@@ -62,7 +62,9 @@ says so.
     not it answers now.
   - A release installed by hand: `sudo aidenhq-updater install --release <release>` re-runs its steps, whether or not it
     answers now, and ends `good` when they pass.
-- `failed_hard`: the rollback itself did not finish. Follow the alert's text.
+- `failed_hard`: the rollback itself did not finish. Updates stay pending until the rollback is repaired. The operator repairs it by running the installer again on the server (`SETUP.md`); the installer repairs a failed rollback before anything else.
+
+The board and its alerts never tell the owner to run a root command: they name the condition and that the update stays pending. The commands above are the operator's.
 
 Before any restore, read the dump's record:
 `sudo sh -c 'cat /var/lib/aidenhq/dumps/$(cat /var/lib/aidenhq/dumps/current)/release.json'` (on a server whose last dump

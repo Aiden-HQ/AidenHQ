@@ -4,6 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { toPersonProblem } from "../../src/text/index.ts";
 import { Busy, Refused, Restart, archKey, fileStore, repair, resume, runUpgrade, wire, withLock, type UpdaterState } from "../../src/updater/index.ts";
 import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state } from "./world.ts";
 
@@ -132,7 +133,7 @@ describe("runUpgrade", () => {
 
   test("after failed_hard nothing upgrades until repair; repair re-runs only the step that failed", async () => {
     const w = setup(state("failed_hard", { why: "rollback: restore failed", last: "rollback", dumped: true }));
-    for (const origin of ["kernel", "cli", "install"] as const) await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin })).rejects.toThrow(/run the installer again to repair first/);
+    for (const origin of ["kernel", "cli", "install"] as const) await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin })).rejects.toThrow(/rollback is not repaired yet: the update stays pending/);
     expect(await repair(w.host, w.store)).toMatchObject({ phase: "failed" });
     expect(w.hostCalls()).toEqual([...RESTORE, ...BACK]);
     // Once the previous release had started, repair only starts it again: it may have sent since the restore.
@@ -140,6 +141,29 @@ describe("runUpgrade", () => {
     expect(await repair(v.host, v.store)).toMatchObject({ phase: "failed" });
     expect(v.hostCalls()).toEqual(BACK);
     expect(await runUpgrade(v.host, v.store, TARGET, opts)).toMatchObject({ phase: "good" });
+  });
+
+  test("every alert a failed run raises names the condition, never a root command or an unfilled blank", async () => {
+    const texts: string[] = [];
+    const collect = async (w: ReturnType<typeof setup>) => void texts.push(...(await w.store.alerts()).map((a) => a.text));
+    for (const step of ["pull", "migrate", "prepared", "open"]) {
+      const w = setup();
+      w.host.fail[step] = "boom";
+      await runUpgrade(w.host, w.store, TARGET, opts);
+      await collect(w);
+    }
+    const forced = setup(state("good", { to: TARGET, from: PREVIOUS, settled: true }));
+    forced.host.fail.prepared = "boom";
+    await runUpgrade(forced.host, forced.store, TARGET, { ...opts, force: true });
+    await collect(forced);
+    const hard = setup();
+    hard.host.fail.prepared = "boom";
+    hard.host.fail.restoreDump = "boom";
+    await runUpgrade(hard.host, hard.store, TARGET, opts);
+    await collect(hard);
+    expect((await hard.store.read())?.phase).toBe("failed_hard");
+    expect(texts.length).toBeGreaterThan(4);
+    for (const t of texts) expect([t, toPersonProblem(t)]).toEqual([t, null]);
   });
 
   test("open losing its reply after writing the row: /ready decides, and the release is good", async () => {
