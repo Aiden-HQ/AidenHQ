@@ -14,7 +14,7 @@ description: "Covers handing work to another agent (`task_create` with an assign
 - State each change once; say what the code already does as what it must keep doing. A refactor brief names the pin test that passes before and after (`[R:code.refactor-pin]`).
 - Give the files (and lines) and the PR or commit that last changed them; for a restore, the removing commit.
 - A figure you quote (disk, memory, spend, counts) is read live for the brief and given with the time you measured it, as `measured <ISO time>`.
-- Give the task `markers` (such as `source:<conversation>`) so a later run finds it with `task_search`.
+- Before `task_create`, `task_search` the item's canonical identifier (`repo#number`, PR URL, source message ts) and any existing marker; if an open task already covers it, `task_comment` or link it instead of filing a second. Pass a stable `marker` (and `related_markers` for the same item) so a later run finds and dedupes it; for a product issue, check `github_product_issue_status` by fingerprint first.
 - Brief and PR text are plain facts addressed to the agent; a note aimed at a reviewer is steering.
 
 ## Choosing the agent
