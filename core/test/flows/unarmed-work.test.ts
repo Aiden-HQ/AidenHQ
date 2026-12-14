@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
 import { block, close, comment, createTask, retry, Selector, startScheduler, stop, unarmedSql, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
+
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -334,27 +335,42 @@ test("a parked failure's report carries no more authority than the task was file
   expect(told.map((r) => r.authority)).toEqual(["external", "external"]);
 }, 30_000);
 
-test("ten unsettled settler-bound tasks file one digest naming all ten, and a second sweep files none", async () => {
+test("unsettled settler-bound tasks file digests naming every one, and a second sweep files none", async () => {
   w = await world();
   const a = await w.agent("a");
   const steward = await w.agent("steward", true);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
   w.bodies.set(a, async () => ({}));
-  w.bodies.set(steward, async () => ({}));
+  // Hold the settler's runs so a generation cannot finish and start the next while the pass is still appending.
+  w.bodies.set(steward, async () => {
+    await gate;
+    return {};
+  });
   const made: TaskId[] = [];
   for (let i = 0; i < 10; i++) made.push(await w.tx((x) => createTask(x, { title: `stalled routine ${i}`, assignee: { agent: a }, by: { kind: "system" }, authority: "owner" })));
-  await Promise.all(made.map((t) => w.settled(t)));
-  const digests = () => w.q("select t.id, t.body from core.tasks t join core.effects e on e.workspace_id = t.workspace_id and e.ref_id = t.id::text where e.kind = 'create_task' and e.effect_key like 'settle-digest:%'");
-  await quiet();
-  const [digest] = await digests();
-  expect(await digests()).toHaveLength(1);
-  for (const t of made) {
-    const [row] = await w.q("select number, title from core.tasks where id = $1", [t]);
-    expect(String(digest?.body)).toContain(`#${String(row?.number)} ${String(row?.title)}`);
+  try {
+    await Promise.all(made.map((t) => w.settled(t)));
+    const digests = () => w.q("select t.id, t.body from core.tasks t join core.effects e on e.workspace_id = t.workspace_id and e.ref_id = t.id::text where e.kind = 'create_task' and e.effect_key like 'settle-digest:%' order by t.number");
+    await quiet();
+    const first = await digests();
+    // One open digest gathers the pass; a run already active takes the next generation for what arrives after it started.
+    // Generations can interleave while a settler run is active, but every item is named once and the pass still batches.
+    expect(first.length).toBeGreaterThanOrEqual(1);
+    expect(first.length).toBeLessThan(made.length);
+    const bodies = first.map((d) => String(d.body)).join("\n");
+    for (const t of made) {
+      const [row] = await w.q("select number, title from core.tasks where id = $1", [t]);
+      const line = `#${String(row?.number)} ${String(row?.title)}`;
+      expect(bodies.split(line)).toHaveLength(2);
+    }
+    expect(await w.q("select count(*)::int as n from core.tasks where assignee_agent_id = $1", [steward])).toEqual([{ n: first.length }]);
+    await quiet();
+    expect(await digests()).toHaveLength(first.length);
+  } finally {
+    release();
   }
-  expect(await w.q("select count(*)::int as n from core.tasks where assignee_agent_id = $1", [steward])).toEqual([{ n: 1 }]);
-  await quiet();
-  expect(await digests()).toHaveLength(1);
-  expect(await w.q("select count(*)::int as n from core.tasks where assignee_agent_id = $1", [steward])).toEqual([{ n: 1 }]);
+  await until("the settler's digest runs finish", async () => (await w.q("select 1 from core.attempts x join core.tasks t on t.id = x.task_id where t.assignee_agent_id = $1 and x.state = 'running'", [steward])).length === 0);
 });
 
 test("a closed digest lets a later pass file a new one for its new items", async () => {
@@ -423,3 +439,66 @@ test("a settler notice task's spend-limit refusal files no notice task either", 
   expect(recorded).toHaveLength(1);
   expect(String(recorded[0]?.body)).toContain("No further notice task was filed");
 });
+
+test("a child filed while the check waits on the numbering lock keeps its parent armed", async () => {
+  w = await world();
+  const f = await family();
+  let born!: () => void;
+  let release!: () => void;
+  const created = new Promise<void>((r) => (born = r));
+  const gate = new Promise<void>((r) => (release = r));
+  // The child's filing takes the numbering lock and holds it until this transaction commits, so a check that reads before the
+  // lock is granted cannot see it.
+  const filing = w.tx(async (x) => {
+    await createTask(x, { title: "kid", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner" });
+    born();
+    await gate;
+  });
+  await created;
+  // A scheduler pass runs the unarmed checks; it must block on the child's numbering lock, then read again once it commits.
+  const scheduler = startScheduler(w.core.store, deps(), { ticks: false });
+  const passing = scheduler.pass();
+  await until("the check waits for the child's numbering lock", async () => (await w.q("select 1 from pg_locks where locktype = 'advisory' and not granted limit 1")).length === 1);
+  release();
+  await filing;
+  await passing;
+  await scheduler.close();
+  await quiet();
+  expect(await w.q("select 1 from core.effects where effect_key like 'failed:%' and ref_id = $1::text", [f.ptask])).toEqual([]);
+  expect((await w.q("select status from core.tasks where id = $1", [f.ptask]))[0]?.status).toBe("open");
+}, 30_000);
+
+test("a digest appended while the settler's run is active files the next generation instead", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const steward = await w.agent("steward", true);
+  let releaseRun!: () => void;
+  const runGate = new Promise<void>((r) => (releaseRun = r));
+  w.bodies.set(a, async () => ({}));
+  // Hold the settler's digest run open so the next item arrives after it read the body but before it closes the task.
+  w.bodies.set(steward, async () => {
+    await runGate;
+    return {};
+  });
+  const digests = () => w.q("select t.id, t.body, t.status from core.tasks t join core.effects e on e.workspace_id = t.workspace_id and e.ref_id = t.id::text where e.kind = 'create_task' and e.effect_key like 'settle-digest:%' order by t.number");
+  const first = await w.tx((x) => createTask(x, { title: "first stalled routine", assignee: { agent: a }, by: { kind: "system" }, authority: "owner" }));
+  await w.settled(first);
+  await quiet();
+  const [gen1] = await digests();
+  expect(gen1).toBeTruthy();
+  const all = await (async () => {
+    try {
+      await until("the settler's digest run is active", async () => (await w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [gen1?.id])).length === 1);
+      const second = await w.tx((x) => createTask(x, { title: "second stalled routine", assignee: { agent: a }, by: { kind: "system" }, authority: "owner" }));
+      await w.settled(second);
+      await quiet();
+      return await digests();
+    } finally {
+      releaseRun();
+    }
+  })();
+  expect(all).toHaveLength(2);
+  expect(String(all[0]?.body)).not.toContain("second stalled routine");
+  expect(String(all[1]?.body)).toContain("second stalled routine");
+  await until("the settler's runs finish", async () => (await w.q("select 1 from core.attempts where task_id = any($1::uuid[]) and state = 'running'", [all.map((d) => d.id)])).length === 0);
+}, 30_000);

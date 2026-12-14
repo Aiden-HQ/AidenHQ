@@ -127,13 +127,19 @@ async function addToSettlerDigest(w: W, settler: AgentId, item: { task: TaskId; 
   const open = locked ?? (await lockedDigest(w, settler));
   if (open) {
     const task = open;
-    // A close or reassignment that won the row lock is no digest any more: fall through and file the next generation instead.
-    const updated = await w.tx.query(
-      `update core.tasks set body = case when body = '' then $3 else body || E'\\n' || $3 end, updated_at = now()
-       where workspace_id = $1 and id = $2 and assignee_agent_id = $4 and ${OPEN_TASK()}`,
-      [w.ws, task, item.line, settler],
-    );
-    if (updated.rowCount) return { task, appended: true };
+    // A settler already running this digest has read its body; a line appended now would be lost when that run closes the task
+    // (a close retires the comment's pending input) and the item is already claimed. File the next generation instead. The row
+    // lock is held, so no run can start between this read and the append below.
+    const running = Boolean((await w.tx.query("select 1 from core.attempts where workspace_id = $1 and task_id = $2 and state = 'running' limit 1", [w.ws, task])).rowCount);
+    if (!running) {
+      // A close or reassignment that won the row lock is no digest any more: fall through and file the next generation instead.
+      const updated = await w.tx.query(
+        `update core.tasks set body = case when body = '' then $3 else body || E'\\n' || $3 end, updated_at = now()
+         where workspace_id = $1 and id = $2 and assignee_agent_id = $4 and ${OPEN_TASK()}`,
+        [w.ws, task, item.line, settler],
+      );
+      if (updated.rowCount) return { task, appended: true };
+    }
   }
   const generation = z.coerce.number().parse((await w.tx.query("select count(*) as n from core.effects where workspace_id = $1 and kind = 'create_task' and effect_key like $2", [w.ws, `${prefix}%`])).rows[0]?.n);
   const task = await createTask(w, {
@@ -181,12 +187,16 @@ async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws: Worksp
       const w: W = { ...deps, tx, ws };
       // The task's lock, then the numbering lock (a child's filing holds it until it commits): the last read sees what is committed.
       await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, c.task]);
+      const first = (await candidates(tx, ws, c.task)).find((x) => x.item === c.item);
+      if (!first) return;
+      // A digest row lock comes before the numbering lock: assign takes the task row then the number, so the reverse would deadlock.
+      const route = first.parked ? undefined : await requesterOf(w, first.task, "idle");
+      const digest = route?.kind === "settler" ? await lockedDigest(w, route.agent) : undefined;
+      // The numbering lock is taken even when a digest is found: a concurrent child's filing holds it until it commits, and only a
+      // candidate read after it is granted sees that child (else the parent is reported or closed with a reachable child).
+      await lockNumbering(tx, ws);
       const again = (await candidates(tx, ws, c.task)).find((x) => x.item === c.item);
       if (!again) return;
-      // A digest row lock comes before the numbering lock: assign takes the task row then the number, so the reverse would deadlock.
-      const route = again.parked ? undefined : await requesterOf(w, again.task, "idle");
-      const digest = route?.kind === "settler" ? await lockedDigest(w, route.agent) : undefined;
-      if (!digest) await lockNumbering(tx, ws);
       // A finished one-run task is closed here when its run's wait question failed, and on the hourly sweep: once armed waits are gone.
       if (!again.parked && (await tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and $3 = any(t.labels) and ${ONE_RUN_IDLE}`, [ws, again.task, ONE_RUN])).rowCount) {
         await closeOneRun(w, again.task, { kind: "system" });
