@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { pagedSince, recordNotice } from "../events/index.ts";
+import { lockHead, pagedSince, recordNotice } from "../events/index.ts";
 import { refuse, STANDING, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
 import { SPEND_DEFAULTS, taskSpentUsd, TASK_USD } from "../policy/index.ts";
-import { lockSigninPage, type Tx } from "../store/index.ts";
+import { lockSigninPage, lockSpendPage, type Tx } from "../store/index.ts";
 
 // What reaches the owner from the fleet is only what the owner alone can do, named by type and checked against live state
 // here, never a model's judgement that a call "is theirs" (owner, 2026-12-09: "why do I need to be bothered vs fleet
@@ -49,6 +49,9 @@ const SPEND_LIMIT_SUBJECT = "spend-limit";
  * boundary, and `recordNotice`'s event key makes concurrent producers one notice.
  */
 export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskId; agent: AgentId; attempt: AttemptId }): Promise<void> {
+  // The head first: an attempt's end already holds it and the dispatch path takes it here, so the lock order is the same
+  // on every path (the page's own lock follows).
+  await lockHead(tx, ws);
   const { rows: episodeRows } = await tx.query(
     `select (select min(coalesce((s.value #>> '{}')::numeric, $1)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_day_usd') as day,
             (select min(coalesce((s.value #>> '{}')::numeric, $2)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_month_usd') as month,
@@ -61,6 +64,7 @@ export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskI
   const limits = `${episode.day}:${episode.month}`.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
   const at = new Date(Math.max(episode.ok_at?.getTime() ?? 0, episode.changed_at?.getTime() ?? 0));
   const subject = `${SPEND_LIMIT_SUBJECT}:${limits}`;
+  await lockSpendPage(tx, spendPageKey(ws, subject));
   if (await pagedSince(tx, ws, [subject], at)) return;
   // An unknown delivery is not a page: the next refusal tells the owner under a fresh key instead of colliding with it.
   const prefix = `spend-limit:${at.getTime()}:${limits}`;
@@ -82,6 +86,9 @@ export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskI
  * transaction, so whichever gets there first is the one page the other sees.
  */
 export const signinPageKey = (ws: WorkspaceId, signin: string): string => `core.signin-page:${ws}:${signin}`;
+
+/** The advisory-lock key that serialises an install spend-limit page across producers for one episode. */
+export const spendPageKey = (ws: WorkspaceId, subject: string): string => `core.spend-page:${ws}:${subject}`;
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =

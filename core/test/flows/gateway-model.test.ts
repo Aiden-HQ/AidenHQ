@@ -168,6 +168,25 @@ const rows: Row[] = [
     then: async (w) => expect((await runState(w))?.spendLimit).toBeUndefined(),
   },
   {
+    title: "a later non-spend admission refusal clears an earlier spend-limit marker",
+    asks: [
+      async (w) => {
+        await w.db.owner.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'limit', 'limit', 1, 'settled', 0, 100, 'sandbox')", [w.ws]));
+      },
+      { body: { model: MODEL, input: "a", stream: true }, status: 402, error: { code: 402, type: "spend_limit" } },
+      async (w) => {
+        expect(await runState(w)).toMatchObject({ spendLimit: { id: expect.any(String) } });
+        // The install has room again, but the task's own cap is exceeded: the next refusal is task_limit, not spend_limit.
+        await w.db.owner.tx(async (tx) => {
+          await tx.query("update core.spend set cost_usd = 0 where workspace_id = $1 and effect_key = 'limit'", [w.ws]);
+          await tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, $2, 'cap', 'cap', 1, 'settled', 0, 60, 'sandbox')", [w.ws, w.ref.attempt]);
+        });
+      },
+      { body: { model: MODEL, input: "b", stream: true }, status: 402, error: { code: 402, type: "task_limit" } },
+    ],
+    then: async (w) => expect((await runState(w))?.spendLimit).toBeUndefined(),
+  },
+  {
     title: "a 502 and a 503 that name no generation are asked again by the gateway, honouring Retry-After; each try is its own recorded row",
     serve: (n) => (n === 1 ? new Response(JSON.stringify({ error: { message: "Bad Gateway: Unknown error" } }), { status: 502 }) : n === 2 ? new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503, headers: { "retry-after": "1" } }) : okStream()),
     asks: [{ status: 200, has: "hi", atLeastMs: 1_000 }],
@@ -346,6 +365,55 @@ for (const row of rows) {
     await row.then?.(w, count);
   }, row.timeout);
 }
+
+// A request that began before a spend refusal must not clear that refusal's marker when another call admits it later:
+// otherwise the harness exit on the refusal is read as a generic harness failure and the run neither resumes nor pages.
+test("an admitted call that began before a spend refusal leaves the newer marker in place", async () => {
+  const w = await world();
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-late" } }, { type: "response.completed", response: { id: "gen-late", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } } }));
+  await w.db.owner.pool.query("update core.sandboxes set run_state = jsonb_build_object('spendLimit', jsonb_build_object('message', 'earlier refusal', 'id', 'old')) where id = $1", [w.sbx]);
+  const holder = await w.db.owner.pool.connect();
+  try {
+    await holder.query("begin");
+    await holder.query("select 1 from core.sandboxes where workspace_id = $1 and id = $2 for update", [w.ws, w.sbx]);
+    // The request reads the old marker and reaches admission, where its clear waits on the row.
+    const response = w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+    await until("the request waits to clear its old marker", async () => (await holder.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid()")).rowCount === 1);
+    // Another call's refusal writes a fresh marker before the first request's clear runs.
+    await holder.query("update core.sandboxes set run_state = jsonb_build_object('spendLimit', jsonb_build_object('message', 'new refusal', 'id', 'new')) where workspace_id = $1 and id = $2", [w.ws, w.sbx]);
+    await holder.query("commit");
+    const r = await response;
+    expect(r.status).toBe(200);
+    await r.text();
+    expect((await runState(w))?.spendLimit).toMatchObject({ id: "new" });
+  } finally {
+    holder.release();
+  }
+});
+
+// A non-spend refusal from a request that began before a spend refusal must not erase that newer marker either.
+test("an older task-limit refusal leaves a newer spend marker in place", async () => {
+  const w = await world();
+  await w.db.owner.pool.query("update core.sandboxes set run_state = jsonb_build_object('spendLimit', jsonb_build_object('message', 'earlier refusal', 'id', 'old')) where id = $1", [w.sbx]);
+  // The task is over its cap while the install still has room, so admission refuses with task_limit.
+  await w.db.owner.pool.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, $2, 'cap', 'cap', 1, 'settled', 0, 60, 'sandbox')", [w.ws, w.ref.attempt]);
+  const holder = await w.db.owner.pool.connect();
+  try {
+    await holder.query("begin");
+    await holder.query("select 1 from core.sandboxes where workspace_id = $1 and id = $2 for update", [w.ws, w.sbx]);
+    const response = w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+    await until("the refusal waits to clear its old marker", async () => (await holder.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid()")).rowCount === 1);
+    await holder.query("update core.sandboxes set run_state = jsonb_build_object('spendLimit', jsonb_build_object('message', 'new refusal', 'id', 'new')) where workspace_id = $1 and id = $2", [w.ws, w.sbx]);
+    await holder.query("commit");
+    const r = await response;
+    expect(r.status).toBe(402);
+    expect(((await r.json()) as { error: { type: string } }).error.type).toBe("task_limit");
+    expect((await runState(w))?.spendLimit).toMatchObject({ id: "new" });
+  } finally {
+    holder.release();
+  }
+});
+
 
 test("gateway forces ZDR and the model list", async () => {
   const w = await world();

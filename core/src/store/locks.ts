@@ -8,6 +8,8 @@
 //     head (events `lockHead`), then the pending row, because most pending transitions emit an event;
 //   - an owner reply that creates a part: `lockPart`, the filer's task row, then `lockNumbering`;
 //   - routing: `lockNumbering`, then `lockTeam`; the sign-in page lock (`lockSigninPage`) comes after the task-number lock;
+//   - an install spend-limit page: the event head (an attempt's end already holds it; the dispatch path takes it there),
+//     then `lockSpendPage`;
 //   - a settings save: `lockRevisions` (a keyed retry), then `lockDeclarations` (when it touches declarations), then
 //     `lockHostRevisions`, with `lockAutonomy` (exclusive) last; a claim reads autonomy (shared) after its row locks;
 //   - a routine's event delivery: the subscription row lock, then `tryLockRoutine` (a slot or batch working the routine
@@ -50,6 +52,8 @@ export const lockAppsReconcile = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext(
 export const lockIncident = (tx: Q, ws: WorkspaceId, marker: string) => xactExt(tx, "$1", [`${ws}:${marker}`]);
 /** One sign-in page (`signinPageKey`): the check for an open page and the filing of one. */
 export const lockSigninPage = (tx: Q, key: string) => xactExt(tx, "$1", [key]);
+/** One install spend-limit page episode (`spendPageKey`): the check for a page, its key and its filing. */
+export const lockSpendPage = (tx: Q, key: string) => xactExt(tx, "$1", [key]);
 /** A save of the autonomy setting (exclusive), or a claim reading it (shared). */
 export const lockAutonomy = (tx: Q, ws: WorkspaceId, mode: "exclusive" | "shared") =>
   tx.query(`select pg_advisory_xact_lock${mode === "shared" ? "_shared" : ""}(hashtext('core.autonomy:' || $1))`, [ws]);

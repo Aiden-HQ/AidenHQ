@@ -379,6 +379,7 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 // `provider`: the one the session launched on (OpenRouter unless named); a plan serves the Responses route only.
 // `paused`: told when the provider refuses for its limit or a lost sign-in; the box then gets a refusal it doesn't retry, and
 // its run waits out the pause.
+// `refused`: told when a call is refused at admission; its code says whether it was the install's own spend limit.
 export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
 // `affinity`: one stable name for the caller (its agent, a check's module): OpenRouter keeps it on one upstream host, whose
 // prompt cache then serves its next run.
@@ -403,7 +404,7 @@ const pause = (ms: number, signal: AbortSignal) =>
 type Inspect = () => { generation: string | undefined; lost: string[]; failure: string | undefined };
 type Out = { res: Response; inspect?: Inspect } | { retry: { afterMs?: number | undefined } } | { reask: true };
 
-export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void>; spendLimit?(message: string): Promise<void>; admitted?(): Promise<void> }, d: GatewayDeps): Promise<Response> {
+export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void>; refused?(code: string, why: string): Promise<void>; admitted?(): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   // A terminal answer is also told to the run (its box's state), so the run's recovery reads the typed outcome rather than text.
   const refuse = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}) => (await call.failed?.(kind, message).catch((e: unknown) => log("error", "sandbox gateway", "recording a call's outcome failed", e)), typed(kind, message, extra));
@@ -505,9 +506,9 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   async function attempt(avoid: readonly string[] = [], quiet = false, firstMs = d.firstTokenMs ?? FIRST_TOKEN_MS): Promise<Out> {
     const child = await chargeChild(d.store, env, usd, model, d.limits);
     if ("kind" in child) {
-      // The install's own spend limit is stamped on the box's run state so its run parks at the shared outcome. The
-      // provider's quota 402 never reaches here: it is an upstream answer, never chargeChild's refusal.
-      if (child.code === "spend_limit") await call.spendLimit?.(child.why).catch((e: unknown) => log("error", "sandbox gateway", "recording a call's outcome failed", e));
+      // Every admission refusal is recorded on the box's run state (the install's own spend limit parks its run; another
+      // refusal clears a stale spend marker). The provider's quota 402 never reaches here: it is an upstream answer.
+      await call.refused?.(child.code, child.why).catch((e: unknown) => log("error", "sandbox gateway", "recording a call's outcome failed", e));
       return { res: error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why) };
     }
     if (call.admitted) await call.admitted().catch((e: unknown) => log("error", "sandbox gateway", "clearing a call's spend-limit outcome failed", e));

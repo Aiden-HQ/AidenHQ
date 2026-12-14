@@ -51,7 +51,8 @@ export const RunState = z.object({
   // How the provider answered a call that ended the run for good (the box gateway's typed outcome): its kind and words.
   provider: z.object({ kind: ModelErrorKind, message: z.string() }).optional(),
   // The install's own spend limit refused a harness call in this box (the box gateway): the run parks at spend_limit.
-  spendLimit: z.object({ message: z.string() }).optional(),
+  // `id` identifies the refusal, so an older call cannot clear a newer one's marker.
+  spendLimit: z.object({ message: z.string(), id: z.string().optional() }).optional(),
   // What a box that ran before the journal became rows (`core.sandbox_answers`) journaled here: read, never added to.
   applied: z.array(z.string()).optional(),
   answers: z.record(z.string(), z.object({ text: z.string(), isError: z.boolean() })).optional(),

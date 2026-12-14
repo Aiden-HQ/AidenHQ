@@ -27,8 +27,8 @@ import {
   type ModelAttempt,
   type SpendRef,
 } from "../../src/policy/index.ts";
-import { openStore, type Store } from "../../src/store/index.ts";
-import { resumeCapped, resumeInstallLimit, retry, startScheduler } from "../../src/work/index.ts";
+import { lockSpendPage, openStore, type Store } from "../../src/store/index.ts";
+import { pageSpendLimit, resumeCapped, resumeInstallLimit, retry, spendPageKey, startScheduler } from "../../src/work/index.ts";
 import { attemptDb, modelAttempt } from "../attempt-world.ts";
 import { boardWorld } from "../board-world.ts";
 import { world, type World } from "../fixture.ts";
@@ -650,6 +650,36 @@ test("install spend-limit refusals page once per episode, and again after a succ
   const another = await x.task(a, { title: "Another refusal" });
   await x.settled(another);
   expect(await notices()).toHaveLength(4);
+});
+
+test("an install spend-limit page serialises on its episode lock", async () => {
+  const limits: Limits = { dayUsd: 0, monthUsd: 1000, taskUsd: 100 };
+  const x = await world({ limits });
+  w = x;
+  const a = await x.agent("a");
+  x.bodies.set(a, async (ctx) => {
+    await ctx.model("call", { schema: z.object({}), estimateUsd: 0.01, call: async () => ({ value: {}, receipt: { model: "m", tokens: {}, costUsd: 0.01, call: { outcome: "ok" } } }) });
+    return {};
+  });
+  const task = await x.task(a, { title: "Refused" });
+  await x.settled(task);
+  const first = z.object({ source_id: z.string(), body: z.object({ subject: z.string() }) }).parse((await x.events("notice.owner"))[0]);
+  // An unknown delivery is not a page: the episode is due one under the next key.
+  await x.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject) values ($1, $2, 'alert', 'unknown', $3, 'unknown', $4)", [x.ws, `core:${first.source_id}`, `unknown-${first.source_id}`, first.body.subject]);
+  const attempt = AttemptId.parse(z.string().parse((await x.attempts(task))[0]?.id));
+  const holder = await x.db.owner.pool.connect();
+  try {
+    await holder.query("begin");
+    await lockSpendPage(holder, spendPageKey(x.ws, first.body.subject));
+    const page = x.db.store.tx((tx) => pageSpendLimit(tx, x.ws, { task, agent: a, attempt }));
+    await until("the page waits on the episode lock", async () => ((await holder.query("select 1 from pg_locks where not granted and locktype = 'advisory'")).rowCount ?? 0) > 0);
+    expect(await x.events("notice.owner")).toHaveLength(1);
+    await holder.query("rollback");
+    await page;
+    expect(await x.events("notice.owner")).toHaveLength(2);
+  } finally {
+    holder.release();
+  }
 });
 
 // ---- the meter
