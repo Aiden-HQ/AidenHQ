@@ -3,7 +3,7 @@ import { Refused, isMap, readTool, text, type HostApi, passRead } from "@aidenhq
 import type { Entry } from "./config.ts";
 import { statusCall, type CallEffect } from "./status.ts";
 import { forget, resumable } from "./cache.ts";
-import { answer, answerOf } from "./findings.ts";
+import { answer, answerOf, ANSWER_START } from "./findings.ts";
 import type { Tx } from "./state.ts";
 import { type Delivered, type Effect } from "./events.ts";
 import { ask, openPrTier } from "./schedule.ts";
@@ -129,9 +129,6 @@ async function closeAll(tx: Tx, r: { repo: string; number: number; author: strin
   }
   return any;
 }
-
-// One answer starts at a line that opens with an answer word and its colon or dash; a comment may hold several.
-const ANSWER_START = /^ {0,3}(?=(?:fixed|disputed|by design|won['’]?t fix)\s*(?::|[-–—]\s))/gim;
 
 /**
  * A top-level PR comment that answers findings by naming them: `fixed: <finding id> what changed` (or disputed, by design, won't

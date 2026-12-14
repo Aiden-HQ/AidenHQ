@@ -45,14 +45,15 @@ export async function forgetUnposted(tx: Tx, run: string): Promise<void> {
   await tx.query("delete from run_findings where run = $1", [run]);
 }
 
-/** The PR's runs (advisory ones flagged) as the coverage decision reads them: a run at the head under another base branch (a retarget since) reviewed another change, so it counts as another head's. */
+/** The PR's runs (advisory ones flagged) as the coverage decision reads them: a run under another base branch (a retarget since)
+ *  reviewed another change, so it satisfies nothing on this base, at this head or a later one; at this head it counts as another head's. */
 export async function prRuns(tx: Tx, p: Ref, head: string, baseRef: string): Promise<Run[]> {
   const rows = (await tx.query("select * from runs where repo = $1 and number = $2 and kind <> 'oneoff'", [p.repo, p.number])).rows;
   return rows.flatMap((r) => {
     const run = runOf(r);
     if (!run) return [];
-    const other = run.head === head && typeof r.base_ref === "string" && r.base_ref !== "" && baseRef !== "" && r.base_ref !== baseRef;
-    return [other ? { ...run, head: `${run.head}@${text(r.base_ref)}`, otherBase: true } : run];
+    if (!(typeof r.base_ref === "string" && r.base_ref !== "" && baseRef !== "" && r.base_ref !== baseRef)) return [run];
+    return [{ ...run, ...(run.head === head ? { head: `${run.head}@${text(r.base_ref)}` } : {}), otherBase: true }];
   });
 }
 

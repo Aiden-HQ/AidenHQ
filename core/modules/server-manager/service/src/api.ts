@@ -153,7 +153,7 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
     }
   }
 
-  /** A patch names the package set and host key it was shown (`hash`, `fingerprint`); a reboot names the pending state and host key (`pending_id`, `fingerprint`). `windowed`: a scheduled security patch, which installs only inside the quiet window. */
+  /** A patch names the package set and host key it was shown (`hash`, `fingerprint`); a reboot names the pending state and host key (`pending_id`, `fingerprint`). `windowed`: an agent's patch, which installs only inside the quiet window. */
   type RunReq = { id: string; machine: string; action: "patch" | "reboot"; mode?: "security" | "full"; hash?: string; fingerprint: string; pending_id?: string; windowed: boolean };
 
   async function patch(m: Machine, q: RunReq): Promise<RunOutcome> {
@@ -162,12 +162,12 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
       return await withConnection(d.transport, targetOf(m), d.keys.keysFor(m.key), async (c, pin) => {
         // A pin that changed since the caller read the host is a different identity: an older approval never patches the host behind a new key.
         if (q.fingerprint !== pin.fingerprint) return hostKeyRefusal("patch", m, q.fingerprint, pin.fingerprint);
-        // A scheduled security patch installs only inside the quiet window, judged now and not when it was offered.
-        if (q.windowed && mode === "security" && !inWindow(m.quiet_start, m.quiet_end, new Date(), d.timeZone())) {
-          return { ok: false, action: "patch" as const, machine: m.name, refused: "deferred", fingerprint: pin.fingerprint, text: `${m.name}: outside its quiet window ${m.quiet_start}–${m.quiet_end} (${d.timeZone()}): the security patch is deferred, and nothing on the host was touched.` };
+        // An agent's patch installs only inside the quiet window, judged now and not when it was offered.
+        if (q.windowed && !inWindow(m.quiet_start, m.quiet_end, new Date(), d.timeZone())) {
+          return { ok: false, action: "patch" as const, machine: m.name, refused: "deferred", fingerprint: pin.fingerprint, text: `${m.name}: outside its quiet window ${m.quiet_start}–${m.quiet_end} (${d.timeZone()}): the ${mode} patch is deferred, and nothing on the host was touched.` };
         }
         const windowOpen = () => inWindow(m.quiet_start, m.quiet_end, new Date(), d.timeZone());
-        const out = await runPatch(c, m, { mode, fingerprint: pin.fingerprint, ...(q.hash ? { hash: q.hash } : {}), ...(q.windowed && mode === "security" ? { windowOpen } : {}) });
+        const out = await runPatch(c, m, { mode, fingerprint: pin.fingerprint, ...(q.hash ? { hash: q.hash } : {}), ...(q.windowed ? { windowOpen } : {}) });
         // A failed read of the reboot state is a note on a patch that did install, not a failed patch.
         const pending = out.ok && out.reboot_needed ? await readRebootState(c).then(pendingId, () => undefined) : undefined;
         return {
@@ -246,7 +246,7 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
     if (action === "reboot" && pending_id === undefined) return bad("a reboot names the pending id a check showed");
     if (typeof fingerprint !== "string") return bad("a run names the host-key fingerprint a check showed");
     if (windowed !== undefined && typeof windowed !== "boolean") return bad("windowed is true or false");
-    if (windowed === true && !(action === "patch" && mode === "security")) return bad("only a security patch is windowed");
+    if (windowed === true && action !== "patch") return bad("only a patch is windowed");
     if (hash !== undefined && (typeof hash !== "string" || !HASH.test(hash))) return bad("hash is a package-set hash from a check");
     if (hash !== undefined && action !== "patch") return bad("only a patch names a package-set hash");
     if (!FINGERPRINT.test(fingerprint)) return bad("fingerprint is SHA256:<43 characters>");

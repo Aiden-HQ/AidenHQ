@@ -15,23 +15,25 @@ async function plan(input: unknown, ctx: HostApi) {
   const { value, rev } = await readSettingRow(ctx, "code_review");
   if (!watch.length && !unwatch.length) return { empty: true as const };
   const doc = isMap(value) ? value : {};
-  let repos = (Array.isArray(doc.repos) ? doc.repos : []).filter(isMap);
+  // One identity per repo: an entry stored by its address (`https://github.com/acme/api`) is the repo it names, written back as owner/name.
+  const idOf = (repo: unknown) => (repoName(repo) ?? String(repo)).toLowerCase();
+  let repos = (Array.isArray(doc.repos) ? doc.repos : []).filter(isMap).map((e) => (repoName(e.repo) === undefined ? e : { ...e, repo: idOf(e.repo) }));
   // A stopped repo stays named in `off`, so the fleet's org's repos are not added again; watching it again takes it out.
-  let off = (Array.isArray(doc.off) ? doc.off : []).filter((r): r is string => typeof r === "string");
+  let off = (Array.isArray(doc.off) ? doc.off : []).map(idOf);
   for (const r of unwatch) {
     const name = repoName(r)?.toLowerCase();
     if (name === undefined) throw new Error(`unwatch names repos as owner/name, for example ${REPO_EXAMPLE}`);
-    repos = repos.filter((e) => String(e.repo).toLowerCase() !== name);
-    if (!off.some((o) => o.toLowerCase() === name)) off.push(name);
+    repos = repos.filter((e) => idOf(e.repo) !== name);
+    if (!off.includes(name)) off.push(name);
   }
   for (const w of watch) {
     if (!isMap(w) || repoName(w.repo) === undefined) throw new Error(`watch names each repo as { repo: owner/name, … }, for example ${REPO_EXAMPLE}`);
     const extra = Object.keys(w).filter((k) => !WATCH_FIELDS.includes(k));
     if (extra.length) throw new Error(`watch takes ${WATCH_FIELDS.join(", ")}, not ${extra.join(", ")} `);
     const name = repoName(w.repo)!.toLowerCase();
-    off = off.filter((o) => o.toLowerCase() !== name);
+    off = off.filter((o) => o !== name);
     // A field left out keeps the repo's value, or the default for a repo not watched yet.
-    const at = repos.findIndex((e) => String(e.repo).toLowerCase() === name);
+    const at = repos.findIndex((e) => idOf(e.repo) === name);
     const was: Record<string, unknown> = { ...(at >= 0 ? repos[at] : {}) };
     const { by_tier, rules, ...rest } = w;
     // by_tier merges per tier over what the entry has (a tier's given fields replace those, the others keep theirs; null drops the tier's own fields,

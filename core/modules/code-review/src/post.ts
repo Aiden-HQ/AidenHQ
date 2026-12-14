@@ -102,7 +102,7 @@ const stored = (x: Record<string, unknown>): Stored => ({ id: text(x.id), severi
 /** The posts a finished PR review owes, read from the run's own rows (none for an audit or an unknown run): the review with its body, then each placed finding as its own line or file comment, so one GitHub can't place refuses that comment alone (see `unplacedOf`). */
 async function postOf(ctx: HostApi, run: string, position: string, tries: number, tx: { query: HostApi["db"]["query"] }): Promise<CallEffect[]> {
   const got = await (async () => ({
-    r: (await tx.query("select repo, number, head, partial, mandatory, model, effort, review->>'incremental_from' as since, review->>'full' as full, (select tier from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier, (select tier_why from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier_why, not exists (select 1 from runs o where o.repo = runs.repo and o.number = runs.number and o.id <> runs.id and (o.posted = 'posted' or (o.status in ('queued', 'running', 'done') and o.id < runs.id))) as first from runs where id = $1", [run])).rows[0],
+    r: (await tx.query("select repo, number, head, case when kind <> 'oneoff' then nullif(base_ref, '') end as base, partial, mandatory, model, effort, review->>'incremental_from' as since, review->>'full' as full, (select tier from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier, (select tier_why from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier_why, not exists (select 1 from runs o where o.repo = runs.repo and o.number = runs.number and o.id <> runs.id and (o.posted = 'posted' or (o.status in ('queued', 'running', 'done') and o.id < runs.id))) as first from runs where id = $1", [run])).rows[0],
     rows: (await tx.query("select id, severity, path, line, title, why, evidence, place from run_findings where run = $1 order by id", [run])).rows,
   }))();
   const { r, rows } = got;
@@ -114,7 +114,8 @@ async function postOf(ctx: HostApi, run: string, position: string, tries: number
   const { comments = [], ...review } = render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true, model: text(r.model), effort: text(r.effort), tier: tier ?? null, tierWhy: text(r.tier_why), first: r.first === true, since: since || null }, findings);
   const post = (tool: CallEffect["tool"], ref: string, args: Record<string, unknown>): CallEffect => ({ position, kind: "call", connection: "github", tool, ref, args });
   return [
-    post("github_pr_review", `${run}@${tries}`, review),
+    // The base branch it reviewed against, for GitHub's write to refuse once the PR is retargeted.
+    post("github_pr_review", `${run}@${tries}`, typeof r.base === "string" ? { ...review, base: r.base } : review),
     ...comments.map((c) => post("github_pr_line_comment", `${run}${LINE}${c.finding}`, { repo, number, commit_id: head, path: c.path, ...(c.line ? { line: c.line } : {}), body: c.body })),
   ];
 }
@@ -160,7 +161,8 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
      on conflict (repo, number) do update set ready_at = least(due.ready_at, now())`,
   );
   const rows = (await ctx.db.query(
-    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current, p.open as open, p.merged as merged from runs r left join prs p on p.repo = r.repo and p.number = r.number
+    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current, p.open as open, p.merged as merged,
+       case when r.kind <> 'oneoff' then nullif(r.base_ref, '') end as reviewed_base, nullif(p.base_ref, '') as current_base from runs r left join prs p on p.repo = r.repo and p.number = r.number
      where r.status = 'done' and r.posted = 'pending' and r.receipt is not null and (r.post_position is null or r.post_claimed_at < now() - interval '${POST_CONFIRM}')
      order by r.ended_at limit 50`,
   )).rows;
@@ -176,6 +178,10 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
       await markDue(tx, run);
     };
     const moved = r.kind !== "oneoff" && text(r.current) !== run.head;
+    // A review of the PR's change against another base branch (a retarget since it was queued) is never posted: it is another change's.
+    const reviewed = typeof r.reviewed_base === "string" ? r.reviewed_base : undefined;
+    const otherBase = (base: unknown) => reviewed !== undefined && typeof base === "string" && base !== "" && base !== reviewed;
+    const skipRetargeted = (tx: Tx) => tx.query("update runs set status = 'skipped', posted = null, why = 'superseded: the base branch changed before the review was posted', post_position = null, post_claimed_at = null where id = $1 and status = 'done' and posted = 'pending'", [run.id]).then(() => markDue(tx, run));
     let have: { reviews: Set<string>; comments: Set<string> } | undefined;
     // A post sent before (its outcome lost, or refused while some of its line comments landed) is checked on the PR first.
     if (r.sent === true) {
@@ -213,8 +219,12 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
         await markDue(tx, run);
       }
     });
-    if (landed && moved) {
+    if (landed && (moved || otherBase(r.current_base))) {
       await ctx.db.tx(settle);
+      continue;
+    }
+    if (!moved && otherBase(r.current_base)) {
+      await ctx.db.tx(skipRetargeted);
       continue;
     }
     if (moved) {
@@ -228,9 +238,10 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     // a post GitHub would refuse. A read that fails still sends: github_pr_review re-reads and refuses a genuine move.
     if (!landed && r.kind !== "oneoff") {
       let liveHead: string | undefined;
+      let liveBase: string | undefined;
       try {
         if (!passRoom(ctx)) break;
-        liveHead = (await liveFacts(ctx, run.repo, run.number)).head;
+        ({ head: liveHead, base_ref: liveBase } = await liveFacts(ctx, run.repo, run.number));
       } catch (e) {
         if (isPassCut(e)) break;
         console.warn(`code-review: the live facts of ${run.repo}#${run.number} could not be read, so its post is sent: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
@@ -241,6 +252,14 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
           await markDue(tx, run);
           // GitHub's head is newer than the row: the next pass reads the PR live, so it advances to the live head rather than
           // reconciling this stale one and buying a review GitHub would refuse.
+          await tx.query("update due set drift = true where repo = $1 and number = $2", [run.repo, run.number]);
+        });
+        continue;
+      }
+      if (liveHead !== undefined && otherBase(liveBase)) {
+        await ctx.db.tx(async (tx) => {
+          await skipRetargeted(tx);
+          // The row has not seen the retarget yet: the next pass reads the PR live and reviews it on its new base.
           await tx.query("update due set drift = true where repo = $1 and number = $2", [run.repo, run.number]);
         });
         continue;

@@ -216,6 +216,9 @@ test("a patch is refused, deferred or left alone before anything is installed: u
     assert.ok(!h.read().some((c) => /apt-get update/.test(c.cmd)), "outside the window nothing on the host is touched, not even the refresh");
     // The owner's own patch (not windowed) is not held to the window.
     assert.equal((await s.run({ action: "patch", mode: "security" })).outcome.ok, true);
+    // A scheduled full patch is held to it as well.
+    const full = (await s.run({ action: "patch", mode: "full", windowed: true })).outcome;
+    assert.equal(full.refused, "deferred");
   });
 
   await step("a window that closes after the refresh and before the install defers the install", async () => {

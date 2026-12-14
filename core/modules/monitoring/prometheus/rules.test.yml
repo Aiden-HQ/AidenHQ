@@ -124,11 +124,6 @@ tests:
               project: aidenhq
               service: launcher
               name: aidenhq-launcher-1
-              exit_code: "137"
-              signal: "9"
-              oom_killed: "0"
-              finished: "2026-12-10T19:09:20Z"
-              tail: "panic: boom"
             exp_annotations:
               summary: "container aidenhq-launcher-1 (aidenhq/launcher) is restarting or unhealthy; last exit 137 (signal 9), OOMKilled 0, finished 2026-12-10T19:09:20Z; log tail: panic: boom"
 
@@ -158,11 +153,6 @@ tests:
               project: aidenhq
               service: kernel
               name: aidenhq-kernel-1
-              exit_code: "0"
-              signal: "0"
-              oom_killed: "0"
-              finished: "2026-12-10T19:20:00Z"
-              tail: "grace period elapsed, shutting down"
             exp_annotations:
               summary: "container aidenhq-kernel-1 (aidenhq/kernel) is restarting or unhealthy; last exit 0 (signal 0), OOMKilled 0, finished 2026-12-10T19:20:00Z; log tail: grace period elapsed, shutting down"
           - exp_labels:
@@ -171,11 +161,6 @@ tests:
               project: aidenhq
               service: kernel
               name: aidenhq-kernel-2
-              exit_code: "137"
-              signal: "9"
-              oom_killed: "0"
-              finished: "2026-12-10T19:21:00Z"
-              tail: "panic: boom"
             exp_annotations:
               summary: "container aidenhq-kernel-2 (aidenhq/kernel) is restarting or unhealthy; last exit 137 (signal 9), OOMKilled 0, finished 2026-12-10T19:21:00Z; log tail: panic: boom"
 
@@ -216,10 +201,45 @@ tests:
               project: aidenhq
               service: kernel
               name: aidenhq-kernel-1
-              finished: "2026-12-10T19:09:20Z"
-              tail: "panic: boom"
             exp_annotations:
               summary: "container aidenhq-kernel-1 (aidenhq/kernel) is restarting or unhealthy; last exit at 2026-12-10T19:09:20Z (exit code not captured); log tail: panic: boom"
+
+  # Every exit carries a new timestamp: the alert's identity stays put, so its five-minute wait is not restarted by each exit.
+  - name: a container exiting every two minutes still fires
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_container_restarts{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '0+1x16 16x24'
+      - series: 'aidenhq_container_running{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '1x40'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:10:00Z",tail="panic: boom"}'
+        values: '1 1 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:12:00Z",tail="panic: boom"}'
+        values: 'stale stale 1 1 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:14:00Z",tail="panic: boom"}'
+        values: 'stale stale stale stale 1 1 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:16:00Z",tail="panic: boom"}'
+        values: 'stale stale stale stale stale stale 1 1 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:18:00Z",tail="panic: boom"}'
+        values: 'stale stale stale stale stale stale stale stale 1 1 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:20:00Z",tail="panic: boom"}'
+        values: 'stale stale stale stale stale stale stale stale stale stale 1 1 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:22:00Z",tail="panic: boom"}'
+        values: 'stale stale stale stale stale stale stale stale stale stale stale stale 1 1 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:24:00Z",tail="panic: boom"}'
+        values: 'stale stale stale stale stale stale stale stale stale stale stale stale stale stale 1 1 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ContainerRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              id: /system.slice/docker-aaa.scope
+              project: aidenhq
+              service: kernel
+              name: aidenhq-kernel-1
+            exp_annotations:
+              summary: "container aidenhq-kernel-1 (aidenhq/kernel) is restarting or unhealthy; last exit 137 (signal 9), OOMKilled 0, finished 2026-12-10T19:22:00Z; log tail: panic: boom"
 
   # An unhealthy container that has not exited still fires, and says there is no exit recorded.
   - name: a running unhealthy container still fires
@@ -241,7 +261,6 @@ tests:
               project: aidenhq
               service: kernel
               name: aidenhq-kernel-1
-              oom_killed: "0"
             exp_annotations:
               summary: "container aidenhq-kernel-1 (aidenhq/kernel) is restarting or unhealthy; no exit recorded"
 

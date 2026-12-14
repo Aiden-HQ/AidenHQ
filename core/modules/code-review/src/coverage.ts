@@ -21,7 +21,7 @@ export type Run = {
   claimed?: boolean;
   /** Times its post was sent. */
   tries?: number;
-  /** At this head but under an earlier base branch (a retarget since): another change's review, which satisfies nothing here. */
+  /** Under an earlier base branch (a retarget since): another change's review, which satisfies nothing on this base. */
   otherBase?: boolean;
   created: number; ended: number | null;
 };
