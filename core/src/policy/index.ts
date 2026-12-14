@@ -5,7 +5,8 @@ export { readTotals, billedCall, cappedTasks, CAP_REFUSAL, chargeChild, closeEnv
 export { scopeOf } from "./scope.ts";
 export { spendMeter } from "./meter.ts";
 export { outsideOf, policyFor, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
-export { boundStart } from "./limits.ts";
+export { boundStart, pruneUsage } from "./limits.ts";
+export { outsideBudget, reserveCall, BOUND_CALLS, USAGE_DAYS, SPEND_DEFAULTS, SENDER_ASKS, CONVERSATION_TURNS_DAY, OUTSIDE_SHARE, BOUND_ATTEMPTS } from "./limits.ts"; // test seam: the limits' bounds and counters, pinned by request-limits.test.ts (BOUND_CALLS is L2's cap)
 export { releaseResult } from "./release.ts";
 export { actionOf, normalizedArgs } from "./decide-bound.ts";
 // The request policy's contracts whose callers land with their lanes (admission, offers, identity, audience, limits); the
@@ -13,7 +14,9 @@ export { actionOf, normalizedArgs } from "./decide-bound.ts";
 export { recordAsk, recordDecision, recordPolicy, type NewPolicy } from "./request.ts"; // test seam: Lane 0 contract; admission (L8) records asks and policies
 export { admitClaim, admitLine, type ClaimRef } from "./admit.ts"; // test seam: Lane 0 contract; the settle run (L1, L8) calls it
 export { type AdmitDecision, type AdmitFacts } from "./decide-admit.ts"; // test seam: Lane 0 contract; admission's pure core (L8)
-export { eligibleOffers, resolveOffers } from "./offers.ts"; // test seam: Lane 0 contract; the services card (L3) and admission (L8)
+export { eligibleOffers, effective, narrowest, wideningProblem, introduced, markIntroduced, minCell, offersProblem, offersSaved, offerStates, revokeOffer, savedOffers, thirdPartyProblem, pinFor, pinOffer, resolveOffers, wider, type Declared, type OfferState } from "./offers.ts"; // test seam: Lane 0 contract; the services card (L3) and admission (L8)
 export { principalOf } from "./principal.ts"; // test seam: Lane 0 contract; verified principals (L4)
+export { currentPrincipal, isTeam, LOOKUP_AFTER_MS, refreshPrincipal, TEAM_FRESH_MS, teamIdentity, type IdentityAnswer } from "./principal.ts"; // test seam: L4 contract; the settle run (L8) refreshes, the delivery check (L5) applies isTeam
+export { refreshAudience, UNLISTED, type AudienceDeps } from "./audience-refresh.ts"; // test seam: L4 contract; the settle run (L8) refreshes the audience L5 reads
 export { audienceOf, type Member } from "./audience.ts"; // test seam: Lane 0 contract; the conversation's audience (L4, L5)
 export { admitLimits } from "./limits.ts"; // test seam: Lane 0 contract; admission's limits (L7, L8)

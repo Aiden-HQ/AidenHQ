@@ -548,6 +548,14 @@ export const AgentRun = z.object({
   writes: z.array(z.object({ id: Id, connection: z.string(), tool: z.string(), state: z.string() })),
 });
 export type AgentRun = z.infer<typeof AgentRun>;
+/** One capability of a service: what it releases to the person asking (`label`), its module's widest cell and the cell in force. */
+const ServiceCap = z.object({ tool: z.string(), label: z.string(), ceiling: z.enum(["off", "team", "anyone"]), cell: z.enum(["off", "team", "anyone"]) });
+/** One service an agent offers people outside the team: what it is, the audience its module allows (`ceiling`), whether it is on, and who it reaches now (`to`). */
+export const ServiceRow = z.object({ offer: z.string(), title: z.string(), what: z.string(), ceiling: z.enum(["team", "anyone"]), on: z.boolean(), to: z.enum(["team", "anyone"]), caps: z.array(ServiceCap) });
+export type ServiceRow = z.infer<typeof ServiceRow>;
+/** An agent's Services card: its rows, with the `agent_offers` setting as saved (all agents') and its revision, for the save. */
+export const AgentServices = z.object({ rev: z.number(), saved: z.record(z.string(), z.record(z.string(), z.unknown())), rows: z.array(ServiceRow) });
+export type AgentServices = z.infer<typeof AgentServices>;
 export const AgentPage = z.object({
   profile: RosterAgent,
   handbook: z.string(),
@@ -561,6 +569,8 @@ export const AgentPage = z.object({
   needs: z.object({ total: z.number(), rows: z.array(NeedRow) }),
   behind: z.array(BehindRow),
   chatTask: Id.nullable(),
+  /** The services it offers people outside the team; null when it offers none. */
+  services: AgentServices.nullable(),
 });
 export type AgentPage = z.infer<typeof AgentPage>;
 /**

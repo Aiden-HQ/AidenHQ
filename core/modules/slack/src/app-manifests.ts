@@ -60,6 +60,8 @@ const advanced = {
         "chat:write.public",
         "chat:write.customize",
         "users:read",
+        // Who is on the owner's team is answered with their email (src/identity.ts).
+        "users:read.email",
         "reactions:write",
         "app_mentions:read",
         "im:history",

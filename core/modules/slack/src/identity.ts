@@ -1,0 +1,127 @@
+// Who a Slack person is to the instance, as Slack itself says (users.info, read with the instance bot's token): a member of the
+// bot's own organisation (its workspace, or its Enterprise Grid), a guest, or neither. The kernel's identity source
+// (`connections.slack.identity`) and a summons' audience (`sources.slack.summon.audience`) read these; nothing here decides who
+// may do what. Every answer is cached for a short while, so a busy conversation costs one lookup per person.
+import { Refused } from "./args.ts";
+import { recall, remember } from "./cache.ts";
+import { appApi, botCall, type Host } from "./live.ts";
+import { APP_ENTRY, isObj, str, type Obj } from "./map.ts";
+import { SlackError } from "./source.ts";
+
+/** How long one person's facts are reused: on top of the kernel's own freshness, so a change at Slack shows within both. */
+export const FACTS_TTL_MS = 10 * 60_000;
+/** The most members an audience lists; a larger conversation is reported incomplete (an unlisted member is `anyone`). */
+const AUDIENCE_MAX = 200;
+
+const USER = /^[UW][A-Z0-9]{2,30}$/;
+type Home = { team: string; org: string };
+export type Facts = { member: boolean; guest: boolean; org: string | null; email: string | null; ns: string };
+
+/**
+ * One users.info `user` as facts, against the bot's home: a member is a person (no bot, not deleted, not a stranger from a
+ * shared channel) of the home's organisation; a guest is a single- or multi-channel guest. The email is kept only for a member
+ * who is no guest. No user (Slack does not know them) is no member.
+ */
+export function factsOf(user: Obj | undefined, home: Home): Facts {
+  const none: Facts = { member: false, guest: false, org: null, email: null, ns: home.team };
+  if (!user) return none;
+  const enterprise = isObj(user.enterprise_user) ? str(user.enterprise_user.enterprise_id) : undefined;
+  const org = enterprise ?? str(user.enterprise_id) ?? str(user.team_id) ?? null;
+  const person = user.deleted !== true && user.is_bot !== true && user.is_app_user !== true && user.is_stranger !== true && str(user.id) !== "USLACKBOT";
+  const member = person && org !== null && org === home.org;
+  // A guest unless Slack says outright it is neither kind: a user object that leaves either flag out is no proof.
+  const guest = !(user.is_restricted === false && user.is_ultra_restricted === false);
+  const profile = isObj(user.profile) ? user.profile : {};
+  return { member, guest, org, email: member && !guest ? (str(profile.email) ?? null) : null, ns: home.team };
+}
+
+// The bot's workspace and its organisation (the Grid's id when the workspace is in one).
+async function homeOf(ctx: Host): Promise<Home> {
+  const known = recall<Home>("identity-home");
+  if (known) return known;
+  const me = await botCall(ctx, "auth.test");
+  const team = str(me.team_id);
+  if (!team) throw new Refused("the instance's Slack bot has no workspace: install it to verify who people are");
+  return remember("identity-home", { team, org: str(me.enterprise_id) ?? team }, Date.now() + FACTS_TTL_MS);
+}
+
+async function lookUp(ctx: Host, home: Home, user: string): Promise<Facts> {
+  const key = `facts:${home.team}:${user}`;
+  const known = recall<Facts>(key);
+  if (known) return known;
+  let got: Obj | undefined;
+  try {
+    const r = await botCall(ctx, "users.info", { user });
+    // An answer about anyone but the person asked is no answer.
+    if (!isObj(r.user) || str(r.user.id) !== user) throw new Error(`slack users.info answered for someone other than ${user}`);
+    got = r.user;
+  } catch (err) {
+    // Only Slack saying it knows no such person is an answer (no member); any other failure is no answer at all.
+    if (!(err instanceof SlackError && (err.code === "user_not_found" || err.code === "user_not_visible"))) throw err;
+  }
+  return remember(key, factsOf(got, home), Date.now() + FACTS_TTL_MS);
+}
+
+/** `slack_live.user_identity`: one person's facts (the kernel's identity source). */
+export async function userIdentity(input: unknown, ctx: Host): Promise<Facts> {
+  const user = isObj(input) ? str(input.user) : undefined;
+  if (!user || !USER.test(user)) throw new Refused("user is a Slack user id, U… or W…");
+  return lookUp(ctx, await homeOf(ctx), user);
+}
+
+type AudienceMember = Facts & { subject: string; agent: boolean };
+
+/**
+ * `slack_live.conversation_audience`: everyone in a summoned conversation (the kernel's key, `slack|<team>|<channel>|…`), each with
+ * their facts, and whether that is all of them. Our own bots are `agent`. Only the bot's own workspace is read: elsewhere it
+ * refuses, and the kernel keeps no audience.
+ */
+export async function conversationAudience(input: unknown, ctx: Host): Promise<{ members: AudienceMember[]; complete: boolean }> {
+  const parts = (isObj(input) ? (str(input.conversation) ?? "") : "").split("|");
+  const team = parts[1] ?? "";
+  const channel = (parts[2] ?? "").split(":").at(-1) ?? "";
+  if (parts[0] !== "slack" || !team || !/^[CGD][A-Z0-9]+$/.test(channel)) throw new Refused("conversation is a summoned Slack conversation's key");
+  const home = await homeOf(ctx);
+  if (team !== home.team) throw new Refused("only the instance bot's own workspace can say who is in a conversation");
+  // A conversation that came in through an agent's own app may be one only that app's bot is in: it reads the members there.
+  const entry = parts[4] ?? "";
+  const app = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from mod_slack.agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
+  const agent = typeof app?.agent === "string" ? app.agent : undefined;
+  if (entry.startsWith(APP_ENTRY) && !agent) throw new Refused("that conversation's Slack app is no longer connected");
+  const members = (params: Record<string, string>) => (agent ? appApi(ctx, agent, "conversations.members", params) : botCall(ctx, "conversations.members", params));
+  const ids: string[] = [];
+  let cursor = "";
+  let complete = false;
+  for (;;) {
+    const page = await members({ channel, limit: "200", ...(cursor ? { cursor } : {}) });
+    // A page without its list is no answer: a list read as empty would look complete.
+    if (!Array.isArray(page.members)) throw new Error("slack conversations.members answered without members");
+    // An entry that is no id string is someone the list can't name: it stays in the count, so the audience reads incomplete.
+    for (const u of page.members) ids.push(typeof u === "string" ? u : "");
+    cursor = isObj(page.response_metadata) ? (str(page.response_metadata.next_cursor) ?? "") : "";
+    if (ids.length > AUDIENCE_MAX) break;
+    if (!cursor) {
+      complete = true;
+      break;
+    }
+  }
+  const ours = await ourBots(ctx);
+  const listed: AudienceMember[] = [];
+  for (const id of ids.slice(0, AUDIENCE_MAX)) {
+    // Someone the list names in a shape this reads as nobody makes the list incomplete, never shorter.
+    if (!USER.test(id)) {
+      complete = false;
+      continue;
+    }
+    listed.push({ subject: id, agent: ours.has(id), ...(ours.has(id) ? { member: false, guest: false, org: null, email: null, ns: home.team } : await lookUp(ctx, home, id)) });
+  }
+  return { members: listed, complete: complete && ids.length <= AUDIENCE_MAX };
+}
+
+// The instance's own bot and every agent app's bot: the agents in a conversation.
+async function ourBots(ctx: Host): Promise<Set<string>> {
+  // ignore: without the bot's own id it is listed as a member like any other (no facts, so `anyone`): never wider
+  const me = await botCall(ctx, "auth.test").catch(() => undefined);
+  const apps = (await ctx.db.query("select bot_user from mod_slack.agent_apps")).rows.map((r) => String(r.bot_user));
+  return new Set([...(me && str(me.user_id) ? [String(me.user_id)] : []), ...apps]);
+}
