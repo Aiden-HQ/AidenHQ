@@ -13,7 +13,7 @@ import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
 import { HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, type WorkspaceId, errText, log } from "../kinds/index.ts";
 import { appsKeyId, endTestSession, HostRefused, mintTestSession, PASS_DOOR, type AppPasses, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
-import type { Store } from "../store/index.ts";
+import { lockAppRoute, type Store } from "../store/index.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
 import { BuildFailed, type AppImages, type Pulls } from "./app-images.ts";
 
@@ -579,7 +579,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       // replaced while it proved itself does not), under the app's route lock, which the module's push recording takes before it
       // replaces an ask (apps-platform reconcile.ts): no newer ask lands between that answer and the route.
       const routed = await d.store.tx(async (tx): Promise<string | { superseded: string } | { row: Record<string, unknown> | undefined }> => {
-        await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`apps-route:${name}`]);
+        await lockAppRoute(tx, name);
         const now = await host.workers.invoke(module, "tool:apps.deploy_current", { name, gen }, 30_000, { bound: { connection: "apps", account: "default" } });
         if (!("ok" in now)) return `whether generation ${gen} is still ${name}'s newest deploy could not be read: ${now.why}`.slice(0, 400);
         const current = z.object({ current: z.boolean() }).safeParse(now.value);

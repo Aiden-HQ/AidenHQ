@@ -69,6 +69,9 @@ export const lockMemory = (tx: Q, ws: WorkspaceId, agent: AgentId) => xactExt(tx
 export const lockAgentsRead = (tx: Q) => tx.query("select pg_advisory_xact_lock(hashtext('core.agents-read'))");
 /** One person's role on one app. */
 export const lockAppRole = (tx: Q, ws: WorkspaceId, app: string, subject: string) => xactExt(tx, "$1", [`app-role:${ws}:${app}:${subject}`]);
+/** One app's route: the kernel checks a generation's deploy ask and routes it under it; the apps platform's push recording takes the
+ *  same key (module SQL, no workspace: one install per schema) before it replaces an ask. */
+export const lockAppRoute = (tx: Q, app: string) => xact(tx, "hashtext($1)", [`apps-route:${app}`]);
 /** One app's request thread. */
 export const lockAppThread = (tx: Q, ws: WorkspaceId, app: string) => xact(tx, "hashtext($1)", [`app-thread:${ws}:${app}`]);
 /** One chat conversation's summons. */

@@ -146,7 +146,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
         } catch (e) {
           // Nobody was told: the request goes too, so a retry does not leave a second one nobody will answer. A resend of it that
           // posted meanwhile keeps it.
-          const posted = (await d.gate.store.pool.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [ws, `app-request:${id}`])).rowCount !== 0;
+          const posted = await d.gate.store.pool.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [ws, `app-request:${id}`]).then((r) => r.rowCount !== 0, (err: unknown) => (log("error", "apps", "reading whether an app request was posted failed", err), false));
           if (!posted) await worker("request_drop", { id }).catch((err: unknown) => log("error", "apps", "app request drop failed", err));
           throw e;
         }
