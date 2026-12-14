@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { eventId, eventOf, messageOf, permalink, retryAfterMs } from "../src/map.ts";
+import { bodyText, carriesCode, eventId, eventOf, messageOf, messageWrite, permalink, retryAfterMs } from "../src/map.ts";
 import { toSlackMrkdwn } from "../src/mrkdwn.ts";
 
 // An event's identity is its channel and ts inside the Slack team (the event's `ns`); a revision follows. A planner finds the message in it.
@@ -54,6 +54,130 @@ test("addressing facts come from Slack's own fields: the kind by channel_type, t
   expect(eventOf(msg({}), undefined, { team: "T1" })?.event.addressing).toMatchObject({ mentions_owner: null, reply_to_owner: null, owner_in_thread: null, owner_active_recent: null, mentions_others: null, conversation_size: null });
   // No channel_type: the kind is unknown, whatever the id says.
   expect(eventOf(msg({ channel_type: undefined }), "UOWNER", undefined)?.event.addressing?.conversation).toBeNull();
+});
+
+test("a block-only user message keeps its text on the row and event, and classification sees its mentions", () => {
+  const ts = "1701000300.000100";
+  const blocks = [
+    {
+      type: "rich_text",
+      elements: [
+        {
+          type: "rich_text_section",
+          elements: [
+            { type: "text", text: "Heads up " },
+            { type: "user", user_id: "UOWNER" },
+            { type: "text", text: " " },
+            { type: "link", url: "https://example.com/doc", text: "doc" },
+            { type: "text", text: " " },
+            { type: "emoji", name: "pushpin" },
+            { type: "text", text: " " },
+            { type: "channel", channel_id: "C1" },
+            { type: "text", text: " " },
+            { type: "usergroup", usergroup_id: "S1" },
+            { type: "text", text: " " },
+            { type: "broadcast", range: "here" },
+            { type: "text", text: " " },
+            { type: "date", timestamp: 0, format: "{date}", fallback: "today" },
+          ],
+        },
+        {
+          type: "rich_text_list",
+          style: "ordered",
+          elements: [
+            { type: "rich_text_section", elements: [{ type: "text", text: "first" }] },
+            { type: "rich_text_section", elements: [{ type: "text", text: "second" }] },
+          ],
+        },
+        { type: "rich_text_quote", elements: [{ type: "text", text: "quoted" }] },
+        { type: "rich_text_preformatted", elements: [{ type: "text", text: "line1\nline2" }] },
+      ],
+    },
+    { type: "header", text: { type: "plain_text", text: "Deploy" } },
+    { type: "section", text: { type: "mrkdwn", text: "Summary" }, fields: [{ type: "mrkdwn", text: "*Owner*\nMudit" }, { type: "mrkdwn", text: "*State*\nReady" }] },
+    { type: "context", elements: [{ type: "mrkdwn", text: "posted" }, { type: "image", image_url: "https://example.com/a.png", alt_text: "ignored" }, { type: "plain_text", text: "now" }] },
+    { type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "ignored" } }] },
+    { type: "divider" },
+  ];
+  const message = { ts, user: "U1", subtype: null, text: "", blocks };
+  const expected = "Heads up <@UOWNER> <https://example.com/doc|doc> :pushpin: <#C1> <!subteam^S1> <!here> today\nfirst\nsecond\nquoted\nline1\nline2\nDeploy\nSummary\n*Owner*\nMudit\n*State*\nReady\nposted\nnow";
+  const write = messageWrite({ team: "T1", domain: "acme.slack.com" }, "C1", message, "public", false);
+  expect(write.row).toMatchObject({ text: expected, text_truncated: false });
+  const mapped = eventOf({ team_id: "T1", event: { ...message, type: "message", channel: "C1", channel_type: "channel" } }, "UOWNER", undefined);
+  expect(mapped?.event).toMatchObject({ text: expected, addressing: { mentions_owner: true, mentions_others: false, group_mention: true } });
+  expect(mapped?.needed).toBe(true);
+
+  // Slack's top-level text is the plain-text fallback for blocks; it is not duplicated.
+  const fallback = { ...message, text: "fallback" };
+  expect(messageWrite({ team: "T1", domain: "acme.slack.com" }, "C1", fallback, "public", false).row.text).toBe("fallback");
+  expect(eventOf({ team_id: "T1", event: { ...fallback, type: "message", channel: "C1", channel_type: "channel" } }, "UOWNER", undefined)?.event.text).toBe("fallback");
+
+  const literal = {
+    ts: "1701000300.000200",
+    user: "U1",
+    subtype: null,
+    text: "",
+    blocks: [
+      { type: "header", text: { type: "plain_text", text: "Deploy <@UBOT>" } },
+      {
+        type: "rich_text",
+        elements: [
+          { type: "rich_text_preformatted", elements: [{ type: "text", text: "use <@UBOT> here" }] },
+          { type: "rich_text_section", elements: [{ type: "text", text: "split <" }, { type: "text", text: "@UBOT>" }] },
+        ],
+      },
+    ],
+  };
+  const literalMapped = eventOf({ team_id: "T1", event: { ...literal, type: "message", channel: "C1", channel_type: "channel" } }, "UOWNER", { team: "T1", bots: { UBOT: { to: "*", entry: "slack:bot" } } });
+  expect(literalMapped?.event).toMatchObject({ text: "Deploy <@UBOT>\nuse <@UBOT> here\nsplit <@UBOT>", addressing: { mentions_owner: false, mentions_others: false } });
+  expect(literalMapped?.event.to_agent).toBeUndefined();
+});
+
+test("block text keeps pairing-code redaction, unfurl exclusion and the row text cap", () => {
+  const code = "AbCdEfGhIjKlMnOpQrStUv";
+  const blockMessage = (text: string, ts: string) => ({
+    ts,
+    user: "U1",
+    subtype: null,
+    text: "",
+    blocks: [{ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text }] }] }],
+  });
+  const coded = blockMessage(code, "1701000300.000200");
+  expect(carriesCode(coded)).toBe(true);
+  expect(messageWrite({ team: "T1", domain: "acme.slack.com" }, "D1", coded, "im", true).row).toMatchObject({ text: null, text_truncated: false });
+  const padded = {
+    ...blockMessage(code, "1701000300.000225"),
+    blocks: [{ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: code }] }, { type: "rich_text_section", elements: [{ type: "text", text: " " }] }] }],
+  };
+  expect(carriesCode(padded)).toBe(true);
+  expect(messageWrite({ team: "T1", domain: "acme.slack.com" }, "D1", padded, "im", true).row).toMatchObject({ text: null, text_truncated: false });
+
+  const formatted = [
+    [{ type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: code }] }] }],
+    [{ type: "rich_text", elements: [{ type: "rich_text_quote", elements: [{ type: "text", text: code }] }] }],
+    [{ type: "rich_text", elements: [{ type: "rich_text_list", style: "bullet", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: code }] }] }] }],
+    [{ type: "header", text: { type: "plain_text", text: code } }],
+    [{ type: "context", elements: [{ type: "mrkdwn", text: code }] }],
+  ];
+  for (const blocks of formatted) {
+    const formattedMessage = { ...blockMessage(code, "1701000300.000250"), blocks };
+    expect(bodyText(formattedMessage)).toBe(code);
+    expect(carriesCode(formattedMessage)).toBe(true);
+    expect(messageWrite({ team: "T1", domain: "acme.slack.com" }, "D1", formattedMessage, "im", true).row).toMatchObject({ text: null, text_truncated: false });
+  }
+
+  const attachment = {
+    ts: "1701000300.000300",
+    user: "U1",
+    text: "",
+    attachments: [{ from_url: "https://example.com", text: "unfurl" }, { is_msg_unfurl: true, text: "unfurl too" }, { title: "Deploy", text: "v1.2 released" }],
+  };
+  expect(messageWrite({ team: "T1", domain: "acme.slack.com" }, "C1", attachment, "public", false).row.text).toBe("Deploy\nv1.2 released");
+  expect(eventOf({ team_id: "T1", event: { ...attachment, type: "message", channel: "C1", channel_type: "channel" } }, "UOWNER", undefined)).toBeNull();
+
+  const long = messageWrite({ team: "T1", domain: "acme.slack.com" }, "C1", blockMessage("x".repeat(5000), "1701000300.000400"), "public", false).row;
+  expect(long.text_truncated).toBe(true);
+  expect(Buffer.byteLength(String(long.text))).toBeLessThanOrEqual(4096);
 });
 
 test("a 429 without a usable Retry-After waits the one fallback; the header is read in any case", () => {

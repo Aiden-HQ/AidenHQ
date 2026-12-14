@@ -123,9 +123,10 @@ const ITEM_POLICY = `select coalesce(n.policy_id, t.policy_id) as policy_id, k.a
   left join lateral (select n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $3 and n.task_id = $4
     and n.revision > $5 and n.revision <= $6 and n.ask_id is not null order by n.revision desc limit 1) k on true
   where t.workspace_id = $1 and t.id = $4`;
-export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, e: PendingEvent, o: { loaded?: PendingState; actor?: Actor } = {}): Promise<PendingState> {
+export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, e: PendingEvent, o: { loaded?: PendingState; actor?: Actor; when?: (loaded: PendingState, tx: Tx) => Promise<boolean> } = {}): Promise<PendingState> {
   const { agent, task } = row;
   const loaded = o.loaded ?? (await loadPending(w, agent, task));
+  if (o.when && !(await o.when(loaded, w.tx))) return loaded;
   const { state, effects } = pendingStep(loaded, e);
   let liveRun = state.liveRun;
   for (const fx of effects) {
@@ -1248,7 +1249,8 @@ async function greetEmpty(w: W, task: TaskId): Promise<boolean> {
 }
 
 // P5: the owner, or the requester's attempt, asks a failed item to run again after its backoff.
-export const retry = (w: W, agent: AgentId, task: TaskId, by: Actor) => applyPending(w, { agent, task }, { kind: "retry", now: w.now() }, { actor: by });
+export const retry = (w: W, agent: AgentId, task: TaskId, by: Actor, when?: (loaded: PendingState, tx: Tx) => Promise<boolean>) =>
+  applyPending(w, { agent, task }, { kind: "retry", now: w.now() }, { actor: by, ...(when ? { when } : {}) });
 
 // `module`: the module whose agent this is, given only by the kernel installing that module's agents (its `calls.as`).
 // `enabled: false` creates an agent that never runs: the importer's retired legacy agent, kept so its history keeps its assignee.

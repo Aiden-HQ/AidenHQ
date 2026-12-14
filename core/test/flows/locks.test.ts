@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   lockAgentsRead, lockAppRole, lockAppSchema, lockFiling, lockAppsReconcile, lockAppRoute, lockAppThread, lockAutonomy, lockBlockers, lockChat, lockDeclarations, lockHostRevisions, lockIncident, lockKeyWraps, lockMemory, lockNotice, lockNotifyBrake,
-  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockSetupLink, lockSigninPage, lockSpendKey, lockOutsideAdmit, lockOutsideSpend, lockBoundStart, lockSummon, lockTeam, lockVolume, tryLockRoutine, tryLockVolume,
+  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockSetupLink, lockSigninPage, lockSpendPage, lockSpendKey, lockOutsideAdmit, lockOutsideSpend, lockBoundStart, lockSummon, lockTeam, lockVolume, tryLockRoutine, tryLockVolume,
 } from "../../src/store/index.ts";
 import { AgentId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { withDb } from "../harness.ts";
@@ -29,6 +29,7 @@ const cases: [string, (tx: Q) => Promise<unknown>, string, unknown[]][] = [
   ["lockAppsReconcile", (tx) => lockAppsReconcile(tx, W), "hashtext('core.apps.reconcile:' || $1)", [W]],
   ["lockIncident", (tx) => lockIncident(tx, W, "m:x"), "hashtextextended($1, 0)", [`${W}:m:x`]],
   ["lockSigninPage", (tx) => lockSigninPage(tx, "signin:k"), "hashtextextended($1, 0)", ["signin:k"]],
+  ["lockSpendPage", (tx) => lockSpendPage(tx, "core.spend-page:k"), "hashtextextended($1, 0)", ["core.spend-page:k"]],
   ["lockAutonomy", (tx) => lockAutonomy(tx, W, "exclusive"), "hashtext('core.autonomy:' || $1)", [W]],
   ["lockAutonomy (shared)", (tx) => lockAutonomy(tx, W, "shared"), "hashtext('core.autonomy:' || $1)", [W]],
   ["lockRevisions", (tx) => lockRevisions(tx, "save-1"), "hashtext('core.revisions:' || $1)", ["save-1"]],

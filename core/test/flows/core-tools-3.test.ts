@@ -210,6 +210,22 @@ test("task_create is idempotent per marker: a task carrying it (or a related mar
   expect(await childrenOf(w, t2)).toHaveLength(1);
 });
 
+test("task_create with both marker and markers keeps the canonical plain marker and repeats deduplicate", async () => {
+  w = await fresh();
+  const agent = await w.agent("steward");
+  const create = (id: string) => call(id, "core__task_create", { title: "Fleet issues", body: "log", assignee: "me", marker: "fleet-steward:log", markers: ["fleet-steward:log"], standing: true });
+  w.replyAs(agent, { events: calls(create("c1"), create("c2")) }, { events: answer("NO_REPLY") });
+  const t = await w.task(agent, { title: "filing" });
+  await w.settled(t);
+  const kids = await childrenOf(w, t);
+  expect(kids).toHaveLength(1);
+  expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [kids[0]?.id])).map((r) => r.marker)).toEqual(["fleet-steward:log", "source:fleet-steward:log"]);
+  expect((await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [kids[0]?.id]))[0]?.standing).toBe("true");
+  const out = outputs(w, agent);
+  expect(out[0]).toBe(`created task #${String(kids[0]?.number)}`);
+  expect(out[1]).toStartWith(`deduplicated: task #${String(kids[0]?.number)} (open) already carries this item; no new task.`);
+});
+
 test("task_create's `standing` marks only the caller's own task; another agent's or the owner's is refused", async () => {
   w = await fresh();
   const agent = await w.agent("logger");

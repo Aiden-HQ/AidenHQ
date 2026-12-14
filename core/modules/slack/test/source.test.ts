@@ -157,6 +157,31 @@ test("live copy and gap copy of one message are one event", async () => {
   for (const e of gap) expect<unknown>({ ...e, url: undefined }).toEqual({ ...liveEvents[0], url: undefined });
 });
 
+test("a block-only user message is stored with its block text and raises an event", async () => {
+  const message = {
+    type: "message",
+    user: "U2",
+    ts: "1701000900.000100",
+    text: "",
+    subtype: null,
+    blocks: [{ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "please check " }, { type: "user", user_id: "UOWNER" }, { type: "text", text: " for blockers" }] }] }],
+  };
+  const base = homeEnv(tapeEnv());
+  const env: Env & Tape = {
+    ...base,
+    async api(method, params = {}) {
+      if (method === "conversations.history") return { ok: true, messages: [message], response_metadata: { next_cursor: "" } };
+      if (method === "conversations.info") return { ok: true, channel: { id: params.channel, is_channel: true, num_members: 2 } };
+      return base.api(method, params);
+    },
+  };
+  const r = await fetchScope(env, "C9", { since: ISO(NOW - 3_600_000) }, { type: ["public"] });
+  if (!("page" in r)) throw new Error("no page");
+  expect(r.page.items).toHaveLength(1);
+  expect(r.page.items[0]?.row).toMatchObject({ text: "please check <@UOWNER> for blockers", text_truncated: false, subtype: null, bot_id: null });
+  expect(r.page.items[0]?.events?.[0]).toMatchObject({ text: "please check <@UOWNER> for blockers", addressing: { mentions_owner: true, mentions_others: false } });
+});
+
 test("a live message carries its author's name, its channel's and the text its thread began with, as the warehouse holds them", async () => {
   const reply = { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C7", channel_type: "channel", user: "UOTHER", text: "agreed", ts: "1701000900.000200", thread_ts: "1701000900.000100" } };
   const asked: string[] = [];
@@ -253,6 +278,13 @@ test("a pairing code DM'd to the bot is held for its sender and never logged or 
   const person = await webhook(pushOf({ held, owner, ask: people }), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D8", channel_type: "im", user: "UNEW", text: code, ts: "1701000400.000300" } } });
   expect(person).toMatchObject({ scope: "D8", items: [{ table: "message", row: { text: code } }] });
   expect(held).toHaveLength(1);
+  // A pairing code sent in a formatted block is still a credential, held for the pairing rather than stored or forwarded.
+  const fenced = { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D7", channel_type: "im", user: "UNEW", ts: "1701000400.000150", text: "", blocks: [{ type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: code }] }] }] } } };
+  const fencedPaired = await webhook(pushOf({ held, ask, owner }), fenced);
+  expect(fencedPaired).toMatchObject({ account: "default", scope: "D7", items: [{ events: [{ kind: "slack.pair", id: "pair:D7:1701000400.000150", author: "UNEW", data: { key: "D7:1701000400.000150" } }] }] });
+  expect(JSON.stringify(fencedPaired)).not.toContain(code);
+  expect(held).toHaveLength(2);
+  expect(held[1]).toEqual({ key: "D7:1701000400.000150", code, user: "UNEW", channel: "D7" });
 });
 
 test("http and socket envelopes map identically", async () => {

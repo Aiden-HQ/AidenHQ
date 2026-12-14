@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { pagedSince, recordNotice } from "../events/index.ts";
+import { lockHead, pagedSince, recordNotice } from "../events/index.ts";
 import { refuse, STANDING, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
-import { taskSpentUsd, TASK_USD } from "../policy/index.ts";
-import { lockSigninPage, type Tx } from "../store/index.ts";
+import { SPEND_DEFAULTS, taskSpentUsd, TASK_USD } from "../policy/index.ts";
+import { lockSigninPage, lockSpendPage, type Tx } from "../store/index.ts";
 
 // What reaches the owner from the fleet is only what the owner alone can do, named by type and checked against live state
 // here, never a model's judgement that a call "is theirs" (owner, 2026-12-09: "why do I need to be bothered vs fleet
@@ -39,21 +39,46 @@ export const needSubject = (connection: string, need?: string): string => `conne
 export const spendLimitNotice = (number: number, agent: string): string =>
   `Task #${number}: ${agent.slice(0, 80)}'s run was refused: the install's spend limit is reached (raise it in Settings to go on)`;
 
+/** The subject every install spend-limit owner page carries, with the effective day and month limits appended. */
+const SPEND_LIMIT_SUBJECT = "spend-limit";
+
 /**
- * The owner page a run refused at the install's spend limit records: once per attempt, under a key of its own, so a later
- * failure of the same attempt is still told (its own key is `requester:failed:<attempt>`).
+ * The owner page a run refused at the install's spend limit records: once per install-limit episode, across every
+ * producer (an attempt ending refused, a box's gateway refusal, and a tool's refused call), so a burst of refusals pages
+ * once. A later episode after a successful model call or a limit change is told again; the episode key includes that
+ * boundary, and `recordNotice`'s event key makes concurrent producers one notice.
  */
 export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskId; agent: AgentId; attempt: AttemptId }): Promise<void> {
+  // The head first: an attempt's end already holds it and the dispatch path takes it here, so the lock order is the same
+  // on every path (the page's own lock follows).
+  await lockHead(tx, ws);
+  const { rows: episodeRows } = await tx.query(
+    `select (select min(coalesce((s.value #>> '{}')::numeric, $1)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_day_usd') as day,
+            (select min(coalesce((s.value #>> '{}')::numeric, $2)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_month_usd') as month,
+            (select max(at + make_interval(secs => coalesce(latency_ms, 0) / 1000.0)) from core.spend where outcome = 'ok' or (outcome is null and status = 'settled' and cost_usd > 0)) as ok_at,
+            (select max(r.at) from core.revisions r join core.revision_changes c on c.workspace_id = r.workspace_id and c.revision_id = r.id
+              where c.subject_key in ('setting:spend_day_usd', 'setting:spend_month_usd')) as changed_at`,
+    [SPEND_DEFAULTS.dayUsd, SPEND_DEFAULTS.monthUsd],
+  );
+  const episode = z.object({ day: z.coerce.number(), month: z.coerce.number(), ok_at: z.date().nullable(), changed_at: z.date().nullable() }).parse(episodeRows[0]);
+  const limits = `${episode.day}:${episode.month}`.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
+  const at = new Date(Math.max(episode.ok_at?.getTime() ?? 0, episode.changed_at?.getTime() ?? 0));
+  const subject = `${SPEND_LIMIT_SUBJECT}:${limits}`;
+  await lockSpendPage(tx, spendPageKey(ws, subject));
+  if (await pagedSince(tx, ws, [subject], at)) return;
+  // An unknown delivery is not a page: the next refusal tells the owner under a fresh key instead of colliding with it.
+  const prefix = `spend-limit:${at.getTime()}:${limits}`;
+  const { rows: pages } = await tx.query("select count(*)::int as n from core.notices where workspace_id = $1 and starts_with(source, $2)", [ws, `core:${prefix}:`]);
   const { rows } = await tx.query(
     "select (select number from core.tasks where workspace_id = $1 and id = $2) as number, (select name from core.agents where workspace_id = $1 and id = $3) as agent",
     [ws, run.task, run.agent],
   );
   await recordNotice(tx, ws, {
     source: "core",
-    key: `spend-limit:${run.attempt}`,
+    key: `${prefix}:${z.number().parse(pages[0]?.n) + 1}`,
     actor: { kind: "agent", agent: run.agent, attempt: run.attempt },
     task: run.task,
-    notice: { kind: "alert", text: spendLimitNotice(Number(rows[0]?.number), String(rows[0]?.agent ?? "its agent")) },
+    notice: { kind: "alert", subject, text: spendLimitNotice(Number(rows[0]?.number), String(rows[0]?.agent ?? "its agent")) },
   });
 }
 /**
@@ -61,6 +86,9 @@ export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskI
  * transaction, so whichever gets there first is the one page the other sees.
  */
 export const signinPageKey = (ws: WorkspaceId, signin: string): string => `core.signin-page:${ws}:${signin}`;
+
+/** The advisory-lock key that serialises an install spend-limit page across producers for one episode. */
+export const spendPageKey = (ws: WorkspaceId, subject: string): string => `core.spend-page:${ws}:${subject}`;
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =
