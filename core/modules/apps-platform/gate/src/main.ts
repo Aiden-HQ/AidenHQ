@@ -30,7 +30,7 @@ const passes = createPassDoor({ kernel, signer: () => key, ...(appsKey ? { appsS
 
 // The gate is its container's PID 1, where a signal with no handler is ignored and a stop waits out the whole grace for a
 // SIGKILL. On a stop every door closes, but an app's call already on its way to the kernel gets up to STOP_MS to be answered:
-// cut short, the app's retry (a new idempotency key) could run the same write twice. A call that arrives after the stop, on a
+// cut short, the app sees an error for a write that may have run (its retry under the same key reads the outcome). A call that arrives after the stop, on a
 // connection kept alive, is refused before it reaches the kernel.
 const STOP_MS = 5_000;
 const stop = () => {
