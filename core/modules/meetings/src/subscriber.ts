@@ -5,6 +5,7 @@
 // claim expires and the rows come due again.
 import { dateIn, isMap, type HostApi } from "@aidenhq/core-sdk";
 import { inline, type Action } from "./extraction.ts";
+import { revisionNewer } from "./store.ts";
 import { words } from "./text.ts";
 
 type Query = HostApi["db"]["query"];
@@ -184,8 +185,12 @@ async function file(q: Query, host: HostApi["host"], out: Out[]): Promise<boolea
 /** Hands Nora the Drive files and source revisions that are due, claimed until the lease ends. */
 async function hand(q: Query, position: string, out: Out[]): Promise<void> {
   const files = await q(
-    `update files set claim = $1, claim_until = now() + interval '${LEASE}', fails = fails + 1 where file_id in
-       (select file_id from files where next_at <= now() and (claim is null or claim_until < now()) order by next_at limit 25 for update skip locked) returning file_id`,
+    `update files set claim = $1, claim_until = now() + interval '${LEASE}', fails = fails + 1,
+       next_at = now() + make_interval(mins => least(power(2, least(fails + 1, 6))::int, 60))
+     where file_id in
+       (select file_id from files where next_at <= now() and (claim is null or claim_until < now())
+          and (read_revision is null or (listed_revision is not null and revision_newer(listed_revision, read_revision)))
+        order by next_at limit 25 for update skip locked) returning file_id`,
     [position],
   );
   const sources = await q(
@@ -209,19 +214,35 @@ const DOC_MIME = "application/vnd.google-apps.document";
 // Meet's own names: the transcript and the Gemini notes (a Drive feed carries every file, so the name picks them out).
 const MEET_NAME = /transcript|notes by gemini/i;
 
-/** A Drive document the log announced: noted as owed (its `listed_at` newer than what was read), nothing read from Drive here. */
+/** A Drive document the log announced: noted as owed by the revision it names, nothing read from Drive here. */
 async function onDrive(q: Query, e: Delivered): Promise<Out[]> {
   const b = isMap(e.body) ? e.body : {};
   const data = isMap(b.data) ? b.data : {};
   const fileId = str(data.file_id) ?? str(b.object);
   if (!fileId || data.mime_type !== DOC_MIME || !MEET_NAME.test(str(b.text) ?? "")) return [];
-  const listed = str(data.modified_time) ?? e.at ?? new Date().toISOString();
-  await q(
-    `insert into files (file_id, account, title, listed_at, next_at) values ($1, $2, $3, $4, '-infinity')
-     on conflict (file_id) do update set account = coalesce(excluded.account, files.account), title = excluded.title, listed_at = greatest(files.listed_at, excluded.listed_at),
-       next_at = case when excluded.listed_at > coalesce(files.read_at, '-infinity') then '-infinity'::timestamptz else files.next_at end`,
-    [fileId, str(data.account) ?? null, str(b.text) ?? null, listed],
-  );
+  // A replay's log time is not the file's time: the announcement's revision (or the modifiedTime standing for it) is.
+  const listed = str(data.modified_time) ?? str(b.occurred_at) ?? new Date().toISOString();
+  const announced = str(b.revision) ?? str(data.modified_time);
+  const { rows } = await q("select listed_revision, read_revision from files where file_id = $1 for update", [fileId]);
+  const current = rows[0];
+  if (!current) {
+    await q(
+      "insert into files (file_id, account, title, listed_at, listed_revision, next_at) values ($1, $2, $3, $4, $5, '-infinity')",
+      [fileId, str(data.account) ?? null, str(b.text) ?? null, listed, announced ?? null],
+    );
+  } else {
+    const recorded = str(current.listed_revision);
+    const readRevision = str(current.read_revision);
+    // Only a revision newer than the one already announced is news, and it is owed only while newer than what was read.
+    const newer = announced !== undefined && (recorded === undefined || revisionNewer(announced, recorded));
+    const due = newer && (readRevision === undefined || revisionNewer(announced, readRevision));
+    await q(
+      `update files set account = coalesce($2, account), title = $3, listed_at = greatest(listed_at, $4::timestamptz),
+         listed_revision = $5, next_at = case when $6 then '-infinity'::timestamptz else next_at end
+       where file_id = $1`,
+      [fileId, str(data.account) ?? null, str(b.text) ?? null, listed, newer ? announced : recorded ?? null, due],
+    );
+  }
   return [{ kind: "emit", event: DUE, body: {} }];
 }
 

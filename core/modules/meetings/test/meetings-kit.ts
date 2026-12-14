@@ -270,7 +270,7 @@ export async function filedFor(x: HostWorld, fileId: string, event: Dict | undef
 
 // The worklist shape 0006 and 0007 leave: every column the worker reads, and nothing 0006 replaced.
 export const WORKLIST = {
-  files: ["account", "claim", "claim_until", "fails", "file_id", "listed_at", "next_at", "read_at", "title", "why"],
+  files: ["account", "claim", "claim_until", "fails", "file_id", "listed_at", "listed_revision", "next_at", "read_at", "read_revision", "title", "why"],
   sources: ["claim", "claim_until", "fails", "next_at"],
   publications: ["claim", "claim_until", "fails", "filed_at", "legacy", "next_at", "position"],
 };

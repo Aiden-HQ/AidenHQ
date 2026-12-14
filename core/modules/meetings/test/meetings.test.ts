@@ -390,6 +390,37 @@ test("the backfill re-queues only the newest boilerplate revision linked to an u
   ]);
 }, 60_000);
 
+test("the 0011 backfill settles a file read at its last announcement and keeps a later listing owed until it is read again", async () => {
+  h = await fresh("file-revisions-migration");
+  await store(h, `
+    insert into mod_meetings.sources (id, file_id, version, title, modified_at, content, content_hash, status) values
+      ('s-settled','doc-1','r1','Launch review - Transcript','2026-12-07T06:50:00Z','c','h1','processed'),
+      ('s-rearmed','doc-notes','r1','Launch review - Notes by Gemini','2026-12-07T06:50:00Z','c','h2','processed');
+    insert into mod_meetings.files (file_id, title, listed_at, read_at, next_at, fails) values
+      ('doc-1','Launch review - Transcript','2026-12-07T06:50:00Z','2026-12-07T07:00:00Z',null,0),
+      ('doc-notes','Launch review - Notes by Gemini','2026-12-07T08:00:00Z','2026-12-07T07:00:00Z','-infinity',3),
+      ('doc-unread','Launch review - Transcript',null,null,'-infinity',0);
+  `);
+  const migration = readFileSync(new URL("../migrations/0011_file_revisions.sql", import.meta.url), "utf8");
+  await store(h, `set local search_path = mod_meetings;\n${migration}`);
+  expect(await store(h, `select file_id, listed_revision, read_revision, next_at is null as off, coalesce(next_at = '-infinity'::timestamptz, false) as due
+    from mod_meetings.files order by file_id`)).toEqual([
+    { file_id: "doc-1", listed_revision: "r1", read_revision: "r1", off: true, due: false },
+    { file_id: "doc-notes", listed_revision: null, read_revision: null, off: false, due: true },
+    { file_id: "doc-unread", listed_revision: null, read_revision: null, off: false, due: true },
+  ]);
+  // Drive versions order numerically, modified times chronologically, opaque ids in order; a mixed pair is not newer.
+  expect(await store(h, `select mod_meetings.revision_newer('10', '9') as numeric_newer,
+    mod_meetings.revision_newer('2026-12-07T07:00:00Z', '2026-12-07T06:50:00Z') as time_newer,
+    mod_meetings.revision_newer('r2', 'r1') as opaque_newer,
+    mod_meetings.revision_newer('9', '2026-12-07T06:50:00Z') as mixed_newer`)).toEqual([{ numeric_newer: true, time_newer: true, opaque_newer: true, mixed_newer: false }]);
+  // A confirming read settles the row the later log time re-armed; a replay of that revision does not re-arm it.
+  await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-notes" } }]);
+  expect(await store(h, "select read_revision, next_at from mod_meetings.files where file_id = 'doc-notes'")).toEqual([{ read_revision: "r1", next_at: null }]);
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [{ position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at: "2026-12-07T09:00:00Z", body: { id: "doc-notes", object: "doc-notes", text: "Launch review - Notes by Gemini", revision: "r1", data: { file_id: "doc-notes", mime_type: "application/vnd.google-apps.document" } } }] }, 20_000);
+  expect(await store(h, "select next_at from mod_meetings.files where file_id = 'doc-notes'")).toEqual([{ next_at: null }]);
+}, 60_000);
+
 test("each publication's actions stay readable by the revision its event named, and ignoring the last revision retires the note", async () => {
   h = await fresh();
   const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);

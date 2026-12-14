@@ -138,21 +138,58 @@ test("a publication that predates `mine` files only the owner's own actions, nev
 
 test("a Drive document the log announced is an owed file until it is registered at that revision, and nothing is read from Drive meanwhile", async () => {
   h = await fresh("on-drive");
-  const event = (id: string, at: string) => ({ position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id, object: id, text: "Launch review - Transcript", data: { file_id: id, account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: at } } });
+  const event = (id: string, at: string, revision?: string, modified = true) => ({ position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id, object: id, text: "Launch review - Transcript", ...(revision ? { revision } : {}), data: { file_id: id, account: "owner@example.test", mime_type: "application/vnd.google-apps.document", ...(modified ? { modified_time: at } : {}) } } });
   // A Drive feed carries every file: only a Google Doc named as Meet names its transcript or Gemini notes is Meetings' to read.
-  const other = (id: string, text: string, mime: string) => ({ ...event(id, "2026-12-07T06:50:00Z"), body: { id, object: id, text, data: { file_id: id, mime_type: mime, modified_time: "2026-12-07T06:50:00Z" } } });
+  const other = (id: string, text: string, mime: string) => ({ ...event(id, "2026-12-07T06:50:00Z", "r1"), body: { id, object: id, text, revision: "r1", data: { file_id: id, mime_type: mime, modified_time: "2026-12-07T06:50:00Z" } } });
   await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [other("budget", "Budget", "application/vnd.google-apps.document"), other("sheet", "Launch review - Transcript", "application/vnd.google-apps.spreadsheet"), other("notes", "Launch review - Notes by Gemini", "application/vnd.google-apps.document")] }, 20_000);
   expect((await store(h, "select file_id from mod_meetings.files order by file_id")).map((r) => r.file_id)).toEqual(["notes"]);
   await store(h, "delete from mod_meetings.files");
-  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-07T06:50:00Z")] }, 20_000);
-  expect(await store(h, "select file_id, account, title, read_at is null as unread, next_at < now() as due from mod_meetings.files")).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review - Transcript", unread: true, due: true }]);
-  // Registering reads it as of its modified time: nothing is owed until Drive moves it again, and an older announcement changes nothing.
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-07T06:50:00Z", "r1")] }, 20_000);
+  expect(await store(h, "select file_id, account, title, listed_revision, read_revision, read_at is null as unread, next_at < now() as due from mod_meetings.files")).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review - Transcript", listed_revision: "r1", read_revision: null, unread: true, due: true }]);
+  // Registering reads the announced revision: nothing is owed until a newer revision is announced.
   await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
-  expect(await store(h, "select next_at, read_at is not null as read from mod_meetings.files")).toEqual([{ next_at: null, read: true }]);
-  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-07T06:50:00Z")] }, 20_000);
+  expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files")).toEqual([{ next_at: null, listed_revision: "r1", read_revision: "r1" }]);
+  // The same revision announced again changes nothing, even with no modified time and a later log time.
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-07T06:50:00Z", "r1")] }, 20_000);
   expect(await store(h, "select next_at from mod_meetings.files")).toEqual([{ next_at: null }]);
-  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-08T06:50:00Z")] }, 20_000);
-  expect(await store(h, "select next_at < now() as due from mod_meetings.files")).toEqual([{ due: true }]);
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-07T09:00:00Z", "r1", false)] }, 20_000);
+  expect(await store(h, "select next_at from mod_meetings.files")).toEqual([{ next_at: null }]);
+  // A claim another run left behind cannot list a file that run has already read.
+  await store(h, "update mod_meetings.files set claim = 'stale', claim_until = now() + interval '30 minutes'");
+  const [scan] = await run(h, [{ tool: "meetings_scan", args: { claim: "stale" } }]);
+  expect(scan?.files).toBeUndefined();
+}, 90_000);
+
+test("a genuinely newer announced revision is due once, and the read of it settles the file", async () => {
+  h = await fresh("newer-revision");
+  const announced = (revision: string, at: string, modified = true) => ({ position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id: "doc-rev", object: "doc-rev", text: "Launch review - Transcript", revision, data: { file_id: "doc-rev", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", ...(modified ? { modified_time: at } : {}) } } });
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [announced("r1", "2026-12-07T06:50:00Z")] }, 20_000);
+  await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files")).toEqual([{ next_at: null, listed_revision: "r1", read_revision: "r1" }]);
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [announced("r2", "2026-12-07T08:00:00Z")] }, 20_000);
+  expect(await store(h, "select next_at < now() as due, listed_revision, read_revision from mod_meetings.files")).toEqual([{ due: true, listed_revision: "r2", read_revision: "r1" }]);
+  // Replaying r2 with no modified time and a later log time keeps the one owed revision, not another one.
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [announced("r2", "2026-12-07T10:00:00Z", false)] }, 20_000);
+  expect(await store(h, "select next_at < now() as due, listed_revision from mod_meetings.files")).toEqual([{ due: true, listed_revision: "r2" }]);
+  await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files")).toEqual([{ next_at: null, listed_revision: "r2", read_revision: "r2" }]);
+}, 90_000);
+
+test("an announced file no run registers is re-claimed after its backoff, not at the next lease", async () => {
+  h = await fresh("file-backoff");
+  const announced = { position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at: "2026-12-07T06:50:00Z", body: { id: "doc-1", object: "doc-1", text: "Launch review - Transcript", revision: "r1", data: { file_id: "doc-1", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: "2026-12-07T06:50:00Z" } } };
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [announced] }, 20_000);
+  const work = (position: string) => h.host.workers.invoke("meetings", "subscriber:meetings.own", { events: [{ position, source: "meetings", connection: "meetings", kind: "meetings.due", at: "2026-12-07T07:00:00Z", body: {} }] }, 20_000);
+  await work("1");
+  expect(await store(h, "select claim, fails, next_at > now() as waits from mod_meetings.files")).toEqual([{ claim: "1", fails: 1, waits: true }]);
+  // Its lease ends before the backoff does: the next pass does not claim it again.
+  await store(h, "update mod_meetings.files set claim_until = now() - interval '1 second'");
+  await work("2");
+  expect(await store(h, "select claim, fails from mod_meetings.files")).toEqual([{ claim: "1", fails: 1 }]);
+  // Once the backoff has passed, the still-unread file is claimed again, one failure further.
+  await store(h, "update mod_meetings.files set next_at = now() - interval '1 second'");
+  await work("3");
+  expect(await store(h, "select claim, fails from mod_meetings.files")).toEqual([{ claim: "3", fails: 2 }]);
 }, 90_000);
 
 test("when the account that announced a document has lost access, another connected account reads it", async () => {

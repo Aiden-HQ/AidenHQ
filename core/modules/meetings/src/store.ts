@@ -9,6 +9,18 @@ type Dict = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
 
+const NUMERIC_REVISION = /^[0-9]+$/;
+const DATED_REVISION = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/;
+
+/** Whether an announced revision is newer than the revision last read: Drive versions numerically, times chronologically, opaque ids in order; a mixed pair is not provably newer. */
+export function revisionNewer(listed: string, read: string): boolean {
+  if (listed === read) return false;
+  if (NUMERIC_REVISION.test(listed) && NUMERIC_REVISION.test(read)) return BigInt(listed) > BigInt(read);
+  if (NUMERIC_REVISION.test(listed) !== NUMERIC_REVISION.test(read)) return false;
+  if (DATED_REVISION.test(listed) !== DATED_REVISION.test(read)) return false;
+  return DATED_REVISION.test(listed) ? Date.parse(listed) > Date.parse(read) : listed > read;
+}
+
 export type Hints = { title_hint?: string; date_hint?: string; start_hint?: string };
 export type Status = "pending" | "matched" | "needs_review" | "unmatched" | "processed" | "failed" | "superseded" | "ignored";
 export type Source = {
