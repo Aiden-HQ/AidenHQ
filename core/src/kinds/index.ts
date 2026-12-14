@@ -314,6 +314,7 @@ export function askForm(body: string): { text: string; options: string[]; questi
 
 export const DECISIONS_HEAD = /^#{1,6}\s+Owner decisions\s*$/i;
 export const DECISIONS_HEADING = /^#{1,6}\s/;
+export const DECISIONS_INTRO = "The owner's standing decisions: rules you follow, and the first place you look before asking anyone. `owner_profile` has their whole profile.";
 /** The decision lines under the profile's "Owner decisions" heading, as written (each a `- ` line). */
 export function ownerDecisions(profile: string): string[] {
   const lines = profile.split("\n");
@@ -341,7 +342,7 @@ export function ownerDecisionsBlock(profile: string): string {
   const more = lines.length - kept.length;
   return [
     "## Owner decisions",
-    "The owner's standing decisions: rules you follow, and the first place you look before asking anyone. `owner_profile` has their whole profile.",
+    DECISIONS_INTRO,
     kept.join("\n"),
     more ? `(${more} older decision${more === 1 ? "" : "s"} in \`owner_profile\`.)` : "",
   ]
