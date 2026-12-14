@@ -192,6 +192,20 @@ test("an announced file no run registers is re-claimed after its backoff, not at
   expect(await store(h, "select claim, fails from mod_meetings.files")).toEqual([{ claim: "3", fails: 2 }]);
 }, 90_000);
 
+test("a refusal after a read keeps the file owed for its scheduled retry", async () => {
+  h = await fresh("refusal-retry");
+  await store(h, "insert into mod_meetings.files (file_id, title, listed_at, read_at, listed_revision, read_revision, next_at) values ('doc-gone','Launch review - Transcript','2026-12-07T06:50:00Z','2026-12-07T07:00:00Z','r1','r1',null)");
+  const [refused] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-gone" } }]);
+  expect(String(refused?.refused)).toMatch(/404/);
+  expect(await store(h, "select read_revision, next_at > now() + interval '23 hours' as retry from mod_meetings.files where file_id = 'doc-gone'")).toEqual([{ read_revision: null, retry: true }]);
+  const work = (position: string) => h.host.workers.invoke("meetings", "subscriber:meetings.own", { events: [{ position, source: "meetings", connection: "meetings", kind: "meetings.due", at: "2026-12-07T08:00:00Z", body: {} }] }, 20_000);
+  await work("1");
+  expect(await store(h, "select claim from mod_meetings.files where file_id = 'doc-gone'")).toEqual([{ claim: null }]);
+  await store(h, "update mod_meetings.files set next_at = now() - interval '1 second' where file_id = 'doc-gone'");
+  await work("2");
+  expect(await store(h, "select claim from mod_meetings.files where file_id = 'doc-gone'")).toEqual([{ claim: "2" }]);
+}, 90_000);
+
 test("when the account that announced a document has lost access, another connected account reads it", async () => {
   h = await fresh("lost-access");
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1", account: "lost@example.test" } }]);

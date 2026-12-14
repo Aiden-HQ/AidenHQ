@@ -4,16 +4,26 @@ alter table files
   add column if not exists listed_revision text,
   add column if not exists read_revision text;
 
--- Whether an announced revision is newer than the revision last read: Drive versions numerically, times in order, opaque
--- ids in order. A mixed pair is not provably newer, so a confirming read of the current revision settles it.
+-- Whether two revisions can be ordered: a Drive version and a modified time are different domains, so a mix is unknown.
+create or replace function revision_comparable(listed text, read text) returns boolean
+language sql immutable as $$
+  select case
+    when listed is null or read is null or listed = read then true
+    when (listed ~ '^[0-9]+$') <> (read ~ '^[0-9]+$') then false
+    when (listed ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$')
+      <> (read ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$') then false
+    else true
+  end
+$$;
+
+-- Whether an announced revision is newer than the revision last read: versions numerically, times chronologically, opaque
+-- ids in order. A mixed pair is not provably older, so a confirming read is due and register settles it at the revision read.
 create or replace function revision_newer(listed text, read text) returns boolean
 language sql immutable as $$
   select case
     when listed is null or read is null or listed = read then false
-    when listed ~ '^[0-9]+$' and read ~ '^[0-9]+$' then listed::numeric > read::numeric
-    when listed ~ '^[0-9]+$' or read ~ '^[0-9]+$' then false
-    when (listed ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$')
-      <> (read ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$') then false
+    when not mod_meetings.revision_comparable(listed, read) then true
+    when listed ~ '^[0-9]+$' then listed::numeric > read::numeric
     when listed ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
       then listed::timestamptz > read::timestamptz
     else listed > read
@@ -35,6 +45,7 @@ set read_revision = latest.version,
 from latest
 where latest.file_id = f.file_id
   and f.read_at is not null
+  and f.why is null
   and (f.listed_at is null or f.listed_at <= f.read_at);
 
 update files

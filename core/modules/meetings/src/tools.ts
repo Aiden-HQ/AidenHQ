@@ -8,7 +8,7 @@ import { type Action, type Extraction, hasUsableText, inline, keyedActions, stub
 import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
 import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, type MatchConfig, scoreCandidates, WINDOW_MS } from "./score.ts";
-import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, revisionNewer, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
+import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, revisionComparable, revisionNewer, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { normalizeTokens, sharedTokens, titleSimilarity } from "./text.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
 import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";
@@ -241,7 +241,7 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
     // A file Drive refuses for good is remembered as of now: the scan stops listing it until Drive moves it again.
     if (err instanceof Refused && REFUSED_FOR_GOOD.test(err.message)) {
       // Remembered as of now and owed again after a day, or at once when Drive moves the file: a permission repair recovers it.
-      await ctx.db.query("insert into files (file_id, account, read_at, why, next_at) values ($1, $2, now(), $3, now() + interval '24 hours') on conflict (file_id) do update set read_at = now(), why = excluded.why, next_at = excluded.next_at, claim = null, claim_until = null", [a.file_id, a.account ?? null, err.message.slice(0, 300)]);
+      await ctx.db.query("insert into files (file_id, account, read_at, read_revision, why, next_at) values ($1, $2, now(), null, $3, now() + interval '24 hours') on conflict (file_id) do update set read_at = now(), read_revision = null, why = excluded.why, next_at = excluded.next_at, claim = null, claim_until = null", [a.file_id, a.account ?? null, err.message.slice(0, 300)]);
     }
     throw err;
   }
@@ -266,12 +266,14 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
     // The file is settled at the revision read; it stays owed only while the newest announcement is newer than that.
     const { rows: priorFile } = await q("select read_revision from files where file_id = $1 for update", [a.file_id]);
     const priorRead = str(priorFile[0]?.read_revision);
-    const readRevision = priorRead !== undefined && revisionNewer(priorRead, doc.revision) ? priorRead : doc.revision;
+    const readRevision = priorRead !== undefined && revisionComparable(priorRead, doc.revision) && revisionNewer(priorRead, doc.revision) ? priorRead : doc.revision;
     await q(
       `insert into files (file_id, account, title, listed_at, read_at, read_revision, next_at) values ($1, $2, $3, $4, $4, $5, null)
        on conflict (file_id) do update set account = coalesce(excluded.account, files.account), title = excluded.title, read_at = greatest(files.read_at, excluded.read_at),
          listed_at = greatest(files.listed_at, excluded.listed_at), read_revision = excluded.read_revision, fails = 0, why = null, claim = null, claim_until = null,
-         next_at = case when files.listed_revision is not null and revision_newer(files.listed_revision, excluded.read_revision) then '-infinity'::timestamptz else null end`,
+         listed_revision = case when files.listed_revision is not null and not revision_comparable(files.listed_revision, excluded.read_revision) then excluded.read_revision else files.listed_revision end,
+         next_at = case when files.listed_revision is not null and revision_comparable(files.listed_revision, excluded.read_revision)
+             and revision_newer(files.listed_revision, excluded.read_revision) then '-infinity'::timestamptz else null end`,
       [a.file_id, doc.account ?? a.account ?? null, title, modified, readRevision],
     );
     const { rows } = await q("select * from sources where file_id = $1 and content_hash = $2", [a.file_id, hash]);
