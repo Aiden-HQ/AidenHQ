@@ -506,6 +506,32 @@ test("a fix pushed while a stateless app's first build fails is its first deploy
   expect(a.fake.starts).toHaveLength(1);
 }, 120_000);
 
+test("a fix pushed while a stateless app's first generation proves itself replaces it before it is routed", async () => {
+  const a = await runWorld();
+  await a.q(`update core.apps set decl = decl || '{"stateful": false, "auto_deploy": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const tick = await healthTicks(a);
+  const start = a.fake.port.start;
+  a.fake.port.start = async (name, gen, spec) => {
+    const s = await start(name, gen, spec);
+    if (gen === 1) {
+      branch.head = "b".repeat(40);
+      const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: "5101", kind: "push", body: { resource: "Example-Org/Dash", data: { ref: "refs/heads/main", before: "0".repeat(40), after: "b".repeat(40) } } }] }, 30_000);
+      if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
+    }
+    return s;
+  };
+  const deploy = { tool: "app_deploy", args: { name: "dash", auto: "token" } };
+  try {
+    expect(await tick()).toEqual([deploy]);
+  } finally {
+    a.fake.port.start = start;
+  }
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: null }]);
+  expect(await tick()).toEqual([deploy]);
+  expect(await mod(a, "select gen, sha, state from <m>.deploys order by gen")).toMatchObject([{ gen: 1, sha: "a".repeat(40), state: "failed" }, { gen: 2, sha: "b".repeat(40), state: "healthy" }]);
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 2 }]);
+}, 120_000);
+
 test("an auto-deploy whose build a newer push overtook never goes live, and its waiting ask holds nothing up", async () => {
   const a = await runWorld();
   await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);

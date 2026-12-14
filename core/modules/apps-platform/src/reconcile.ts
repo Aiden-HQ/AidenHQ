@@ -40,10 +40,13 @@ async function recordPushes(pushes: z.infer<typeof Push>[], apps: z.infer<typeof
     await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
     for (const p of pushes) {
       const repo = p.body.resource.toLowerCase();
+      // Each app's route lock (the kernel's, held while it checks a generation's ask and routes it): an ask is never replaced in
+      // between, so a generation whose ask this push replaces is not routed.
+      for (const a of apps.filter((x) => x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) await q("select pg_advisory_xact_lock(hashtext($1))", [`apps-route:${a.app}`]);
       // A first deploy's ask (no sha) starts over when its branch moves, also while a build of the old head is under way (that one is
-      // superseded): the new head is a new commit. Once a generation of the app got running, a move deploys nothing.
+      // superseded, also one already starting): the new head is a new commit. Once a generation of the app got running, a move deploys nothing.
       for (const a of apps.filter((x) => !x.auto && x.first && x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
-        await q("update auto_deploys set token = $2, tries = 0, filings = 0, filed_at = null where app = $1 and sha is null and not exists (select 1 from deploys where app = $1 and started)", [a.app, crypto.randomUUID()]);
+        await q("update auto_deploys set token = $2, tries = 0, filings = 0, filed_at = null where app = $1 and sha is null and not exists (select 1 from deploys where app = $1 and started and state <> 'starting')", [a.app, crypto.randomUUID()]);
       }
       for (const a of apps.filter((x) => x.auto && x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
         // A commit that got running before (healthy or not, rolled back or not) settles itself: the same

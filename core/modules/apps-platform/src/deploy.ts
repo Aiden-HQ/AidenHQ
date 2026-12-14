@@ -248,8 +248,9 @@ export async function deployCurrent(input: unknown, ctx: HostApi): Promise<{ cur
   const name = nameOf(input);
   const gen = isMap(input) ? input.gen : undefined;
   if (typeof gen !== "number") throw new Error("pass { name, gen }");
-  const token = strOrNull((await ctx.db.query("select auto_token from deploys where app = $1 and gen = $2", [name, gen])).rows[0]?.auto_token);
-  return { current: token === null || (await stillAuto(ctx, name, token)) };
+  const row = (await ctx.db.query("select auto_token from deploys where app = $1 and gen = $2", [name, gen])).rows[0];
+  const ask = strOrNull(row?.auto_token);
+  return { current: ask === null || (await stillAuto(ctx, name, ask)) };
 }
 
 /**

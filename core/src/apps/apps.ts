@@ -575,16 +575,22 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     },
     forged: forged(name),
     route: async (address) => {
-      // Right before the route: the deploying module says whether the generation still serves the app's newest deploy ask (an
-      // auto-deploy a newer push replaced while it proved itself does not).
-      const now = await host.workers.invoke(module, "tool:apps.deploy_current", { name, gen }, 30_000, { bound: { connection: "apps", account: "default" } });
-      if (!("ok" in now)) return `whether generation ${gen} is still ${name}'s newest deploy could not be read: ${now.why}`.slice(0, 400);
-      const current = z.object({ current: z.boolean() }).safeParse(now.value);
-      if (!current.success) return `whether generation ${gen} is still ${name}'s newest deploy could not be read`;
-      if (!current.data.current) return { superseded: `a newer deploy of ${name} was asked for while generation ${gen} proved itself: it runs instead` };
-      const row = (await d.store.pool.query("select address, gen from core.apps where workspace_id = $1 and name = $2", [d.ws, name])).rows[0];
-      const routed = await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4) returning name", [d.ws, name, address, gen]);
-      if (!routed.rowCount) return `a newer generation of ${name} is routed`;
+      // The deploying module says whether the generation still serves the app's newest deploy ask (an auto-deploy a newer push
+      // replaced while it proved itself does not), under the app's route lock, which the module's push recording takes before it
+      // replaces an ask (apps-platform reconcile.ts): no newer ask lands between that answer and the route.
+      const routed = await d.store.tx(async (tx): Promise<string | { superseded: string } | { row: Record<string, unknown> | undefined }> => {
+        await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`apps-route:${name}`]);
+        const now = await host.workers.invoke(module, "tool:apps.deploy_current", { name, gen }, 30_000, { bound: { connection: "apps", account: "default" } });
+        if (!("ok" in now)) return `whether generation ${gen} is still ${name}'s newest deploy could not be read: ${now.why}`.slice(0, 400);
+        const current = z.object({ current: z.boolean() }).safeParse(now.value);
+        if (!current.success) return `whether generation ${gen} is still ${name}'s newest deploy could not be read`;
+        if (!current.data.current) return { superseded: `a newer deploy of ${name} was asked for while generation ${gen} proved itself: it runs instead` };
+        const row = (await tx.query("select address, gen from core.apps where workspace_id = $1 and name = $2", [d.ws, name])).rows[0];
+        const up = await tx.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4) returning name", [d.ws, name, address, gen]);
+        return up.rowCount ? { row } : `a newer generation of ${name} is routed`;
+      });
+      if (typeof routed === "string" || "superseded" in routed) return routed;
+      const row = routed.row;
       try {
         await host.apps.activate(name, gen);
       } catch (e) {
