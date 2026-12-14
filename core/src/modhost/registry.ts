@@ -16,7 +16,7 @@ import { authOf, resolveConnections, signsIn, type ResolvedConnection } from "./
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
-import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, type DeclOpts } from "./declarations.ts";
+import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
@@ -542,13 +542,21 @@ export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs,
 }
 
 /** Every module agent's grants and the recipes seeded again against the modules running now: none reach a module that left. */
-export async function settleDeclarations(store: Store, ws: WorkspaceId, modules: Map<string, LoadedModule>, seed: DeclOpts["seed"]): Promise<void> {
+export async function settleDeclarations(store: Store, ws: WorkspaceId, modules: Map<string, LoadedModule>, seed: DeclOpts["seed"], o?: { offers: boolean }): Promise<void> {
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
     const settled = { tx, ws, all: modules, admitted: modules, settled: true };
     await seedGrants(settled, seed);
-    await settleContributions(settled);
+    await settleContributions(settled, o);
     await refreshRecipes(settled);
+  });
+}
+
+/** Once the boot's admission is final: the modules left announce their offers and mark the services' introduction. */
+export async function settleServices(store: Store, ws: WorkspaceId): Promise<void> {
+  await store.tx(async (tx) => {
+    await lockDeclarations(tx, ws);
+    await settleOffers(tx, ws);
   });
 }
 
