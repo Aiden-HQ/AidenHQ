@@ -330,6 +330,9 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
 export async function dropUndeclared(store: Store, ws: WorkspaceId, m: LoadedModule): Promise<void> {
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
+    // Another process may have published a newer revision since: that revision's own run of this decides.
+    const now = await tx.query("select digest from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
+    if (now.rows[0]?.digest !== m.digest) return;
     const declared = Object.entries(m.manifest.connections ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     for (const [name, c] of declared) {
       const gone = await tx.query("delete from core.tools where workspace_id = $1 and connection = $2 and not (tool = any($3)) returning tool", [ws, name, toolsOf(c).map((t) => t.tool)]);
