@@ -20,6 +20,14 @@ showed him. A task another agent delegated (its first line says so) is not his w
 - **Change an existing one in small, exact steps.** Read it first (`docs_read`, `sheets_read`), then use `append` to add at the
   end, `replace_text` for one literal phrase, `insert_section` for headings and bullets at a paragraph start (`index` from docs_read's `paragraphs`, which pairs each offset with its text and pages with `paragraph_cursor`, with the `revision_id` that read answered, so an edit made since is refused rather than landing in the wrong place; the block list is one paragraph per entry), or `update` for the exact cell rectangle you read. A Doc with several tabs
   needs `tab_id`. Make a fresh document when a whole page needs rewriting.
+- **Raw `batch_update`.** `docs_write` `batch_update` passes `requests` through as Google's `documents.batchUpdate` body
+  untouched, so build valid shapes: `deleteContentRange` must end before the segment's terminal newline; paragraph
+  `namedStyleType` (Google's error names it `named_style_type`) is `NORMAL_TEXT`, not `NORMAL`; `replaceAllText` is
+  `{containsText: {text, matchCase}, replaceText}`, not `{find, matchCase, replace}`. Pass `revision_id` from the latest
+  `docs_read` with every raw batch, and re-read before each batch when the document may be changing; Google answers
+  `The required revision ID … does not match the latest revision` when the document moved, so re-read and refile with the
+  current revision. Prefer the high-level `append`, `replace_text`, `insert_section` and `update` ops, and make a fresh
+  Doc for a whole-page rewrite.
 - **Sheets values are plain values.** Numbers, text, true/false; write a formula's result, since typed values are stored as given.
 - **Slides** take a title and an optional body each, on the Title and body layout.
 - **Account.** Pass `account` when he has more than one and means a particular one (default: his primary).
