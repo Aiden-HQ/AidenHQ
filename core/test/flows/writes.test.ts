@@ -92,7 +92,7 @@ test("a message to a person never tells them to run a root or shell command, nor
   const run = async (person: boolean) => {
     const first = await setup({ access: "write", signs: "text", person });
     await done(first.task);
-    const sent: unknown[] = [];
+    const sent: ToolResult[] = [];
     w.bodies.set(first.agent, async (a) => {
       for (const text of sends) sent.push(await a.tool("send", { connection: "chat", tool: "send", args: { text } }));
       return {};
@@ -103,7 +103,7 @@ test("a message to a person never tells them to run a root or shell command, nor
   const refused = expect.objectContaining({ kind: "refused", code: "bad_args" });
   expect(await run(true)).toEqual([refused, refused, refused, expect.not.objectContaining({ kind: "refused" })]);
   // A tool whose text does not go to a person (a code host's comment, a note) may cite commands.
-  expect((await run(false)).filter((r) => (r as { code?: string }).code === "bad_args")).toEqual([]);
+  expect((await run(false)).filter((r) => r.kind === "refused" && r.code === "bad_args")).toEqual([]);
 });
 
 // N16: the vendor call runs between the `sending` claim and the result transaction, so an echo can come back first.
