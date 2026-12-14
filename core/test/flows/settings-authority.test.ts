@@ -140,6 +140,10 @@ test("a rules self-change refuses compiler-appended sections and accepts a clean
   expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe(clean);
   // Only the exact heading is reserved, not a heading that starts with one of its words.
   expect(await send(mine, `${clean}\n\n## Memory management\nKeep notes short.`)).toMatchObject({ kind: "ok" });
+  // A stored file that already carries a copied tail can be cleaned without padding it past half the stale length.
+  await x.q("update core.agents set rules = $2 where id = $1", [mine, `${clean}\n\n## Owner decisions\n\n${"- Frozen decision.\n".repeat(20)}`]);
+  expect(await send(mine, clean)).toMatchObject({ kind: "ok" });
+  expect((await x.q("select rules from core.agents where id = $1", [mine]))[0]?.rules).toBe(clean);
 });
 
 test("agent grant widening goes to the AI reviewer, not the owner", async () => {
