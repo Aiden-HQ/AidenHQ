@@ -472,18 +472,29 @@ export const gmailWrites: Record<string, Write> = {
   ),
 
   gmail_label: write(
-    "Add or remove your own Gmail labels on a thread, by name (e.g. remove Aiden). Only labels you made that exist; never Inbox, Unread, Trash, Spam or other system labels.",
+    "Add or remove your own Gmail labels on a thread, by name (e.g. remove Aiden). Adding a label that does not exist, or naming any system label (Inbox, Unread, Trash, Spam), is refused. Removing a user label the account does not have is a no-op.",
     z.object({ thread_id: threadId, add: z.array(z.string().min(1).max(225)).max(10).default([]), remove: z.array(z.string().min(1).max(225)).max(10).default([]), account }),
     async (a, c) => {
       if (!a.add.length && !a.remove.length) throw new Refused("nothing to change: name a label to add or remove");
-      const own = new Map(((await c.g.get(Labels, `${gmailRoot(c.g)}/labels`)).labels ?? []).filter((l) => l.type === "user").map((l) => [l.name.toLowerCase(), l.id]));
-      const ids = (names: string[]) =>
-        names.map((n) => {
-          const id = own.get(n.toLowerCase());
-          if (id === undefined) throw new Refused(`no label of yours is named "${n}": only your own existing labels can be changed, never system ones (Inbox, Unread, Trash, Spam)`);
-          return id;
+      const labels = (await c.g.get(Labels, `${gmailRoot(c.g)}/labels`)).labels ?? [];
+      const own = new Map(labels.filter((l) => l.type === "user").map((l) => [l.name.toLowerCase(), l.id]));
+      const system = new Set(labels.filter((l) => l.type !== "user").flatMap((l) => [l.name.toLowerCase(), l.id.toLowerCase()]));
+      const refuse = (n: string): never => {
+        throw new Refused(`no label of yours is named "${n}": only your own existing labels can be changed, never system ones (Inbox, Unread, Trash, Spam)`);
+      };
+      const ids = (names: string[], absent: "refuse" | "skip") =>
+        names.flatMap((n) => {
+          const key = n.toLowerCase();
+          if (system.has(key)) return refuse(n);
+          const id = own.get(key);
+          if (id !== undefined) return [id];
+          if (absent === "refuse") return refuse(n);
+          return [];
         });
-      return { requests: [request("POST", `${gmailRoot(c.g)}/threads/${encodeURIComponent(a.thread_id)}/modify`, { body: { addLabelIds: ids(a.add), removeLabelIds: ids(a.remove) } })] };
+      const addLabelIds = ids(a.add, "refuse");
+      const removeLabelIds = ids(a.remove, "skip");
+      if (!addLabelIds.length && !removeLabelIds.length) return { requests: [] };
+      return { requests: [request("POST", `${gmailRoot(c.g)}/threads/${encodeURIComponent(a.thread_id)}/modify`, { body: { addLabelIds, removeLabelIds } })] };
     },
   ),
 

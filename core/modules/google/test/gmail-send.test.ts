@@ -4,7 +4,7 @@ import { join } from "node:path";
 import PostalMime from "postal-mime";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { checkPlan } from "../../../src/modhost/index.ts";
-import { type Api, client, type Google, GOOGLE } from "../src/client.ts";
+import { type Api, client, type Google, GOOGLE, GoogleApiError } from "../src/client.ts";
 import { gmailWrites } from "../src/gmail-writes.ts";
 import { google } from "../src/module.ts";
 
@@ -48,6 +48,74 @@ function fake(draft: { threadId: string; subject?: string; inReplyTo?: string; r
 }
 
 const ctx = (g: Google) => ({ g, ctx: {} as never, zone: async () => "UTC", owner: async () => "me@work.com" });
+
+/** A fake Google that answers the account's labels. */
+function labelFake(labels: { id: string; name: string; type?: string }[] | Error) {
+  const calls: { method: string; url: string }[] = [];
+  const g: Google = {
+    api,
+    get: async (schema, url) => {
+      calls.push({ method: "GET", url: String(url) });
+      if (labels instanceof Error) throw labels;
+      return schema.parse({ labels });
+    },
+    getText: async () => ({ text: "", truncated: false }),
+    readPost: async () => ({}) as never,
+  };
+  return { g, calls };
+}
+
+const LABELS = [
+  { id: "INBOX", name: "Inbox", type: "system" },
+  { id: "SENT", name: "Sent", type: "system" },
+  { id: "Label_1", name: "Clients", type: "user" },
+  { id: "Label_2", name: "Follow up", type: "user" },
+];
+
+test("gmail_label treats removing a missing user label as a no-op", async () => {
+  const { g, calls } = labelFake(LABELS);
+  const p = await gmailWrites.gmail_label!.plan({ thread_id: "t-0001", remove: ["Aiden"] }, ctx(g));
+  expect(p).toEqual({ requests: [] });
+  expect(calls).toEqual([{ method: "GET", url: `${gmail}/labels` }]);
+  expect(await checkPlan(connection(), { tool: verifyOf("gmail_label"), plan: plan(p as { requests: unknown[] }), args: { thread_id: "t-0001", remove: ["Aiden"] }, allowHttp: true })).toBeUndefined();
+});
+
+test("gmail_label removing a mix plans only the existing user label's id", async () => {
+  const { g } = labelFake(LABELS);
+  const p = await gmailWrites.gmail_label!.plan({ thread_id: "t-0001", remove: ["Clients", "Aiden"] }, ctx(g));
+  expect(p).toEqual({ requests: [{ method: "POST", path: `${gmail}/threads/t-0001/modify`, body: { addLabelIds: [], removeLabelIds: ["Label_1"] } }] });
+});
+
+test("gmail_label removing an existing user label plans threads/modify with its id", async () => {
+  const { g } = labelFake(LABELS);
+  const p = await gmailWrites.gmail_label!.plan({ thread_id: "t-0002", remove: ["Follow up"] }, ctx(g));
+  expect(p).toEqual({ requests: [{ method: "POST", path: `${gmail}/threads/t-0002/modify`, body: { addLabelIds: [], removeLabelIds: ["Label_2"] } }] });
+});
+
+test("gmail_label still refuses adding a missing user label", async () => {
+  const { g } = labelFake(LABELS);
+  await expect(gmailWrites.gmail_label!.plan({ thread_id: "t-0001", add: ["Aiden"] }, ctx(g))).rejects.toThrow(/no label of yours is named "Aiden"/);
+});
+
+test("gmail_label still refuses system labels by name or id in add or remove", async () => {
+  const { g } = labelFake(LABELS);
+  for (const [field, name] of [["add", "Inbox"], ["add", "INBOX"], ["add", "Sent"], ["remove", "Inbox"], ["remove", "INBOX"], ["remove", "SENT"]] as const) {
+    await expect(gmailWrites.gmail_label!.plan({ thread_id: "t-0001", [field]: [name] }, ctx(g))).rejects.toThrow(/no label of yours is named/);
+  }
+});
+
+test("gmail_label propagates a failed label lookup instead of treating it as a no-op", async () => {
+  const failure = new GoogleApiError("Google API 500: labels unavailable", 500);
+  const { g, calls } = labelFake(failure);
+  let caught: unknown;
+  try {
+    await gmailWrites.gmail_label!.plan({ thread_id: "t-0001", remove: ["Aiden"] }, ctx(g));
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).toBe(failure);
+  expect(calls).toEqual([{ method: "GET", url: `${gmail}/labels` }]);
+});
 
 test("a plain gmail_send plans messages/send with the approved body, unchanged", async () => {
   const { g, calls } = fake(undefined);
