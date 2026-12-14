@@ -38,6 +38,8 @@ export const Verify = z.object({
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
   content: Pointer.extend({ clip: z.number().int().optional() }).optional(),
   raw: z.union([z.string(), z.array(RoutedRaw).min(1)]).optional(),
+  // The route whose mime message may carry attachments after its text part (a send through a draft the owner attached files to).
+  attachments: z.string().optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in` (Drive takes sendNotificationEmail only on
   // a user or group grant, the only kinds that mail anyone).
@@ -331,7 +333,7 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   if (typeof d === "string") return d;
   // A MIME message is checked by its headers and text: recipient and content are its own. A message carried in a JSON body (Gmail's
   // `{ raw, threadId }`) also falls through to the body-field checks, where a pin binds a field such as the draft id it consumes.
-  if (d.mime) return checkMime(v, d.mime, args) ?? (isMap(req.body) ? checkFields(v, d.doc, req, args, url, openers, true) : undefined);
+  if (d.mime) return checkMime(v, d.mime, args, v.attachments !== undefined && onRoute(v.attachments, req, url)) ?? (isMap(req.body) ? checkFields(v, d.doc, req, args, url, openers, true) : undefined);
   return checkFields(v, d.doc, req, args, url, openers);
 }
 
@@ -408,14 +410,16 @@ function checkPins(v: Verify, doc: unknown, url: URL): string | undefined {
   return undefined;
 }
 
-function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, args: Record<string, unknown>): string | undefined {
+function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, args: Record<string, unknown>, attachable: boolean): string | undefined {
   // The reader sees the html part, so a message may carry only the text the check read.
   if (m.html) return "a mime message carries a text part only: an html part is not what was checked";
-  if (m.attachments?.length) return "a mime message carries no attachments";
+  if (m.attachments?.length && !attachable) return "a mime message carries no attachments";
   const headerOf = (name: string) => m.headers.find((h) => h.key === name.toLowerCase())?.value;
   const count = (name: string) => m.headers.filter((h) => h.key === name.toLowerCase()).length;
-  // One text/plain part: a multipart message could show its reader an alternative the check never compared.
-  if (!/^text\/plain\b/i.test(headerOf("content-type") ?? "text/plain")) return "a mime message is a single text/plain part";
+  // One text/plain part: a multipart message could show its reader an alternative the check never compared. Where attachments are
+  // allowed, a multipart/mixed message is that part followed by files, and its text is the one compared.
+  const type = headerOf("content-type") ?? "text/plain";
+  if (!(m.attachments?.length ? /^multipart\/mixed\b/i : /^text\/plain\b/i).test(type)) return m.attachments?.length ? "a message with attachments is multipart/mixed" : "a mime message is a single text/plain part";
   // Where replies go is part of who the message reaches: only a pinned Reply-To may be set.
   if (count("reply-to") > 0 && !Object.keys(v.fixed ?? {}).some((k) => k.toLowerCase() === "reply-to")) return "the message has a Reply-To the tool does not declare";
   for (const h of [...RECIPIENTS, "from", "subject", "reply-to", "content-type", "content-transfer-encoding"]) if (count(h) > 1) return `the message has the ${h} header more than once`;

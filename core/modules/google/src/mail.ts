@@ -32,6 +32,28 @@ const QUOTE_ID = /\b(?:appendonsend|divRplyFwdMsg)\b/i;
 /** Where a message's HTML starts its quoted history: a `<blockquote>`, or the `<div>` a mail client marks its quote with, however its attribute is quoted. */
 const htmlQuote = new RegExp(`<blockquote\\b|<div\\b[^>]*\\b(?:class|id)\\s*=\\s*(?:"[^"]*(?:${QUOTE_MARK.source}|${QUOTE_ID.source})[^"]*"|'[^']*(?:${QUOTE_MARK.source}|${QUOTE_ID.source})[^']*'|[^\\s"'>]*(?:${QUOTE_MARK.source}|${QUOTE_ID.source}))`, "i");
 
+/** `html` with each quoted block replaced by a `>` line, the words around it kept; an Outlook-style marker has no wrapper, so it cuts the rest. */
+function withoutQuotes(html: string): string {
+  let out = "";
+  let rest = html;
+  for (;;) {
+    const at = htmlQuote.exec(rest);
+    if (!at) return out + rest;
+    out += `${rest.slice(0, at.index)}<br>&gt;<br>`;
+    const tag = /^<(\w+)/.exec(at[0])![1]!.toLowerCase();
+    if (QUOTE_ID.test(at[0])) return out;
+    const open = new RegExp(`<${tag}\\b|</${tag}\\s*>`, "gi");
+    open.lastIndex = at.index + 1;
+    let depth = 1;
+    for (let t = open.exec(rest); t; t = open.exec(rest)) {
+      depth += t[0][1] === "/" ? -1 : 1;
+      if (depth === 0) break;
+    }
+    if (depth !== 0) return out;
+    rest = rest.slice(open.lastIndex);
+  }
+}
+
 /** Whether a part is a file, not the message's own body: a text/plain attachment's words are never the sender's message. */
 const attached = (p: GmailPart) => Boolean(p.filename) || (p.headers ?? []).some((h) => h.name.toLowerCase() === "content-disposition" && /^\s*attachment\b/i.test(h.value));
 
@@ -50,8 +72,10 @@ export function messageText(part: GmailPart | undefined, quotes = true): string 
   const plain = walk(part, "text/plain");
   if (plain) return plain;
   const found = walk(part, "text/html");
-  const html = found && !quotes ? found.split(htmlQuote)[0] : found;
-  return html ? html.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, "").replace(/<br\s*\/?>|<\/p>|<\/div>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\n{3,}/g, "\n\n") : "";
+  const html = found && !quotes ? withoutQuotes(found) : found;
+  const flat = html ? html.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, "").replace(/<br\s*\/?>|<\/p>|<\/div>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\n{3,}/g, "\n\n") : "";
+  // The attribution line ("On Tue, Dana wrote:") above a cut quote goes with it.
+  return quotes ? flat : flat.replace(/^[^\n]*:[ \t]*\n+(?=>)/gm, "");
 }
 
 export function attachments(part: GmailPart | undefined): string[] {

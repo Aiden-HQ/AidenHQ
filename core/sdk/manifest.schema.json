@@ -1237,6 +1237,9 @@
                         }
                       ]
                     },
+                    "attachments": {
+                      "type": "string"
+                    },
                     "routes": {
                       "minItems": 1,
                       "type": "array",

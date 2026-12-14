@@ -32,9 +32,16 @@
 /*kit:js*/
   const val = (id) => document.getElementById(id).value.trim();
   const who = (a, n) => (val(a) ? { agent: { key: val(a), name: val(n) } } : { part: "advanced" });
-  const run = (name, args) => tool(name, args).then(() => say("Done. Slack made the change."), (e) => say(e.message, true));
-  document.getElementById("create").addEventListener("click", () => val("agent") ? run("create_agent_app", { agent: { key: val("agent"), name: val("name") } }) : say("Name the agent: the instance's app is made by Connect Slack in Connections.", true));
-  document.getElementById("update").addEventListener("click", () => run("update_app", { ...who("uagent", "uname"), app_id: val("app") }));
+  // One request at a time: the button stays off until Slack answers, so a double click is one app.
+  const run = async (button, name, args, done) => {
+    button.disabled = true;
+    try { say(done(await tool(name, args))); } catch (e) { say(e.message, true); } finally { button.disabled = false; }
+  };
+  const apps = (id) => `https://api.slack.com/apps/${id}`;
+  document.getElementById("create").addEventListener("click", (e) => val("agent")
+    ? run(e.currentTarget, "create_agent_app", { agent: { key: val("agent"), name: val("name") } }, (r) => `Created the app${r.app_id ? ` ${r.app_id} (${apps(r.app_id)})` : ""}. Install it to your workspace from its page, then paste its tokens.`)
+    : say("Name the agent: the instance's app is made by Connect Slack in Connections.", true));
+  document.getElementById("update").addEventListener("click", (e) => run(e.currentTarget, "update_app", { ...who("uagent", "uname"), app_id: val("app") }, (r) => r.permissions_updated ? `Updated. New scopes or events need a reinstall: open ${apps(val("app"))}, go to Install App and press Reinstall.` : "Updated. Nothing needs a reinstall."));
 </script>
 </body>
 </html>

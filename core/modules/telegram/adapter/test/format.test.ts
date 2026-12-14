@@ -14,3 +14,7 @@ test("the kernel's signature footer is a link", () => {
   expect(r.text).toBe("Shipped.\n\nSent by Dara from AidenHQ");
   expect(types(r)).toEqual([["AidenHQ", "TextUrl", "https://aidenhq.ai"]]);
 });
+
+test("an empty table cell keeps its position under its heading", () => {
+  expect(renderTelegram("| Region | Planned | Actual |\n|---|---|---|\n| East | | 8 |").text).toBe("Region · Planned · Actual\nEast · — · 8");
+});

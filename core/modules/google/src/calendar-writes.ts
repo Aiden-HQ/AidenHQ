@@ -1,4 +1,4 @@
-import { z, type PlanResult, renderInZone } from "@aidenhq/core-sdk";
+import { offsetMs, z, type PlanResult, renderInZone, wallOn } from "@aidenhq/core-sdk";
 import { GoogleApiError, request, Refused } from "./client.ts";
 import { conflictRange, eventIdFor, eventsUrl, GEvent, ownerCanModify, rawEvents, RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES } from "./events.ts";
 import { blocksOf, conflictWith } from "./find-times.ts";
@@ -57,7 +57,13 @@ async function assertFree(c: Ctx, e: { start: string; end: string; timezone?: st
   if (taken) throw new Refused(`${taken.title ? `"${taken.title}"` : "Another event"} already holds ${renderInZone(iso(taken.start), e.timezone ?? timeZone)} to ${renderInZone(iso(taken.end), e.timezone ?? timeZone)} on this calendar. Nothing was changed: tell the owner, and offer other times (calendar_find_times) or a deliberate double-booking (allow_conflict)`);
 }
 
-/** Moving a series shifts every occurrence alike: the next 12 weeks are checked at their shifted times. */
+/** The instant `zone`'s wall clock reads `wall` (wall time as epoch ms in UTC); a time the zone skips lands an hour on. */
+function atWall(wall: number, zone: string): number {
+  const day = Math.floor(wall / 86_400_000) * 86_400_000;
+  return wallOn(new Date(day).toISOString().slice(0, 10), Math.round((wall - day) / 60_000), zone) ?? wall - offsetMs(wall, zone);
+}
+
+/** Moving a series shifts every occurrence's wall clock alike (Google expands it in its zone), so the next 12 weeks are checked at the instants those shifted wall times have, across daylight saving. */
 async function assertSeriesFree(c: Ctx, held: GEvent, e: { start: string; end: string; timezone?: string | undefined }, allow?: boolean): Promise<void> {
   const range = conflictRange({ start: e.start, end: e.end, ...(e.timezone ? { timezone: e.timezone } : {}) });
   if (!range || allow || !held.start?.dateTime || !held.end?.dateTime) return;
@@ -65,12 +71,15 @@ async function assertSeriesFree(c: Ctx, held: GEvent, e: { start: string; end: s
   if (!ds && !de) return;
   const from = Math.max(Date.now(), Date.parse(held.start.dateTime));
   const { events, timeZone } = await rawEvents(c.g, iso(from), iso(from + 84 * 86_400_000 + Math.max(ds, de, 0)));
+  const zone = e.timezone ?? held.start.timeZone ?? timeZone;
+  const wall = (t: number) => t + offsetMs(t, zone);
+  const [dws, dwe] = [wall(range[0]) - wall(Date.parse(held.start.dateTime)), wall(range[1]) - wall(Date.parse(held.end.dateTime))];
   const blocks = blocksOf(events, timeZone, held.id);
   for (const o of events) {
     if (o.recurringEventId !== held.id || !o.start?.dateTime || !o.end?.dateTime) continue;
-    const [s, en] = [Date.parse(o.start.dateTime) + ds, Date.parse(o.end.dateTime) + de];
+    const [s, en] = [atWall(wall(Date.parse(o.start.dateTime)) + dws, zone), atWall(wall(Date.parse(o.end.dateTime)) + dwe, zone)];
     const taken = conflictWith(blocks, s, en);
-    if (taken) throw new Refused(`Moving the whole series would put its ${renderInZone(iso(s), e.timezone ?? timeZone).slice(0, 10)} occurrence on ${taken.title ? `"${taken.title}"` : "another event"}. Nothing was changed: tell the owner, move that one occurrence instead, or allow_conflict`);
+    if (taken) throw new Refused(`Moving the whole series would put its ${renderInZone(iso(s), zone).slice(0, 10)} occurrence on ${taken.title ? `"${taken.title}"` : "another event"}. Nothing was changed: tell the owner, move that one occurrence instead, or allow_conflict`);
   }
 }
 

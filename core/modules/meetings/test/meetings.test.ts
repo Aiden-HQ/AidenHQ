@@ -599,3 +599,26 @@ test("another person's commitment is filed only for the one attendee its owner t
   expect(act("Alex Jones")).toMatchObject({ labels: ["waiting-on"] });
   expect(act("Dana")).toMatchObject({ labels: ["waiting-on"] });
 });
+
+test("correcting an action's owner to another person reassigns it, while correcting the spelling of the owner's own name keeps it theirs", async () => {
+  h = await fresh();
+  const [t] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(t?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const action = async () => ((await store(h, "select extraction from mod_meetings.meetings where id = 'evt-1'"))[0]?.extraction as { actions: { owner: string; mine?: boolean; key: string }[] }).actions[0]!;
+  const before = await action();
+  expect(before).toMatchObject({ owner: "Sam Owner", mine: true });
+  // A spelling fix that still names the owner keeps the flag.
+  await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Sam Owner", replace: "Sam  Owner" } }]);
+  expect(await action()).toMatchObject({ mine: true });
+  await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Sam  Owner", replace: "Sam Owner" } }]);
+  // Handing it to someone else drops the flag: filing reads the corrected name, under the same key.
+  await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Sam Owner", replace: "Dana Example" } }]);
+  const after = await action();
+  expect(after.owner).toBe("Dana Example");
+  expect(after.mine).toBeUndefined();
+  expect(after.key).toBe(before.key);
+}, 60_000);

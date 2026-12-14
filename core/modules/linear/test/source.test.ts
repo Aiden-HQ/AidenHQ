@@ -76,3 +76,17 @@ test("a page too large for one read is asked again smaller", () => {
     },
   );
 }, 120_000);
+
+test("a recovery walk offers the same events a live read does, for the kernel to publish or keep silent", async () => {
+  const vendor = linearVendor(100);
+  vendor.changed();
+  const host = { tools: { call: async (_c: string, tool: string, args: Record<string, unknown>) => ({ kind: "ok", result: vendor.answer(tool, args) }) }, host: async () => ({ rows: [] }) } as never;
+  const iso = (ms: number) => new Date(T0.getTime() + ms).toISOString();
+  const impl = linear(() => new Date(iso(60 * MIN)));
+  const scope = { scope: "issues", account: "a" } as never;
+  const history = await impl.fetch(scope, { since: iso(6 * MIN), until: iso(60 * MIN) }, "history", {}, host);
+  const kinds = (p: { items: { events?: { kind: string }[] | undefined }[] }) => new Set(p.items.flatMap((i) => i.events ?? []).map((e) => e.kind));
+  expect(kinds(history)).toEqual(new Set(["issue_assigned", "comment"]));
+  const live = await impl.fetch(scope, { since: iso(-120 * MIN) }, "live", {}, host);
+  expect(kinds(live)).toEqual(new Set(["issue_assigned", "comment"]));
+});

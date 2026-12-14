@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import PostalMime from "postal-mime";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { checkPlan } from "../../../src/modhost/index.ts";
 import { type Api, client, type Google, GOOGLE } from "../src/client.ts";
@@ -14,15 +15,23 @@ const api: Api = { ...GOOGLE };
 const gmail = `${api.gmail}/gmail/v1/users/me`;
 
 /** A fake Google: `get` answers the draft (its thread and subject); every request is recorded, never sent. */
-function fake(draft: { threadId: string; subject?: string; inReplyTo?: string; references?: string } | undefined) {
+function fake(draft: { threadId: string; subject?: string; inReplyTo?: string; references?: string; files?: { name: string; id?: string; data?: string }[] } | undefined, files: Record<string, string> = {}) {
   const calls: { method: string; url: string }[] = [];
   const g: Google = {
     api,
     get: async (schema, url) => {
       calls.push({ method: "GET", url: String(url) });
+      const att = /\/attachments\/([^/]+)$/.exec(String(url))?.[1];
+      if (att !== undefined) {
+        if (files[att] === undefined) throw new Error("attachment gone");
+        return schema.parse({ size: 1, data: files[att] });
+      }
       const sent = draft && {
+        id: "m-9",
         threadId: draft.threadId,
         payload: {
+          mimeType: draft.files ? "multipart/mixed" : "text/plain",
+          parts: draft.files ? [{ mimeType: "text/plain", body: { data: "SGk" } }, ...draft.files.map((f) => ({ mimeType: "application/pdf", filename: f.name, body: f.id ? { attachmentId: f.id } : { data: f.data } }))] : undefined,
           headers: [
             ...(draft.subject === undefined ? [] : [{ name: "Subject", value: draft.subject }]),
             ...(draft.inReplyTo === undefined ? [] : [{ name: "In-Reply-To", value: draft.inReplyTo }]),
@@ -218,4 +227,29 @@ test("a batch restore's read-back names the thread Gmail left archived, and one 
   const tool = verifyOf("gmail_restore_to_inbox");
   const args = await gmailWrites.gmail_restore_to_inbox!.args!({ threads: [{ thread_id: "t-aaa", message_ids: ["ma"] }, { thread_id: "t-bbb", message_ids: ["mb"] }] }, ctx(g));
   expect(await checkPlan(connection(), { tool, plan: plan(planned as never), args, allowHttp: true })).toBeUndefined();
+});
+
+test("a send through a draft with attachments carries every file, and the manifest's verify accepts it only on drafts/send", async () => {
+  const pdf = Buffer.from("%PDF-1.4 agenda").toString("base64url");
+  const png = Buffer.from([137, 80, 78, 71, 0, 255]).toString("base64url");
+  const { g } = fake({ threadId: "t-0009", subject: "Agenda", files: [{ name: "agenda.pdf", id: "a1" }, { name: "logo é.png", data: png }] }, { a1: pdf });
+  const args = { to: ["dana@example.com"], body: "Yes, Thursday works.", draft_id: "d-9" };
+  const p = (await gmailWrites.gmail_send!.plan(args, ctx(g))) as { requests: { body: { message: { raw: string } } }[] };
+  const text = Buffer.from(p.requests[0]!.body.message.raw, "base64url").toString("utf8");
+  expect(text).toContain("Content-Type: multipart/mixed");
+  const parsed = await PostalMime.parse(text);
+  expect(parsed.text?.trim()).toBe("Yes, Thursday works.");
+  expect(parsed.attachments.map((a) => [a.filename, Buffer.from(a.content as ArrayBuffer).toString("base64url")])).toEqual([["agenda.pdf", pdf], ["logo é.png", png]]);
+  const tool = verifyOf("gmail_send");
+  expect(await checkPlan(connection(), { tool, plan: plan(p), args, allowHttp: true })).toBeUndefined();
+  // The same message on messages/send (no draft) is still refused: attachments ride only through a draft.
+  const around = { requests: [{ method: "POST", path: `${gmail}/messages/send`, body: { raw: p.requests[0]!.body.message.raw } }] };
+  expect(await checkPlan(connection(), { tool, plan: plan(around), args: { to: ["dana@example.com"], body: "Yes, Thursday works." }, allowHttp: true })).toContain("no attachments");
+});
+
+test("a draft whose attachment cannot be read refuses before anything is planned", async () => {
+  const { g } = fake({ threadId: "t-0009", subject: "Agenda", files: [{ name: "agenda.pdf", id: "gone" }] });
+  await expect(gmailWrites.gmail_send!.plan({ to: ["dana@example.com"], body: "Yes.", draft_id: "d-9" }, ctx(g))).rejects.toThrow();
+  const { g: g2 } = fake({ threadId: "t-0009", subject: "Agenda", files: [{ name: "agenda.pdf" }] });
+  await expect(gmailWrites.gmail_send!.plan({ to: ["dana@example.com"], body: "Yes.", draft_id: "d-9" }, ctx(g2))).rejects.toThrow(/could not be read/);
 });

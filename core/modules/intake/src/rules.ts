@@ -260,10 +260,9 @@ export function taskText(ev: Ev, s: Settled, ctx: Pick<Ctx, "sources">): { title
   return { title, body: lines.join("\n") };
 }
 
-// A label crossing is its own item (every crossing on one thread shares the thread's object); anything else is its object.
-// Each revision of an object is settled once (C2): an edit is news on its message, a deletion retires it; an event that names
-// no object (a pin) is its own.
-export const objectOf = (ev: Ev) => `${ev.connection}:${isLabel(ev) ? ev.id : (ev.object ?? ev.id)}${ev.revision ? `:rev:${ev.revision}` : ""}${ev.deleted ? ":deleted" : ""}`;
+// Each revision of an object is settled once (C2): an edit is news on its message, a deletion retires it, both named by the
+// object. Any other event is its own occurrence, by its id: a label crossing, a pin, a new comment on a page, a reassigned issue.
+export const objectOf = (ev: Ev) => `${ev.connection}:${ev.revision || ev.deleted ? (ev.object ?? ev.id) : ev.id}${ev.revision ? `:rev:${ev.revision}` : ""}${ev.deleted ? ":deleted" : ""}`;
 /** An item's id: its event's, with its revision (a vendor's edit keeps the message's id). */
 export const itemId = (ev: Ev) => `${ev.connection}:${ev.id}${ev.revision ? `:rev:${ev.revision}` : ""}`;
 

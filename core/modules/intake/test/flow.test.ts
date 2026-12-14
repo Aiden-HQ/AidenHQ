@@ -295,6 +295,21 @@ test("a Day 0 message keeps its vendor time: the owner's later reply in its hist
   expect(read.items.find((i) => i.item === item("d1"))).toMatchObject({ at: "2026-12-01T09:00:00.000Z", day0: true, answered: true, answered_at: "2026-12-01T10:00:00.000Z" });
 }, 120_000);
 
+test("a later occurrence on the same object reaches Intake once: a new comment burst, a reassignment", async () => {
+  h = await intakeWorld();
+  const x = h;
+  const occur = (id: string) =>
+    x.tx((w) => append(w.tx, w.ws, { source: "slack", sourceId: `slack:${id}`, kind: "comments", actor: { kind: "connector", connection: "slack", externalId: "U_DANA", attestedOwner: false }, body: { connection: "slack", resource: "D2", id, object: "page:P1", kind: "comments", thread: id, author: "U_DANA", text: "New activity in the comments", labels: ["mentions_me"] } }));
+  await occur("comments:P1:h1");
+  await settledOn(x, "the first mention waits", async () => (await rows(x, "select 1 from intake.items where id = 'slack:comments:P1:h1'")).length === 1);
+  await occur("comments:P1:h2");
+  await settledOn(x, "the second is its own item", async () => (await rows(x, "select 1 from intake.items where id = 'slack:comments:P1:h2'")).length === 1);
+  // The same occurrence again settles nothing new.
+  await occur("comments:P1:h2");
+  await x.core.pass();
+  expect(await rows(x, "select count(*)::int as n from intake.items where ev->>'object' = 'page:P1'")).toEqual([{ n: 2 }]);
+}, 60_000);
+
 test("each revision of a message is settled once: an edit is judged in its place, a deletion retires it, a pin is its own", async () => {
   h = await intakeWorld();
   const x = h;

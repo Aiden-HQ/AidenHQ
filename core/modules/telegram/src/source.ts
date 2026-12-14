@@ -71,6 +71,8 @@ export const telegram = (now: () => Date = callNow): SourceImpl =>
         // A conversation deleted for both sides is tombstoned whole, not only the messages TDLib still held: its delete updates miss the rest.
         if (u.kind === "purge") {
           const held = (await readOwn(ctx, "purged", [u.chat.id])).map((x) => String(x.message_id));
+          const prefix = `${u.chat.id}:`;
+          for (const key of pending) if (key.startsWith(prefix)) held.push(key.slice(prefix.length));
           if (held.length) updates.push({ seq: u.seq, kind: "delete", chat: u.chat, message_ids: held });
           continue;
         }
