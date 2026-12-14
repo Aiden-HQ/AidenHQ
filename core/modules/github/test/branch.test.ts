@@ -24,7 +24,7 @@ test("an app's deploy branch is its own scope: the first read is a baseline, a m
   expect(await pass()).toEqual([]);
   expect(await pass()).toEqual([]);
   gh.set("/repos/acme/dash/branches/release%2Fv2", { commit: { sha: "b".repeat(40) } });
-  expect(await pass()).toEqual([{ resource: "acme/dash", id: "acme/dash@release/v2:push:1", kind: "push", data: { ref: "refs/heads/release/v2", before: "a".repeat(40), after: "b".repeat(40) } }]);
+  expect(await pass()).toEqual([{ resource: "acme/dash", id: "acme/dash@release/v2:push:1", kind: "push", data: { ref: "refs/heads/release/v2", before: "a".repeat(40), after: "b".repeat(40), branch_scope: true } }]);
   expect(await pass()).toEqual([]);
   expect(gh.conditional.length).toBeGreaterThan(0);
   // Back and forth: each move is its own event.

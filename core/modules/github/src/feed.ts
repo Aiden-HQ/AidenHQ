@@ -141,13 +141,14 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const m = /^reopen:(\d+):(.+)$/.exec(k);
     if (m && Number.isFinite(Date.parse(m[2] ?? ""))) noteReopen(Number(m[1]), Date.parse(m[2] ?? ""));
   }
+  const reopenedBetween = (n: number, a: number, b: number) => (reopenAt.get(n) ?? []).some((r) => r >= Math.min(a, b) && r <= Math.max(a, b));
   const closeSeen = (n: number, at: string) => {
     const when = Date.parse(at);
     for (const k of Object.keys(rs.sent)) {
       const m = /^close:(\d+):(.+)$/.exec(k);
       if (!m || Number(m[1]) !== n) continue;
       const seen = Date.parse(m[2] ?? "");
-      if (Number.isFinite(seen) && Math.abs(seen - when) <= CLOSE_SLACK && !(reopenAt.get(n) ?? []).some((r) => r >= Math.min(seen, when) && r <= Math.max(seen, when))) return true;
+      if (Number.isFinite(seen) && Math.abs(seen - when) <= CLOSE_SLACK && !reopenedBetween(n, seen, when)) return true;
     }
     return false;
   };
@@ -469,7 +470,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
       // event only when its own close time is this event's, within GitHub's few-second skew. Otherwise this is a historical
       // close, which was not a merge.
       const bodyAt = closeStamp(dig(body, "closed_at"), "");
-      const same = !!bodyAt && Math.abs(Date.parse(bodyAt) - Date.parse(at)) <= CLOSE_SLACK;
+      const same = !!bodyAt && Math.abs(Date.parse(bodyAt) - Date.parse(at)) <= CLOSE_SLACK && !reopenedBetween(n, Date.parse(bodyAt), Date.parse(at));
       const known = rs.prs[String(n)];
       if (!rs.sent[seenKey] && !closeSeen(n, at) && (g || known)) {
         const p = g ? prOf(body) : known;
@@ -505,18 +506,17 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
           hold(str(dig(e, "created_at")), eventsPath);
           continue;
         }
-        if (p) {
+        rs.sent[seenKey] = t;
+        // Announced only while the PR is open now: one closed again since has its final close announced already, and a reopen
+        // arriving after it would put the PR back in a state it has left.
+        if (p && str(dig(g?.body, "state")) === "open") {
           if (j) {
             p.author_kind = j.kind;
             p.kind_sure = j.sure;
           }
-          rs.sent[seenKey] = t;
           emit({ ...pull(p), id: `${repo}#${n}:reopened:${at}`, kind: "pull_request.reopened", data: record(p) });
-          // Open now: the feed holds it as open again. Closed again since (a later close event or the list says so): it stays closed.
-          if (str(dig(g?.body, "state")) === "open") {
-            rs.closed = rs.closed.filter((x) => x !== n);
-            rs.prs[String(n)] = p;
-          }
+          rs.closed = rs.closed.filter((x) => x !== n);
+          rs.prs[String(n)] = p;
         }
       }
     } else if (!pr && (event === "closed" || event === "reopened")) {
@@ -590,7 +590,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
         commits.push(...got);
         if (got.length < 100 || commits.length >= Number(dig(moved.body, "total_commits") ?? 0)) break;
       }
-      emit({ id: nextId(`${repo}:push`), kind: "push", data: { ref: `refs/heads/${rs.branch}`.slice(0, 200), before: rs.tip, after: sha, commits, default: true } });
+      emit({ id: nextId(`${repo}:push`), kind: "push", data: { ref: `refs/heads/${rs.branch}`.slice(0, 200), before: rs.tip, after: sha, commits } });
     }
     if (sha) rs.tip = sha;
   }

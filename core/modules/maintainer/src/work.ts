@@ -137,7 +137,9 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
     case "pr_opened": {
       const pr = PrFixes.parse(await github(ctx, "github_pr_fixes", { repo: r.repo, number: it.number }));
       if (pr.state !== "open") return [];
-      return z.array(z.number().int()).catch([]).parse(it.data.closes).map((n): Effect => ({ position, kind: "comment_marked", markers: [...["maintainer-issue", "maintainer-build", "maintainer-triage", "maintainer-fix"].map((m) => `${m}:${r.repo}#${n}`), `issue:${r.repo.toLowerCase()}#${n}`], body: `${r.repo}#${it.number} is open and says it closes ${r.repo}#${n}. Follow it (see its state and review) instead of briefing or building a second fix; a task of yours already on this fix stops or rebases onto it, unless this PR is your own.` }));
+      // Only the issues the PR's body still says it closes now (an edit may have taken one out).
+      const claimed = new Set(pr.fixes.filter((f) => !f.refs).map((f) => f.number));
+      return z.array(z.number().int()).catch([]).parse(it.data.closes).filter((n) => claimed.has(n)).map((n): Effect => ({ position, kind: "comment_marked", markers: [...["maintainer-issue", "maintainer-build", "maintainer-triage", "maintainer-fix"].map((m) => `${m}:${r.repo}#${n}`), `issue:${r.repo.toLowerCase()}#${n}`], body: `${r.repo}#${it.number} is open and says it closes ${r.repo}#${n}. Follow it (see its state and review) instead of briefing or building a second fix; a task of yours already on this fix stops or rebases onto it, unless this PR is your own.` }));
     }
     case "pr_closed": {
       // Each issue the PR says it fixes that has a fix task of the Maintainer's: merged into the default branch and the issue closed,

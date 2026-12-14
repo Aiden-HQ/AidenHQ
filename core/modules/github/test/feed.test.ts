@@ -162,7 +162,7 @@ test("a pull request closed and reopened between polls says both, in order, and 
   // A reopen the diff announced itself (the list showed the PR gone, then back) is not announced again by its event.
   s.clock.now += 60_000;
   expect(events(await s.scope.pass()).filter((e) => e.kind === "pull_request.reopened")).toEqual([]);
-  // Closed again, reopened, then closed 4 seconds after the first close: three occurrences, none dropped.
+  // Closed, reopened, then merged 4 seconds after the first close: two closes, the earlier one never the merge; the reopen is not announced for a PR that has left that state.
   s.clock.now += 60_000;
   const base = s.clock.now;
   const [a, b, c] = [stamp(base - 40_000), stamp(base - 38_000), stamp(base - 36_000)];
@@ -173,8 +173,9 @@ test("a pull request closed and reopened between polls says both, in order, and 
     { id: 34, event: "reopened", created_at: b, actor: { login: "dev" }, issue },
     { id: 33, event: "closed", created_at: a, actor: { login: "dev" }, issue },
   ]);
-  const later = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened").map((e) => e.kind).sort();
-  expect(later).toEqual(["pull_request.closed", "pull_request.closed", "pull_request.reopened"]);
+  const later = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened");
+  expect(later.map((e) => e.id).sort()).toEqual([`${s.repo}#1:closed:${a}`, `${s.repo}#1:merged:${"f".repeat(40)}`].sort());
+  expect(later.find((e) => e.id.includes(":closed:"))?.data).toMatchObject({ merged: false });
 });
 
 test("the feed's events match the legacy feed's on three reads of one repo", async () => {
@@ -199,8 +200,6 @@ test("the feed's events match the legacy feed's on three reads of one repo", asy
     if (push?.data) {
       expect(push.data.commits).toEqual(["c".repeat(40), "e".repeat(40)]);
       delete push.data.commits;
-      expect(push.data.default).toBe(true);
-      delete push.data.default;
     }
     expect(got.map(norm)).toEqual((golden[i] ?? []).map(norm));
   }

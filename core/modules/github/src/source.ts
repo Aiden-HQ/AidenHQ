@@ -175,7 +175,7 @@ async function branchFetch(name: string, r: Read): Promise<FetchResult> {
   const sha = str(dig(got.body, "commit", "sha"));
   const moved = Boolean(sha && was.tip && sha !== was.tip);
   const n = was.n + (moved ? 1 : 0);
-  const items = moved && was.tip ? [{ at: new Date(r.now).toISOString(), events: [eventOf({ resource: repo, id: `${repo}@${branch}:push:${n}`, kind: "push", data: { ref: `refs/heads/${branch}`, before: was.tip, after: sha } })] }] : [];
+  const items = moved && was.tip ? [{ at: new Date(r.now).toISOString(), events: [eventOf({ resource: repo, id: `${repo}@${branch}:push:${n}`, kind: "push", data: { ref: `refs/heads/${branch}`, before: was.tip, after: sha, branch_scope: true } })] }] : [];
   return { page: { items, next: { kind: "token", token: sha || (was.tip ?? "") }, done: true, state: { set: { branch: json({ tip: sha || was.tip, etag: got.etag, n }) } } } };
 }
 
