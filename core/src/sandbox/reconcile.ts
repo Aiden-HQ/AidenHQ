@@ -17,6 +17,7 @@ import { CheckSpec, KEPT_MAX } from "./check.ts";
 import type { Pause } from "./gateway.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
+import { BOUND_POLICY_SQL } from "./bound.ts";
 import { capPackageCache, CAP_EVERY_MS, reclaimVolumes, retireRepoImages, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
 import { stallJudge, WINDOW_MS } from "./stall.ts";
 import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
@@ -150,8 +151,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
               s.wait, s.task_id, s.volume, s.provider,
               case when ${CLOSED_TASK("t")} then 'done' else wi.state end as item,
               t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live,
-              coalesce((select p.kind <> 'background' from core.attempts a join core.request_policies p on p.workspace_id = a.workspace_id and p.id = a.policy_id
-                        where a.workspace_id = s.workspace_id and a.id = s.launched_by), false) as bound
+              ${BOUND_POLICY_SQL} as bound
        from core.sandboxes s
        left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
        left join core.tasks t on t.workspace_id = wi.workspace_id and t.id = wi.task_id
