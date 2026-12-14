@@ -53,13 +53,15 @@ function dueSince(m: Machine, at: Date, timeZone: string, firstSeen?: Date): { s
 export function dueFor(m: Machine, at: Date, timeZone: string, slots: Slots, windowOpen = true): Slot | undefined {
   if (!m.enabled) return undefined;
   const d = dueSince(m, at, timeZone, slots.seenAt(m.name));
-  const weekly = d.weekly && windowOpen ? { kind: "full" as const, slot: d.weekly } : undefined;
+  const weekly = d.weekly ? { kind: "full" as const, slot: d.weekly } : undefined;
   const check = d.security ? { kind: "security" as const, slot: d.security } : undefined;
   // The whole slot, date included: Monday 03:00 weekly and Tuesday 03:00 check share a time of day but are different slots; comparing only the time would coalesce them.
   const sameSlot = weekly !== undefined && check !== undefined && weekly.slot === check.slot;
   // Same slot, both due: one run, the larger; the check never runs a second time at that instant, not even after the pass is done.
-  if (sameSlot) return slots.has(m.name, "full", weekly.slot) ? undefined : { machine: m.name, kind: "full", slot: weekly.slot };
-  if (weekly && !slots.has(m.name, "full", weekly.slot)) return { machine: m.name, kind: "full", slot: weekly.slot };
+  if (sameSlot) {
+    if (slots.has(m.name, "full", weekly.slot)) return undefined;
+    if (windowOpen) return { machine: m.name, kind: "full", slot: weekly.slot };
+  } else if (weekly && windowOpen && !slots.has(m.name, "full", weekly.slot)) return { machine: m.name, kind: "full", slot: weekly.slot };
   if (check && !slots.has(m.name, "security", check.slot)) return { machine: m.name, kind: "security", slot: check.slot };
   return undefined;
 }

@@ -45,6 +45,9 @@ test("a weekly pass waits for the quiet window while the hourly checks go on", (
   assert.deepEqual(dueFor(m(), at, "UTC", store, true), { machine: "vm-one", kind: "full", slot: "2026-11-30@03:00" });
   // Missed while the window was shut: still due, as the full pass, once it opens.
   assert.deepEqual(dueFor(m(), new Date("2026-11-30T12:05:00Z"), "UTC", store, true), { machine: "vm-one", kind: "full", slot: "2026-11-30@03:00" });
+  // Once the pass has started, a shut window does not turn its own slot into a second, hourly check.
+  assert.equal(store.start({ machine: "vm-one", kind: "full", slot: "2026-11-30@03:00" }, at), true);
+  assert.equal(dueFor(m(), at, "UTC", store, false), undefined);
 });
 
 test("missed runs coalesce: hours the service was down are one run, not one per hour", () => {
