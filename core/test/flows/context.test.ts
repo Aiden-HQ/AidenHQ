@@ -256,6 +256,34 @@ test("an agent's saved rules follow its handbook in the next work item's context
   expect(sent.indexOf("Always cite the task ids.")).toBeGreaterThan(sent.indexOf("Find the facts the owner asks for"));
 });
 
+test("the compiler labels stored rules, the module handbook and compiler-appended sections", async () => {
+  await start();
+  const ruled = await worker("ruled-module");
+  await w.q("update core.agents set module = 'engineering', handbook = '# Module handbook\n\nShip carefully.' where id = $1", [ruled]);
+  await w.q("update core.agents set rules = 'Cite the task ids.' where id = $1", [ruled]);
+  await w.q("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, 'chief-of-staff', 'privacy', $2, 'r1', $3, false)", [
+    w.ws,
+    "## Privacy\n\nKeep private things private.",
+    {},
+  ]);
+  runs(ruled, 1);
+  await w.settled(await w.task(ruled));
+  const sent = (await w.specs(ruled))[0]?.handbook ?? "";
+  expect(sent).toContain("## Module handbook (published by the module)\n\n# Module handbook\n\nShip carefully.");
+  expect(sent).toContain("## Your stored rules (the whole file self_change replaces)\n\nCite the task ids.");
+  expect(sent).toContain("## Shared sections (added by the compiler)");
+  expect(sent.indexOf("## Module handbook (published by the module)")).toBeLessThan(sent.indexOf("## Your stored rules (the whole file self_change replaces)"));
+  expect(sent.indexOf("## Your stored rules (the whole file self_change replaces)")).toBeLessThan(sent.indexOf("## Privacy\n\nKeep private things private."));
+
+  // An agent made by hand carries its stored handbook under its own label, not the module's.
+  const made = await worker("made-by-hand");
+  runs(made, 1);
+  await w.settled(await w.task(made));
+  const own = (await w.specs(made))[0]?.handbook ?? "";
+  expect(own).toContain("## Your stored handbook (the whole file self_change replaces)");
+  expect(own).not.toContain("## Module handbook (published by the module)");
+});
+
 // A box the test ends itself (loopWorld `manualBoxes`): the nth agent box of a task, once its attempt waits on it, and the MCP tools it is served.
 async function nthBox(l: LoopWorld, task: TaskId, n: number) {
   await until(`box ${n} waits`, async () => {

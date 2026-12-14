@@ -1,6 +1,7 @@
 export { cap, fence } from "./fence.ts";
 export { loadPrompts, PROMPTS_DIR } from "./prompts.ts";
 export type { Facts } from "./render.ts";
+export { COMPILER_SECTIONS, compilerCatalog, compilerSuffixStart, findCompilerLabel, findCompilerSection, type CompilerCatalog } from "./render.ts";
 export type { DeployPort, LinkedState } from "./core-kit.ts";
 export { createLoop, type HostPorts } from "./loop.ts";
 

@@ -295,7 +295,9 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     chat,
     context: {
       prompts: d.prompts,
-      handbook: [agent.handbook.trim(), agent.rules?.trim()].filter(Boolean).join("\n\n"),
+      handbook: agent.handbook.trim(),
+      rules: agent.rules?.trim() ?? "",
+      moduleAgent: agent.module !== null,
       fields,
       modules: d.modules(),
       modulePrompts,

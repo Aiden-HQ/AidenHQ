@@ -5,6 +5,7 @@ import { holds } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
+import { COMPILER_SECTIONS, compilerCatalog, compilerSuffixStart, findCompilerLabel, findCompilerSection, type CompilerCatalog } from "../loop/index.ts";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { lastRevision, ownerSet, rate, validateSettings } from "./authority.ts";
 import { Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
@@ -55,6 +56,15 @@ function badShape(e: z.ZodError): Refusal {
 }
 
 const STALE_VALUE_CHARS = 400;
+
+/** A self_change payload that begins with the compiler's editable-section label sends only the contents under it. */
+function stripOwnLabel(text: string, label: string): string {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith(label)) return text;
+  const rest = trimmed.slice(label.length);
+  if (rest !== "" && rest[0] !== "\n" && rest[0] !== "\r") return text;
+  return rest.replace(/^(?:[ \t]*\r?\n)+/, "");
+}
 
 /**
  * A change whose base is not the subject's revision now, in the words the caller can act on: the current revision to send
@@ -234,7 +244,7 @@ const CORE_TOOLS = [
     // An agent's own rules come from its own work and the owner's words, never from the call's sender: nothing here widens authority.
     needsOwner: false,
     description:
-      "Change yourself: `changes` is [{ kind: \"rules\", text }], your own rules, whole (an agent from a module: the instance rules added to its module handbook, at most 20,000 characters; an agent of your own making: its whole handbook, at most 120,000), and `why` one line naming the evidence. It applies at once with Undo. A change to another agent is not a change this tool takes; skills, skill lists and routines are code.library_change.",
+      `Change yourself: \`changes\` is [{ kind: "rules", text }], the whole file of your own stored content only (an agent from a module: the contents under \`${COMPILER_SECTIONS.storedRules}\`, not its \`${COMPILER_SECTIONS.moduleHandbook}\` or the shared sections, at most 20,000 characters; an agent of your own making: the contents under \`${COMPILER_SECTIONS.storedHandbook}\`, at most 120,000), and \`why\` one line naming the evidence. Never copy compiler-appended sections (shared sections, Owner decisions and memory) into the payload. It applies at once with Undo. A change to another agent is not a change this tool takes; skills, skill lists and routines are code.library_change.`,
     inputSchema: {
       type: "object",
       required: ["changes", "why"],
@@ -299,19 +309,33 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const a = SelfIn.safeParse(args);
     if (!a.success) return refuse("bad_args", "pass { changes: [{ kind: \"rules\", text }], why }");
     const change = a.data.changes[0];
-    const me = z.object({ key: z.string(), module: z.string().nullable() }).parse((await tx.query("select key, module from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent])).rows[0]);
+    const me = z
+      .object({ key: z.string(), module: z.string().nullable(), handbook: z.string() })
+      .parse((await tx.query("select key, module, handbook from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent])).rows[0]);
     if (change?.agent !== undefined && change.agent !== "" && change.agent !== me.key) return refuse("not_yourself", `self_change changes only yourself (${me.key}), not ${change.agent.slice(0, 60)}`);
     const field = me.module === null ? ("handbook" as const) : ("rules" as const);
-    const text = change?.text ?? "";
+    const ownLabel = field === "rules" ? COMPILER_SECTIONS.storedRules : COMPILER_SECTIONS.storedHandbook;
+    const text = stripOwnLabel(change?.text ?? "", ownLabel);
     if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return refuse("bad_args", "text must be without control characters");
     if (field === "handbook" && (!text.trim() || /^---\s*\n/.test(text))) return refuse("bad_args", "a handbook is plain Markdown with no frontmatter, and not empty");
     if (field === "rules" && text.length > 20_000) return refuse("bad_args", "text must be at most 20,000 characters");
+    const prompts = z
+      .array(z.object({ module: z.string(), id: z.string(), text: z.string(), first: z.boolean() }))
+      .parse((await tx.query("select module, id, text, first from core.module_prompts where workspace_id = $1", [ref.ws])).rows);
+    const catalog: CompilerCatalog = compilerCatalog(prompts, me.module === null ? {} : { moduleHandbook: me.handbook });
+    const label = findCompilerLabel(text, catalog);
+    if (label) return refuse("bad_args", `send your own stored rules only; the text carries the compiler's ${label.name} label (the compiler adds it at runtime)`);
+    const copied = findCompilerSection(text, catalog);
+    if (copied) return refuse("bad_args", `send your own stored rules only; the text carries compiler-appended ${copied.name}, never copy it into the payload`);
     const subject = { kind: "agent" as const, agent: ref.agent, field };
     const [row] = await read(tx, ref.ws, [subject], ctxOf(ref.ws, ports, now()));
     // The change is the whole file: a fragment would silently drop the rest of it (the safeguards included). A module agent's blank text is the explicit clear of its instance rules (a clear, not a fragment).
     const was = z.string().nullable().catch(null).parse(row?.value ?? null) ?? "";
-    if (!(field === "rules" && !text.trim()) && text.length * 2 < was.length)
-      return refuse("bad_args", `the text is under half your current ${field === "rules" ? "rules" : "handbook"}'s ${was.length.toLocaleString("en-US")} characters: a rules change sends the whole file with the one line changed, never only the new section`);
+    // A file that already ends in a verified copied compiler tail can be cleaned without padding; a legitimate heading never shortens it.
+    const cut = compilerSuffixStart(was, catalog);
+    const wasOwn = cut === undefined ? was : was.slice(0, cut).trimEnd();
+    if (!(field === "rules" && !text.trim()) && text.length * 2 < wasOwn.length)
+      return refuse("bad_args", `the text is under half your current ${field === "rules" ? "rules" : "handbook"}'s ${wasOwn.length.toLocaleString("en-US")} characters: a rules change sends the whole file with the one line changed, never only the new section`);
     return { changes: [{ subject, value: field === "rules" && !text.trim() ? null : text, base: row?.rev ?? 0 }], ...(a.data.quote !== undefined ? { quote: a.data.quote } : {}) };
   }
 
