@@ -206,12 +206,18 @@ export function createToolHost(d: Deps): ToolHost {
   const over = (b: Bounds | undefined) => Boolean(b && (b.signal.aborted || Date.now() >= b.deadline));
   const cancelled = (): Refusal => refuse("cancelled", "the calling module's call ended");
 
-  // A capability call refused in the module's own words: a bound run reads only the kernel's.
-  const moduleRefused = (outside: Outside): Refusal => refuse("capability_refused", `${outside.capability.name} refused the call`);
+  // A run answering someone other than the owner (a bound policy's) reads a refusal only in the kernel's words: a module's
+  // hook, plan or account choice may carry the module's or a vendor's. The kernel's own checks of the run's call pass.
+  const boundRun = async (ref: AttemptRef | undefined): Promise<boolean> =>
+    ref !== undefined && ref.ws === d.ws && Boolean((await d.store.pool.query("select 1 from core.attempts a join core.request_policies p on p.workspace_id = a.workspace_id and p.id = a.policy_id where a.workspace_id = $1 and a.id = $2 and p.kind <> 'background'", [d.ws, ref.attempt])).rowCount);
+  const KERNEL_WORDS = new Set(["outside_bounds", "bad_args", "unknown_tool", "not_connected", "owner_only", "other_workspace", "cancelled", "tool_disabled", "tool_refuses"]);
+  const kernelWords = async <T,>(ref: AttemptRef | undefined, c: { connection: string; tool: string }, out: T | Refusal): Promise<T | Refusal> =>
+    isMap(out) && out.kind === "refused" && !KERNEL_WORDS.has(String(out.code)) && (await boundRun(ref)) ? refuse("capability_refused", `${c.connection}.${c.tool} refused the call`) : out;
   // A bound run's capability call: its host-derived `outside` facts, or none (unbound, or no capability).
   const outsideFor = async (ref: AttemptRef | undefined, c: { connection: string; tool: string }): Promise<Outside | undefined> => (ref && ref.ws === d.ws ? (await d.store.tx((tx) => outsideOf(tx, ref, c)))?.outside : undefined);
   // `outside`: given by a caller that already derived it (null: none); else derived here, so the module's argument hook sees it.
-  const prepareIn = async (ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }, b?: Bounds, given?: Outside | null): Promise<Prepared | Refusal> => {
+  const prepareIn = async (ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }, b?: Bounds, given?: Outside | null): Promise<Prepared | Refusal> => kernelWords(ref, c, await prepareRaw(ref, c, b, given));
+  const prepareRaw = async (ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }, b?: Bounds, given?: Outside | null): Promise<Prepared | Refusal> => {
     if (c.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
     const outside = given === undefined ? await outsideFor(ref, c) : (given ?? undefined);
     const o = owner(c.connection);
@@ -292,7 +298,7 @@ export function createToolHost(d: Deps): ToolHost {
       });
       if ("ok" in r) {
         // The hook pins or refuses; an answer with neither keeps the arguments as they are.
-        if (isMap(r.value) && typeof r.value.refuse === "string") return outside ? moduleRefused(outside) : refuse("hook_refused", r.value.refuse);
+        if (isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", r.value.refuse);
         if (isMap(r.value) && "args" in r.value) args = r.value.args;
         // It may also pin the account the write goes as, on a connection with several (an agent's own Slack app: the account is
         // the agent's entry in the secret map, never one a caller names). It must be one the kernel holds a credential for.
@@ -302,7 +308,7 @@ export function createToolHost(d: Deps): ToolHost {
           if ("outage" in h) return refuse("unavailable", h.outage);
           if ("missing" in h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
         }
-      } else if (r.error !== "no_handler") return outside ? moduleRefused(outside) : refuse("hook_failed", `${c.connection}'s hook:args: ${r.why}`);
+      } else if (r.error !== "no_handler") return refuse("hook_failed", `${c.connection}'s hook:args: ${r.why}`);
     }
     // Its account is the hook's to name: with none, nothing is sent (an entry that happens to be called `default` is not the default).
     if (mapped && account === undefined) return refuse("no_account", `${c.connection}'s account is named by its module from who is asking, and it named none`);
@@ -386,7 +392,7 @@ export function createToolHost(d: Deps): ToolHost {
     const out = await readRaw(ref, c, b, by, facts?.outside);
     if (!facts || !ref) return out;
     // A refusal may carry the module's or the vendor's words: the run reads only the kernel's.
-    if (out.kind === "refused") return out.code === "outside_bounds" ? out : refuse("capability_refused", `${facts.outside.capability.name} refused the call`);
+    if (out.kind === "refused") return out.code === "outside_bounds" || out.code === "capability_refused" ? out : refuse("capability_refused", `${facts.outside.capability.name} refused the call`);
     if (out.kind !== "ok" && out.kind !== "failed") return out;
     const effect = c.effect ?? `read:${ref.attempt}:${c.connection}.${c.tool}:${createHash("sha256").update(canonicalJson(c.args ?? null)).digest("hex")}`;
     const r = await d.store.tx((tx) => releaseResult(tx, d.ws, { policy: facts.policy, attempt: ref.attempt, capability: facts.outside.capability, effect }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
@@ -465,7 +471,8 @@ export function createToolHost(d: Deps): ToolHost {
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
   // requests, and the kernel checks them against the signed args and the tool's declared `verify` before they are
   // stored, so what is reviewed, hashed and sent is what was signed. Other transports send the signed args themselves.
-  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined; account?: string; unsigned?: true } | Refusal> => {
+  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }) => kernelWords(ref, c, await renderRaw(ref, c));
+  const renderRaw = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined; account?: string; unsigned?: true } | Refusal> => {
     const o = owner(c.connection);
     if (!o || o.c.transport.kind !== "http") return { rendered: undefined };
     const { rows } = await d.store.pool.query("select signs, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
@@ -480,7 +487,7 @@ export function createToolHost(d: Deps): ToolHost {
     } else {
       const outside = await outsideFor(ref, c);
       const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" }, ...(outside ? { outside } : {}) });
-      if (!("ok" in r)) return outside && r.error !== "no_handler" ? moduleRefused(outside) : refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
+      if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
       planned = r.value;
     }
     const plan = Plan.safeParse(planned);

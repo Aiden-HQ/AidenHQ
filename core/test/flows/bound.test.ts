@@ -23,8 +23,8 @@ worker: { entry: src/main.ts }
 connections:
   peer:
     transport: { kind: http, base: "https://peer.invalid", auth: { kind: none } }
-    tools: { write: [hold] }
-    sends: { hold: { none: "holds a time", verify: { format: json } } }
+    tools: { write: [hold, note] }
+    sends: { hold: { none: "holds a time", verify: { format: json } }, note: { none: "notes a time", verify: { format: json } } }
     outside:
       hold: { version: 1, max: anyone, credential: owner, release: conversation, args: { type: object, properties: { probe: { type: string }, seen: { type: string } } }, releases: "A held time.", result: { type: object } }
 `;
@@ -32,7 +32,7 @@ const PEER_MAIN = `import { defineModule } from "@aidenhq/core-sdk";
 const seen = (ctx) => ctx.call.outside?.capability.name ?? "none";
 export default defineModule({
   hooks: { args: async (input, ctx) => (input.args?.probe === "refuse" ? { refuse: "words from the module" } : { args: { ...input.args, seen: seen(ctx) } }) },
-  plans: { peer: { hold: async (args, ctx) => (args.probe === "fail" ? Promise.reject(new Error("words from the module")) : { requests: [{ method: "POST", path: "/hold", body: { seen: seen(ctx) } }] }) } },
+  plans: { peer: { note: async () => Promise.reject(new Error("words from the module")), hold: async (args, ctx) => (args.probe === "fail" ? Promise.reject(new Error("words from the module")) : { requests: [{ method: "POST", path: "/hold", body: { seen: seen(ctx) } }] }) } },
 });
 `;
 
@@ -79,6 +79,13 @@ test("an offered capability at its tier is allowed; everything else is not offer
   expect(await step(ref, "svc", "book", { at: "10:00" }, "write")).toMatchObject({ kind: "refused", code: "outside_bounds" });
 }, 60_000);
 
+test("a gated offer answers through core.answer, an ungated one never", async () => {
+  const gated = await boundRun(await s.policy(agent, { conversation: "bound|7", gate: "useful" }));
+  expect(await step(gated, "core", "answer", { text: "Tuesday at 10" }, "write")).toMatchObject({ kind: "allow" });
+  const plain = await boundRun(await s.policy(agent, { conversation: "bound|8" }));
+  expect(await step(plain, "core", "answer", { text: "Tuesday at 10" }, "write")).toMatchObject({ kind: "refused", code: "not_offered" });
+}, 60_000);
+
 test("a revoked policy refuses, and a capability that changed since the policy refuses", async () => {
   const p = await s.policy(agent, { conversation: "bound|2" });
   const ref = await boundRun(p);
@@ -111,6 +118,11 @@ test("prepared arguments outside the capability's own are refused", async () => 
     expect(await step(ref, "svc", "slots", { day: { x: 1 } })).toMatchObject({ kind: "refused", code: "outside_bounds" });
     await setOutside("slots", { args: { type: "object", properties: { at: { type: "array", prefixItems: [{ type: "object" }] } } } });
     expect(await step(ref, "svc", "slots", { at: [{ x: 1 }] })).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    // Field constraints without the type they constrain would read as unconstrained, so they pass nothing; a comment is harmless.
+    await setOutside("slots", { args: { properties: { day: { type: "string" } }, additionalProperties: false } });
+    expect(await step(ref, "svc", "slots", { day: "monday" })).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    await setOutside("slots", { args: { type: "object", $comment: "days only", properties: { day: { type: "string", maxLength: 9 } } } });
+    expect(await step(ref, "svc", "slots", { day: "monday" })).toMatchObject({ kind: "allow" });
     // A property named `default` is a property, not the annotation.
     await setOutside("slots", { args: { type: "object", properties: { default: { type: "boolean" } }, required: ["default"] } });
     expect(await step(ref, "svc", "slots", { default: true })).toMatchObject({ kind: "allow" });
@@ -180,6 +192,10 @@ test("a capability's argument hook and plan see the call's outside facts, and th
   // Bound, a hook's refusal and a plan's failure reach the run only in the kernel's words.
   expect(await s.host.tools.prepare(ref, { ...hold, ws, args: { probe: "refuse" } })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.hold refused the call" });
   expect(await s.host.tools.render?.(ref, { ...hold, args: { probe: "fail" } })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.hold refused the call" });
+  // So does a write that is no capability (a reply's own tool), from its hook or its plan.
+  const note = { connection: "peer", tool: "note" };
+  expect(await s.host.tools.prepare(ref, { ...note, ws, args: { probe: "refuse" } })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.note refused the call" });
+  expect(await s.host.tools.render?.(ref, { ...note, args: {} })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.note refused the call" });
   // A read whose module answers it refuses in its own words: the bound run reads only the kernel's.
   await s.q("update core.tools set outside = $2 where workspace_id = $1 and connection = 'svc' and tool = 'peek'", [s.ws, JSON.stringify({ version: 1, max: "anyone", credential: "owner", release: "conversation", consequential: false, transitions: [], args: { type: "object", properties: { day: { type: "string" } } }, releases: "x", result: { type: "object" } })]);
   try {

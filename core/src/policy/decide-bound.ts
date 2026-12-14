@@ -77,10 +77,21 @@ export const UNENFORCEABLE: unique symbol = Symbol("unenforceable");
 
 // The JSON Schema subset a capability's `args` and `result` may use, so validation and projection agree on which fields exist:
 // no references, compositions, tuples or schema-valued `additionalProperties`. `default` is dropped (zod would fill it in).
-const KEYWORDS = new Set(["type", "properties", "required", "items", "additionalProperties", "enum", "const", "description", "title", "examples", "format", "pattern", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties", "$schema", "default"]);
+const KEYWORDS = new Set(["type", "properties", "required", "items", "additionalProperties", "enum", "const", "description", "title", "examples", "format", "pattern", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties", "$schema", "$comment", "deprecated", "readOnly", "writeOnly", "default"]);
+// Keywords that constrain only one type: a schema using them names that type, or zod would read it as unconstrained.
+const TYPED: Record<string, string[]> = {
+  object: ["properties", "required", "additionalProperties", "minProperties", "maxProperties"],
+  array: ["items", "minItems", "maxItems", "uniqueItems"],
+  string: ["format", "pattern", "minLength", "maxLength"],
+  number: ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
+};
 /** The schema as the kernel enforces it (its `default`s dropped), or null when it uses anything outside the subset. */
 export function enforced(schema: unknown): Record<string, unknown> | null {
   if (!isMap(schema) || Object.keys(schema).some((k) => !KEYWORDS.has(k))) return null;
+  for (const [type, keys] of Object.entries(TYPED)) {
+    const named = schema.type === type || (type === "number" && schema.type === "integer");
+    if (keys.some((k) => k in schema) && !named) return null;
+  }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(schema)) {
     if (k === "default") continue;
