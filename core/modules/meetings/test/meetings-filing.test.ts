@@ -175,6 +175,21 @@ test("a genuinely newer announced revision is due once, and the read of it settl
   expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files")).toEqual([{ next_at: null, listed_revision: "r2", read_revision: "r2" }]);
 }, 90_000);
 
+test("an announcement in another revision domain gets one confirming read before it settles", async () => {
+  h = await fresh("mixed-revision");
+  const announced = { position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at: "2026-12-07T06:50:00Z", body: { id: "doc-1", object: "doc-1", text: "Launch review - Transcript", revision: "9", data: { file_id: "doc-1", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: "2026-12-07T06:50:00Z" } } };
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [announced] }, 20_000);
+  await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  expect(await store(h, "select next_at < now() as due, listed_revision, read_revision from mod_meetings.files")).toEqual([{ due: true, listed_revision: "9", read_revision: "r1" }]);
+  // The version and the read revision cannot be ordered, so this read does not count as confirming the announcement.
+  await store(h, "update mod_meetings.files set claim = 'mixed', claim_until = now() + interval '30 minutes'");
+  const [scan] = await run(h, [{ tool: "meetings_scan", args: { claim: "mixed" } }]);
+  expect(scan?.files).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review (2026-12-07 10:00 GMT+04:00) - Transcript" }]);
+  // The next read finds the same revision: the announcement is at or before it, and the file settles at what was read.
+  await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files")).toEqual([{ next_at: null, listed_revision: "r1", read_revision: "r1" }]);
+}, 90_000);
+
 test("an announced file no run registers is re-claimed after its backoff, not at the next lease", async () => {
   h = await fresh("file-backoff");
   const announced = { position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at: "2026-12-07T06:50:00Z", body: { id: "doc-1", object: "doc-1", text: "Launch review - Transcript", revision: "r1", data: { file_id: "doc-1", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: "2026-12-07T06:50:00Z" } } };

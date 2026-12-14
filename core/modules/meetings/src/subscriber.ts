@@ -5,7 +5,6 @@
 // claim expires and the rows come due again.
 import { dateIn, isMap, type HostApi } from "@aidenhq/core-sdk";
 import { inline, type Action } from "./extraction.ts";
-import { revisionNewer } from "./store.ts";
 import { words } from "./text.ts";
 
 type Query = HostApi["db"]["query"];
@@ -223,26 +222,20 @@ async function onDrive(q: Query, e: Delivered): Promise<Out[]> {
   // A replay's log time is not the file's time: the announcement's own revision decides, and the listing time only shows.
   const listed = str(data.modified_time) ?? str(b.occurred_at) ?? new Date().toISOString();
   const announced = str(b.revision);
-  const { rows } = await q("select listed_revision, read_revision from files where file_id = $1 for update", [fileId]);
-  const current = rows[0];
-  if (!current) {
-    await q(
-      "insert into files (file_id, account, title, listed_at, listed_revision, next_at) values ($1, $2, $3, $4, $5, '-infinity')",
-      [fileId, str(data.account) ?? null, str(b.text) ?? null, listed, announced ?? null],
-    );
-  } else {
-    const recorded = str(current.listed_revision);
-    const readRevision = str(current.read_revision);
-    // Only a revision newer than the one already announced is news, and it is owed only while newer than what was read.
-    const newer = announced !== undefined && (recorded === undefined || revisionNewer(announced, recorded));
-    const due = newer && (readRevision === undefined || revisionNewer(announced, readRevision));
-    await q(
-      `update files set account = coalesce($2, account), title = $3, listed_at = greatest(listed_at, $4::timestamptz),
-         listed_revision = $5, next_at = case when $6 then '-infinity'::timestamptz else next_at end
-       where file_id = $1`,
-      [fileId, str(data.account) ?? null, str(b.text) ?? null, listed, newer ? announced : recorded ?? null, due],
-    );
-  }
+  // Only a revision newer than the one already announced is news, and it is owed only while newer than what was read.
+  await q(
+    `insert into files (file_id, account, title, listed_at, listed_revision, next_at) values ($1, $2, $3, $4, $5, '-infinity')
+     on conflict (file_id) do update set account = coalesce(excluded.account, files.account), title = excluded.title,
+       listed_at = greatest(files.listed_at, excluded.listed_at),
+       listed_revision = case when excluded.listed_revision is null then files.listed_revision
+         when files.listed_revision is null or revision_newer(excluded.listed_revision, files.listed_revision) then excluded.listed_revision
+         else files.listed_revision end,
+       next_at = case when excluded.listed_revision is not null
+           and (files.listed_revision is null or revision_newer(excluded.listed_revision, files.listed_revision))
+           and (files.read_revision is null or revision_newer(excluded.listed_revision, files.read_revision))
+         then '-infinity'::timestamptz else files.next_at end`,
+    [fileId, str(data.account) ?? null, str(b.text) ?? null, listed, announced ?? null],
+  );
   return [{ kind: "emit", event: DUE, body: {} }];
 }
 

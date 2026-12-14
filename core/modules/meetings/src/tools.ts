@@ -271,9 +271,17 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
       `insert into files (file_id, account, title, listed_at, read_at, read_revision, next_at) values ($1, $2, $3, $4, $4, $5, null)
        on conflict (file_id) do update set account = coalesce(excluded.account, files.account), title = excluded.title, read_at = greatest(files.read_at, excluded.read_at),
          listed_at = greatest(files.listed_at, excluded.listed_at), read_revision = excluded.read_revision, fails = 0, why = null, claim = null, claim_until = null,
-         listed_revision = case when files.listed_revision is not null and not revision_comparable(files.listed_revision, excluded.read_revision) then excluded.read_revision else files.listed_revision end,
-         next_at = case when files.listed_revision is not null and revision_comparable(files.listed_revision, excluded.read_revision)
-             and revision_newer(files.listed_revision, excluded.read_revision) then '-infinity'::timestamptz else null end`,
+         listed_revision = case
+           when files.listed_revision is null then null
+           when revision_comparable(files.listed_revision, excluded.read_revision) then files.listed_revision
+           when files.read_revision is not null and files.read_revision = excluded.read_revision then excluded.read_revision
+           else files.listed_revision end,
+         next_at = case
+           when files.listed_revision is null then null
+           when revision_comparable(files.listed_revision, excluded.read_revision)
+             then case when revision_newer(files.listed_revision, excluded.read_revision) then '-infinity'::timestamptz else null end
+           when files.read_revision is not null and files.read_revision = excluded.read_revision then null
+           else '-infinity'::timestamptz end`,
       [a.file_id, doc.account ?? a.account ?? null, title, modified, readRevision],
     );
     const { rows } = await q("select * from sources where file_id = $1 and content_hash = $2", [a.file_id, hash]);
