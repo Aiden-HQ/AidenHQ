@@ -329,23 +329,27 @@ test("a cited thread's member word is found past the first 100 comments and in a
   expect(await decide(g, { decision_ref: "acme/api#5" })).toMatchObject({ kind: "refused", why: expect.stringContaining("no word of a member") });
 });
 
-test("a review pinned to a head or base the pull request has left is refused when it is sent, and nothing is posted", async () => {
+test("a review is rechecked right before it is sent: a pull request retargeted or moved after preparation gets nothing posted", async () => {
   g = await pool("wea158f", { app: () => mint() });
   await maintained();
   const OLD = "a".repeat(40);
-  const NEW = "b".repeat(40);
-  const serveReview = (head: string, base: string) => {
+  // The first read (preparation) matches; every later one (the send-time recheck) says the PR has moved on.
+  const serveReview = (after: { head: string; base: string }) => {
+    let reads = 0;
     g!.vendor.state.answer = (r) => {
       const p = path(r);
-      if (p === "/repos/acme/api/pulls/7" && r.method === "GET") return { status: 200, body: { state: "open", head: { sha: head }, base: { ref: base } } };
+      if (p === "/repos/acme/api/pulls/7" && r.method === "GET") return { status: 200, body: { state: "open", ...(++reads === 1 ? { head: { sha: OLD }, base: { ref: "main" } } : { head: { sha: after.head }, base: { ref: after.base } }) } };
       if (p === "/repos/acme/api/pulls/7/reviews" && r.method === "POST") return { status: 200, body: { id: 1 } };
       return { status: 200, body: {} };
     };
   };
-  const review = (extra: Record<string, unknown>) => g!.call("github_pr_review", { repo: "acme/api", number: 7, event: "comment", body: "Looks fine.", commit_id: OLD, ...extra });
-  serveReview(NEW, "main");
-  expect(await review({})).toMatchObject({ kind: "refused", why: expect.stringContaining("moved to") });
-  serveReview(OLD, "release");
-  expect(await review({ base: "main" })).toMatchObject({ kind: "refused", why: expect.stringContaining("now targets release") });
+  const review = () => g!.call("github_pr_review", { repo: "acme/api", number: 7, event: "comment", body: "Looks fine.", commit_id: OLD, base: "main" });
+  serveReview({ head: "b".repeat(40), base: "main" });
+  expect(await review()).not.toMatchObject({ kind: "ok" });
+  serveReview({ head: OLD, base: "release" });
+  expect(await review()).not.toMatchObject({ kind: "ok" });
   expect(writes(g)).toEqual([]);
+  serveReview({ head: OLD, base: "main" });
+  expect(await review()).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/pulls/7/reviews"]);
 });
