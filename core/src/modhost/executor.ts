@@ -1,4 +1,4 @@
-import { endsSigned, fieldAt, signedFieldsIn, writeDigest, type Connection } from "@aidenhq/core-sdk";
+import { endsSigned, fieldAt, Outside, signedFieldsIn, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, type Refusal, TaskId, type WorkspaceId, log } from "../kinds/index.ts";
@@ -64,6 +64,7 @@ const Row = z.object({
   offered: z.boolean(),
   drift: z.string().nullable(),
   signs: z.string().nullable(),
+  outside: Outside.nullable(),
 });
 type Row = z.infer<typeof Row>;
 
@@ -183,10 +184,16 @@ export function createExecutor(d: Deps): Executor {
     const { rows } = await d.store.pool.query(
       `select w.id, w.task_id, w.origin, w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.authority, w.signed,
               t.tool is not null as offered, t.drift, t.signs,
+              -- A capability call under a bound policy carries its request facts, read from the stored write (never the run's word).
+              case when p.id is null or p.kind = 'background' or w.capability_version is null then null else json_build_object(
+                'principal', p.principal, 'offer', case when p.offer is null then null else json_build_object('name', p.offer, 'version', p.offer_version) end,
+                'capability', json_build_object('name', w.connection || '.' || w.tool, 'version', w.capability_version), 'policy', p.id, 'ask', w.ask_id,
+                'release', coalesce(t.outside->>'release', 'requester_only')) end as outside,
               case when a.id is null then null else json_build_object('agent', a.agent_id, 'task', a.task_id, 'attempt', a.id, 'fence', a.fence, 'authority', a.authority) end as claimant
        from core.writes w
        left join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool
        left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.claimed_by
+       left join core.request_policies p on p.workspace_id = w.workspace_id and p.id = w.policy_id
        where w.workspace_id = $1 and w.id = $2`,
       [d.ws, id],
     );
@@ -222,7 +229,7 @@ export function createExecutor(d: Deps): Executor {
     // A module's own write outside an attempt acts as the agent it was filed for; the owner's own press (a module page) as the owner.
     const filed = ModuleOrigin.safeParse(r.origin);
     const by = filed.success ? { module: filed.data.module, agent: filed.data.agent, ...(filed.data.app ? { app: filed.data.app } : {}) } : r.origin?.kind === "owner" ? { module: m.name, agent: OWNER_CALL } : undefined;
-    return { ...(ref ? { ref } : by ? { by } : {}), bound: { connection: r.connection, account: r.account ?? "default" } };
+    return { ...(ref ? { ref } : by ? { by } : {}), bound: { connection: r.connection, account: r.account ?? "default" }, ...(r.outside ? { outside: r.outside } : {}) };
   };
 
   // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A

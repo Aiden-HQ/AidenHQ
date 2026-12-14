@@ -93,7 +93,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       return Rows.parse(await h("db.query", { sql, params, ...(tx ? { tx } : {}) }));
     };
     return {
-      call: { id: inv.call, ...(inv.ref ? { ref: inv.ref } : {}), ...(inv.bound ? { bound: inv.bound } : {}), ...(inv.execute ? { effectKey: inv.execute.effectKey } : {}), signal: l.abort.signal, deadline: () => l.deadline },
+      call: { id: inv.call, ...(inv.ref ? { ref: inv.ref } : {}), ...(inv.bound ? { bound: inv.bound } : {}), ...(inv.outside ? { outside: inv.outside } : {}), ...(inv.execute ? { effectKey: inv.execute.effectKey } : {}), signal: l.abort.signal, deadline: () => l.deadline },
       db: {
         query: (sql, params) => query(sql, params),
         async tx(fn) {

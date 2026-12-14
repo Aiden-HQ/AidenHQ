@@ -55,11 +55,12 @@ export function effectOf<T extends z.ZodType<string>>(task: T) {
       .refine((e) => (e.attach === undefined && e.role === undefined) || e.key !== undefined, "`attach` and `role` go with a `key`"),
     // `open_only`: the note lands only while the task is open (checked under its lock); a closed task refuses it and the module
     // hears so as its own `comment.outcome` event (`{ position, task, outcome: "refused", why }`).
+    // `of` (here, on `comment_marked` and on `create_task`): the source events the note is for, whose request policy it carries.
     // `wake`: the module's own wait ended on this task, so a one-run task its run auto-closed reopens for the news it waited on. It is
     // a hint, not proof: the kernel still requires its own unconsumed `one-run-close` marker, which the first reopening comment consumes.
-    z.strictObject({ kind: z.literal("comment"), position, task, body: z.string().min(1).max(100_000), open_only: z.literal(true).optional(), wake: z.literal(true).optional() }),
+    z.strictObject({ kind: z.literal("comment"), position, task, body: z.string().min(1).max(100_000), open_only: z.literal(true).optional(), wake: z.literal(true).optional(), of: OfPositions.optional() }),
     // The same words, once, on each open task (open or waiting on the owner) carrying any of `markers`, the module's own key for the work: none is no error.
-    z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
+    z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000), of: OfPositions.optional() }),
     // Ends each open task carrying any of `markers` that this module's own subscriber filed (create_task): cancelled, its run
     // superseded and its computer stopped, with `body` as a notice that wakes no one. Any other task with the marker is left be,
     // and so is one waiting on a delivery whose outcome is unknown. `unarmed_item` (the `item` of the `task.unarmed` event being

@@ -11,8 +11,8 @@ import { readContext } from "./context.ts";
 import { callKind, pageSpendLimitFor, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import type { ToolView } from "./render.ts";
-import { coreToolOf } from "./tools/index.ts";
-import { formMarker } from "./core-kit.ts";
+import { coreRequest, coreToolOf } from "./tools/index.ts";
+import { formMarker, type ToolEnv } from "./core-kit.ts";
 import { Questions } from "../tool-rows/index.ts";
 import { askAndWait } from "./tools/task-ops.ts";
 import { countUse, didYouMean, TAIL_TOOLS, tailCall, tailSignal } from "./tail.ts";
@@ -355,7 +355,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     const started = performance.now();
     try {
       if (flush) await a.comment(`${step}:said`, flush);
-      r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
+      r = isAsk(tool) ? await askLater(env, a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
     } catch (e) {
       // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
       const why = errText(e);
@@ -411,7 +411,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
   }
 
   // The question goes to whoever decides this task, with its one-tap choices; the task waits on the answer, which wakes it.
-  async function askLater(a: AttemptCtx, step: string, p: z.infer<typeof AskArgs>) {
+  async function askLater(env: ToolEnv, a: AttemptCtx, step: string, p: z.infer<typeof AskArgs>) {
+    const request = await coreRequest(env, step, "ask", p);
+    if (request.kind === "refused") return { output: `error: ${request.code}: ${request.why}`, moved: false };
     const refused = z.string().nullable().parse(
       await a.act(step, async (w, by) => {
         // The settler task a question files takes the task-number lock; take it before the owner-call check's sign-in lock,

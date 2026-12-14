@@ -21,6 +21,19 @@ export type AttemptRef = z.infer<typeof AttemptRef>;
 export const Bound = z.object({ connection: z.string().min(1), account: z.string().min(1) });
 export type Bound = z.infer<typeof Bound>;
 
+const Subject = z.object({ issuer: z.string().min(1), id: z.string().min(1) });
+// A call made for someone other than the owner, under a request policy: who asks, through which offer and capability, and how
+// its result may be released. The host derives it from the attempt's or write's policy; a module never sets it.
+export const Outside = z.object({
+  principal: z.object({ subject: Subject, represents: Subject.nullable(), org: z.string().nullable(), team: z.boolean() }).loose(),
+  offer: z.object({ name: z.string().min(1), version: z.number().int().positive() }).nullable(),
+  capability: z.object({ name: z.string().min(1), version: z.number().int().positive() }),
+  policy: z.uuid(),
+  ask: z.uuid().nullable(),
+  release: z.enum(["conversation", "requester_only"]),
+});
+export type Outside = z.infer<typeof Outside>;
+
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
 // Tool names follow their vendor, so they are any text without whitespace; manifests and ops share this rule.
 export const ToolName = z.string().regex(/^\S+$/, "a tool name has no whitespace");
@@ -60,6 +73,7 @@ export const Invoke = z.object({
   input: z.unknown(),
   ref: AttemptRef.optional(),
   bound: Bound.optional(),
+  outside: Outside.optional(),
   // A write tool run by the kernel's executor, under the write's effect key.
   execute: z.object({ effectKey: z.string().min(1).max(512) }).optional(),
 });

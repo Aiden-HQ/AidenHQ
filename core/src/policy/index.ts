@@ -5,6 +5,7 @@ export { readTotals, billedCall, cappedTasks, CAP_REFUSAL, chargeChild, closeEnv
 export { scopeOf } from "./scope.ts";
 export { spendMeter } from "./meter.ts";
 export { requestRule } from "./decide.ts";
-export { policyFor, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, recordAsk, recordDecision, recordPolicy, revokePolicies, type NewPolicy } from "./request.ts";
+export { outsideOf, policyFor, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, recordAsk, requestStep, recordDecision, recordPolicy, revokePolicies, type NewPolicy } from "./request.ts";
 export { deliverable } from "./audience.ts";
 export { boundStart, outsideBudget, reserveCall } from "./limits.ts";
+export { releaseResult, type Released } from "./release.ts";

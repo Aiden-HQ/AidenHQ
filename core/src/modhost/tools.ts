@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { signedPaths, toolsOf, type Connection } from "@aidenhq/core-sdk";
+import { canonicalJson, signedPaths, toolsOf, type Connection, type Outside } from "@aidenhq/core-sdk";
+import { outsideOf, releaseResult } from "../policy/index.ts";
 import { z } from "zod";
 import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, OWNER_REPOS_SETTING, ownerListed, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
 import { keyedSerial } from "../proc/index.ts";
@@ -363,8 +364,18 @@ export function createToolHost(d: Deps): ToolHost {
     return r;
   };
 
-  // The transport call, then the module's `hook:result`, then the cap.
+  // A read under a bound policy carries its `outside` facts to the worker, and its result reaches the run only through
+  // `releaseResult`.
   const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
+    const facts = ref && ref.ws === d.ws ? await d.store.tx((tx) => outsideOf(tx, ref, c)) : null;
+    const out = await readRaw(ref, c, b, by, facts?.outside);
+    if (!facts || !ref || out.kind !== "ok") return out;
+    const effect = `read:${ref.attempt}:${c.connection}.${c.tool}:${createHash("sha256").update(canonicalJson(c.args ?? null)).digest("hex")}`;
+    const r = await d.store.tx((tx) => releaseResult(tx, d.ws, { policy: facts.policy, attempt: ref.attempt, capability: facts.outside.capability, effect }, out.result));
+    return r.ok ? { kind: "ok", result: r.result } : refuse(r.code, r.why);
+  };
+  // The transport call, then the module's `hook:result`, then the cap.
+  const readRaw = async (ref: AttemptRef | undefined, c: ToolCall, b: Bounds | undefined, by: CallBy | undefined, outside: Outside | undefined): Promise<ToolResult> => {
     if (ref && ref.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
     const p = await prepareIn(ref, { ...c, ws: d.ws }, b);
     if ("kind" in p) return p;
@@ -394,7 +405,7 @@ export function createToolHost(d: Deps): ToolHost {
         }
       // falls through: a module's http connection reads through its worker
       case "worker": {
-        const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), ...(by ? { by } : {}), bound, ...signal, read: true });
+        const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), ...(by ? { by } : {}), bound, ...(outside ? { outside } : {}), ...signal, read: true });
         out = "ok" in r ? { kind: "ok", result: r.value } : invokeFailure(r);
         break;
       }

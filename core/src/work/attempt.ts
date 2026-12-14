@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
-import { admit, boxHolds, holds, holdsUnderTaskLock, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, isBound, type Refusal, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
+import { admit, boundStart, boxHolds, holds, holdsUnderTaskLock, lowest, policyFor, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
@@ -296,11 +296,13 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         );
         const up = await w.tx.query(
           // woke_at: when the newest input the item answers arrived, so wake -> start is measured (core.wake_overhead).
-          `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence, woke_at)
+          // The attempt answers under its work item's request policy and ask.
+          `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence, woke_at, policy_id, ask_id)
            values ($1, $2, $3, $4, $5, $6, $7, $8, (select max(n.at) from core.work_items wi join core.inputs n on n.workspace_id = wi.workspace_id
-             and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev where wi.workspace_id = $1 and wi.id = $6))
+             and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev where wi.workspace_id = $1 and wi.id = $6),
+             (select policy_id from core.work_items where workspace_id = $1 and id = $6), (select ask_id from core.work_items where workspace_id = $1 and id = $6))
            on conflict (workspace_id, id) do update set fence = greatest(core.attempts.fence, excluded.fence) where core.attempts.state = 'running'
-           returning (xmax = 0) as inserted, authority`,
+           returning (xmax = 0) as inserted, authority, policy_id`,
           [w.ws, ref.attempt, i.agent, i.task, spec.key, i.item, lowest(sent.rows.map((r) => Authority.parse(r.authority))), ctx.attempt],
         );
         if (!up.rowCount) {
@@ -315,6 +317,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         );
         const verdict = admit({ task: { assignee: rows[0]?.assignee_agent_id ?? null, status: String(rows[0]?.status) }, agent: i.agent, enabled: rows[0]?.enabled === true });
         if (verdict.kind === "refused") return { done: await end(w, ref, { state: "refused", why: verdict.code, actor }) };
+        // A bound attempt starts only within the outsider concurrency limits.
+        const policy = up.rows[0]?.inserted ? await policyFor(w.tx, { ws: w.ws, policy: z.uuid().nullable().parse(up.rows[0]?.policy_id ?? null) }) : null;
+        if (isBound(policy) && !(await boundStart(w.tx, w.ws, policy)).ok) return { done: await end(w, ref, { state: "refused", why: "request_limit", actor }) };
         const gen = z.number().parse((await w.tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [w.ws, i.item])).rows[0]?.exec_gen);
         if (up.rows[0]?.inserted) {
           // A retried execution of the same work item gets its own unarmed report. Release the module's previous episode claim; a
@@ -426,6 +431,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
       } catch (err) {
         if (isEngineControl(err)) throw err;
         if (err instanceof PolicyRefused && err.code === "spend_limit") return tx((w) => end(w, ref, { state: "refused", why: "spend_limit", actor }));
+        // Work for someone other than the owner over its automatic limits goes quiet.
+        if (err instanceof PolicyRefused && err.code === "request_limit") return tx((w) => end(w, ref, { state: "refused", why: "request_limit", actor }));
         // The task's own cap fails the attempt at once (a retry would be refused the same): P4 tells the requester why.
         if (err instanceof PolicyRefused && err.code === "task_limit") return tx((w) => end(w, ref, { state: "failed", why: err.message, actor, code: "task_limit" }));
         // Lost authority mid-run: superseded (closed, moved, stopped) is the new owner's to report; an agent turned off keeps its input owed.
@@ -576,11 +583,13 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if (!to) return undefined;
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
+      // A reply to someone other than the owner (a bound run's) carries no private enrichment: no task statuses, no link previews.
+      const bound = await tx(async (w) => isBound(await policyFor(w.tx, { ws: w.ws, policy: z.uuid().nullable().parse((await w.tx.query("select policy_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.policy_id ?? null) })));
       // A closed task the words name carries its status now.
-      const text = await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
+      const text = bound ? said : await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
-      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text }, account: on.account, ...(on.chat ? { detachDecision: true } : {}) });
+      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text, ...(bound ? { preview: false } : {}) }, account: on.account, ...(on.chat ? { detachDecision: true } : {}) });
       // The source's app answers where it can post; where it could not reach the conversation (`unreached`), the owner's own account does.
       let sent = to.first ? await send(name, to.first) : undefined;
       let last = name;

@@ -1,13 +1,13 @@
 import type { z } from "zod";
 import type { HostFns } from "./host-fns.ts";
 import type { Json } from "./source.ts";
-import type { AttemptRef, Bound, CallId, HookName } from "./protocol.ts";
+import type { AttemptRef, Bound, CallId, HookName, Outside } from "./protocol.ts";
 
 
 // What module code can reach: every function is a host call the kernel checks against the live call it runs under.
 export type HostApi = {
-  // `effectKey`: set when the kernel's executor runs this module's own write tool.
-  call: { id: CallId; ref?: AttemptRef; bound?: Bound; effectKey?: string; signal: AbortSignal; deadline(): number };
+  // `effectKey`: set when the kernel's executor runs this module's own write tool. `outside`: the call answers someone other than the owner.
+  call: { id: CallId; ref?: AttemptRef; bound?: Bound; outside?: Outside; effectKey?: string; signal: AbortSignal; deadline(): number };
   db: {
     query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
     tx<T>(fn: (q: { query: HostApi["db"]["query"] }) => Promise<T>): Promise<T>;

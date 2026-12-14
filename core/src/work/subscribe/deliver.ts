@@ -10,6 +10,7 @@ import { serialLane, serialPass } from "../../proc/index.ts";
 import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "@aidenhq/core-sdk";
 import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
+import { policyOfPositions } from "../../policy/index.ts";
 import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, EffectDeferred, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
 import { AGENT_COLS, AgentSub, behind, routineInput, routineTask, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText, withinWindow } from "./routines.ts";
 
@@ -17,7 +18,8 @@ import { AGENT_COLS, AgentSub, behind, routineInput, routineTask, subscriptionDi
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
 // `dbOnly`: an event delivery, whose host calls are kept to the database (the module host refuses the rest).
 type SubscriberCalls = { handle(module: string, handler: string, events: Delivered[], o: { deadlineMs: number; dbOnly: boolean }): Promise<unknown> };
-type ModuleCall = (ws: WorkspaceId, c: { module: string; agent: string; connection: string; tool: string; args: unknown; authority: Authority; key: string }) => Promise<ToolResult>;
+// `of`: the source positions the call is for, which carry their request policy to `authorizeAgent`.
+type ModuleCall = (ws: WorkspaceId, c: { module: string; agent: string; connection: string; tool: string; args: unknown; authority: Authority; key: string; of?: string[] }) => Promise<ToolResult>;
 
 export type ConsumerPorts = {
   subscribers?: SubscriberCalls;
@@ -714,7 +716,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     if (!ports.moduleCall || !as) return refusedResult(refuse("no_identity", `module ${s.module} declares no calls.as agent`));
     // The authority of the event the call names, or with `of`, of the source events it is for (a work pass acts for the owner's word it recorded).
     const authority = await store.tx((tx) => effectAuthority({ ...deps, tx, ws: s.workspace_id }, s, ev, e.of, applyCtx(s.module, () => key)));
-    return ports.moduleCall(s.workspace_id, { module: s.module, agent: as, connection: e.connection, tool: e.tool, args: e.args, authority, key });
+    // A call caused by someone other than the owner names the events it is for, so their policy goes with it (fails closed).
+    if (!e.of && (await store.tx((tx) => policyOfPositions(tx, s.workspace_id, [ev.position]))).policy !== null) return refusedResult(refuse("policy_mismatch", "a call made from someone else's message names the events it is for (`of`)"));
+    return ports.moduleCall(s.workspace_id, { module: s.module, agent: as, connection: e.connection, tool: e.tool, args: e.args, authority, key, ...(e.of ? { of: e.of } : {}) });
   };
 
   const pass = async () => {

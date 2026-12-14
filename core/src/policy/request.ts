@@ -1,6 +1,9 @@
+import type { Outside } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { Capability, Principal, RequestPolicy, UNBOUND, type Actor, type AgentId, type Provenance, type RequestCode, type WorkspaceId } from "../kinds/index.ts";
+import { Capability, isBound, Principal, RequestPolicy, ToolOutside, UNBOUND, Visibility, type Actor, type AgentId, type AttemptRef, type PolicyCall, type Provenance, type RequestCode, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { requestRule } from "./decide.ts";
+import { reserveCall } from "./limits.ts";
 
 // The request policy's records: asks, policies and decisions, read fresh by every check. Nothing creates a policy until
 // admission (L8) and the background filing (L1) do; every row today is unbound.
@@ -123,8 +126,8 @@ export async function revokePolicies(tx: Tx, ws: WorkspaceId, where: { agent?: A
 export async function policyOfActor(_w: { tx: Tx; ws: WorkspaceId }, _by: Actor): Promise<Provenance> {
   return UNBOUND;
 }
-/** The policy a module's filing (a task or note made from source events) carries, from the events it is for. */
-export async function policyOfFiling(_w: { tx: Tx; ws: WorkspaceId }, _of: readonly string[] | undefined): Promise<Provenance> {
+/** The policy a module's filing (a task or note made from source events) carries: from the events it is for (`of`), else the delivered event's. */
+export async function policyOfFiling(_w: { tx: Tx; ws: WorkspaceId }, _src: { of: readonly string[] | undefined; event: string }): Promise<Provenance> {
   return UNBOUND;
 }
 /** The policy a module's own call carries, from the source positions it names (`of`). */
@@ -144,4 +147,44 @@ export async function provenanceOfWrite(tx: Tx, ws: WorkspaceId, by: { attempt: 
   if (prov.policy === null) return { ...prov, capabilityVersion: null };
   const { rows } = await tx.query("select (outside->>'version')::int as version from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
   return { ...prov, capabilityVersion: z.number().nullable().parse(rows[0]?.version ?? null) };
+}
+
+const ToolFacts = z.object({ visibility: Visibility.nullable(), egress: z.boolean(), outside: ToolOutside.nullable() });
+/**
+ * The request step for a call that does not pass through `check` (a kernel tool, a web tool, `ask`): the attempt's own policy
+ * and ask, the tool's declarations, and the same rule `check` applies. Answers the policy for the result's release.
+ */
+export async function requestStep(
+  tx: Tx,
+  ref: AttemptRef,
+  call: { connection: string; tool: string; args: unknown; access: "read" | "write" | "destructive"; scope?: PolicyCall["scope"]; effect: string },
+): Promise<{ kind: "refused"; code: RequestCode; why: string } | { kind: "allow"; policy: RequestPolicy | null }> {
+  const at = z.object({ policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable() }).optional().parse((await tx.query("select policy_id, ask_id from core.attempts where workspace_id = $1 and id = $2", [ref.ws, ref.attempt])).rows[0]);
+  const policy = await policyFor(tx, { ws: ref.ws, policy: at?.policy_id ?? null });
+  if (policy === null) return { kind: "allow", policy };
+  const row = await tx.query("select visibility, egress, outside from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ref.ws, call.connection, call.tool]);
+  const facts = ToolFacts.parse(row.rows[0] ?? { visibility: null, egress: false, outside: null });
+  const refused = requestRule({
+    policy,
+    call: { connection: call.connection, tool: call.tool, account: "default", args: call.args, destination: null, ask: at?.ask_id ?? null, boundReply: false, gated: false, scope: call.scope ?? { ownTask: false, agentChild: false } },
+    access: call.access,
+    ...facts,
+    callsReserved: isBound(policy) ? await reserveCall(tx, ref.ws, policy, call.effect) : 0,
+    delivery: { ok: true },
+  });
+  return refused ? { kind: "refused", ...refused } : { kind: "allow", policy };
+}
+
+/**
+ * The `outside` facts of a capability call an attempt makes under a bound policy (the tool declares `outside`): who asks, the
+ * offer, the capability and how its result may be released. Null for every other call.
+ */
+export async function outsideOf(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }): Promise<{ policy: RequestPolicy; outside: Outside } | null> {
+  const at = z.object({ policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable() }).optional().parse((await tx.query("select policy_id, ask_id from core.attempts where workspace_id = $1 and id = $2", [ref.ws, ref.attempt])).rows[0]);
+  const policy = await policyFor(tx, { ws: ref.ws, policy: at?.policy_id ?? null });
+  if (!isBound(policy)) return null;
+  const row = await tx.query("select outside from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ref.ws, call.connection, call.tool]);
+  const cap = ToolOutside.nullable().parse(row.rows[0]?.outside ?? null);
+  if (!cap) return null;
+  return { policy, outside: { principal: policy.principal, offer: policy.offer, capability: { name: `${call.connection}.${call.tool}`, version: cap.version }, policy: policy.id, ask: at?.ask_id ?? null, release: cap.release } };
 }

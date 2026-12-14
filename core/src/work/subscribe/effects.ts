@@ -9,7 +9,7 @@ import type { ToolResult } from "../../writes/index.ts";
 import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFor, chatTask, close, comment, createTask, enqueue, eventConversation, notice, stop, type Conversation, type W } from "../tasks.ts";
 import { claimEffect, recordEffect } from "../../engine/index.ts";
 import { unarmedSql } from "../unarmed-sql.ts";
-import { lowest } from "../../policy/index.ts";
+import { lowest, policyOfFiling } from "../../policy/index.ts";
 import { agentByKey, ROUTINE_COLS, RoutineRow, routineInput, routineTask, standingTarget, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText } from "./routines.ts";
 import { ownerId } from "../../identity/index.ts";
 
@@ -234,7 +234,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           break;
         }
         targets.set(`${agent}:${target}`, { agent, task: target });
-        await enqueue(w, { agent, task: target, key: k, hold: true, merge: true, ...(sub?.due_at ? { due: sub.due_at } : {}), input: { sender: ev.actor, authority: await effectAuthority(w, s, ev, e.of, ctx), body: routineInput(sub?.due_at ?? null, { kind: "subscriber", module: s.module, position: e.position, body: e.body }) } });
+        await enqueue(w, { agent, task: target, key: k, hold: true, merge: true, ...(sub?.due_at ? { due: sub.due_at } : {}), provenance: await policyOfFiling(w, { of: e.of, event: ev.position }), input: { sender: ev.actor, authority: await effectAuthority(w, s, ev, e.of, ctx), body: routineInput(sub?.due_at ?? null, { kind: "subscriber", module: s.module, position: e.position, body: e.body }) } });
         break;
       }
       case "create_task": {
@@ -277,6 +277,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           authority,
           effect: { key: k, item },
           input: { key: k, body: { kind: "subscriber", module: s.module, position: e.position } },
+          provenance: await policyOfFiling(w, { of: e.of, event: ev.position }),
           // A key some task already carries comes back as that task, which this batch did not lock: only an insert is its own.
           inserted: (t) => locked.made(t),
         });
@@ -299,7 +300,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const owner = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, e.task]);
         const assignee = AgentId.nullable().parse(owner.rows[0]?.assignee_agent_id ?? null);
         if (assignee) targets.set(`${assignee}:${e.task}`, { agent: assignee, task: e.task });
-        await comment(w, e.task, { body: e.body, by: { kind: "system" }, effect: { key: k, item }, hold: true, ...(e.wake ? { wake: true } : {}) });
+        await comment(w, e.task, { body: e.body, by: { kind: "system" }, effect: { key: k, item }, hold: true, ...(e.wake ? { wake: true } : {}), provenance: await policyOfFiling(w, { of: e.of, event: ev.position }) });
         break;
       }
       case "comment_marked": {
@@ -311,12 +312,13 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
            order by t.id for no key update`,
           [w.ws, e.markers],
         );
+        const provenance = await policyOfFiling(w, { of: e.of, event: ev.position });
         for (const [i, row] of open.rows.entries()) {
           const task = TaskId.parse(row.id);
           assertLocked(locked, task, "comment_marked");
           const assignee = AgentId.nullable().parse(row.assignee_agent_id ?? null);
           if (assignee) targets.set(`${assignee}:${task}`, { agent: assignee, task });
-          await comment(w, task, { body: e.body, by: { kind: "system" }, effect: { key: `${k}:${i}`, item }, hold: true });
+          await comment(w, task, { body: e.body, by: { kind: "system" }, effect: { key: `${k}:${i}`, item }, hold: true, provenance });
         }
         break;
       }

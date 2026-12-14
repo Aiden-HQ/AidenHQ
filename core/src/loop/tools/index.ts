@@ -1,6 +1,7 @@
-import { inputSchema } from "../../kinds/index.ts";
+import { inputSchema, isBound, type PolicyCall } from "../../kinds/index.ts";
+import { releaseResult, requestStep } from "../../policy/index.ts";
 import { toolView } from "../context.ts";
-import { error, type Args, type CoreCall, type CoreResult, type CoreToolView, type Handler, type Handlers, type ToolEnv } from "../core-kit.ts";
+import { error, refOf, type Args, type CoreCall, type CoreResult, type CoreToolView, type Handler, type Handlers, type ToolEnv } from "../core-kit.ts";
 import { CORE_DECLS, isCoreTool, type CoreDecl, type CoreToolName } from "../../tool-rows/index.ts";
 import { TASK_HANDLERS } from "./tasks.ts";
 import { TASK_READS } from "./task-reads.ts";
@@ -10,11 +11,13 @@ import { NOTIFY_HANDLERS } from "./notify.ts";
 import { MEMORY_HANDLERS } from "./memory.ts";
 import { SIDE_HANDLERS } from "./side.ts";
 import { FLEET_HANDLERS } from "./fleet.ts";
+import { REQUEST_HANDLERS } from "./request.ts";
+import { ANSWER_HANDLERS } from "./answer.ts";
 
 // The core tools (connection `core`), one handler each for every declaration in tool-rows. Each is a local action keyed by
 // its step name, so a replay acts once; reads are steps too, so a replay sees the same answer.
 
-const HANDLERS: Handlers = { ...TASK_HANDLERS, ...TASK_READS, ...TASK_FILES, ...TASK_OPS, ...NOTIFY_HANDLERS, ...MEMORY_HANDLERS, ...SIDE_HANDLERS, ...FLEET_HANDLERS };
+const HANDLERS: Handlers = { ...TASK_HANDLERS, ...TASK_READS, ...TASK_FILES, ...TASK_OPS, ...NOTIFY_HANDLERS, ...MEMORY_HANDLERS, ...SIDE_HANDLERS, ...FLEET_HANDLERS, ...REQUEST_HANDLERS, ...ANSWER_HANDLERS };
 
 /** The core tool `tool` names, if it is one. */
 export const coreToolOf = (tool: string): CoreDecl | undefined => (isCoreTool(tool) ? CORE_DECLS[tool] : undefined);
@@ -44,7 +47,28 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     );
     if (!may.rowCount) return error("not_granted", `${tool} is not one of your tools`);
   }
-  return invoke(tool, { e, a, store, ws, name, tool, granted: t.granted === true, settler: t.settler === true, read: (fn) => a.step(name, () => store.tx(fn)) }, raw);
+  const step = await coreRequest(e, name, tool, raw);
+  if (step.kind === "refused") return error(step.code, step.why);
+  const out = await invoke(tool, { e, a, store, ws, name, tool, granted: t.granted === true, settler: t.settler === true, read: (fn) => a.step(name, () => store.tx(fn)) }, raw);
+  if (!isBound(step.policy)) return out;
+  const policy = step.policy;
+  // A kernel tool's answer is the host's own text: released whole or refused.
+  const r = await store.tx((tx) => releaseResult(tx, ws, { policy, attempt: a.attempt, capability: null, effect: `${a.item}:${name}` }, out.text));
+  return r.ok ? out : error(r.code, r.why);
+}
+
+/** The request step for one core tool call (`ask` too, which a Codex turn files outside `runCore`). */
+export async function coreRequest(e: ToolEnv, name: string, tool: CoreToolName, raw: unknown) {
+  const t: CoreDecl = CORE_DECLS[tool];
+  return e.store.tx((tx) => requestStep(tx, refOf(e.a), { connection: "core", tool, args: raw, access: t.access, scope: scopeOf(tool, raw), effect: `${e.a.item}:${name}` }));
+}
+// What a bound run's task call touches, as the host reads its arguments: closing its own task, or a child for an agent (never
+// the owner's board, a marker or a standing task).
+function scopeOf(tool: CoreToolName, raw: unknown): PolicyCall["scope"] {
+  if (tool === "task_close") return { ownTask: CORE_DECLS.task_close.schema.parse(raw).task === undefined, agentChild: false };
+  if (tool !== "task_create") return { ownTask: false, agentChild: false };
+  const c = CORE_DECLS.task_create.schema.parse(raw);
+  return { ownTask: false, agentChild: c.assignee !== undefined && c.assignee !== "owner" && !c.marker && !c.markers?.length && c.standing !== true };
 }
 // Indexed through a mapped type, so a tool's schema and its handler stay paired for a generic key.
 const PARSERS: { [K in CoreToolName]: { schema: { parse(raw: unknown): Args<K> } } } = CORE_DECLS;
