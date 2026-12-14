@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type pg from "pg";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
 import { block, close, comment, createTask, retry, Selector, startScheduler, stop, unarmedSql, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
@@ -398,9 +399,11 @@ test("a digest that appears while a check waits for the numbering lock never dea
   await until("the run starts", async () => (await w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [stalled])).length > 0);
   // Sessions queued for an advisory lock in this test's database (pg_locks needs no privilege to read other sessions).
   const numberingWaits = async () => z.coerce.number().parse((await w.q("select count(*) as n from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())"))[0]?.n);
-  const numbering = await w.core.store.pool.connect();
-  const other = await w.core.store.pool.connect();
+  let numbering: pg.PoolClient | undefined;
+  let other: pg.PoolClient | undefined;
   try {
+    numbering = await w.core.store.pool.connect();
+    other = await w.core.store.pool.connect();
     await numbering.query("begin");
     await lockNumbering(numbering, w.ws);
     // The run ends with nothing armed: its check finds no open digest and queues behind the numbering lock.
@@ -416,13 +419,19 @@ test("a digest that appears while a check waits for the numbering lock never dea
     await numbered;
     await other.query("commit");
   } finally {
-    await numbering.query("rollback").catch(() => undefined);
-    await other.query("rollback").catch(() => undefined);
-    numbering.release();
-    other.release();
+    finish();
+    await numbering?.query("rollback").catch(() => undefined);
+    await other?.query("rollback").catch(() => undefined);
+    numbering?.release();
+    other?.release();
   }
+  // The check went through on its first try: the digest it did not lock is untouched and the item opened the next generation (a
+  // check that deadlocked and ran again would have found the reopened digest and appended to it).
   const [row] = await w.q("select number from core.tasks where id = $1", [stalled]);
-  await until("the stalled task is in a digest", async () => (await w.q("select 1 from core.tasks t join core.effects e on e.ref_id = t.id::text where e.kind = 'create_task' and e.effect_key like 'settle-digest:%' and t.body like $1", [`%#${String(row?.number)} stalled routine%`])).length > 0);
+  const line = `#${String(row?.number)} stalled routine`;
+  const next = await until("the stalled task is in a digest", async () => (await w.q("select e.effect_key from core.tasks t join core.effects e on e.ref_id = t.id::text where e.kind = 'create_task' and e.effect_key like 'settle-digest:%' and t.body like $1", [`%${line}%`]))[0]);
+  expect(next.effect_key).toBe(`settle-digest:${steward}:2`);
+  expect(String((await w.q("select body from core.tasks where id = $1", [digest]))[0]?.body)).not.toContain(line);
 });
 
 test("a closed digest lets a later pass file a new one for its new items", async () => {
