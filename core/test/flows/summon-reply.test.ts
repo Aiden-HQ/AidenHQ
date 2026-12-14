@@ -895,12 +895,23 @@ test("one reply per ask: two agents answering the same ask post once", async () 
 test("one reply per ask: the app turned away hands the reservation to the owner's account leg", async () => {
   const s = await setup({ botFirst: true, botRefuses });
   s.lw.replyAs(s.ada, { events: answer("Through the owner.") });
-  const ask = await s.askOf(s.post({ connection: "slack", id: "D0OWNER:520.1", resource: "D0OWNER", text: "cc Ada look", owner: true }), "slack|D0OWNER:520.1");
-  const task = await s.filedFor(ask);
+  // The owner's chat runs at once (no debounce), so the ask is bound as the router will: on the input the summons files.
+  const ask = await s.askOf(Promise.resolve({ position: 0n }), "slack|D0OWNER:520.1");
+  const owner = s.lw.db.owner.pool;
+  await owner.query(`create or replace function core.test_bind_ask() returns trigger language plpgsql as $$ begin if new.agent_id = '${s.ada}' then new.ask_id := '${ask}'; end if; return new; end $$`);
+  await owner.query("create trigger test_bind_ask before insert on core.inputs for each row execute function core.test_bind_ask()");
+  let task: TaskId;
+  try {
+    await s.post({ connection: "slack", id: "D0OWNER:520.1", resource: "D0OWNER", text: "cc Ada look", owner: true });
+    task = await s.filed();
+  } finally {
+    await owner.query("drop trigger test_bind_ask on core.inputs");
+    await owner.query("drop function core.test_bind_ask()");
+  }
   await s.lw.settled(task);
   expect(await slackWrites(s)).toEqual(["slack_bot:failed", "slack_user:delivered"]);
-  const owner = await s.lw.q("select effect_key from core.writes where tool = 'summon_reply' and connection = 'slack_user'");
-  expect(await s.askState(ask)).toEqual({ reply_state: "sent", reply_effect: owner[0]?.["effect_key"] });
+  const leg = await s.lw.q("select effect_key from core.writes where tool = 'summon_reply' and connection = 'slack_user'");
+  expect(await s.askState(ask)).toEqual({ reply_state: "sent", reply_effect: leg[0]?.["effect_key"] });
 }, 60_000);
 
 test("one reply per ask: a reply whose delivery is unknown is never sent again", async () => {
