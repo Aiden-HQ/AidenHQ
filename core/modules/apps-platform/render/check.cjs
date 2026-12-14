@@ -26,6 +26,7 @@ const ask = (url, o, read) => fetch(url, { ...o, redirect: "manual", signal: Abo
       else if (h.body === undefined) answers.quality_error = "the health answer was cut short";
       // ignore: the error is said in quality_error
       else try { const j = JSON.parse(h.body); answers.quality = j && j.checks !== undefined ? JSON.stringify(j.checks).slice(0, 100000) : null; } catch { answers.quality_error = "the health answer isn't JSON"; }
+      answers.quality_read = true;
     }
     if (!r.pages || !r.pages.length) return out(answers);
     await reach(r.origin);

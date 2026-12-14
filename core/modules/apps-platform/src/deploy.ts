@@ -229,10 +229,15 @@ async function record(ctx: HostApi, name: string, gen: number, image: string, se
     await ctx.db.query("update deploys set state = 'failed', detail = $3, started = false where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000)]);
     return { gen, image, healthy: false, started: false, detail };
   }
+  // Superseded, it never took traffic: as a start that never ran, it settles no ask and a branch moved back to its commit deploys it.
+  if (v.superseded === true) {
+    await ctx.db.query("update deploys set state = 'failed', detail = $3, started = false where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000)]);
+    return { gen, image, healthy: false, started: true, detail, superseded: true };
+  }
   // An image found serving without sign-in is never routed again, whatever brought it back: every healthy record of it goes.
   if (v.open === true) await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, image, "answers without the platform's sign-in"]);
   await ctx.db.query("update deploys set state = 'failed', detail = $3, config = coalesce($4, config) where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000), config]);
-  return { gen, image, healthy: false, started: true, detail, restored: v.restored === true, forward: v.forward === true, ...(v.superseded === true ? { superseded: true } : {}) };
+  return { gen, image, healthy: false, started: true, detail, restored: v.restored === true, forward: v.forward === true };
 }
 
 /**

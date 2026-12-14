@@ -706,7 +706,7 @@ test("a request the page sends again under its key is the same request: its stor
   const access = await send("m@x.test", { kind: "access", text: "Make me an admin", key: "key-access-04" });
   expect(await send("m@x.test", { kind: "access", text: "Make me an admin", key: "key-access-04" })).toEqual(access);
   expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'm@x.test'")).toEqual([{ n: 1 }]);
-  expect((await a.q("select 1 from events.log where kind = 'app.request' and source_id = $1", [`request:${String(access.body.id)}`])).length).toBe(1);
+  expect((await a.q("select 1 from events.log where kind = 'app.request' and source_id like $1", [`request:${String(access.body.id)}:%`])).length).toBe(1);
 }, 60_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {

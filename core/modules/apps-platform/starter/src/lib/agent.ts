@@ -10,8 +10,9 @@ async function post(body: Record<string, unknown>): Promise<{ id: string }> {
   const key = crypto.randomUUID()
   for (let tries = 1; ; tries++) {
     const r = await fetch(ASK, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, key }) }).catch(() => null)
-    if (r?.ok) return r.json()
-    if ((r && r.status < 500) || tries >= 3) throw new Error(`the agent couldn't take that (${r?.status ?? "no answer"})`)
+    const got: { id: string } | null = r?.ok ? await r.json().catch(() => null) : null
+    if (got) return got
+    if ((r && !r.ok && r.status < 500) || tries >= 3) throw new Error(`the agent couldn't take that (${r?.status ?? "no answer"})`)
     await new Promise((ok) => setTimeout(ok, POLL_MS))
   }
 }

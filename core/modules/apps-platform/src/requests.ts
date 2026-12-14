@@ -44,10 +44,15 @@ export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: st
       if (Number(n?.mine) >= PER_PERSON_HOUR) return { limited: `at most ${PER_PERSON_HOUR} requests an hour from one person: try again later` };
       if (Number(n?.open) >= OPEN_PER_APP) return { limited: `${r.app} already has ${OPEN_PER_APP} open requests: try again once they are answered` };
     }
-    // An access request's wake is in the log before its row commits (a failed append stores nothing), and a resend adds none.
+    // A resend wakes the thread the kernel posts to now (the first one may have closed, or the app changed owners).
+    if (had) {
+      if (r.thread) await query("update requests set thread = $2 where id = $1 and status = 'open'", [r.id, r.thread]);
+      return { id: r.id, status: str(had.status) };
+    }
+    // An access request's wake is in the log before its row commits, under a key of this storing: a failed append stores nothing,
+    // and a storing that did not commit leaves at most a wake that finds nothing (its resend stores and wakes again).
     // The event's resource is the app, so a routine can subscribe to one app's requests.
-    if (r.kind === "access") await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
-    if (had) return { id: r.id, status: str(had.status) };
+    if (r.kind === "access") await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}:${crypto.randomUUID()}`, body: { resource: r.app } });
     await query(
       "insert into requests (id, app, kind, email, name, role, text, context, action, inputs, thread) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing",
       [r.id, r.app, r.kind, r.email, r.name, r.role, r.text ?? "", r.context ?? null, r.action ?? null, r.inputs ? JSON.stringify(r.inputs) : null, r.thread ?? null],

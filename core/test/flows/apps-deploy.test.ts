@@ -548,6 +548,9 @@ test("an auto-deploy a newer push replaced while it proved itself is never route
   expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
   expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 3 }]);
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
+  // c never ran: the branch moved back to it deploys it.
+  expect(await pushed(a, 7003, "c".repeat(40))).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 4 }]);
 }, 120_000);
 
 test("both code hosts' branch moves are subscribed, and a deploy under way never settles the ask it serves", async () => {
