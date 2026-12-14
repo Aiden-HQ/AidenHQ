@@ -36,7 +36,7 @@ export const QUERIES = {
   session: q("session", frameApi.session, { on: ["settings"] }),
   // The one Home entry: Home, the top bar's badge and the notifications read it (one event, one server build). The device keeps only what
   // paints a reload (`paintedOf`); Home shows it as such until the live read lands.
-  home: q<Home | HomePainted>("home", homeApi.read, { persist: paintedOf, on: ["home", "approvals", "tasks"], settleMs: 2_000 }),
+  home: q<Home | HomePainted>("home", homeApi.read, { persist: paintedOf, on: ["home", "approvals", "tasks", "settings"], settleMs: 2_000 }),
   // The board: Tasks' inventory, and the Agents door's live dot and today's spend.
   board: q("board", tasksApi.board, { persist: true, on: ["tasks", "fleet", "settings"], settleMs: 1_000 }),
   // Connections that worked and stopped: the phone's More sheet names the first under Connections. Memory only.

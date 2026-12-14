@@ -166,6 +166,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: "on",
     values: ["on", "off"],
   },
+  represent: {
+    title: "Answer for me when I'm tagged",
+    doc: "When a colleague tags you or messages you directly, Aiden (your chief of staff) may answer in your place, signed as Aiden, but only when it has a confident, useful answer from what it is allowed to share; otherwise the message stays yours, as it does with this off. Off by default: it never answers for you until you turn it on. Tagging an agent yourself or by name is a separate thing and always works. It needs Summon agents on (Notifications).",
+    default: "off",
+    values: ["on", "off"],
+    writers: ["owner"],
+  },
   agent_skills_all: {
     title: "Skills every agent gets",
     doc: "Skill ids (<module>.<skill>) every agent gets beside its own list, such as a brand kit or a writing style. A skill's own description tells an agent when it applies. An id whose module is off is ignored.",

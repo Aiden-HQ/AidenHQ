@@ -22,7 +22,7 @@ export const PAGE_SETTINGS = {
   general: ["owner_name", "owner_email", "timezone", "time_format"],
   notifications: ["channels", "push_decide", "notify_fyi", "summon", "agent_signature"],
   model: ["model_provider", "model_picks"],
-  autonomy: ["autonomy"],
+  autonomy: ["autonomy", "represent"],
   spend: ["spend_day_usd", "spend_month_usd", "task_usd"],
   skills: ["agent_skills_all"],
   updates: ["auto_update"],
