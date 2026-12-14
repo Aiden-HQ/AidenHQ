@@ -108,13 +108,14 @@ export async function recordAsk(
  * was made inside the thread.
  */
 export async function openAskThread(db: Pick<Tx, "query">, ws: WorkspaceId, a: { connection: string; ns: string; resource: string; thread: string }): Promise<boolean> {
+  const like = (x: string) => x.replace(/[\\%_]/g, "\\$&");
   const base = `${a.connection}|${a.ns}|${a.resource}|`;
   const { rowCount } = await db.query(
     `select 1 from core.asks
-      where workspace_id = $1 and reply_state in ('open', 'reserved') and starts_with(conversation, $2)
-        and (conversation = $2 || $3 or starts_with(conversation, $2 || $3 || '|') or regexp_replace(message, '^.*:', '') = $3)
+      where workspace_id = $1 and reply_state in ('open', 'reserved') and conversation like $2 || '%'
+        and (conversation = $3 or conversation like $3 || '|%' or regexp_replace(message, '^.*:', '') = $4)
       limit 1`,
-    [ws, base, a.thread],
+    [ws, like(base), base + a.thread, a.thread],
   );
   return (rowCount ?? 0) > 0;
 }

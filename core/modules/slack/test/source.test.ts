@@ -56,6 +56,7 @@ function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?
       calls.push(`bot ${method}`);
       return { ok: true, channel: { id: params.channel } };
     },
+    openAsk: async () => false,
     async read(name, params) {
       return o.stored?.(name, params) ?? [];
     },
@@ -789,6 +790,10 @@ test("a reply in a thread the owner answered in is needed whoever wrote it and w
   const quiet = await fetchScope({ ...env, async api(m, p) { return m === "conversations.history" ? { ok: true, messages: [{ ...root, reply_users: ["UY"] }] } : { ok: true, messages: [{ ...root, reply_users: ["UY"] }, { ts: "1701000400.000100", user: "UY", text: "thanks, done", thread_ts: root.ts }] }; } }, "C9", from("C9"), { type: ["public"] });
   if (!("page" in quiet)) throw new Error("no page");
   expect(quiet.page.items.map((i) => i.requiredBy?.join() ?? "")).toEqual(["", ""]);
+  // The same chatter is kept when the kernel holds an open ask in that thread (a reply the live feed missed, recovered by a poll).
+  const asked = await fetchScope({ ...env, openAsk: async () => true, async api(m, p) { return m === "conversations.history" ? { ok: true, messages: [{ ...root, reply_users: ["UY"] }] } : { ok: true, messages: [{ ...root, reply_users: ["UY"] }, { ts: "1701000400.000100", user: "UY", text: "thanks, done", thread_ts: root.ts }] }; } }, "C9", from("C9"), { type: ["public"] });
+  if (!("page" in asked)) throw new Error("no page");
+  expect(asked.page.items.map((i) => i.requiredBy?.join() ?? "")).toEqual(["", "intake"]);
 });
 
 test("a live reply in a thread the warehouse knows the owner is in is needed; another is chatter", async () => {
@@ -1281,7 +1286,7 @@ test("a thread read resumed after a long rate limit leaves the history position 
     }
     return { ok: true, members: [], channel: { id: "C9", num_members: 3 } };
   };
-  const env: Env = { api, botApi: api, entryApi: async () => { throw new Error("unexpected entry"); }, read: async () => [], identity: async () => ({ team: "T1", domain: "test.slack.com", user: "U1" }), owner: async () => ({ user: "U1" }), home: async () => "T0", now: () => now };
+  const env: Env = { api, botApi: api, entryApi: async () => { throw new Error("unexpected entry"); }, read: async () => [], openAsk: async () => false, identity: async () => ({ team: "T1", domain: "test.slack.com", user: "U1" }), owner: async () => ({ user: "U1" }), home: async () => "T0", now: () => now };
   const since = new Date(began - 2 * 3600000).toISOString();
   const first = await fetchScope(env, "C9", { since }, { type: ["public"] });
   if (!("page" in first)) throw new Error("expected a paused page");
