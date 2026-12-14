@@ -28,6 +28,8 @@ const connectionOf = (issuer: string): string => issuer.slice(0, Math.max(0, iss
 
 const Row = z.object({ issuer: z.string(), member: z.boolean(), guest: z.boolean(), org: z.string().nullable(), email: z.string().nullable(), verified_at: z.date() });
 
+const Owner = Row.omit({ email: true }).extend({ connection: z.string() });
+
 /**
  * The identity source: the connection `team_identity` names (unset: the only one with a current owner record), with the issuer
  * and org of its paired owner's latest facts. The connection must still be connected and paired, and the owner's latest facts
@@ -37,14 +39,25 @@ export async function teamIdentity(tx: Tx, ws: WorkspaceId, now: Date = new Date
   const set = (await tx.query("select value #>> '{}' as v from core.settings where workspace_id = $1 and key = 'team_identity'", [ws])).rows[0]?.v;
   const named = typeof set === "string" && set !== "" ? set : null;
   const { rows } = await tx.query(
-    `select distinct on (o.connection) f.issuer, f.member, f.guest, f.org, f.verified_at from core.connection_owners o
+    `select o.connection, f.issuer, f.member, f.guest, f.org, f.verified_at from core.connection_owners o
        join core.connections c on c.workspace_id = o.workspace_id and c.name = o.connection and c.status in ('connected', 'problem')
        join core.principal_facts f on f.workspace_id = o.workspace_id and f.subject = o.identity and split_part(f.issuer, ':', 1) = o.connection
       where o.workspace_id = $1 and ($2::text is null or o.connection = $2)
       order by o.connection, f.verified_at desc`,
     [ws, named],
   );
-  const owners = rows.map((r) => Row.omit({ email: true }).parse(r)).filter((f) => f.org !== null && isTeam(f, { issuer: f.issuer, org: f.org }, now));
+  // Each connection's owner as last verified: every record tied for the latest, which must all name one org to count.
+  const latest = new Map<string, z.infer<typeof Owner>[]>();
+  for (const r of rows) {
+    const f = Owner.parse(r);
+    const top = latest.get(f.connection);
+    if (!top) latest.set(f.connection, [f]);
+    else if (top[0]?.verified_at.getTime() === f.verified_at.getTime()) top.push(f);
+  }
+  const owners = [...latest.values()]
+    .filter((tied) => tied.every((f) => f.issuer === tied[0]?.issuer && f.org === tied[0]?.org && f.member === tied[0]?.member && f.guest === tied[0]?.guest))
+    .map((tied) => tied[0])
+    .filter((f) => f !== undefined && f.org !== null && isTeam(f, { issuer: f.issuer, org: f.org }, now));
   const [one] = owners;
   return owners.length === 1 && one?.org ? { issuer: one.issuer, org: one.org } : null;
 }

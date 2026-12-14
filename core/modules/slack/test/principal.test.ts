@@ -117,6 +117,7 @@ test("an agent app's conversation is read with that app's token; a malformed lis
   await expect(conversationAudience({ conversation: "slack|T1|C1|1.0" }, slack({}, [], { malformed: true }).ctx)).rejects.toThrow("without members");
   // A member id this can't read makes the list incomplete.
   expect((await conversationAudience({ conversation: "slack|T1|C1|1.0" }, slack({ UANN: person() }, [["UANN", "B-odd"]]).ctx)).complete).toBe(false);
+  expect((await conversationAudience({ conversation: "slack|T1|C1|1.0" }, slack({ UANN: person() }, [["UANN", ["UANN"]]]).ctx)).complete).toBe(false);
 });
 
 test("a conversation larger than the audience lists is incomplete", async () => {

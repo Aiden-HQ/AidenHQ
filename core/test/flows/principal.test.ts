@@ -142,6 +142,9 @@ test("the identity org needs a connected source and a current owner record", asy
   await s.q("update core.principal_facts set verified_at = $2 where workspace_id = $1 and subject = 'UOWNER'", [s.ws, clock]);
   await s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, org, verified_at) values ($1, 'slack:T7', 'UOWNER', true, false, 'T7', $2)", [s.ws, new Date(clock.getTime() + 1000)]);
   expect(await s.tx((w) => teamIdentity(w.tx, w.ws, new Date(clock.getTime() + 2000)))).toEqual({ issuer: "slack:T7", org: "T7" });
+  // Two latest records that disagree name no org.
+  await s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, org, verified_at) values ($1, 'slack:T8', 'UOWNER', true, false, 'T8', $2)", [s.ws, new Date(clock.getTime() + 1000)]);
+  expect(await s.tx((w) => teamIdentity(w.tx, w.ws, new Date(clock.getTime() + 2000)))).toBeNull();
 });
 
 test("mail is anyone", async () => {

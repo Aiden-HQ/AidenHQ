@@ -95,7 +95,8 @@ export async function conversationAudience(input: unknown, ctx: Host): Promise<{
     const page = await members({ channel, limit: "200", ...(cursor ? { cursor } : {}) });
     // A page without its list is no answer: a list read as empty would look complete.
     if (!Array.isArray(page.members)) throw new Error("slack conversations.members answered without members");
-    for (const u of page.members) ids.push(String(u));
+    // An entry that is no id string is someone the list can't name: it stays in the count, so the audience reads incomplete.
+    for (const u of page.members) ids.push(typeof u === "string" ? u : "");
     cursor = isObj(page.response_metadata) ? (str(page.response_metadata.next_cursor) ?? "") : "";
     if (ids.length > AUDIENCE_MAX) break;
     if (!cursor) {
