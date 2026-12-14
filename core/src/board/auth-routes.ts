@@ -54,24 +54,16 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
     d.store.tx((tx) => recordUserAction(tx, ws, user, a));
   const oidcMode = (ws: WorkspaceId) => d.settingOf(ws, "login") === "oidc";
   // The owner's display name is the "Your name" setting (what the board and the agents call them). The account row is only what
-  // sign-up was given: first-run autofill once put the password in the name box, so a stored name that verifies as the password
-  // is never shown.
-  const nameChecks = new Map<string, Promise<boolean>>();
+  // sign-up was given: first-run autofill once put the password in the name box, so any name that verifies as the password — the
+  // setting's or the stored row's — is never shown. "Owner" is the Board's fixed stand-in, never a value read from the credential.
   const displayName = async (ws: WorkspaceId, user: UserId, stored: unknown) => {
     const chosen = z.string().trim().min(1).max(500).safeParse(d.settingOf(ws, "owner_name"));
-    if (chosen.success) return chosen.data;
-    if (typeof stored !== "string" || !stored.trim()) return "Owner";
-    const key = JSON.stringify([user, stored]);
-    let check = nameChecks.get(key);
-    if (!check) {
-      if (nameChecks.size >= 256) nameChecks.clear();
-      check = d.identity.nameIsCredential(user, stored).catch((e: unknown) => {
-        nameChecks.delete(key);
-        throw e;
-      });
-      nameChecks.set(key, check);
-    }
-    return (await check) ? "Owner" : stored;
+    const name = chosen.success ? chosen.data : typeof stored === "string" && stored.trim() ? stored : undefined;
+    if (name === undefined) return "Owner";
+    const trimmed = name.trim();
+    // A padded spelling still reads as the password; check the displayed form and its trimmed form.
+    const secret = (await d.identity.nameIsCredential(user, name)) || (trimmed !== name && (await d.identity.nameIsCredential(user, trimmed)));
+    return secret ? "Owner" : name;
   };
   // The committed sign-in policy, not the settings view (which follows a save a moment later): a recovery code is minted only for it.
   const committedOidc = async (ws: WorkspaceId) => (await d.store.tx((tx) => d.login(tx, ws))).oidc;
