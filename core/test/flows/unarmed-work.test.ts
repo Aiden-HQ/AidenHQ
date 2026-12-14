@@ -431,7 +431,7 @@ test("a digest that appears while a check waits for the numbering lock never dea
   const line = `#${String(row?.number)} stalled routine`;
   const next = await until("the stalled task is in a digest", async () => (await w.q("select e.effect_key from core.tasks t join core.effects e on e.ref_id = t.id::text where e.kind = 'create_task' and e.effect_key like 'settle-digest:%' and t.body like $1", [`%${line}%`]))[0]);
   expect(next.effect_key).toBe(`settle-digest:${steward}:2`);
-  expect(String((await w.q("select body from core.tasks where id = $1", [digest]))[0]?.body)).not.toContain(line);
+  expect(z.string().parse((await w.q("select body from core.tasks where id = $1", [digest]))[0]?.body)).not.toContain(line);
 });
 
 test("a closed digest lets a later pass file a new one for its new items", async () => {
