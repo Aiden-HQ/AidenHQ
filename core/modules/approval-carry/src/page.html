@@ -122,7 +122,7 @@
         h("p", { className: "help", textContent: "Switch a repository to enforce only after the ruleset change in this module's guide: the check is then required, and a green check is what lets a person's approval carry." }),
         ...data.repos.map((r) => {
           const model = h("input", { type: "text", value: r.model, ariaLabel: `${r.repo} model`, autocomplete: "off", spellcheck: false });
-          model.addEventListener("change", () => { const m = model.value.trim(); if (m && (m !== r.model || pending[r.repo.toLowerCase()]?.model !== undefined)) propose({ repo: r.repo, model: m }, `${r.repo} on ${m}`); });
+          model.addEventListener("change", () => { const m = model.value.trim(); if (m) propose({ repo: r.repo, model: m }, `${r.repo} on ${m}`); });
           const stop = h("button", { type: "button", className: "sm", textContent: "Stop", ariaLabel: `Stop approval carry-forward on ${r.repo}` });
           stop.addEventListener("click", () => propose({ repo: r.repo, remove: true }, `Stopped ${r.repo}`));
           return h("div", { className: "watch" }, h("div", {}, h("b", { textContent: r.repo })), seg(r.mode, `${r.repo} mode`, (m) => propose({ repo: r.repo, mode: m }, `${r.repo} in ${m}`)), model, stop);
