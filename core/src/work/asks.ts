@@ -35,9 +35,11 @@ async function reserveReply(tx: Tx, ws: WorkspaceId, ask: string, effect: string
   const f = AskRow.parse(rows[0]);
   const r = replyReservation({ state: f.state, holds: f.holds, reservedAt: f.reserved_at, holder: f.holder, mine: f.mine }, effect, f.now, REPLY_LEASE_MS);
   if (r === "lost") return "lost";
-  if (f.gated && f.state !== "sent" && f.state !== "unknown" && (await threadSince(tx, ws, ask)) === "answered") {
-    await tx.query("update core.asks set reply_state = 'dropped' where workspace_id = $1 and id = $2", [ws, ask]);
-    return "lost";
+  if (f.gated && f.state !== "sent" && f.state !== "unknown") {
+    const thread = await threadSince(tx, ws, ask);
+    // Answered since the gate passed: the ask is settled. Unreadable now: held back, the ask stays as it is.
+    if (thread === "answered") await tx.query("update core.asks set reply_state = 'dropped' where workspace_id = $1 and id = $2", [ws, ask]);
+    if (thread !== "quiet") return "lost";
   }
   if (r === "take") await tx.query("update core.asks set reply_state = 'reserved', reply_effect = $3, reserved_at = now() where workspace_id = $1 and id = $2", [ws, ask, effect]);
   return "owned";
@@ -85,7 +87,7 @@ const Logged = z.object({
 /**
  * Whether a person other than the asker posted in the ask's conversation since the ask: in its thread (or the thread its message
  * started: a source names a thread by its root's id, or by the id's last part, as Slack's ts and Telegram's message id; a source's
- * own thread may sit in `data.thread`), or, in a direct conversation, anywhere in it. The owner counts; bots, deletions, edits of
+ * own thread may sit in `data.thread`), or, in a direct conversation, anywhere in it, threaded or not. The owner counts; bots, deletions, edits of
  * earlier messages (a revision) and the asker do not. `unknown` when the ask's own event is no longer in the log.
  */
 async function threadSince(db: Pick<Tx, "query">, ws: WorkspaceId, ask: string): Promise<"quiet" | "answered" | "unknown"> {
@@ -102,12 +104,12 @@ async function threadSince(db: Pick<Tx, "query">, ws: WorkspaceId, ask: string):
   const b = e.data.body;
   const own = b.thread ?? (typeof b.data?.thread === "string" || typeof b.data?.thread === "number" ? String(b.data.thread) : undefined);
   const roots = [own, b.id, b.object, b.id?.slice(b.id.lastIndexOf(":") + 1)].filter((x): x is string => typeof x === "string" && x !== "");
-  const direct = own === undefined && b.addressing?.conversation === "direct";
+  const direct = b.addressing?.conversation === "direct";
   const { rowCount } = await db.query(
     `select 1 from events.log l
       where l.workspace_id = $1 and l.position > $2 and l.kind = 'message' and l.actor->>'kind' = 'connector' and l.actor->>'connection' = $3
         and coalesce(l.body->>'ns', l.body->>'account', '') = $4 and l.body->>'resource' = $5
-        and (coalesce(l.body->>'thread', l.body->'data'->>'thread') = any($6::text[]) or ($7::boolean and coalesce(l.body->>'thread', l.body->'data'->>'thread') is null))
+        and (coalesce(l.body->>'thread', l.body->'data'->>'thread') = any($6::text[]) or $7::boolean)
         and coalesce(l.body->>'bot', 'false') <> 'true' and coalesce(l.body->>'deleted', 'false') <> 'true' and not l.body ? 'revision'
         and coalesce(l.body->>'author', '') <> $8
       limit 1`,
@@ -149,7 +151,7 @@ export async function gateAnswer(tx: Tx, ws: WorkspaceId, run: { attempt: string
        join core.attempts a on a.workspace_id = k.workspace_id and a.id = $6
        join core.work_items wi on wi.workspace_id = a.workspace_id and wi.id = a.work_item
       where k.workspace_id = $1 and k.policy_id = $4 and k.message = any($5::text[])
-        and exists (select 1 from core.inputs n where n.workspace_id = k.workspace_id and n.task_id = a.task_id and n.ask_id = k.id and n.revision <= coalesce(a.handled, wi.to_rev))`,
+        and exists (select 1 from core.inputs n where n.workspace_id = k.workspace_id and n.agent_id = a.agent_id and n.task_id = a.task_id and n.ask_id = k.id and n.revision <= coalesce(a.handled, wi.to_rev))`,
     [ws, policy.id, refs("rel:"), policy.root, refs("msg:"), run.attempt],
   );
   const v = gateVerdict({ verdict, refs: new Set(found.rows.map((r) => String(r.ref))), own: `msg:${ask.message}`, thread: await threadSince(tx, ws, at.ask_id) });

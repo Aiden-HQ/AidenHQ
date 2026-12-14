@@ -128,6 +128,10 @@ test("connector-shaped threads: a Slack DM's thread reply, a Telegram thread in 
   const dm = await askOf(await raw({ id: "D1:1700.1", resource: "D1", author: ASKER, addressing: { conversation: "direct" } }));
   await raw({ id: "D1:1700.2", resource: "D1", author: "U-owner", thread: "1700.1" });
   expect(await review(held(dm))).toEqual({ drop: true });
+  // A direct conversation is answered anywhere in it, even when the ask was itself a reply in a thread.
+  const tdm = await askOf(await raw({ id: "777:9", resource: "777", author: ASKER, data: { thread: "5" }, addressing: { conversation: "direct" } }));
+  await raw({ id: "777:10", resource: "777", author: "U-owner" });
+  expect(await review(held(tdm))).toEqual({ drop: true });
   // Telegram: a group's reply chain sits in `data.thread`, the root's message id.
   const tg = await askOf(await raw({ id: "-100:42", resource: "-100", author: ASKER, data: { thread: "42" } }));
   expect(await review(held(tg))).toEqual({ text: "line" });
@@ -149,6 +153,13 @@ test("a gated reply about to be claimed reads the thread again", async () => {
   await post({ thread: String(line[0]?.message), author: "U-owner" });
   expect(await reserve(ask, "g1")).toBe("lost");
   expect((await stateOf(ask))?.reply_state).toBe("dropped");
+  // An unreadable conversation at the claim holds the reply back and settles nothing.
+  const other = await askOf(await post());
+  expect(await reserve(other, "g2")).toBe("owned");
+  await l.q(`insert into core.writes (workspace_id, connection, tool, args, digest, effect_key, authority, state, origin, ask_id, rules) values ($1, 'chat', 'reply', '{}', 'd', 'g2', 'external', 'intent', '{"kind":"system"}', $2, '{"access":"destructive","review":"none","signs":"text","boundReply":true,"gated":true}')`, [l.ws, other]);
+  await l.q("update core.asks set first_position = 999999999 where id = $1", [other]);
+  expect(await reserve(other, "g2")).toBe("lost");
+  expect((await stateOf(other))?.reply_state).toBe("reserved");
 }, 60_000);
 
 test("in a direct conversation any later line from another person is an answer", async () => {
