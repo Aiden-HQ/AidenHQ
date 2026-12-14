@@ -47,7 +47,7 @@ const ask = async (o: { text: string; conversation?: string; principal?: Princip
   const id = `m${++n}`;
   const principal = o.principal ?? who("U-asker");
   return world().tx(async (x) => {
-    const at = await append(x.tx, x.ws, { source: "slack", sourceId: id, kind: "message", actor: { kind: "connector", connection: "slack", externalId: principal.subject.id, attestedOwner: false }, body: { id, text: o.text, author_name: principal.subject.id, addressing: { conversation: o.direct ? "direct" : "channel" } } });
+    const at = await append(x.tx, x.ws, { source: "slack", sourceId: id, kind: "message", actor: { kind: "connector", connection: "slack", externalId: principal.subject.id, attestedOwner: false }, body: { ns: "slack", id, text: o.text, author_name: principal.subject.id, addressing: { conversation: o.direct ? "direct" : "channel" } } });
     if (!("position" in at)) throw new Error("duplicate event");
     return recordAsk(x.tx, x.ws, { key: `slack|${id}`, position: at.position, principal, conversation: o.conversation ?? "slack|T1|C1|1.0", message: id, at: new Date(), ...(o.policy ? { policy: o.policy } : {}) });
   });
@@ -56,7 +56,7 @@ const ask = async (o: { text: string; conversation?: string; principal?: Princip
 const line = (text: string, author: string, object?: string) =>
   world().tx(async (x) => {
     const id = `m${++n}`;
-    const at = await append(x.tx, x.ws, { source: "slack", sourceId: id, kind: "message", actor: { kind: "connector", connection: "slack", externalId: author, attestedOwner: false }, body: { id, text, author, ...(object ? { object } : {}) } });
+    const at = await append(x.tx, x.ws, { source: "slack", sourceId: id, kind: "message", actor: { kind: "connector", connection: "slack", externalId: author, attestedOwner: false }, body: { ns: "slack", id, text, author, ...(object ? { object } : {}) } });
     if (!("position" in at)) throw new Error("duplicate event");
     return at.position;
   });
@@ -288,4 +288,22 @@ test("a bound run is handed mid-run only inputs of its own policy's root: anothe
   await x.tx((y) => comment(y, task, { body: "someone else's words", by: by("U-other"), provenance: { policy: other.id, ask: null } }));
   await x.tx((y) => comment(y, task, { body: "a second follow-up", by: by("U-asker"), provenance: { policy: p.id, ask: null } }));
   expect((await inbox.next(await caller()))?.map((c) => c.id)).toEqual([own]);
+}, 60_000);
+
+test("snapshots recorded at the same instant are read as one: the wider audience holds", async () => {
+  const x = await start();
+  const agent = await x.agent("helper");
+  await offer(agent);
+  await verified("U-asker");
+  const uses = [cap("svchttp.lookup", { release: "requester_only" })];
+  const p = await policy(agent, { uses });
+  const theirs = await policy(agent, { principal: who("U-other"), budget: { sender: `${ISSUER}:U-other`, conversation: "slack|T1|C1|1.0" } });
+  const a = await ask({ text: "mine", policy: p.id, direct: true });
+  const b = await ask({ text: "theirs", principal: who("U-other"), policy: theirs.id });
+  const at = new Date();
+  await members(p, a.id, ["U-asker"], { at });
+  await members(theirs, b.id, ["U-asker", "U-other"], { at });
+  expect(await x.tx((y) => audienceFacts(y.tx, y.ws, p))).toEqual({ floor: "anyone", oneToOne: false });
+  await release(p, "mine-only", { recipients: [`${ISSUER}:U-asker`] });
+  expect((await deliver(p, reply({ ask: a.id }))).ok).toBe(false);
 }, 60_000);

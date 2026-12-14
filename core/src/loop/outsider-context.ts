@@ -58,10 +58,11 @@ export async function loadOutsiderContext(tx: Tx, ws: WorkspaceId, policy: Reque
        ) l
        -- As logged by the context's own time, so a retry never sees a line that came after it.
        join events.log g on g.workspace_id = $1 and g.position = l.position and g.at <= $4::timestamptz
-       -- A held line that is any ask's message (its first event, a revision or another door's copy) is never a held line: this
-       -- policy's asks are shown as asks, and another policy's are not this run's to see.
+       -- A held line that is any ask's message (its first event, a revision or another door's copy: the same canonical key) is
+       -- never a held line: this policy's asks are shown as asks, and another policy's are not this run's to see, whenever admitted.
        where l.principal is not null or not exists (
-         select 1 from core.asks k where k.workspace_id = $1 and (k.first_position = l.position or k.message in (g.body->>'id', g.body->>'object')))
+         select 1 from core.asks k where k.workspace_id = $1
+           and (k.first_position = l.position or k.key = (g.body->>'ns') || '|' || coalesce(g.body->>'object', g.body->>'id')))
        order by l.position desc limit $6`,
       [ws, policy.root, o.ask ?? null, o.now, policy.context === "conversation", LINES],
     )

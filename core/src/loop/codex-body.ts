@@ -296,7 +296,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // says it stopped. A wake (a child's answer, a comment) may be answered from what it brought.
         const given = a.inputs.length > 0 && a.inputs.every((n) => InputKind.safeParse(n.body).data?.kind === "assigned");
         // An ungated bound run's words are its reply to the person who asked: it may answer from its brief and their message
-        // alone. A gated one answers only through `core.answer`.
+        // alone. A gated one is sent back like any other: its answer is meant to go through `core.answer`.
         if (!chat && (!bound || bound.gate === "useful") && !held.length && given && madeNoCall({ ...end, steps }, state)) {
           if (nudged++ < NO_CALL_RETRIES) {
             carried = carryOf(state, steps);

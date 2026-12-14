@@ -29,7 +29,7 @@ const UNKNOWN: Member = { principal: anyone("aidenhq", "unknown-members"), agent
 const OURS: Member = { principal: { ...anyone("aidenhq", "ours"), team: true }, agent: true };
 
 const Facts = z.object({ member: z.boolean().nullable(), guest: z.boolean().nullable(), org: z.string().nullable(), email: z.string().nullable(), verified_at: z.date().nullable() });
-const SnapRow = Facts.extend({ ask_id: z.uuid(), issuer: z.string(), subject: z.string(), is_agent: z.boolean(), fetched_at: z.date() });
+const SnapRow = Facts.extend({ issuer: z.string(), subject: z.string(), is_agent: z.boolean(), fetched_at: z.date() });
 /** A person as the identity source says now: verified only with its facts, team only by its rule; with none, an unverified `anyone`. */
 const personOf = (issuer: string, subject: string, f: z.infer<typeof Facts>, identity: { issuer: string; org: string } | null, now: Date): Principal => {
   const team = f.member !== null && f.guest !== null && f.verified_at !== null && isTeam({ issuer, member: f.member, guest: f.guest, org: f.org, verified_at: f.verified_at }, identity, now);
@@ -37,17 +37,21 @@ const personOf = (issuer: string, subject: string, f: z.infer<typeof Facts>, ide
   return { ...anyone(issuer, subject, { verifiedAt: current ? (f.verified_at?.toISOString() ?? null) : null, org: f.org, email: f.email }), team };
 };
 const FACTS = "select member, guest, org, email, verified_at from core.principal_facts where workspace_id = $1 and issuer = $2 and subject = $3";
-type Snapshot = { ask: string; at: Date; members: Member[] };
+type Snapshot = { at: Date; members: Member[] };
 
-/** The newest members snapshot among the asks `where` selects, with each member's identity facts; undefined when none. */
+/**
+ * The newest members snapshot among the asks `where` selects, with each member's identity facts; undefined when none. Snapshots
+ * recorded at the same instant are read as one, the union of their members: the wider audience holds.
+ */
 async function snapshot(tx: Tx, ws: WorkspaceId, where: { sql: string; args: unknown[] }, now: Date): Promise<Snapshot | undefined> {
   const { rows } = await tx.query(
-    `with newest as (select a.ask_id from core.ask_audiences a join core.asks k on k.workspace_id = a.workspace_id and k.id = a.ask_id
-                     where a.workspace_id = $1 and ${where.sql} order by a.fetched_at desc limit 1)
-     select a.ask_id, a.issuer, a.subject, a.is_agent, a.fetched_at, f.member, f.guest, f.org, f.email, f.verified_at from core.ask_audiences a
+    `with mine as (select a.ask_id, a.fetched_at from core.ask_audiences a join core.asks k on k.workspace_id = a.workspace_id and k.id = a.ask_id
+                   where a.workspace_id = $1 and ${where.sql}),
+          newest as (select distinct ask_id from mine where fetched_at = (select max(fetched_at) from mine))
+     select distinct on (a.issuer, a.subject) a.issuer, a.subject, a.is_agent, a.fetched_at, f.member, f.guest, f.org, f.email, f.verified_at from core.ask_audiences a
      join newest n on n.ask_id = a.ask_id
      left join core.principal_facts f on f.workspace_id = a.workspace_id and f.issuer = a.issuer and f.subject = a.subject
-     where a.workspace_id = $1 order by a.issuer, a.subject`,
+     where a.workspace_id = $1 order by a.issuer, a.subject, a.is_agent`,
     [ws, ...where.args],
   );
   const snap = rows.map((r) => SnapRow.parse(r));
@@ -55,7 +59,7 @@ async function snapshot(tx: Tx, ws: WorkspaceId, where: { sql: string; args: unk
   if (!first) return undefined;
   const identity = await teamIdentity(tx, ws);
   const members = snap.map((r): Member => ({ principal: personOf(r.issuer, r.subject, r, identity, now), agent: r.is_agent }));
-  return { ask: first.ask_id, at: first.fetched_at, members };
+  return { at: first.fetched_at, members };
 }
 const fresh = (s: Snapshot | undefined, now: Date): s is Snapshot => s !== undefined && now.getTime() - s.at.getTime() <= AUDIENCE_FRESH_MS;
 
