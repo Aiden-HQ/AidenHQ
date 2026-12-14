@@ -34,7 +34,14 @@ export function pendingSelfUpdateStore(dir: string): PendingSelfUpdateStore {
         if (e instanceof Error && "code" in e && e.code === "ENOENT") return null;
         throw e;
       }
-      return PendingSelfUpdate.parse(JSON.parse(text));
+      try {
+        return PendingSelfUpdate.parse(JSON.parse(text));
+      } catch (e) {
+        // An unreadable record cannot be trusted, and it would block every start: drop it and let a check offer the release again.
+        console.error("updater: the recorded self-update is unreadable, so it is dropped:", e instanceof Error ? e.message : String(e));
+        rmSync(path, { force: true });
+        return null;
+      }
     },
     async write(r) {
       writeWhole(path, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });

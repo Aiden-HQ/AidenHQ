@@ -160,6 +160,10 @@ describe("a named release is verified before anything is pulled", () => {
     });
     expect(started).toBe(0);
     expect(await pending.read()).toBeNull();
+    // A record a bad write left unreadable is dropped, never a startup failure.
+    writeFileSync(join(dir, "self-update.json"), "{");
+    expect(await pending.read()).toBeNull();
+    expect(existsSync(join(dir, "self-update.json"))).toBe(false);
   });
 
   test("an upstream image is accepted only from its key's own repository", async () => {
