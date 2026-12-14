@@ -656,10 +656,54 @@ test("a stateful app's deploy by an agent is the reviewed one: the hook pins the
   expect(await call("app_deploy", { name: "dash" }, { ref })).toMatchObject({ ok: true, value: { ok: false, detail: expect.stringContaining("use app_deploy_stateful") } });
   expect(a.fake.starts).toHaveLength(0);
   expect(await call("app_rollback", { name: "dash" }, { ref })).toMatchObject({ ok: true, value: { ok: false, detail: expect.stringContaining("rollback needs the owner's approval") } });
-  expect(await call("app_deploy_stateful", { name: "dash", sha: "a".repeat(40) }, { ref })).toMatchObject({ ok: true, value: { ok: true, app: "dash", gen: 1 } });
+  const reviewed = async (sha: string) => (await hook("app_deploy_stateful", { name: "dash", sha }))?.args ?? {};
+  expect(await call("app_deploy_stateful", await reviewed("a".repeat(40)), { ref })).toMatchObject({ ok: true, value: { ok: true, app: "dash", gen: 1 } });
   // Already running and healthy: nothing to deploy.
   expect((await hook("app_deploy_stateful", { name: "dash", sha: "a".repeat(40) }))?.refuse).toContain("already runs");
   expect(await call("app_deploy", { name: "dash", sha: "a".repeat(40) })).toMatchObject({ ok: true, value: { ok: true } });
+}, 120_000);
+
+test("a reviewed stateful deploy runs only over the generation its review read, also once its build has waited", async () => {
+  let building = false;
+  const images = runImages(async (_app, sha) => (building ? { building: true, sha: sha ?? branch.head } : { image: digest(sha === "c".repeat(40) ? 3 : 1), sha: sha ?? branch.head }), {
+    state: async () => ({ state: building ? "building" : "ready" }),
+    change: async () => ({ diff: "diff --git a/migrations/004.sql b/migrations/004.sql\n+alter table t add column d int;\n", truncated: false, subject: "Add d" }),
+  });
+  const a = await runWorld({ images });
+  const as = { module: "apps-platform", agent: "app-maintainer" };
+  const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'app-maintainer'", [a.ws]))[0]?.id);
+  const task = String((await a.q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'deploy', $2, '{\"kind\":\"system\"}', 'owner') returning id", [a.ws, agent]))[0]?.id);
+  await a.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w-2', $2, $3, 0, 1, 'w-2')", [a.ws, agent, task]);
+  await a.q("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, 'w-2', 'run-2')", [a.ws, agent, task]);
+  await a.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-2', $2, $3, 'run-2', 'w-2', 'owner', 1)", [a.ws, agent, task]);
+  const ref = { ws: a.ws, agent, task, attempt: "run-2", fence: 1, authority: "owner" };
+  const reviewed = async (sha: string) => {
+    const r = await a.host.workers.invoke("apps-platform", "hook:args", { connection: "apps", tool: "app_deploy_stateful", args: { name: "dash", sha } }, 30_000, { by: as });
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    return (r.value as { args: Record<string, unknown> }).args;
+  };
+  const call = async (args: Record<string, unknown>) => {
+    const r = await a.host.workers.invoke("apps-platform", "tool:apps.app_deploy_stateful", args, 300_000, { by: as, bound: { connection: "apps", account: "default" }, ref: ref as never });
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    return r.value;
+  };
+  expect(await a.write("app_deploy", { name: "dash", sha: "a".repeat(40) })).toMatchObject({ ok: true, gen: 1 });
+  // Reviewed over generation 1; the owner then deploys b: the reviewed change no longer starts from what runs.
+  const overA = await reviewed("c".repeat(40));
+  expect(await a.write("app_deploy", { name: "dash", sha: "b".repeat(40), image: digest(2) })).toMatchObject({ ok: true, gen: 2 });
+  expect(await call(overA)).toMatchObject({ ok: false, detail: expect.stringContaining("changed since its deploy was reviewed") });
+  expect(a.fake.starts).toHaveLength(2);
+  // Its build outlasts the call: the review's generation rides the waiting ask, and a restart since is caught when it is built.
+  building = true;
+  const since = new Date();
+  expect(await call(await reviewed("c".repeat(40)))).toMatchObject({ ok: true, building: true });
+  expect(await a.write("app_restart", { name: "dash" })).toMatchObject({ ok: true, gen: 3 });
+  building = false;
+  await waitedDeploys(a, 1, since);
+  expect(a.fake.starts).toHaveLength(3);
+  expect(await a.q("select outcome from core.writes where workspace_id = $1 and args->>'waited' = 'true' and created_at > $2", [a.ws, since])).toEqual([{ outcome: expect.objectContaining({ ok: false, detail: expect.stringContaining("changed since its deploy was reviewed") }) }]);
+  // Reviewed over what runs now, it deploys.
+  expect(await call(await reviewed("c".repeat(40)))).toMatchObject({ ok: true, gen: 4 });
 }, 120_000);
 
 test("an agent's stateful deploy goes through the reviewer with the pinned diff; a rejection starts nothing, an approval deploys", async () => {
@@ -791,10 +835,10 @@ test("a replacement names the ask it displaced in the same statement, and names 
   try {
     await client.query('set search_path to "mod_apps_platform"');
     await mod(a, "insert into <m>.pending_deploys (app, req) values ($1, $2)", ["dash", "old-ask"]);
-    expect(await replaceAsk(client, "dash", "new-ask", null, null)).toBe("old-ask");
+    expect(await replaceAsk(client, "dash", "new-ask", null, null, null)).toBe("old-ask");
     // The waited deploy's own claim deletes the row before the newer ask's statement: nothing is displaced, so no wait ends.
     await mod(a, "delete from <m>.pending_deploys where app = $1 and req = $2", ["dash", "new-ask"]);
-    expect(await replaceAsk(client, "dash", "next-ask", null, null)).toBeNull();
+    expect(await replaceAsk(client, "dash", "next-ask", null, null, null)).toBeNull();
   } finally {
     await client.query("reset search_path");
     client.release();

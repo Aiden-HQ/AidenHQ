@@ -5,6 +5,7 @@ import { LIVE_KEPT_MS } from "./builds.ts";
 import { neverDeployed, pendingFirstDeploy } from "./first-deploy.ts";
 import { summary } from "./checks.ts";
 import { checkApp, NoRenderer } from "./render.ts";
+import { running } from "./stateful.ts";
 
 // Deploy, restart and rollback: each is a new generation, rolled out by the kernel (`apps.rollout`:
 // started, proven by its grace, its door checked, routed, else the generation it replaced restored). One operation per app runs at a
@@ -385,10 +386,10 @@ const deploySummary = (app: string, out: unknown): string => {
 /** The app's newest ask becomes `req`, and the ask it displaced is named by that same statement: `null` when there was none to
  *  displace. A waited deploy that claimed (deleted) its own row first is no longer in conflict, so its running deploy is never
  *  ended as superseded by a newer call; one this call did replace can no longer start. */
-export async function replaceAsk(db: Pick<HostApi["db"], "query">, app: string, req: string, grace: number | null, auto: string | null): Promise<string | null> {
+export async function replaceAsk(db: Pick<HostApi["db"], "query">, app: string, req: string, grace: number | null, auto: string | null, reviewedFrom: number | null): Promise<string | null> {
   const { rows } = await db.query(
-    "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now() returning old.req as replaced",
-    [app, req, grace, auto],
+    "insert into pending_deploys (app, req, sha, grace, auto, reviewed_from) values ($1, $2, null, $3, $4, $5) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, reviewed_from = excluded.reviewed_from, handed = false, since = now() returning old.req as replaced",
+    [app, req, grace, auto, reviewedFrom],
   );
   const replaced = rows[0]?.replaced;
   return typeof replaced === "string" ? replaced : null;
@@ -420,8 +421,10 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
     return { ...refused, ...(waited ? { busy: true } : {}) };
   }
-  // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first).
-  // A waited ask is that deploy carried on after its build, the Board's owner is its own approval.
+  // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first, from the
+  // generation its hook pinned). A waited ask is that deploy carried on after its build, the Board's owner is its own approval.
+  const reviewedFrom = o.reviewed && isMap(input) ? input.reviewed_from_generation : undefined;
+  if (o.reviewed && (typeof reviewedFrom !== "number" || !Number.isInteger(reviewedFrom) || reviewedFrom < 0)) return { ok: false, app: name, detail: "this reviewed deploy names no generation its review read: ask for it again (app_deploy_stateful)" };
   if (!o.reviewed && !waited && ctx.call.ref) {
     const stateful = await statefulApp(ctx, name).catch((err: unknown) => unknownStateful(name, err));
     if (typeof stateful !== "boolean") return stateful;
@@ -439,7 +442,7 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     if (asked !== null && !(await isAuto(ctx.db.query, name, asked))) return superseded;
     autoAsk = asked;
     // The ask this one replaces ends with it: its waiting task is told it was superseded, whether or not its build watch survives a restart.
-    const replaced = await replaceAsk(ctx.db, name, req, shorter ?? null, autoAsk);
+    const replaced = await replaceAsk(ctx.db, name, req, shorter ?? null, autoAsk, typeof reviewedFrom === "number" ? reviewedFrom : null);
     if (replaced !== null && replaced !== req) await endDeployWait(ctx, name, replaced, superseded);
   }
   let image = given;
@@ -515,8 +518,14 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
   const out = await exclusive(ctx, name, async (endsAt) => {
     const image = built;
     // Under the claim: this ask must still be the app's newest.
-    const ask = (await ctx.db.query("delete from pending_deploys where app = $1 and req = $2 returning auto", [name, req])).rows[0];
+    const ask = (await ctx.db.query("delete from pending_deploys where app = $1 and req = $2 returning auto, reviewed_from", [name, req])).rows[0];
     if (!ask) return superseded;
+    // A reviewed ask runs only over the generation its review read the change from: another deploy, restart or rollback since
+    // changed what it would run over.
+    if (ask.reviewed_from !== null) {
+      const now = await running(ctx, name);
+      if (now.gen !== Number(ask.reviewed_from)) return { ok: false, app: name, detail: `${name} changed since its deploy was reviewed (the review read the change from ${Number(ask.reviewed_from) ? `generation ${Number(ask.reviewed_from)}` : "no generation"}; ${now.gen ? `generation ${now.gen}` : "none"} runs now): nothing was started; ask for it again (app_deploy_stateful) to review the change from what runs now` };
+    }
     // The reconcile pass's own deploy is what the post-deploy watch may roll back, unless its commit opts out. A trailer that
     // can't be read keeps the watch off.
     // An auto ask a newer push replaced (or whose app stopped auto-deploying) never goes live.

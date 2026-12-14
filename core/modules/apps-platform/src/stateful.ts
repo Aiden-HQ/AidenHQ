@@ -14,14 +14,15 @@ const oneLine = (s: string, max: number) => s.replace(/[\p{Cc}\p{Cf}]/gu, " ").r
 /** A diff that touches a migration, .sql or schema file (file names from `diff --git` headers only, which a hunk can't forge). */
 const touchesMigrations = (diff: string) => diff.split("\n").some((l) => l.startsWith("diff --git ") && /migrat|\.sql\b|schema/i.test(l));
 
-/** The commit running now: the serving generation's, else the newest healthy one's. */
-async function running(ctx: HostApi, name: string): Promise<{ sha: string | null; healthy: boolean }> {
+/** What runs now, as a review reads the change from it: the serving generation and its commit, else the newest healthy one's
+ *  (`gen` 0: none). A reviewed deploy runs only while this is still the same generation (deploy.ts). */
+export async function running(ctx: HostApi, name: string): Promise<{ gen: number; sha: string | null; healthy: boolean }> {
   const s = await ctx.host("apps.status", { name }).catch(() => null);
   const gen = z.object({ gen: z.number(), healthy: z.boolean().optional() }).safeParse(s);
   const serving = gen.success ? (await ctx.db.query("select sha from deploys where app = $1 and gen = $2", [name, gen.data.gen])).rows[0] : undefined;
-  if (serving && typeof serving.sha === "string") return { sha: serving.sha, healthy: gen.success && gen.data.healthy === true };
-  const last = (await ctx.db.query("select sha from deploys where app = $1 and state = 'healthy' and sha is not null order by gen desc limit 1", [name])).rows[0];
-  return { sha: typeof last?.sha === "string" ? last.sha : null, healthy: false };
+  if (gen.success && serving && typeof serving.sha === "string") return { gen: gen.data.gen, sha: serving.sha, healthy: gen.data.healthy === true };
+  const last = (await ctx.db.query("select gen, sha from deploys where app = $1 and state = 'healthy' and sha is not null order by gen desc limit 1", [name])).rows[0];
+  return last && typeof last.sha === "string" ? { gen: Number(last.gen), sha: last.sha, healthy: false } : { gen: 0, sha: null, healthy: false };
 }
 
 export async function statefulArgs(input: unknown, ctx: HostApi): Promise<{ refuse: string } | { args: unknown } | undefined> {
@@ -43,6 +44,7 @@ export async function statefulArgs(input: unknown, ctx: HostApi): Promise<{ refu
         sha: got.sha,
         migration: touchesMigrations(got.diff),
         changes_since: now.sha ?? null,
+        reviewed_from_generation: now.gen,
         diff: got.diff || "(none in the app's directory: a redeploy of its last healthy commit, or a commit that changed only other files)",
         commit_subject_written_by_the_app_author: oneLine(got.subject, 120),
       },
