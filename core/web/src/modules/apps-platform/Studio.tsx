@@ -373,7 +373,8 @@ function Thread({ kind, name, title, task, mates }: { kind: StudioKind; name: st
   const [started, setStarted] = useState<string | undefined>(() => localStorage.getItem(kept) ?? undefined);
   // The request the first send made, kept until its files have landed: a retry resumes there, never files a second request.
   const requests = useRef(sendRequests());
-  const receipt = useRef<{ task: string; identifier: string; attached: number; text: string } | null>(null);
+  const receipt = useRef<{ task: string; identifier: string; attached: File[]; text: string } | null>(null);
+  const followUps = useRef(sendRequests());
   const ref = task ?? started;
   const builder = builders?.[kind];
   const request = useRequestTask(ref);
@@ -394,17 +395,18 @@ function Thread({ kind, name, title, task, mates }: { kind: StudioKind; name: st
     if (!receipt.current) {
       const body = `About the ${KIND[kind].what} “${title}” (${name}): ${text}`;
       const { identifier, task } = await chatApi.start(builder.key, body, requests.current.idFor(body));
-      receipt.current = { task, identifier, attached: 0, text };
+      receipt.current = { task, identifier, attached: [], text };
     }
     const r = receipt.current;
     // Words edited after the failure follow the request as a comment.
     if (text.trim() && text !== r.text) {
-      await tasksApi.comment(r.task, text);
+      await tasksApi.comment(r.task, text, { request: followUps.current.idFor(text) });
+      followUps.current.landed();
       r.text = text;
     }
-    for (const f of files.slice(r.attached)) {
+    for (const f of files.filter((x) => !r.attached.includes(x))) {
       await chatApi.attach(r.task, f);
-      r.attached += 1;
+      r.attached.push(f);
     }
     requests.current.landed();
     receipt.current = null;

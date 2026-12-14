@@ -47,9 +47,10 @@ export function AgentHandbook({ page, live }: { page: AgentPage; live: ReturnTyp
 function TextField({ title, hint, field, d, agentId, resetNote, live, rows }: { title: string; hint: string; field: "rules" | "handbook"; d: ReturnType<ReturnType<typeof useFieldDrafts>>; agentId: string; resetNote: string; live: ReturnType<typeof useLiveSave>; rows: number }) {
   const send = async (v: string | null) => {
     try {
-      await live.save([agentChange(agentId, field, v, d.base)]);
+      return await live.save([agentChange(agentId, field, v, d.base)]);
     } catch (e) {
       live.fail(e);
+      return false;
     }
   };
   const emptyRules = field === "rules" && d.draft.trim() === "";
@@ -58,7 +59,7 @@ function TextField({ title, hint, field, d, agentId, resetNote, live, rows }: { 
       <textarea className="ui-input agp-text" aria-label={title} rows={rows} spellCheck readOnly={live.busy} value={d.draft} onChange={(e) => d.set(e.target.value)} />
       <div className="agp-hb-actions">
         {d.conflict && <FieldConflict keepMine={d.keepMine} useTheirs={d.useTheirs} disabled={live.busy} />}
-        <Button variant="quiet" title={resetNote} disabled={live.busy || d.conflict} onClick={() => (d.useTheirs(), void send(null))}>Reset</Button>
+        <Button variant="quiet" title={resetNote} disabled={live.busy || d.conflict} onClick={() => void send(null).then((ok) => ok && d.follow())}>Reset</Button>
         <Button variant="quiet" disabled={!d.dirty && !d.conflict} onClick={d.useTheirs}>Discard</Button>
         <Button variant="primary" disabled={live.busy || d.conflict || !d.dirty || (emptyRules && d.value === "")} onClick={() => (emptyRules && d.set(""), void send(emptyRules ? null : d.draft))}>Save</Button>
       </div>

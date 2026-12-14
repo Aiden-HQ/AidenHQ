@@ -99,7 +99,7 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
   const dirty = rows.filter((r) => drafts(r.field).dirty);
   const conflicted = rows.some((r) => drafts(r.field).conflict);
   const bad = dirty.map((r) => problem(drafts(r.field).draft, r.max)).find(Boolean);
-  const send = (changes: { subject: SettingRow["subject"]; value: unknown; base: number }[]) => live.save(changes).catch((e: unknown) => live.fail(e));
+  const send = (changes: { subject: SettingRow["subject"]; value: unknown; base: number }[]) => live.save(changes).catch((e: unknown) => (live.fail(e), false));
   return (
     <Section title="How it is described" hint="Teammates read this to decide who gets a task. Your wording replaces the module's until you reset it.">
       <div className="agp-described">
@@ -121,7 +121,7 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
                 <span>{row?.overridden ? (def ? `The module says: ${def}` : "Your wording") : hint}</span>
                 {d.conflict && <FieldConflict keepMine={d.keepMine} useTheirs={d.useTheirs} disabled={live.busy} />}
                 {row?.overridden && def !== undefined && (
-                  <Button variant="quiet" disabled={live.busy} onClick={() => row && (d.useTheirs(), void send([{ subject: row.subject, value: null, base: row.rev }]))}>Reset</Button>
+                  <Button variant="quiet" disabled={live.busy} onClick={() => row && void send([{ subject: row.subject, value: null, base: row.rev }]).then((ok) => ok && d.follow())}>Reset</Button>
                 )}
               </div>
             </div>

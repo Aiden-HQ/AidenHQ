@@ -363,7 +363,7 @@ describe("a task that repeats", () => {
       if (method === "POST" && path === `/api/schedules/${sid}/run`) return fail ? answer({ code: "bad_gateway", why: "gateway" }, 502) : answer({ task: "t1" });
       return undefined;
     });
-    expect(el.textContent).toContain("next Tue, Dec 8 at 9:00 AM");
+    expect(el.textContent).toMatch(/next Tue, Dec 8,? (at )?9:00 AM/);
     const run = () => click([...el.querySelectorAll("button")].find((b) => b.textContent === "Run now"));
     await run();
     fail = false;

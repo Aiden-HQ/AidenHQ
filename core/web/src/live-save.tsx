@@ -132,6 +132,8 @@ export function useFieldDrafts(sources: FieldSource[]) {
       set: (draft: string) => put(s, { ...v, draft }),
       keepMine: () => put(s, { draft: v.draft, value: s.value, base: s.base }),
       useTheirs: () => put(s, { draft: s.value, value: s.value, base: s.base }),
+      /** Lets go of the draft: the field follows the page again (after a Reset that landed). */
+      follow: () => setHeld(({ [s.key]: _, ...rest }) => rest),
     };
   };
 }

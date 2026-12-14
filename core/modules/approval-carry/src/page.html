@@ -57,7 +57,7 @@
     pending[change.repo] = sent;
     tool("approval_carry_configure", sent).then(
       (out) => { const proposed = Array.isArray(out?._aidenhq?.settings_change) && out._aidenhq.settings_change.length > 0; say(proposed ? `${what}: Save in the bar above applies it.` : "That is how it is already.", false); },
-      (e) => { pending[change.repo] = before; say(e.message, true); });
+      (e) => { if (pending[change.repo] === sent) pending[change.repo] = before; say(e.message, true); });
   }
 
   // The words a verdict shows: what it means for the pull request, from the module's own reason code.
