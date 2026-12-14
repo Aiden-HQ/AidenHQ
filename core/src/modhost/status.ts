@@ -44,7 +44,9 @@ const newestObservedAt = new Map<string, number>();
 // names the account stays strictly ordered: a newer one may name another.
 const newestFailedAt = new Map<string, number>();
 // Consecutive no-answer exchanges per connection with no answer between. In memory only: a restart forgetting it is fine.
-const unavailableStreak = new Map<string, number>();
+const unavailableStreak = new Map<string, { n: number; at: number }>();
+/** Whether a no-answer exchange was just counted for the connection and no answer has followed: a blip waiting for its second. */
+export const hasUnavailableBlip = (ws: WorkspaceId, connection: string): boolean => unavailableStreak.has(`${ws}/${connection}`);
 /** How many exchanges in a row must find the vendor not answering before the connection reads as an outage. One failed call among answered ones is a blip, not an outage. */
 const OUTAGE_AFTER_FAILURES = 2;
 
@@ -93,10 +95,9 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   // A lines-only write observed nothing about the connection's health, so it orders nothing.
   const observedAt = s.observedAt ?? (s.keepSuccess ? undefined : at.getTime());
   if (observedAt !== undefined && s.status !== "disabled" && !s.forget && !ordered(ws, connection, observedAt, s.status === "connected" && s.account === undefined)) return { changed: false };
-  if (s.forget) {
-    signedOutAt.set(`${ws}/${connection}`, Date.now());
-    unavailableStreak.delete(`${ws}/${connection}`);
-  }
+  if (s.forget) signedOutAt.set(`${ws}/${connection}`, Date.now());
+  // Any report but a lines-only write is a new fact about the connection (a sign-in lapsed or renewed, a check passed): the count starts over.
+  if (!s.keepSuccess) unavailableStreak.delete(`${ws}/${connection}`);
   const next = {
     status: s.status,
     // A sign-in that no longer fits says why. A `problem` row always carries words (`connections_problem`): a reporter with none
@@ -185,11 +186,15 @@ export async function reportHealth(tx: Tx, ws: WorkspaceId, connection: string, 
   if (!row || !ordered(ws, connection, h.observedAt, h.health === "ok")) return { changed: false };
   const key = `${ws}/${connection}`;
   if (h.health === "ok") unavailableStreak.delete(key);
-  else if (row.status === "connected") unavailableStreak.set(key, (unavailableStreak.get(key) ?? 0) + 1);
+  else if (row.status === "connected") {
+    // Two reports of one exchange (a 401 and its failed refresh) share a start time: only a strictly later start is another exchange.
+    const was = unavailableStreak.get(key);
+    if (!was || h.observedAt > was.at) unavailableStreak.set(key, { n: (was?.n ?? 0) + 1, at: h.observedAt });
+  }
   const r =
     h.health === "ok"
       ? row.status === "problem" && row.outage_since ? await reportStatus(tx, ws, connection, { status: "connected", observedAt: h.observedAt }) : { changed: false }
-      : row.status === "connected" && (unavailableStreak.get(key) ?? 0) >= OUTAGE_AFTER_FAILURES ? await reportStatus(tx, ws, connection, { status: "problem", problem: h.why, outage: true, observedAt: h.observedAt }) : { changed: false };
+      : row.status === "connected" && (unavailableStreak.get(key)?.n ?? 0) >= OUTAGE_AFTER_FAILURES ? await reportStatus(tx, ws, connection, { status: "problem", problem: h.why, outage: true, observedAt: h.observedAt }) : { changed: false };
   return "kind" in r ? { changed: false } : r;
 }
 

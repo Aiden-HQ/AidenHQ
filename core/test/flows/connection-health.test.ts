@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { AgentId, AttemptId, TaskId, type WorkspaceId } from "../../src/kinds/index.ts";
-import { createMcp, netPolicy, reportNeed } from "../../src/modhost/index.ts";
+import { createMcp, netPolicy, reportNeed, reportStatus } from "../../src/modhost/index.ts";
 import { until } from "../until.ts";
 import { closeSignin, setup } from "../signin-world.ts";
 
@@ -282,4 +282,17 @@ test("a refused sign-in asks for a reconnect at once, not after a second failure
   c.s.v.cfg.revoked = true;
   expect(await c.read()).toMatchObject({ kind: "failed", unauthorized: true });
   expect(await c.row()).toMatchObject({ status: "needs_connect" });
+});
+
+test("two reports of one exchange count once, and a sign-in report starts the count over", async () => {
+  const c = await connected();
+  const t0 = Date.now();
+  const observe = c.s.w.host.credentials.observe;
+  await observe("sgn-dyn", "unavailable", t0, "down");
+  await observe("sgn-dyn", "unavailable", t0, "down");
+  expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
+  await c.s.w.core.store.tx((tx) => reportStatus(tx, c.s.w.ws, "sgn-dyn", { status: "needs_connect", observedAt: t0 + 5 }));
+  await c.s.w.core.store.tx((tx) => reportStatus(tx, c.s.w.ws, "sgn-dyn", { status: "connected", observedAt: t0 + 6 }));
+  await observe("sgn-dyn", "unavailable", t0 + 10, "down");
+  expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
 });
