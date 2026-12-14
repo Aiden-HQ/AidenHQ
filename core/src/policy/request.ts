@@ -101,6 +101,24 @@ export async function recordAsk(
   return { id: z.uuid().parse(rows[0]?.id), first: false };
 }
 
+/**
+ * Whether a conversation's thread holds an ask still waiting for its reply (open, or its reply in flight): a source asks it before
+ * it drops a reply it would otherwise keep out of the log, because the usefulness gate re-reads the log for someone else's answer.
+ * `resource` is the channel or chat and `thread` the thread's root id; the ask is the root itself (its message ends in that id) or
+ * was made inside the thread.
+ */
+export async function openAskThread(db: Pick<Tx, "query">, ws: WorkspaceId, a: { connection: string; ns: string; resource: string; thread: string }): Promise<boolean> {
+  const base = `${a.connection}|${a.ns}|${a.resource}|`;
+  const { rowCount } = await db.query(
+    `select 1 from core.asks
+      where workspace_id = $1 and reply_state in ('open', 'reserved') and starts_with(conversation, $2)
+        and (conversation = $2 || $3 or starts_with(conversation, $2 || $3 || '|') or regexp_replace(message, '^.*:', '') = $3)
+      limit 1`,
+    [ws, base, a.thread],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
 export type Decision = { policy: string | null; ask: string | null; stage: "admit" | "call" | "deliver" | "gate" | "limit"; outcome: "allowed" | "refused"; code?: RequestCode | "not_granted"; detail?: string };
 /** One admission, call, delivery, gate or limit decision: every refusal leaves one. */
 export async function recordDecision(tx: Tx, ws: WorkspaceId, d: Decision): Promise<void> {

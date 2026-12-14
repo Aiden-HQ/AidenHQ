@@ -87,6 +87,8 @@ export const HostFns = {
   // Sources.
   "sources.push": fn(Envelope),
   "sources.read": fn(z.strictObject({ name: z.string().min(1), params: z.array(z.unknown()).default([]) })),
+  // Whether a thread of the source's own connection holds an ask still waiting for its reply: a chat source keeps such a thread's replies in the log whoever wrote them.
+  "sources.open_ask_thread": fn(z.strictObject({ ns: z.string(), resource: z.string().min(1), thread: z.string().min(1) }), z.looseObject({ open: z.boolean() })),
   "sources.accounts": fn(none, z.looseObject({ accounts: z.array(z.string()) })),
   "sources.gap": fn(z.strictObject({ scopes: z.array(z.string().min(1)).max(1000).optional(), from: z.iso.datetime({ offset: true }).optional() }), z.looseObject({ owed: z.literal(true) })),
   "sources.wake": fn(none, z.looseObject({ woken: z.literal(true) })),

@@ -1,6 +1,7 @@
 import { DeclResult, HostFns, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
+import { openAskThread } from "../policy/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { applySchema, recordConnection, connectAccount, owe, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook, type Summon } from "../sources/index.ts";
 import { errText, log } from "../kinds/index.ts";
@@ -145,6 +146,16 @@ export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: Workspac
       const r = await d.reader.read(d.ws, { module: call.module.name }, src.decl, a.name, a.params, Math.max(1, call.deadline - Date.now()));
       if ("refused" in r) throw new HostRefused(r.refused);
       return r;
+    },
+    declared,
+  );
+  // Whether a thread of the calling source's own connection holds an open ask (`openAskThread`).
+  host.registerHostFn(
+    "sources.open_ask_thread",
+    HostFns["sources.open_ask_thread"].args,
+    async (call, args) => {
+      const { src } = callerSource(call, d.source);
+      return { open: await openAskThread(d.store.pool, d.ws, { connection: src.connection, ...HostFns["sources.open_ask_thread"].args.parse(args) }) };
     },
     declared,
   );

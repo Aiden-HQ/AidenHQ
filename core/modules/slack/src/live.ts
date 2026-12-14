@@ -178,6 +178,9 @@ export const pushFor = (ctx: Host): Push => ({
   async read(name, params) {
     return readOf(ctx, name, params);
   },
+  async openAsk(team, channel, thread) {
+    return field(await ctx.host("sources.open_ask_thread", { ns: team, resource: channel, thread }), "open") === true;
+  },
   async appOf(agent) {
     const r = (await ctx.db.query("select agent, app_id, bot_user from mod_slack.agent_apps where agent = $1 and state = 'connected'", [agent])).rows[0];
     return r ? { agent: String(r.agent), app_id: String(r.app_id), bot_user: String(r.bot_user) } : undefined;

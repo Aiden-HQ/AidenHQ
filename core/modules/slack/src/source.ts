@@ -732,6 +732,8 @@ export type Push = {
   ask(account: string): (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>;
   // The source's own read SQL (the workspace's known bots).
   read: Env["read"];
+  // Whether the kernel holds an ask still waiting for its reply in a thread of this team's channel.
+  openAsk(team: string, channel: string, thread: string): Promise<boolean>;
   // The verified own app of an agent: its app, its bot and its workspace.
   appOf(agent: string): Promise<{ agent: string; app_id: string; bot_user: string } | undefined>;
   // A pairing code the user sent the bot in a DM, kept until the delivery's event is committed (the kernel has accepted the
@@ -854,11 +856,12 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     const route = routeFor(push.read, team, paired, dm);
     await route.observe?.(str(ev.text) ?? "");
     let mapped = await withContext(push.read, team, eventOf(p, owner, route), str(ev.channel), str(ev.ts), owner);
-    // A reply in a thread the warehouse knows the owner is in is needed too, whoever it names.
+    // A reply in a thread the warehouse knows the owner is in is needed too, whoever it names, and so is one under an ask the kernel
+    // still holds open: the usefulness gate re-reads the thread for someone else's answer before an agent's reply goes out.
     const thread = str(ev.thread_ts);
     if (mapped && !mapped.needed && thread && thread !== str(ev.ts) && channel !== "-") {
       const rows = await push.read("thread_known", [team, channel, thread, owner ?? "-", Object.keys(botsOf(paired))]);
-      if (rows.length) mapped = { ...mapped, needed: true };
+      if (rows.length || (await push.openAsk(team, channel, thread))) mapped = { ...mapped, needed: true };
     }
     // A pin is state as well as an event: the scope's held pins follow it, so the daily listing announces nothing already seen.
     if (mapped?.event.kind === "reaction_added" || mapped?.event.kind === "reaction_removed") {
