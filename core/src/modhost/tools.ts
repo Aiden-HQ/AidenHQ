@@ -235,6 +235,9 @@ export function createToolHost(d: Deps): ToolHost {
       const sole = held.length === 1 ? held[0] : undefined;
       const target = c.account === undefined && sole !== undefined && named.includes("@") ? sole.account : named;
       account = target;
+      // The module's schema names an account by its short Connections name, so the resolved account replaces an
+      // address-shaped selector before the module validates the arguments: a mailbox address can be longer than that cap.
+      if (target !== named && isMap(args)) args = { ...args, account: target };
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
       // A named account must be one the kernel holds a credential for; it is never sent through another. One the kernel
       // bound is looked up by its exact name: the name "default" is never the current default.

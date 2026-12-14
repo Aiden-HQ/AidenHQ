@@ -30,7 +30,7 @@ const ask = async (input, ctx) => {
 };
 export default defineModule({
   tools: { mail: { search: ask, read_one: ask } },
-  hooks: { tools: () => ({ mail: { search: { input_schema: { type: "object", properties: { account: { type: "string" } } } }, read_one: { input_schema: { type: "object", properties: { account: { type: "string" } } } } } }) },
+  hooks: { tools: () => ({ mail: { search: { input_schema: { type: "object", properties: { account: { type: "string", maxLength: 64 } } } }, read_one: { input_schema: { type: "object", properties: { account: { type: "string", maxLength: 64 } } } } } }) },
 });
 `;
 
@@ -109,7 +109,9 @@ test("a sole connected account also answers to its mailbox address", async () =>
   expect(v.seen).toHaveLength(0);
   await w.host.credentials.remove("mail", "home");
   expect(await call("search", { account: "owner@example.com" })).toEqual({ kind: "ok", result: { seen: { mailbox: "work" }, bound: "work" } });
-  expect(v.seen).toHaveLength(1);
+  // A valid address can be longer than the module's 64-character account selector: the resolved name must replace it.
+  expect(await call("search", { account: `${"a".repeat(64)}@example.com` })).toEqual({ kind: "ok", result: { seen: { mailbox: "work" }, bound: "work" } });
+  expect(v.seen).toHaveLength(2);
   await w.host.credentials.put("mail", "home", { access_token: "token-home" });
 }, 30_000);
 
