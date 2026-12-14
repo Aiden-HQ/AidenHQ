@@ -124,8 +124,8 @@ test("an issue whose changelog failed is read again by the next pass", () => {
 }, 120_000);
 
 test("a rejected nextPageToken restarts the walk with no gap or duplicate", () => {
-  let rejected = false;
-  // The search right after the refusal: a restart from the walk's checkpoint sends no page token.
+  let refusedJql: string | undefined;
+  // The refused walk's own next search: a restart from its checkpoint sends the same query with no page token.
   let after: Record<string, unknown> | undefined;
   return withWorld(
     suite,
@@ -133,19 +133,20 @@ test("a rejected nextPageToken restarts the walk with no gap or duplicate", () =
       v.fill(120);
       await w.connect();
       await w.settle();
-      expect(rejected).toBe(true);
+      expect(refusedJql).toBeDefined();
       expect(after).toBeDefined();
       expect(after?.nextPageToken).toBeUndefined();
       expect((await w.rows("issue")).length).toBe(120);
     },
     {
+      pin: true,
       wrap: (vendor) => (tool, args) => {
         if (tool === "searchJiraIssuesUsingJql") {
-          if (rejected && after === undefined) after = args;
-          else if (args.nextPageToken !== undefined && !rejected) {
-            rejected = true;
+          if (refusedJql === undefined && args.nextPageToken !== undefined && args.view === "full" && typeof args.jql === "string") {
+            refusedJql = args.jql;
             throw new Error("The nextPageToken is invalid or has expired");
           }
+          if (refusedJql !== undefined && after === undefined && args.jql === refusedJql) after = args;
         }
         return vendor(tool, args);
       },
