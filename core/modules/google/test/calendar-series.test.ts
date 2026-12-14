@@ -3,13 +3,15 @@ import { calendarWrites } from "../src/calendar-writes.ts";
 import { GOOGLE, GoogleApiError } from "../src/client.ts";
 
 const zone = "America/New_York";
-const ctx = (items: unknown[], held: unknown) => ({
+const ctx = (items: unknown[], held: unknown, byId: Record<string, unknown> = {}) => ({
   g: {
     api: GOOGLE,
     get: async (schema: { parse(x: unknown): unknown }, url: unknown) => {
       const path = new URL(String(url)).pathname;
       if (path.endsWith("/events/master")) return schema.parse(held);
-      if (path.includes("/events/")) throw new GoogleApiError("not found", 404);
+      const id = path.includes("/events/") ? decodeURIComponent(path.split("/events/")[1] ?? "") : undefined;
+      if (id !== undefined && byId[id] !== undefined) return schema.parse(byId[id]);
+      if (id !== undefined) throw new GoogleApiError("not found", 404);
       return schema.parse({ items, timeZone: zone });
     },
   },
@@ -31,9 +33,12 @@ test("a replacement series leaves the old series out of the conflict check, neve
   const held = { id: "master", organizer: { self: true }, start: { dateTime: "2030-02-24T01:00:00-05:00", timeZone: zone }, end: { dateTime: "2030-02-24T02:00:00-05:00", timeZone: zone }, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=SU"] };
   const old = { id: "feb24", recurringEventId: "master", status: "confirmed", start: { dateTime: "2030-02-24T01:00:00-05:00" }, end: { dateTime: "2030-02-24T02:00:00-05:00" } };
   const busy = { id: "busy", summary: "Busy", status: "confirmed", start: { dateTime: "2030-02-24T01:45:00-05:00" }, end: { dateTime: "2030-02-24T01:50:00-05:00" } };
-  const create = (items: unknown[], extra: Record<string, unknown> = {}) => calendarWrites.calendar_create_event!.plan({ title: "Weekly 1:1", start: "2030-02-24T01:30:00-05:00", end: "2030-02-24T02:30:00-05:00", timezone: zone, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=SU"], request_key: "replace-1", send_updates: "none", ...extra }, ctx(items, held) as never);
+  const create = (items: unknown[], extra: Record<string, unknown> = {}, byId: Record<string, unknown> = {}) => calendarWrites.calendar_create_event!.plan({ title: "Weekly 1:1", start: "2030-02-24T01:30:00-05:00", end: "2030-02-24T02:30:00-05:00", timezone: zone, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=SU"], request_key: "replace-1", send_updates: "none", ...extra }, ctx(items, held, byId) as never);
   // Moving the meeting 30 minutes later overlaps its old first occurrence: it blocks until the old series is named as replaced.
   await expect(create([old])).rejects.toThrow("already holds");
   expect(await create([old], { replaces: "master" })).toMatchObject({ requests: [{ method: "POST" }] });
   await expect(create([old, busy], { replaces: "master" })).rejects.toThrow('"Busy" already holds');
+  // replaces takes the existing series master, not one occurrence or an unknown id.
+  await expect(create([old], { replaces: "feb24" }, { feb24: old })).rejects.toThrow("not a repeating series");
+  await expect(create([old], { replaces: "missing" })).rejects.toThrow("no event missing");
 });
