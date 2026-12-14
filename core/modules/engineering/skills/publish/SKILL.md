@@ -5,8 +5,8 @@ description: "Publishes a branch with `aidenhq publish` and its PR with pr_open 
 
 # Publishing a branch
 
-1. **Simplify** before a branch's first publish, unless the change stays in one file and changes no exported function,
-   type or schema: send the advisor (`advisor_ask`) your plan and the diff (`git diff origin/<base>...HEAD`, read first:
+1. **Simplify** before a branch's first publish (or first `aidenhq apply`), unless the change stays in one file and
+   changes no exported function, type or schema. On that branch, its work committed, send the advisor (`advisor_ask`) your plan and the diff (`git diff origin/<base>...HEAD`, read first:
    send excerpts, never credentials or bulk private data) and ask what to delete, merge or reuse. Apply what fits, rerun
    the checks and commit.
 2. **Self-review each branch at its current head.** Commit, check the branch out, and from the repo's clone run:
