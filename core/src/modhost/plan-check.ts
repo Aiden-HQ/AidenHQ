@@ -504,6 +504,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     for (const j of openers) if (!plan.requests.some((r, i) => i > j && viaRef(verify, pointerGet(r.body, pt?.at ?? ""), openers))) return `request ${j}: an opening request must be what a later request's recipient refers to`;
   }
   if (verify.requests !== undefined && plan.requests.length !== verify.requests) return `the plan holds ${plan.requests.length} request(s), and the tool sends exactly ${verify.requests}`;
+  if (signs !== undefined && plan.requests.length === 0) return "a signing tool sends its signed text, so its plan cannot be empty";
   const scoped = new Set([...recipients(verify), ...(verify.content ? [verify.content] : [])].filter((pt) => pt.route !== undefined && fieldAt(args, pt.arg) !== undefined));
   const hasExpect = plan.requests.some((q) => q.expect !== undefined);
   for (const [i, req] of plan.requests.entries()) {

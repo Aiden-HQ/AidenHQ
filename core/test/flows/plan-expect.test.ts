@@ -41,6 +41,11 @@ test("an empty plan still fails when the tool requires a request count or a rout
   expect(await checkPlan(connection, { tool: { verify: routed }, plan: { requests: [] }, args: {}, allowHttp: false })).toBeUndefined();
 });
 
+test("an empty plan is refused for a signing tool, which must send its signed text", async () => {
+  const signed = { format: "json" as const, routes: ["POST /v1/messages"], content: { arg: "body", at: "/body" } };
+  expect(await checkPlan(connection, { tool: { signs: "body", verify: signed }, plan: { requests: [] }, args: { body: "hello" }, allowHttp: false })).toContain("signed text");
+});
+
 test("read-backs are GETs after the plan's one write, one or many, and no write may follow one", async () => {
   // One write then one read-back (the single restore), and one write then a read-back per thread (a batch restore).
   expect(await check([write, readBack])).toBeUndefined();
