@@ -60,9 +60,13 @@ const ROUTING_FIELDS = ["provider", "models", "route", "preset", "plugins", "tra
 // Each route's output bound, as its upstream reads it. Chat's two spellings collapse to `max_tokens`.
 const OUTPUT_FIELD: Record<ModelRoute, string> = { responses: "max_output_tokens", "chat/completions": "max_tokens", messages: "max_tokens" };
 // Tools the harness runs itself, per route; any other (a vendor's web search, code interpreter, MCP connector) is
-// billed per use outside the reservation, so it is refused.
+// billed per use outside the reservation, so it is dropped from the request.
 const CLIENT_TOOLS: Record<ModelRoute, Set<string>> = { responses: new Set(["function", "custom", "local_shell"]), "chat/completions": new Set(["function"]), messages: new Set(["custom"]) };
 const DEFAULT_TOOL: Record<ModelRoute, string | undefined> = { responses: undefined, "chat/completions": undefined, messages: "custom" };
+// A request may carry arbitrarily many tools the harness cannot run: only the first few get their own warning.
+const DROPPED_TOOL_WARNINGS = 5;
+// Tool choices that name no particular tool: with a surviving tool they stay valid as they are.
+const GENERIC_TOOL_CHOICES = new Set(["auto", "none", "required", "any"]);
 const HOLD_MS = 90_000;
 const JSON_MAX = 8 * 1024 * 1024;
 const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
@@ -262,6 +266,49 @@ async function recordLostArguments(store: Store, ws: WorkspaceId, lost: { affini
 
 const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
+// A tool's name wherever its route puts it: top-level (Responses, Anthropic), nested under `function` (Chat Completions).
+function toolName(t: unknown): string | undefined {
+  if (!isMap(t)) return undefined;
+  if (typeof t["name"] === "string") return t["name"];
+  const fn = t["function"];
+  return isMap(fn) && typeof fn["name"] === "string" ? fn["name"] : undefined;
+}
+
+// Every name a surviving tool answers to, including a namespace's members.
+function keptToolNames(kept: unknown[]): Set<string> {
+  const names = new Set<string>();
+  for (const t of kept) {
+    const name = toolName(t);
+    if (name !== undefined) names.add(name);
+    if (isMap(t) && Array.isArray(t["tools"])) {
+      for (const m of t["tools"]) {
+        const member = toolName(m);
+        if (member !== undefined) names.add(member);
+      }
+    }
+  }
+  return names;
+}
+
+/**
+ * A `tool_choice` must match the tools that survive the filter: an upstream refuses a choice naming a tool the request no
+ * longer carries, and filtering must never quietly turn a caller's explicit constraint into a different call. `auto`,
+ * `none` and no choice go on as they came; an explicit choice that cannot be honored is a 400.
+ */
+function reconcileToolChoice(body: Record<string, unknown>, kept: unknown[]): Response | undefined {
+  const choice = body["tool_choice"];
+  if (choice === undefined) return;
+  const type = typeof choice === "string" ? choice : isMap(choice) && typeof choice["type"] === "string" ? choice["type"] : undefined;
+  if (type === undefined) return;
+  if (GENERIC_TOOL_CHOICES.has(type)) {
+    if ((type === "required" || type === "any") && kept.length === 0) return error(400, "bad_request", "tool_choice requires a tool, but this harness runs none of the request's tools");
+    return;
+  }
+  const name = toolName(choice);
+  const exists = name !== undefined ? keptToolNames(kept).has(name) : kept.some((t) => isMap(t) && t["type"] === type);
+  if (!exists) return error(400, "bad_request", `tool_choice names ${(name ?? type).slice(0, 80)}, a tool this harness does not run`);
+}
+
 // The request as it goes upstream, and what it may cost: its input at the list price (bytes / 3 as tokens) plus its
 // output bound, which is always written into the body (the model's ceiling when the request sets none), so the upstream
 // never generates more than was reserved. ZDR is written last, so nothing in the body can unset it.
@@ -279,10 +326,36 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   const search = (t: unknown) => web && route === "responses" && isMap(t) && t["type"] === "web_search";
   const allowed = (t: unknown) => client(t) || search(t) || (route === "responses" && isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) && t["tools"].every(client));
   const tools = body["tools"];
-  if (tools !== undefined && (!Array.isArray(tools) || !tools.every(allowed))) {
+  if (tools !== undefined && !Array.isArray(tools)) {
     return error(403, "not_allowed", "only tools the harness runs itself may be sent: a vendor's own tool is billed outside the call's reservation");
   }
-  const searches = Array.isArray(tools) && tools.some(search);
+  if (Array.isArray(tools)) {
+    // One entry the harness does not run is billed outside the reservation: drop it, never the whole call. The request's
+    // array is unbounded, so only a few entries are named in the log and the rest are counted on one line.
+    const kept: unknown[] = [];
+    const examples: string[] = [];
+    let dropped = 0;
+    for (const t of tools) {
+      if (allowed(t)) {
+        kept.push(t);
+        continue;
+      }
+      dropped++;
+      if (examples.length < DROPPED_TOOL_WARNINGS) {
+        const type = (isMap(t) && typeof t["type"] === "string" ? t["type"] : "none").slice(0, 80);
+        const name = isMap(t) && typeof t["name"] === "string" ? ` name ${t["name"].slice(0, 80)}` : "";
+        examples.push(`type ${type}${name}`);
+      }
+    }
+    body["tools"] = kept;
+    for (const one of examples) log("warn", "sandbox gateway", `dropping a tool the harness does not run: ${one}`);
+    if (dropped > examples.length) log("warn", "sandbox gateway", `dropping ${dropped} tools the harness does not run: ${examples.length} named above, ${dropped - examples.length} more`);
+    if (dropped > 0) {
+      const unsatisfiable = reconcileToolChoice(body, kept);
+      if (unsatisfiable) return unsatisfiable;
+    }
+  }
+  const searches = Array.isArray(body["tools"]) && body["tools"].some(search);
   const field = OUTPUT_FIELD[route];
   const given = route === "chat/completions" ? (body["max_completion_tokens"] ?? body["max_tokens"]) : body[field];
   // A bound the harness set must be one the upstream accepts; absent, the model's listed ceiling is written.

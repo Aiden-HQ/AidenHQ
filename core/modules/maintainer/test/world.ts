@@ -24,8 +24,9 @@ export default {
       if (a.number === 15) throw new Error("GitHub 502");
       if (a.number === 17) return { repo: a.repo, number: a.number, pull_request: true, events: [] };
       if (a.number === 13) return { repo: a.repo, number: a.number, events: [], unreadable: "#13's timeline is longer than 1000 events" };
-      // needs-decision history is per issue: 25 and 27 carry it now, 44 carried it and lost it, and 9's label test files the row.
-      const decision = { 9: "labeled", 25: "labeled", 27: "labeled", 44: "unlabeled" };
+      // needs-decision history is per issue: 25, 27 and 31 carry it trusted, 26 (even) carries it from an untrusted account, 44 carried
+      // it and lost it, and 9's label test files the row.
+      const decision = { 9: "labeled", 25: "labeled", 26: "labeled", 27: "labeled", 31: "labeled", 44: "unlabeled" };
       if (a.label === "needs-decision" && decision[a.number] === undefined) return { repo: a.repo, number: a.number, events: [] };
       const labels = a.label ? [a.label] : ["agent-fix", "agent-build", "needs-decision"];
       return { repo: a.repo, number: a.number, events: labels.map((label) => ({ label, action: label === "needs-decision" && decision[a.number] ? decision[a.number] : "labeled", trusted: a.number % 2 === 1, created_at: "2000-01-01T00:00:00Z", actor: a.number === 25 ? "fleet[bot]" : "owen", app_id: a.number === 25 ? 9 : null })) };
@@ -44,6 +45,7 @@ export default {
       { number: 21, author: "ann", member: false, labels: [], created_at: ago(2), updated_at: ago(1), fleet_filed: true },
       { number: 23, author: "bo", member: true, labels: ["agent-fix"], created_at: ago(2), updated_at: ago(1) },
       { number: 25, author: "cy", member: false, labels: ["needs-decision"], created_at: ago(9), updated_at: ago(1), fleet_filed: true },
+      { number: 26, author: "cy", member: false, labels: ["needs-decision"], created_at: ago(9), updated_at: ago(1) },
       { number: 27, author: "cy", member: true, labels: ["agent-fix", "needs-decision"], created_at: ago(9), updated_at: ago(1) },
       { number: 31, author: "di", member: false, labels: ["agent-fix"], created_at: ago(9), updated_at: ago(1) },
       { number: 40, author: "ed", member: false, labels: ["question"], created_at: ago(30), updated_at: "2026-11-01T00:00:00Z", fleet_filed: true },

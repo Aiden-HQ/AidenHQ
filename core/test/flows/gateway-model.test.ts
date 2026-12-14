@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { AttemptId } from "../../src/kinds/index.ts";
 import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING } from "../../src/models/index.ts";
@@ -306,8 +306,9 @@ const rows: Row[] = [
     asks: [
       { body: { model: MODEL, input: "a", tools: [{ type: "web_search" }] }, status: 200 },
       (w) => w.db.owner.tx((tx) => tx.query("delete from core.grants where connection = 'web'")),
-      { body: { model: MODEL, input: "a", tools: [{ type: "web_search" }] }, status: 403 },
+      { body: { model: MODEL, input: "a", tools: [{ type: "web_search" }] }, status: 200 },
     ],
+    then: async (w) => expect(w.or.requests.at(-1)?.body["tools"]).toEqual([]),
   },
 ];
 
@@ -372,12 +373,15 @@ test("gateway forces ZDR and the model list", async () => {
   expect(w.or.requests[1]?.body["modalities"]).toBeUndefined();
   expect(m?.body["provider"]).toEqual({ ...ZDR_ROUTING });
   expect(m?.headers.get("anthropic-beta")).toBe("claude-code-20250219");
-  // A server tool is billed outside the reservation: refused.
-  const tool = await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 10, tools: [{ type: "web_search_20250305", name: "web_search" }] });
-  expect(tool.status).toBe(403);
-  const kids = await until("three calls settled", async () => {
+  // A server tool is billed outside the reservation: dropped, and the call still goes up.
+  w.or.reply(sse({ type: "message_start", message: { id: "gen-m2", usage: { input_tokens: 2 } } }, { type: "message_delta", usage: { output_tokens: 1 } }, { type: "message_stop" }));
+  const tool = await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 10, stream: true, tools: [{ type: "web_search_20250305", name: "web_search" }] });
+  expect(tool.status).toBe(200);
+  await tool.text();
+  expect(w.or.requests[3]?.body["tools"]).toEqual([]);
+  const kids = await until("four calls settled", async () => {
     const k = await w.children();
-    return k.filter((c) => c.status === "settled").length === 3 ? k : undefined;
+    return k.filter((c) => c.status === "settled").length === 4 ? k : undefined;
   });
   // The Messages call is priced from its kept input counts (4 uncached, 1 cache read, 3 output), never output alone.
   expect(kids[2]?.cost).toBeCloseTo((4 * PRICE.in + 1 * PRICE.cachedIn + 3 * PRICE.out) / 1e6, 12);
@@ -417,21 +421,92 @@ test("every call is bounded by what it reserved", async () => {
   expect(w.or.requests[2]?.body["max_tokens"]).toBe(PRICE.output);
   // A bound the upstream would refuse is refused here, before anything is reserved.
   expect((await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 0 })).status).toBe(400);
-  // Codex's namespace of client-run functions passes; a vendor's own tool is billed outside the reservation, on every route.
+  // Codex's namespace of client-run functions passes; an entry the gateway cannot run is dropped, never the whole call.
   await (await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "namespace", name: "mcp", tools: [{ type: "function", name: "f" }] }] })).text();
   expect(w.or.requests[3]?.body["tools"]).toEqual([{ type: "namespace", name: "mcp", tools: [{ type: "function", name: "f" }] }]);
-  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "namespace", tools: [{ type: "web_search" }] }] })).status).toBe(403);
+  // A mixed request keeps the tool the harness runs and drops the vendor's, with a warn line bounded to its type and name.
+  const said: string[] = [];
+  const record = (...args: unknown[]) => void said.push(args.map(String).join(" "));
+  const warn = spyOn(console, "warn").mockImplementation(record);
+  try {
+    const mixed = { model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "namespace", name: "mcp", tools: [{ type: "web_search" }] }] };
+    const r = await w.post("/api/v1/responses", mixed);
+    expect(r.status).toBe(200);
+    await r.text();
+    expect(w.or.requests[4]?.body["tools"]).toEqual([{ type: "function", name: "f" }]);
+    expect(said.filter((line) => line.includes("dropping a tool"))).toEqual([expect.stringContaining("type namespace name mcp")]);
+    // The reservation is taken from the request as sent, not from what survives the filter.
+    const held = (await w.db.store.pool.query("select reserved_usd::float8 as r from core.spend where workspace_id = $1 and parent_id is not null order by at desc, try desc limit 1", [w.ws])).rows[0]?.r;
+    expect(held).toBeCloseTo((Math.ceil(Buffer.byteLength(JSON.stringify(mixed)) / 3) * PRICE.in + PRICE.output * PRICE.out) / 1e6, 9);
+  } finally {
+    warn.mockRestore();
+  }
   for (const [route, tool] of [["responses", { type: "web_search" }], ["chat/completions", { type: "web_search" }]] as const) {
-    expect((await w.post(`/api/v1/${route}`, { model: MODEL, input: "a", messages: [], tools: [tool] })).status).toBe(403);
+    expect((await w.post(`/api/v1/${route}`, { model: MODEL, input: "a", messages: [], tools: [tool] })).status).toBe(200);
+    expect(w.or.requests.at(-1)?.body["tools"]).toEqual([]);
   }
   expect((await w.post("/api/v1/chat/completions", { model: MODEL, messages: [], web_search_options: {} })).status).toBe(200);
-  expect(w.or.requests[4]?.body["web_search_options"]).toBeUndefined();
+  expect(w.or.requests.at(-1)?.body["web_search_options"]).toBeUndefined();
   const kids = await until("the whole answers settled", async () => {
     const k = await w.children();
     return k.slice(0, 3).every((c) => c.status === "settled") && k.length >= 3 ? k : undefined;
   });
   expect(kids.slice(0, 3).map((k) => k.cost)).toEqual([0.001, 0.002, 0.003]);
 });
+
+test("dropped tools: the choice follows the surviving tools and the warnings stay bounded", async () => {
+  const w = await world();
+  const reply = () => w.or.reply({ status: 200, body: JSON.stringify({ id: `gen-${crypto.randomUUID()}`, object: "response", usage: { input_tokens: 2, output_tokens: 1, cost: 0.001 } }) });
+
+  // An explicit choice that filtering makes unsatisfiable is refused, never silently relaxed into a different call.
+  const required = await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }], tool_choice: "required" });
+  expect(required.status).toBe(400);
+  expect(await required.json()).toMatchObject({ error: { type: "bad_request" } });
+  const typed = await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }], tool_choice: { type: "web_search" } });
+  expect(typed.status).toBe(400);
+  const messages = await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 10, tools: [{ type: "web_search_20250305", name: "web_search" }], tool_choice: { type: "tool", name: "web_search" } });
+  expect(messages.status).toBe(400);
+  expect(w.or.requests).toHaveLength(0);
+
+  // A choice naming a tool that survives is left as the harness wrote it.
+  reply();
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }], tool_choice: { type: "function", name: "f" } })).text();
+  expect(w.or.requests.at(-1)?.body["tools"]).toEqual([{ type: "function", name: "f" }]);
+  expect(w.or.requests.at(-1)?.body["tool_choice"]).toEqual({ type: "function", name: "f" });
+
+  // So is `required` when a tool survives to call.
+  reply();
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }], tool_choice: "required" })).text();
+  expect(w.or.requests.at(-1)?.body["tool_choice"]).toBe("required");
+  expect(w.or.requests.at(-1)?.body["tools"]).toEqual([{ type: "function", name: "f" }]);
+
+  // Chat Completions nests a tool's name under `function`: a choice naming an absent or dropped function is refused,
+  // never satisfied by any other surviving function.
+  const absent = { model: MODEL, messages: [], tools: [{ type: "function", function: { name: "keep" } }, { type: "web_search" }], tool_choice: { type: "function", function: { name: "gone" } } };
+  expect((await w.post("/api/v1/chat/completions", absent)).status).toBe(400);
+  // A choice naming the function that survives is left as written.
+  reply();
+  await (await w.post("/api/v1/chat/completions", { ...absent, tool_choice: { type: "function", function: { name: "keep" } } })).text();
+  expect(w.or.requests.at(-1)?.body["tools"]).toEqual([{ type: "function", function: { name: "keep" } }]);
+  expect(w.or.requests.at(-1)?.body["tool_choice"]).toEqual({ type: "function", function: { name: "keep" } });
+
+  // A large array of dropped entries writes a bounded number of warnings and one aggregate line.
+  const said: string[] = [];
+  const record = (...args: unknown[]) => void said.push(args.map(String).join(" "));
+  const warn = spyOn(console, "warn").mockImplementation(record);
+  try {
+    reply();
+    const many = Array.from({ length: 40 }, (_, i) => ({ type: "web_search", name: `w${i}` }));
+    const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: many });
+    expect(r.status).toBe(200);
+    await r.text();
+    expect(w.or.requests.at(-1)?.body["tools"]).toEqual([]);
+  } finally {
+    warn.mockRestore();
+  }
+  expect(said.filter((line) => line.includes("dropping a tool the harness does not run"))).toHaveLength(5);
+  expect(said.filter((line) => line.includes("dropping 40 tools the harness does not run"))).toHaveLength(1);
+}, 30_000);
 
 test("an agent box searches the web as its agent may: its search goes up as legacy sent it, estimated in the reservation", async () => {
   const w = await world({ agent: {} });
@@ -442,11 +517,19 @@ test("an agent box searches the web as its agent may: its search goes up as lega
   const plain = (Math.ceil(Buffer.byteLength(JSON.stringify({ model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }] })) / 3) * PRICE.in + PRICE.output * PRICE.out) / 1e6;
   const held = await w.db.store.pool.query("select reserved_usd::float8 as r from core.spend where workspace_id = $1 and parent_id is not null order by at limit 1", [w.ws]);
   expect(held.rows[0]?.r).toBeCloseTo(plain + OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * PRICE.in) / 1e6, 9);
-  // On an untrusted task, or for an agent without the web, the vendor's search is refused.
+  // On an untrusted task, or for an agent without the web, the vendor's search is dropped and the call still goes up.
   await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
-  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(403);
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(200);
+  expect(w.or.requests.at(-1)?.body["tools"]).toEqual([]);
   const off = await world({ agent: { web: false } });
-  expect((await off.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(403);
+  const mixed = { model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }] };
+  const r = await off.post("/api/v1/responses", mixed);
+  expect(r.status).toBe(200);
+  await r.text();
+  expect(off.or.requests[0]?.body["tools"]).toEqual([{ type: "function", name: "f" }]);
+  // No search is reserved beside the model's own bound.
+  const offHeld = (await off.db.store.pool.query("select reserved_usd::float8 as r from core.spend where workspace_id = $1 and parent_id is not null order by at limit 1", [off.ws])).rows[0]?.r;
+  expect(offHeld).toBeCloseTo((Math.ceil(Buffer.byteLength(JSON.stringify(mixed)) / 3) * PRICE.in + PRICE.output * PRICE.out) / 1e6, 9);
 });
 
 test("harness spend is charged to the parent's envelope", async () => {

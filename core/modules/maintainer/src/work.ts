@@ -181,19 +181,22 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
   if (inv.next_page) await q("insert into pending (position, kind, repo, number, data) values ($1, 'sweep_repo', $2, $3, $4) on conflict do nothing", [position, r.repo, inv.next_page, JSON.stringify({ page: inv.next_page })]);
   const rk = r.repo.toLowerCase();
   const seen = new Map((await q("select number, updated_at, no_reply_at, quiet_at from seen where repo = $1", [rk])).rows.map((x) => [Number(x.number), { updated: String(x.updated_at), no_reply: x.no_reply_at === null ? null : String(x.no_reply_at), quiet: x.quiet_at === null ? null : String(x.quiet_at) }]));
+  const cached = new Set((await q("select number from decisions where repo = $1", [rk])).rows.map((x) => Number(x.number)));
   const decides = r.fixes || r.features;
   for (const i of inv.issues) {
     const has = (l: string) => i.labels.some((x) => labelIs(x, l));
     const fix = r.fixes && has(r.fix_label);
     const build = decides && i.labels.includes(BUILD_LABEL);
     const decision = decides && i.labels.includes(DECISION_LABEL);
-    if (decision) await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [rk, i.number]);
+    // The decisions row is a cache the event handler reads: a stale unlabel event can delete it while the label stands, so a
+    // missing row is reconciled on every listing, even when the issue has not changed.
+    const reconcile = decision && !cached.has(i.number);
     const s = seen.get(i.number);
     const changed = !s || i.updated_at > s.updated;
     const unlabelled = r.triage !== "off" && !has(r.fix_label) && !i.labels.includes(BUILD_LABEL) && !i.labels.includes(DECISION_LABEL);
     const untriaged = unlabelled && r.triage === "new+backlog";
     // An unlabelled issue that changed may hold a reply to the Maintainer's request for details (read in its item).
-    if (changed && (fix || build || decision || unlabelled)) await q("insert into pending (position, kind, repo, number, data) values ($1, 'sweep_issue', $2, $3, $4) on conflict do nothing", [position, r.repo, i.number, JSON.stringify({ author: i.author, member: i.member, fix, build, decision, untriaged })]);
+    if ((changed || reconcile) && (fix || build || decision || unlabelled)) await q("insert into pending (position, kind, repo, number, data) values ($1, 'sweep_issue', $2, $3, $4) on conflict do nothing", [position, r.repo, i.number, JSON.stringify({ author: i.author, member: i.member, fix, build, decision, untriaged, changed })]);
     // Quiet issues: proposed once per revision of the issue; the verdict's own check (made again right before sending) decides.
     const held = has(r.fix_label) || i.labels.includes(BUILD_LABEL) || i.labels.includes(DECISION_LABEL) || r.protected_labels.some((p) => has(p));
     if (held) continue;
@@ -242,9 +245,19 @@ async function sweepIssue(q: Query, ctx: HostApi, r: Repo, it: Item, position: s
     await seenAt(q, r.repo, it.number, f.updated_at);
     return out;
   };
+  const d = it.data;
+  const changed = d.changed !== false;
+  // The event handler recognizes a decision wait from the `decisions` row, so the label's trust is read even when there is no new
+  // activity to review; a reporter's label is not the owner's decision.
+  let decision = false;
+  if (d.decision === true && f.state === "open") {
+    const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION_LABEL }));
+    decision = trusted(events, DECISION_LABEL);
+    if (decision) await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [r.repo.toLowerCase(), it.number]);
+    else await q("delete from decisions where repo = $1 and number = $2", [r.repo.toLowerCase(), it.number]);
+  }
   // Closed since the listing, or the Maintainer's own comment is the newest change: its last look saw everything before it.
   if (f.state !== "open" || (f.last?.ours && Date.parse(f.last.at) >= Date.parse(f.updated_at) - 60_000)) return looked([]);
-  const d = it.data;
   const out: Effect[] = [];
   if (d.fix === true || d.build === true) {
     const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number }));
@@ -252,13 +265,15 @@ async function sweepIssue(q: Query, ctx: HostApi, r: Repo, it: Item, position: s
   }
   // Someone wrote since the last look on an issue waiting on a decision (a bundle with a fix label too): a collaborator's answer
   // may be among the comments (a member's answer missed as an event).
-  if (d.decision === true && !(await openTask(ctx, [`maintainer-review:${ref}`]))) {
+  if (changed && decision && !(await openTask(ctx, [`maintainer-review:${ref}`]))) {
     out.push(issueTask(position, "maintainer-review", ref, `Maintainer: new activity on ${ref} (needs-decision)`, `${ref} waits on a decision and changed since your last look. Read its new comments; for each one a member wrote, github_decision_comment says whether it is a trusted answer, and a trusted one is carried out as "A decision comment" says.`));
   }
-  if (d.fix === true || d.build === true || d.decision === true) return looked(out);
+  // An untrusted decision label is not a decision wait: treat the label as absent, so an issue carrying only that label is triaged.
+  const untriaged = d.untriaged === true || (changed && d.decision === true && !decision && d.fix !== true && d.build !== true && r.triage === "new+backlog");
+  if (d.fix === true || d.build === true || decision) return looked(out);
   // Someone answered the Maintainer's request for details (its newest comment is an ask, and a comment came after it): judged again.
   const replied = f.ours_last?.marker === "ask" && f.last !== null && !f.last.ours;
-  if ((d.untriaged !== true && !replied) || (await openTask(ctx, [`maintainer-triage:${ref}`]))) return looked([]);
+  if ((!untriaged && !replied) || (await openTask(ctx, [`maintainer-triage:${ref}`]))) return looked([]);
   // Past its author's cap the issue is not looked at yet: a later sweep, once the cap allows, triages it.
   const triaged = await triage(q, r, it.number, String(d.author ?? ""), d.member === true, position, true);
   return triaged.length ? looked(triaged) : triaged;
