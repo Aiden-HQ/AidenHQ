@@ -17,6 +17,7 @@ import { CheckSpec, KEPT_MAX } from "./check.ts";
 import type { Pause } from "./gateway.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
+import { BOUND_POLICY_SQL } from "./bound.ts";
 import { capPackageCache, CAP_EVERY_MS, reclaimVolumes, retireRepoImages, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
 import { stallJudge, WINDOW_MS } from "./stall.ts";
 import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
@@ -96,6 +97,7 @@ const Row = z.object({
   assigned: z.boolean().nullable(),
   enabled: z.boolean().nullable(),
   live: z.boolean().nullable(),
+  bound: z.boolean(),
 });
 type Row = z.infer<typeof Row>;
 
@@ -148,7 +150,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.deadline_at, s.spec, s.envelope::text as envelope,
               s.wait, s.task_id, s.volume, s.provider,
               case when ${CLOSED_TASK("t")} then 'done' else wi.state end as item,
-              t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live
+              t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live,
+              ${BOUND_POLICY_SQL} as bound
        from core.sandboxes s
        left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
        left join core.tasks t on t.workspace_id = wi.workspace_id and t.id = wi.task_id
@@ -241,11 +244,21 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     };
     const want = desiredRun({ kind: r.kind, stopReason: r.stop_reason, deadlineAt: r.deadline_at }, owner, now);
     apply({ kind: "desired", run: want.run, why: want.why });
-    // A finished or vanished run is read once for its result.
-    // A session launching with no container may have run and been removed by Docker: its generation's result is read too.
-    const ended = view ? view.gen === s.gen && view.state !== "running" : s.state !== "launching" || r.kind === "session";
-    const read = ended ? await d.launcher.result(r.id, r.kind === "session" ? s.gen : undefined) : undefined;
-    apply({ kind: "observed", view, result: completion(r.kind, read?.result) });
+    // A bound session still running when this kernel took over may have been started by the release before it, which gave it the
+    // shared package cache; `ownCache` shapes only a new container, never one already running. Replace it once, so it relaunches
+    // under this code with its own cache (its volume keeps its thread). A relaunch resets `queued_at`, so this kernel replaces it
+    // only once; a later restart replaces it again, as it may have started on older code too.
+    const replaceCache =
+      want.run && r.kind === "session" && r.bound && r.stop_reason === null && r.queued_at.getTime() < started.getTime() &&
+      (s.state === "running" || s.state === "launching") && view?.state === "running" && view.gen === s.gen;
+    if (replaceCache) apply({ kind: "replace" });
+    else {
+      // A finished or vanished run is read once for its result.
+      // A session launching with no container may have run and been removed by Docker: its generation's result is read too.
+      const ended = view ? view.gen === s.gen && view.state !== "running" : s.state !== "launching" || r.kind === "session";
+      const read = ended ? await d.launcher.result(r.id, r.kind === "session" ? s.gen : undefined) : undefined;
+      apply({ kind: "observed", view, result: completion(r.kind, read?.result) });
+    }
     if (s.state === "launching" && !view && now.getTime() - r.queued_at.getTime() > queuedExpiryMs) apply({ kind: "queued_expired" });
 
     const exit = effects.find((e) => e.kind === "exited");
@@ -323,7 +336,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
     const launch: LaunchSpec = {
       kind: "session", image: d.image(), token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
-      ...(r.volume ? { volume: r.volume } : {}), ...(spec.plan || untrusted ? { ownCache: true as const } : {}),
+      ...(r.volume ? { volume: r.volume } : {}), ...(spec.plan || untrusted || r.bound ? { ownCache: true as const } : {}),
     };
     return launch_(r, gen, launch);
   }

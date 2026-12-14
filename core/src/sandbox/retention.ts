@@ -3,6 +3,7 @@ import { reserveBytes, CLOSED_TASK, log } from "../kinds/index.ts";
 import { lockVolume, tryLockVolume, type Store, type Tx } from "../store/index.ts";
 import { RECORD_DAYS } from "../kinds/index.ts";
 import type { LauncherClient } from "./client.ts";
+import { BOUND_POLICY_SQL } from "./bound.ts";
 import type { GitCache } from "./git.ts";
 
 // What the sandbox reconciler clears out of the disk and its own rows: finished sessions, checks and builds, agent volumes,
@@ -162,10 +163,10 @@ const PKG_CACHE_MAX_BYTES = 20e9;
 // The cap costs a container run, and the cache fills over hours: once an hour is enough, not every pass.
 export const CAP_EVERY_MS = 60 * 60_000;
 // Only while no session runs on it: one installing from it would lose files mid-run. A session with its own cache (the plan
-// login, or untrusted code) does not hold the shared one back. True when the launcher was asked.
+// login, a bound policy, or untrusted code) does not hold the shared one back. True when the launcher was asked.
 export async function capPackageCache(store: Store, launcher: LauncherClient, image: string): Promise<boolean> {
   const shared = `select 1 from core.sandboxes s where s.kind = 'session' and s.state in ${LIVE}
-    and not (s.spec ? 'plan' or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = s.task_id)) limit 1`;
+    and not (s.spec ? 'plan' or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = s.task_id) or ${BOUND_POLICY_SQL}) limit 1`;
   if ((await store.pool.query(shared)).rowCount) return false;
   await launcher.capPackageCache(image, PKG_CACHE_MAX_BYTES);
   return true;
