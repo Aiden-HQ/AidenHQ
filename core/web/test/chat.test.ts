@@ -9,7 +9,7 @@ import { AgentChat } from "../src/ChatPane";
 import { refetchMounted, resetEventsForTest } from "../src/events";
 import { answer, home, key, mountApp, settle } from "./app-fixture";
 import { stubGlobal } from "./stubs";
-import { mountNode, typeInto } from "./render";
+import { mountNode, stubApi, typeInto } from "./render";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const comment = (id: string, who: "me" | "agent" | "connector", body: string, at = "2026-12-06T08:00:00Z") => ({
@@ -720,4 +720,140 @@ describe("several chats", () => {
     expect(button("Archive")).not.toBeUndefined();
   });
 
+});
+
+describe("audit: handoffs and late completions", () => {
+  const panel = (el: Element) => el.querySelector("#ask-aiden")!;
+  const click = (el: Element, label: string) => act(async () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!.click());
+  const newChat = async (el: Element) => {
+    await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
+    await click(panel(el), "New chat");
+    await settle();
+  };
+
+  it("hands the first message of a new chat to the named teammate", async () => {
+    const { el, sent } = await open({ thread: thread() });
+    await newChat(el);
+    const box = panel(el).querySelector<HTMLTextAreaElement>("textarea")!;
+    await typeInto(box, "@Max look at #821");
+    await enter(box);
+    await settle();
+    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toEqual({ body: "look at #821", request: expect.stringMatching(UUID) });
+    expect(sent.some((s) => s.path === "/api/chats" && s.method === "POST")).toBe(false);
+  });
+
+  it("keeps a typed @teammate as the recipient while the roster is still loading", async () => {
+    const gate = deferred<ReturnType<typeof answer>>();
+    let held = false;
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/", (path, method, body) => {
+      if (path === "/api/agents" && held) return gate.promise;
+      return routes({ thread: thread() })(path, method, body);
+    });
+    // The roster read the panel opens with is the one that hangs.
+    held = true;
+    clearCache();
+    await key("j", { metaKey: true });
+    await settle();
+    const box = panel(el).querySelector<HTMLTextAreaElement>("textarea")!;
+    await typeInto(box, "@Max look at #821");
+    await enter(box);
+    await settle();
+    expect(sent.some((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")).toBe(false);
+    await act(async () => gate.resolve(answer(agents)));
+    await settle();
+    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toMatchObject({ body: "look at #821" });
+  });
+
+  it("leaves the chat the owner opened while a handoff was sending", async () => {
+    const reply = deferred<ReturnType<typeof answer>>();
+    const state = { thread: thread() };
+    const old = thread({ id: "t-old", identifier: "WOR-0", title: "Planning the quarter", comments: [comment("o1", "me", "plan Q1")], chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false } });
+    const { el } = await open(state, (path, method) => {
+      if (path === "/api/agents/max/chat" && method === "POST") return reply.promise;
+      if (path === "/api/tasks/t-old") return answer(old);
+      return undefined;
+    });
+    const box = panel(el).querySelector<HTMLTextAreaElement>("textarea")!;
+    await typeInto(box, "@Max look at #821");
+    await enter(box);
+    await act(async () => openAsk({ chat: "t-old" }));
+    await settle();
+    await act(async () => reply.resolve(answer({ task: "t-max", comment: "m1" })));
+    await settle();
+    expect(panel(el).textContent).toContain("plan Q1");
+    expect(panel(el).textContent).not.toContain("hi Max");
+  });
+
+  it("keeps a replacement New chat draft out of the chat an earlier send created", async () => {
+    const reply = deferred<ReturnType<typeof answer>>();
+    const { el } = await open({ thread: thread() }, (path, method) => {
+      if (path === "/api/chats" && method === "POST") return reply.promise;
+      if (path === "/api/tasks/t-new") return answer(thread({ id: "t-new", identifier: "WOR-9", title: "A", comments: [comment("n1", "me", "first")] }));
+      return undefined;
+    });
+    await newChat(el);
+    await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "first");
+    await enter(panel(el).querySelector("textarea")!);
+    // The owner leaves, opens New chat again and writes something else while the first send is in flight.
+    await click(panel(el), "Main chat");
+    await newChat(el);
+    await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "second");
+    await act(async () => reply.resolve(answer({ identifier: "WOR-9", task: "t-new", comment: "n1" })));
+    await settle();
+    expect(localStorage.getItem("draft:new:chief-of-staff")).toBe("second");
+    expect(localStorage.getItem("draft:t-new")).toBeNull();
+  });
+
+  it("carries words typed after an attachment failed into the chat Open the chat enters", async () => {
+    const { el } = await open({ thread: thread() }, (path, method) => {
+      if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
+      if (path === "/api/tasks/t-new/attachments") return answer({ code: "upload_failed", why: "upload refused" }, 422);
+      if (path === "/api/tasks/t-new") return answer(thread({ id: "t-new", identifier: "WOR-9", title: "A", comments: [comment("n1", "me", "see the log")] }));
+      return undefined;
+    });
+    await newChat(el);
+    const input = panel(el).querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "see the log");
+    await enter(panel(el).querySelector("textarea")!);
+    await settle();
+    await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "and the plan");
+    await click(panel(el), "Open the chat");
+    await settle();
+    expect(panel(el).querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("and the plan");
+    expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
+  });
+});
+
+describe("audit: a channel reassigned while open", () => {
+  it("asks for a first message again once the list says the agent has no chat", async () => {
+    const state = { current: null as string | null };
+    const max = { ...agent("max", "Max"), teammate: { job: "Teammate job", sample: "", staff: [], face: null } };
+    const sent = stubApi((path, method) => {
+      if (path === "/api/agents") return answer({ roster: [max], attention: { failed: [], idle: [], behind: [] } });
+      if (path === "/api/agents/max/chats") return answer(chats(state.current));
+      if (path === "/api/agents/max/chat" && method === "POST") return (state.current = "t-new", answer({ task: "t-new", comment: "n1" }));
+      if (path === "/api/tasks/t-new" && method === "GET") return answer(thread({ id: "t-new", identifier: "WOR-9", title: "A", comments: [comment("n1", "me", "hello")] }));
+      if (path === "/api/tasks/t-new/comments" && method === "POST") return answer({ task: "t-new", comment: "c9" });
+      return undefined;
+    });
+    stubGlobal("EventSource", FakeSource);
+    const el = await mountNode(createElement(AgentChat, { agent: { key: "max", name: "Max" }, mates: [] }));
+    await settle();
+    await typeInto(el.querySelector<HTMLTextAreaElement>("textarea")!, "hello");
+    await enter(el.querySelector("textarea")!);
+    await settle();
+    expect(el.textContent).toContain("hello");
+    // The task moves to another teammate: this agent's list has no current chat now.
+    state.current = null;
+    await act(async () => refetchMounted());
+    await settle();
+    await typeInto(el.querySelector<HTMLTextAreaElement>("textarea")!, "next");
+    await enter(el.querySelector("textarea")!);
+    await settle();
+    expect(sent.filter((s) => s.path === "/api/tasks/t-new/comments" && s.method === "POST")).toHaveLength(0);
+    expect(sent.filter((s) => s.path === "/api/agents/max/chat" && s.method === "POST")).toHaveLength(2);
+  });
 });

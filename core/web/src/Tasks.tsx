@@ -14,6 +14,7 @@ import { useQuery } from "./cache";
 import { taskQuery } from "./queries";
 import { LaterButton, LaterItems, TaskActions, TaskFacts } from "./TaskDetail";
 import { answerTask, isWork, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
+import { sendRequests } from "./kernel-chat";
 import { cap } from "./format";
 import { Markdown } from "./markdown";
 import { cronText } from "./settings-format";
@@ -564,7 +565,11 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
           <LaterItems timezone={board.timezone} onDate={(d) => void t.actions.later(later.card, d)} onSomeday={later.noSomeday ? undefined : () => void t.actions.someday(later.card)} done={() => setLater(null)} />
         </Popover>
       )}
-      {assigning && <AssignPicker key={assigning.card.id} card={assigning.card} anchor={assigning.anchor} board={board} onAssign={(to, note) => void t.actions.assign(assigning.card, to, note)} onClose={() => setAssigning(null)} />}
+      {assigning && (() => {
+        // The card as the board shows it now: a task that began running since the picker opened still asks before it is reassigned.
+        const live = board.work.find((c) => c.id === assigning.card.id) ?? assigning.card;
+        return <AssignPicker key={live.id} card={live} anchor={assigning.anchor} board={board} onAssign={(to, note) => void t.actions.assign(live, to, note)} onClose={() => setAssigning(null)} />;
+      })()}
       {creating > 0 && <NewTask key={creating} board={board} onClose={() => setCreating(0)} onCreated={(title, agent) => (setCreating((cur) => (cur === creating ? 0 : cur)), toast(agent ? `Added · ${agent} is on it` : `Added ${title} to New`), void t.reload())} />}
     </>
   );
@@ -655,6 +660,10 @@ const useCommentDraft = (id: string) => {
   return [text, (v: string) => (v ? commentDrafts.set(id, v) : commentDrafts.delete(id), draftWatchers.forEach((f) => f()))] as const;
 };
 
+// One request id per unconfirmed comment, shared by every Activity form on the task: a retry of the same words posts once.
+const commentRequests = new Map<string, ReturnType<typeof sendRequests>>();
+const requestsFor = (id: string) => commentRequests.get(id) ?? (commentRequests.set(id, sendRequests()), commentRequests.get(id)!);
+
 /** A thread longer than FOLD_AT shows its latest FOLD_KEEP comments until the earlier ones are unfolded. */
 const FOLD_AT = 8;
 const FOLD_KEEP = 5;
@@ -686,7 +695,9 @@ function Activity({ issue, prefix, onChanged }: { issue: IssueView; prefix: stri
     setSending(true);
     try {
       const sent = text;
-      await tasksApi.comment(issue.id, sent);
+      const requests = requestsFor(issue.id);
+      await tasksApi.comment(issue.id, sent, { request: requests.idFor(sent) });
+      requests.landed();
       // Only the words sent: the other view of this task may have written a follow-up in the shared draft meanwhile.
       if ((commentDrafts.get(issue.id) ?? "") === sent) setText("");
       onChanged();

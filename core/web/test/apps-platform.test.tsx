@@ -144,3 +144,41 @@ describe("the Studio's Plan pane", () => {
     if (was) Object.defineProperty(globalThis, "location", was);
   });
 });
+
+describe("the Studio's first request", () => {
+  it("resumes at the failed attachment on retry instead of filing a second request", async () => {
+    const { Studio } = await import("../src/modules/apps-platform/Studio");
+    const calls: string[] = [];
+    let uploads = 0;
+    stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+        calls.push(`${init?.method ?? "GET"} ${path}`);
+        if (path === "/api/agents") return ok({ roster: [{ key: "app-maintainer", name: "App builder", teammate: null }], attention: { failed: [], idle: [], behind: [] } });
+        if (path === "/api/chats") return ok({ identifier: "WOR-1", task: "t-1" });
+        if (path === "/api/tasks/t-1/attachments") return ++uploads === 1 ? failed(422, { code: "upload_failed", why: "upload refused" }) : ok({ id: "f1" });
+        return failed(404, {});
+      }),
+    );
+    const data = { apps: [{ name: "alpha", title: "Alpha" } as never], builds: [] };
+    const el = await mountNode(createElement(Studio, { name: "alpha", data, error: "", mates: [] }));
+    await flush();
+    const input = el.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    const box = el.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "make it blue");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = async () => {
+      await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+      await flush();
+    };
+    await send();
+    await send();
+    expect(calls.filter((c) => c === "POST /api/chats")).toHaveLength(1);
+    expect(calls.filter((c) => c === "POST /api/tasks/t-1/attachments")).toHaveLength(2);
+    expect(calls.some((c) => c.includes("/api/tasks/t-2"))).toBe(false);
+  });
+});

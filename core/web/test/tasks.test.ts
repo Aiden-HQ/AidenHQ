@@ -9,6 +9,7 @@ import { cardsOf, delegatedOf, upcomingGroups } from "../src/own-tasks";
 import { TasksPage, type TasksTab } from "../src/Tasks";
 import { useTasks } from "../src/tasks-state";
 import { stubGlobal } from "./stubs";
+import { refetchMounted } from "../src/events";
 import { fakeEvents, mountNode, settle as wait, toastAction, toastTexts, typeInto } from "./render";
 
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -349,6 +350,20 @@ describe("assigning a task", () => {
   });
 });
 
+describe("assigning a task that began running", () => {
+  it("asks before stopping a run that started while the picker was open", async () => {
+    const state = { running: false };
+    const { el, sent } = await mount("delegated", (path) => (path === "/api/board" ? answer({ ...board(), work: [work(13, "Draft notes", state.running ? "working" : "queued", state.running ? { working: { agent: "Iris", since: "2026-12-07T07:00:00Z", queued: false } } : { working: { agent: "Iris", since: "2026-12-07T07:00:00Z", queued: true } })] }) : undefined));
+    await click(el.querySelector('[aria-label^="Reassign Draft notes"]'));
+    state.running = true;
+    await act(async () => refetchMounted());
+    await settle();
+    await click([...document.querySelectorAll<HTMLElement>(".ap-opt")].find((b) => b.textContent?.includes("You")));
+    expect(document.querySelector(".ap-warn")?.textContent).toContain("Reassigning stops that run");
+    expect(posts(sent).some((p) => p.path.endsWith("/assign"))).toBe(false);
+  });
+});
+
 describe("quick add", () => {
   it("adds to Planning's column, and a failed add hands the title back", async () => {
     let fail = true;
@@ -497,8 +512,28 @@ describe("the task drawer", () => {
     expect(box.style.height).toBe("40px");
     await act(async () => void box.form!.requestSubmit());
     await settle();
-    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/comments`, body: { body: "one\ntwo" } });
+    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/comments`, body: { body: "one\ntwo", request: expect.any(String) } });
     expect(box.style.height).toBe("");
+  });
+
+  it("retries an unconfirmed comment under one request id, and a repeat after success gets a new one", async () => {
+    let calls = 0;
+    const { el, sent } = await mount("mine", (path, method) => (method === "POST" && path === `/api/tasks/${uuid(1)}/comments` && ++calls === 1 ? answer({ code: "bad_gateway", why: "gateway" }, 502) : routes(path, method)));
+    await click(section(el, "New").querySelector(".ui-digest-open"));
+    const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Write a comment"]')!;
+    const submit = async () => {
+      await act(async () => void box.form!.requestSubmit());
+      await settle();
+    };
+    await typeInto(box, "pay the invoice");
+    await submit();
+    await submit();
+    await typeInto(box, "pay the invoice");
+    await submit();
+    const ids = sent.filter((s) => s.method === "POST" && s.path === `/api/tasks/${uuid(1)}/comments`).map((s) => (s.body as { request: string }).request);
+    expect(ids).toHaveLength(3);
+    expect(ids[1]).toBe(ids[0]!);
+    expect(ids[2]).not.toBe(ids[0]!);
   });
 
   it("clamps long activity items to five lines with Show more, leaves short ones alone, and folds back on Show less", async () => {
