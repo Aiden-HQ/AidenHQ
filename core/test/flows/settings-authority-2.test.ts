@@ -372,7 +372,16 @@ test("a published input schema lists every union variant's properties", async ()
     if (Array.isArray(node)) return node.forEach((n, i) => walk(n, `${at}[${i}]`, bad));
     if (typeof node !== "object" || node === null) return;
     for (const [k, v] of Object.entries(node)) {
-      if ((k === "oneOf" || k === "anyOf") && Array.isArray(v)) for (const [i, variant] of v.entries()) if (variant?.type === "object" && !variant.properties) bad.push(`${at}.${k}[${i}]`);
+      if ((k === "oneOf" || k === "anyOf") && Array.isArray(v)) {
+        for (const [i, variant] of v.entries()) {
+          if (variant?.type !== "object") continue;
+          if (!variant.properties) {
+            bad.push(`${at}.${k}[${i}]`);
+            continue;
+          }
+          for (const key of variant.required ?? []) if (!(key in variant.properties)) bad.push(`${at}.${k}[${i}].required.${key}`);
+        }
+      }
       walk(v, `${at}.${k}`, bad);
     }
   };
