@@ -205,6 +205,21 @@ test("narrowing revokes live policies, and only that offer's", async () => {
   expect(Object.fromEntries(rows.map((r) => [r.id, r.revoked]))).toEqual({ [p.id]: true, [other.id]: false });
 });
 
+test("turning `represent` off revokes the representative's live policies and no one else's", async () => {
+  const rep = await s.policy(helper, { kind: "represent", conversation: "rep|1", offer: { name: "represent", version: 1 } });
+  const svc = await s.policy(helper, { conversation: "rep|2" });
+  await s.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'represent', 1, 'cos', 'owner_addressed', 'team', 'b', 'useful', 'conversation') on conflict do nothing", [s.ws, helper]);
+  const save = async (value: string) => {
+    const cur = (await s.core.settings.read(s.ws, [{ kind: "setting", key: "represent" }]))[0];
+    return s.core.settings.ownerSave(s.ws, s.ownerId, [{ subject: { kind: "setting", key: "represent" }, value, base: cur?.rev ?? 0 }], "board");
+  };
+  expect(await save("on")).toHaveProperty("revision");
+  expect(await s.q("select count(*)::int as n from core.request_policies where id = $1 and revoked_at is not null", [rep.id])).toEqual([{ n: 0 }]);
+  expect(await save("off")).toHaveProperty("revision");
+  const rows = await s.q("select id, revoked_at is not null as revoked from core.request_policies where id = any($1)", [[rep.id, svc.id]]);
+  expect(Object.fromEntries(rows.map((r) => [r.id, r.revoked]))).toEqual({ [rep.id]: true, [svc.id]: false });
+});
+
 // ---- Introduction and upgrades.
 
 test("zero offers mark nothing; the first start with offers opens them with one line; a later new offer starts off with one line", async () => {
