@@ -11,6 +11,7 @@ import { createAgentApp, createApp, updateApp } from "./slack-apps.ts";
 import { pairLink, pairStalled } from "./pair.ts";
 import { answerReactionSearch } from "./reactions.ts";
 import { conversationAudience, userIdentity } from "./identity.ts";
+import { channelReadPublic } from "./public-read.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
@@ -366,6 +367,10 @@ const TOOLS = {
       input_schema: ROUTED_POST_INPUT,
     },
     slack_owner: { description: "The owner's Slack user id (U...): whose Slack words are the owner's. The account paired with the bot, else the one signed in to Slack; null until either is done on the board. `workspaces`: each connected workspace's `team_id`, the owner's `user_id` there, (`prefix` and `resource_prefix` are empty: an event is identified by its channel and ts inside its team, in every workspace).", input_schema: { type: "object", properties: {} } },
+    channel_read_public: {
+      description: "Recent messages of one public channel of this workspace: who wrote (a user id), when (ts) and what. Never a private channel, a DM or a channel shared with another organization. Only for someone you serve.",
+      input_schema: { type: "object", required: ["channel"], additionalProperties: false, properties: { channel: { type: "string", pattern: "^C[A-Z0-9]{6,}$", description: "a public channel id, e.g. C0123ABCD" }, limit: { type: "integer", minimum: 1, maximum: 30 } } },
+    },
     pair_link: { description: "The link that opens the bot's DM in Slack, where the owner sends the pairing code (the Board's pairing step reads it; this module's own).", input_schema: { type: "object", properties: {} } },
     pair_stalled: {
       description: "What this module can see of why a pairing code sent to the bot has not paired (the Board asks once a code has gone a minute unused; this module's own).",
@@ -411,6 +416,6 @@ export default defineModule({
     slack_config: { create_app: createApp, create_agent_app: createAgentApp, update_app: updateApp },
   },
   tools: {
-    slack_live: { slack_owner: slackOwner, pair_link: pairLink, pair_stalled: pairStalled, user_identity: userIdentity },
+    slack_live: { slack_owner: slackOwner, pair_link: pairLink, pair_stalled: pairStalled, user_identity: userIdentity, channel_read_public: channelReadPublic },
   },
 });

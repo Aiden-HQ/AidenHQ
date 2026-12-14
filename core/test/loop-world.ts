@@ -92,6 +92,7 @@ export async function loopWorld(
     // Values the install's vault holds, masked out of a run log as the live core does.
     secrets?: () => Iterable<string>;
     sources?: WorldOpts["sources"];
+    admission?: WorldOpts["admission"];
     // A module host whose modules serve their own connections (the `reads` stub then serves none).
     modules?: WorldOpts["modules"];
     attests?: (connection: string) => boolean;
@@ -169,6 +170,7 @@ export async function loopWorld(
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
     ...(o.noComputers ? {} : { sandbox, parts: { code: codePart } }),
     ...(o.sources ? { sources: o.sources } : {}),
+    ...(o.admission ? { admission: o.admission } : {}),
     ...(o.attests ? { attests: o.attests } : {}),
   });
   held.w = w;

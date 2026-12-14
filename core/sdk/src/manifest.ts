@@ -24,7 +24,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.6.0";
+export const MODULE_API = "3.7.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -265,6 +265,9 @@ const Send = z
     // Fields of the answer saved as the module's secrets, never recorded (Slack's new app's client id and signing secret).
     save: Saves.optional(),
     recheck: z.literal(true).optional(),
+    // `serial`: writes of this connection naming the same group are checked again and sent one at a time, so two rechecks never
+    // both pass on a state the other is about to change (two people booking the same free time). Needs `recheck`.
+    serial: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/).optional(),
     // Who can see what the write makes: `workspace` is honoured from official modules only (parseManifest reads it as `external` elsewhere); a write with none is `external`.
     visibility: z.enum(["workspace", "external"]).optional(),
     // An optional scope group the account must have granted at Connect for this write to be sent: the executor refuses
@@ -420,6 +423,7 @@ const Connection = z
     if (c.app?.only && !(c.transport.kind === "http" && c.transport.auth.kind === "none")) ctx.addIssue({ code: "custom", path: ["app", "only"], message: "an App-only connection has no credential of its own: declare auth: { kind: none }" });
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
+      if (send.serial && !send.recheck) ctx.addIssue({ code: "custom", path: ["sends", t, "serial"], message: "serial orders a write's recheck and send: declare recheck: true with it" });
       // A connection borrowing a sibling's sign-in (`auth: credential`) is checked against the lender with the module's connections.
       if (send.requires_scope && !(c.transport.kind === "http" && c.transport.auth.kind === "credential")) {
         const oauth = c.transport.kind === "http" ? oauthOf(c.transport) : undefined;

@@ -102,6 +102,40 @@ agents:
         - task_snooze
         - task_pass_on
         - notify_recent
+        # The services' kernel capabilities, used only under the offers below.
+        - answer
+        - leave_message
+        - request_status
+      # The representative's shared facts for colleagues (offers below): a public channel of the workspace.
+      slack_live?: [channel_read_public]
+    # What Aiden does for people other than the owner (briefs in offers/). Represent: when a colleague addresses the owner,
+    # Aiden answers from shared facts only if the answer is useful (the gate), signed. Support: the same, asked by name.
+    # Message: anyone may pass a request on to the owner.
+    offers:
+      represent:
+        version: 1
+        when: owner_addressed
+        to: team
+        brief: offers/represent.md
+        gate: useful
+        uses:
+          core.request_status: team
+          slack_live.channel_read_public: team
+      support:
+        version: 1
+        to: team
+        brief: offers/support.md
+        gate: useful
+        uses:
+          core.request_status: team
+          slack_live.channel_read_public: team
+      message:
+        version: 1
+        to: anyone
+        brief: offers/message.md
+        context: asker
+        uses:
+          core.leave_message: anyone
     max_parallel: 2
     teammate:
       job: Chief of staff

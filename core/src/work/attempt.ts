@@ -2,7 +2,7 @@ import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
 import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, isBound, type Refusal, type RequestPolicy, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
-import { admit, boundStart, boxHolds, holds, holdsUnderTaskLock, lowest, policyFor, PolicyRefused, releaseResult, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { admit, boundStart, boxHolds, evidenced, holds, holdsUnderTaskLock, lowest, policyFor, PolicyRefused, releaseResult, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
@@ -535,7 +535,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     if (!ran) return out;
     const capability = ran.capability_version ? { name: `${ran.connection}.${ran.tool}`, version: ran.capability_version } : null;
     const r = await tx((w) => releaseResult(w.tx, w.ws, { policy, attempt: ref.attempt, capability, effect: ran.effect_key }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
-    return r.ok ? { kind: "ok", result: r.result } : { kind: "refused", code: r.code, why: r.why };
+    return r.ok ? { kind: "ok", result: evidenced(r) } : { kind: "refused", code: r.code, why: r.why };
   };
   const tool: ToolStep = async (name, call) => released(name, call, await legs(name, call));
   const legs: ToolStep = async (name, call) => {

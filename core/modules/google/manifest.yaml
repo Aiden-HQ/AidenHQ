@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.5.0
+core: ^3.7.0
 name: google
 title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox.
@@ -85,12 +85,14 @@ connections:
         - calendar_find_times
         - calendar_free_busy
         - calendar_check_times
+        - calendar_available_slots
         - drive_list_recent_files
         - drive_list_meeting_documents
         - drive_search_files
         - drive_read_file
         - gmail_search
         - gmail_read_thread
+        - gmail_summon_audience
         - docs_read
         - docs_comments
         - sheets_read
@@ -100,6 +102,8 @@ connections:
         - calendar_update_event
         - calendar_delete_event
         - calendar_respond
+        - calendar_book_with_owner
+        - calendar_change_own_booking
         - gmail_draft
         - gmail_send
         # The kernel's summoned reply by email (`sources.gmail.summon.reply`): reviewed as any destructive send, never held for
@@ -137,6 +141,36 @@ connections:
         gmail_restore_to_inbox: none
         gmail_untrash: none
     sends:
+      # The scheduling service's writes (`outside` below): an invitation to the asker's verified email and the owner, and a
+      # move or cancel of a booking that asker made. Both reach the asker, so they are external.
+      calendar_book_with_owner:
+        signs: description
+        # Checked again right before the send: no booking ahead, the time still open.
+        recheck: true
+        # One booking or move at a time: two people never both get the same free time.
+        serial: calendar_slots
+        visibility: external
+        verify:
+          routes:
+          - "POST /calendar/v3/calendars/primary/events"
+          format: json
+          content:
+            arg: description
+            at: /description
+          requests: 1
+      calendar_change_own_booking:
+        none: moving or cancelling sends Google's standard notice, which carries no text of the agent's
+        # Checked again right before the send: still the asker's booking as booked, a move's time still open.
+        recheck: true
+        # One booking or move at a time: two people never both get the same free time.
+        serial: calendar_slots
+        visibility: external
+        verify:
+          routes:
+          - "PATCH /calendar/v3/calendars/primary/events/[^/]+"
+          - "DELETE /calendar/v3/calendars/primary/events/[^/]+"
+          format: json
+          requests: 1
       calendar_create_event:
         visibility: external
         signs: description
@@ -462,6 +496,86 @@ connections:
             in:
               - user
               - group
+    # What the scheduling service (Aria's `scheduling` offer) may reach for someone other than the owner. Each tool refuses any
+    # call that serves no one, and bounds itself in code: working hours, a 14-day horizon, attendees only the asker's verified
+    # email and the owner, one booking ahead per asker, changes only to that asker's own booking.
+    outside:
+      calendar_available_slots:
+        version: 1
+        max: anyone
+        credential: owner
+        release: conversation
+        args:
+          type: object
+          additionalProperties: false
+          required: [duration_min]
+          properties:
+            duration_min: { enum: [15, 30, 45, 60, 90] }
+            days: { type: integer, minimum: 1, maximum: 14 }
+        releases: "Up to ten open times on the owner's calendar, one per weekday in working hours: a start and an end each, in the owner's time zone."
+        result:
+          type: object
+          additionalProperties: false
+          required: [timezone, slots]
+          properties:
+            timezone: { type: string, maxLength: 64 }
+            slots:
+              type: array
+              maxItems: 10
+              items:
+                type: object
+                additionalProperties: false
+                required: [start, end]
+                properties:
+                  start: { type: string, maxLength: 40 }
+                  end: { type: string, maxLength: 40 }
+      calendar_book_with_owner:
+        version: 1
+        max: team
+        credential: owner
+        release: conversation
+        consequential: true
+        transitions: [book]
+        args:
+          type: object
+          additionalProperties: false
+          required: [start, end, title, description]
+          properties:
+            start: { type: string, maxLength: 40 }
+            end: { type: string, maxLength: 40 }
+            title: { type: string, minLength: 1, maxLength: 120 }
+            description: { type: string, minLength: 1, maxLength: 2000 }
+        releases: "The booked meeting: its id, title, time and the two attendees (the asker and the owner)."
+        result:
+          type: object
+          required: [id]
+          properties:
+            id: { type: string }
+      calendar_change_own_booking:
+        version: 1
+        max: team
+        credential: owner
+        release: conversation
+        consequential: true
+        transitions: [move, cancel]
+        # One flat shape (the kernel binds no composition); a move's `start` and `end` are required by the module's own schema.
+        args:
+          type: object
+          additionalProperties: false
+          required: [transition, id]
+          properties:
+            transition: { type: string, enum: [move, cancel] }
+            id: { type: string, maxLength: 1024 }
+            start: { type: string, maxLength: 40 }
+            end: { type: string, maxLength: 40 }
+        releases: "A receipt: the booking's id and status, and its new time when moved."
+        result:
+          type: object
+          properties:
+            id: { type: string }
+            status: { type: string }
+            start: { type: object, properties: { dateTime: { type: string } } }
+            end: { type: object, properties: { dateTime: { type: string } } }
     attests: true
     accounts: many
     no_effect:
@@ -617,7 +731,8 @@ sources:
       - gmail_read_thread
     # A summons by email is answered in its thread: from the agent's own address for mail that reached one, from the owner's
     # account for the owner's own `cc <agent>`.
-    summon: { reply: gmail_summon_reply }
+    # Who a summoned mail conversation's reply goes to (the audience a reply to someone else is checked against).
+    summon: { reply: gmail_summon_reply, audience: google_workspace.gmail_summon_audience }
   docs:
     connection: google_workspace
     reads:

@@ -169,10 +169,13 @@ test("a worker's result is released only in its declared shape, under a stable r
   // Only `input` is declared: what the worker also answered (the call's outside facts) never reaches the run.
   await setOutside("slots", { result: { type: "object", properties: { input: { type: "object" } }, required: ["input"] } });
   try {
-    expect(await read({ day: "monday" }, "e-1")).toEqual({ kind: "ok", result: { input: { day: "monday" } } });
-    expect(await read({ day: "monday" }, "e-1")).toEqual({ kind: "ok", result: { input: { day: "monday" } } });
+    // The run reads the answer beside the `rel:` ref a gated reply cites as its evidence.
+    const first = await read({ day: "monday" }, "e-1");
+    expect(first).toEqual({ kind: "ok", result: { result: { input: { day: "monday" } }, evidence: expect.stringMatching(/^rel:[0-9a-f]{64}$/) } });
+    expect(await read({ day: "monday" }, "e-1")).toEqual(first);
     const rows = await s.q("select id, capability, version, resource, tier, recipients from core.request_releases where policy_id = $1", [p.id]);
     expect(rows).toEqual([{ id: expect.stringMatching(/^[0-9a-f]{64}$/), capability: "svc.slots", version: 1, resource: "svc.slots", tier: "anyone", recipients: null }]);
+    expect(first.kind === "ok" && (first.result as { evidence: string }).evidence).toBe(`rel:${rows[0]?.id}`); // as: the evidenced shape checked above
     // A result with a field the schema forbids is not released, and nothing is recorded for it.
     await setOutside("slots", { result: { type: "object", properties: { input: { type: "object" } }, additionalProperties: false } });
     expect(await read({ day: "tuesday" }, "e-2")).toMatchObject({ kind: "refused", code: "outside_bounds" });
@@ -317,7 +320,7 @@ test("a membership revoked after admission reaches the worker as anyone, with no
   const ref = await boundRun(p);
   const seen = async () => {
     const out = await s.host.tools.read(ref, { connection: "svc", tool: "slots", args: {}, effect: crypto.randomUUID() });
-    return out.kind === "ok" ? (out.result as { outside: { principal: unknown } }).outside.principal : out; // as: the fixture's echo of what the worker was given
+    return out.kind === "ok" ? (out.result as { result: { outside: { principal: unknown } } }).result.outside.principal : out; // as: the fixture's echo of what the worker was given, released with its evidence ref
   };
   expect(await seen()).toMatchObject({ team: true, email: "ann@acme.test" });
   // A write recorded while they were still a member.

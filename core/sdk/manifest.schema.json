@@ -1567,6 +1567,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "serial": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                },
                 "visibility": {
                   "type": "string",
                   "enum": [
@@ -4445,5 +4449,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.6.0)"
+  "title": "AidenHQ module manifest (module API 3.7.0)"
 }

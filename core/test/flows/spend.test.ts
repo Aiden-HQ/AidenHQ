@@ -15,6 +15,7 @@ import {
   reserveEnvelope,
   releaseUnstarted,
   recordPolicy,
+  OUTSIDE_ROUTE,
   reserveKeyed,
   settle,
   settleEstimates,
@@ -822,4 +823,22 @@ test("an outsider's envelope raise falls back to the exact shortfall when a full
   // A call needing more than the $1.00 left is refused.
   const no = await chargeChild(x.db.store, env, 1.5, "m", limits);
   expect(no).toMatchObject({ kind: "refused", code: "request_limit" });
+});
+
+test("a call for someone else before their policy exists (admission's routing step) is refused once the outsider share is used", async () => {
+  const x = await fresh();
+  const limits: Limits = { dayUsd: 100, monthUsd: 1000 };
+  const principal = { subject: { issuer: "slack:T1", id: "U1" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null };
+  const p = await x.db.store.tx((tx) =>
+    recordPolicy(tx, x.ws, { kind: "background", provenance: "filing", principal, agent: x.agent, offer: null, uses: [], gate: "none", context: "conversation", conversation: null, budget: { sender: "slack:T1:U1", conversation: null } }),
+  );
+  // The share is 20% of the default $50 day: $10, of which $9.95 is spent.
+  await x.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, policy_id) values ($1, 'o', 'o', 1, 'settled', 9.95, 9.95, $2)", [x.ws, p.id]);
+  const route = (key: string, usd: number) => x.db.store.tx((tx) => reserveKeyed(tx, x.ws, { key, component: OUTSIDE_ROUTE, estimateUsd: usd, outside: true }, limits));
+  expect(await route("route:a", 0.1)).toMatchObject({ kind: "refused", code: "request_limit" });
+  expect("id" in (await route("route:b", 0.04))).toBe(true);
+  // Held with no policy, it still counts toward the share: the next one no longer fits.
+  expect(await route("route:c", 0.04)).toMatchObject({ kind: "refused", code: "request_limit" });
+  // The owner's own keyed calls are not held to the share.
+  expect("id" in (await keyed(x, "search:a", 0.1, limits))).toBe(true);
 });

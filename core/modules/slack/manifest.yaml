@@ -173,6 +173,7 @@ connections:
         - pair_stalled
         # The kernel's identity source (src/identity.ts): who is a member of the bot's organisation.
         - user_identity
+        - channel_read_public
       write: []
       # The agents' one post tool: the instance's bot posts where Slack lets it; where Slack proves the bot can't reach the
       # conversation (not in it, no such conversation for it, a DM it can't open) or its token is dead, or the bot isn't connected, the owner's own
@@ -189,6 +190,40 @@ connections:
         route:
           first: slack_bot.slack_post
           then: slack_user.post
+    # The representative's shared facts (Aiden's `represent` and `support` offers): a public channel of this workspace, read with
+    # the instance bot's token; private channels, DMs and channels shared with another organization are refused in code.
+    outside:
+      channel_read_public:
+        version: 1
+        max: team
+        credential: service
+        release: conversation
+        args:
+          type: object
+          additionalProperties: false
+          required: [channel]
+          properties:
+            channel: { type: string, pattern: "^C[A-Z0-9]{6,}$" }
+            limit: { type: integer, minimum: 1, maximum: 30 }
+        releases: "Recent messages of one public channel of the workspace: who wrote, when and what."
+        result:
+          type: object
+          additionalProperties: false
+          required: [channel, name, messages]
+          properties:
+            channel: { type: string }
+            name: { type: string, maxLength: 80 }
+            messages:
+              type: array
+              maxItems: 30
+              items:
+                type: object
+                additionalProperties: false
+                required: [ts, user, text]
+                properties:
+                  ts: { type: string }
+                  user: { type: string }
+                  text: { type: string, maxLength: 1500 }
   # The owner's own sign-in reacting on a message (the summons' 👀 on the owner's own chats: `cc <agent>` in a channel or a DM the
   # bot is not in). It borrows the sign-in of `slack`; the optional write scope `reactions:write` is what lets it act.
   slack_user:

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { holds, releaseResult, requestStep, scopeOf } from "../policy/index.ts";
+import { evidencedText, holds, releaseResult, requestStep, scopeOf } from "../policy/index.ts";
 import { isBound, type RequestPolicy } from "../kinds/index.ts";
 import { isWebTool, WEB, WEB_TOOLS, type WebTool } from "../tool-rows/index.ts";
 import { error, ok, refOf, type CoreResult, type ToolEnv } from "./core-kit.ts";
@@ -105,7 +105,7 @@ export async function runWeb(e: ToolEnv, name: string, tool: string, raw: unknow
   const policy = after.policy;
   if (!isBound(policy)) return out;
   const r = await e.store.tx((tx) => releaseResult(tx, e.a.ws, { policy, attempt: e.a.attempt, capability: { name: `${WEB}.${tool}`, version: 1 }, effect: `${e.a.item}:${name}` }, out.error ? { ok: false, error: out.text } : { ok: true, result: out.text }));
-  return r.ok ? { ...out, text: z.string().parse(r.result) } : error(r.code, r.why);
+  return r.ok ? { ...out, text: evidencedText(z.string().parse(r.result), r.release) } : error(r.code, r.why);
 }
 
 // GET with each redirect followed by hand, so every hop passes the net policy's address check.

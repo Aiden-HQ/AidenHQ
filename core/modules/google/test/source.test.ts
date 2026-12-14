@@ -57,6 +57,8 @@ test("gmail: mail to an agent's address opens a task for that agent, with no rea
     "gmail-reach",
     async (s) => {
       const aria = await s.w.agent("aria");
+      // Aria offers a conversation service to anyone, so the stranger who mails her is admitted to it.
+      await s.w.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'scheduling', 1, 'aria', 'addressed', 'anyone', 'Schedule.', 'none', 'conversation')", [s.w.ws, aria]);
       await s.connect();
       await s.settle();
       await until("the summons is filed", async () => (await s.w.core.pass(), (await s.w.q("select 1 from core.summon_claims where state = 'filed'")).length === 2));

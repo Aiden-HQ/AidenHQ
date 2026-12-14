@@ -269,6 +269,7 @@ describe("manifest", () => {
     refuse(conn({ tools: { read: ["delete_item"], write: [], destructive: [] }, sends: {} }), "tag it under tools.destructive");
     refuse(conn({ tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { none: "no outward words here" } } }), "gated tool wipe must be destructive and declare sends.wipe.recheck");
     refuse(conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"], review: { wipe: "owner" } }, sends: { wipe: { recheck: true, none: "no outward words here" } } }), "a gated tool takes only `none`");
+    refuse(conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, tools: { read: [], write: [], destructive: ["book"] }, sends: { book: { none: "a booking notice", serial: "slots" } } }), "declare recheck: true with it");
     refuse(conn({ timeout_s: 301 }), "at most 300");
     expect(errorsOf(base({ calls: { as: "x", paused_by: "nope" } })).join("\n")).toContain("nope must be one of this module's own settings, with a boolean default");
     refuse(conn({ deny: "(" }), "regular expression");
@@ -556,10 +557,10 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.6.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.6.0");
+  test("MODULE_API is 3.7.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.7.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.6.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.7.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.8.0" })).join()).toContain("core:");
   });
 });

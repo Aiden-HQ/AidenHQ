@@ -954,3 +954,4 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   };
 }
 
+export { serialQueue } from "./serial.ts"; // test seam: the order a `serial` send group runs in

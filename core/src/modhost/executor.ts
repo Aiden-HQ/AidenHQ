@@ -1,3 +1,4 @@
+import { serialQueue } from "./serial.ts";
 import { endsSigned, fieldAt, Outside, signedFieldsIn, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -236,6 +237,9 @@ export function createExecutor(d: Deps): Executor {
     const by = filed.success ? { module: filed.data.module, agent: filed.data.agent, ...(filed.data.app ? { app: filed.data.app } : {}) } : r.origin?.kind === "owner" ? { module: m.name, agent: OWNER_CALL } : undefined;
     return { ...(ref ? { ref } : by ? { by } : {}), bound: { connection: r.connection, account: r.account ?? "default" }, ...(r.outside ? { outside: r.outside } : {}) };
   };
+
+  // Writes of one `serial` group: each one's recheck and send finish before the next one's recheck starts.
+  const inSerial = serialQueue();
 
   // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A
   // refusal, a failure or any change sends nothing; it only ever vetoes, so what is sent stays what was decided.
@@ -628,12 +632,19 @@ export function createExecutor(d: Deps): Executor {
           return d.adapter ? d.adapter.execute(call) : failed(`${r.connection} is an adapter connection, and no adapter client is wired in this build`);
         case "http": {
           const m = o.m.bundle ? o.m : undefined;
-          if (m && o.c.sends[r.tool]?.recheck) {
-            const bad = await recheck(r, m);
-            if (bad) return failed(bad);
-          }
-          const observed: Parameters<typeof answered>[1][] = [];
-          let out = await http(r, o.r, observed);
+          const group = o.c.sends[r.tool]?.serial;
+          const send = async () => {
+            if (m && o.c.sends[r.tool]?.recheck) {
+              const bad = await recheck(r, m);
+              if (bad) return { bad };
+            }
+            const observed: Parameters<typeof answered>[1][] = [];
+            return { out: await http(r, o.r, observed), observed };
+          };
+          const sent = group ? await inSerial(`${r.connection}:${group}`, send) : await send();
+          if ("bad" in sent) return failed(sent.bad ?? "");
+          const observed = sent.observed;
+          let out = sent.out;
           for (const a of observed) await answered(r, a);
           if (out.outcome === "unknown" && m) {
             // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else

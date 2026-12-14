@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { canonicalJson, signedPaths, toolsOf, type Connection, type Outside } from "@aidenhq/core-sdk";
-import { argsRefusal, outsideOf, releaseResult } from "../policy/index.ts";
+import { argsRefusal, evidenced, outsideOf, releaseResult } from "../policy/index.ts";
 import { z } from "zod";
 import { type AttemptRef, errText, ToolOutside, GOAL_ARG, inputValidator, isMap, OWNER_REPOS_SETTING, ownerListed, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
 import { keyedSerial } from "../proc/index.ts";
@@ -396,7 +396,7 @@ export function createToolHost(d: Deps): ToolHost {
     if (out.kind !== "ok" && out.kind !== "failed") return out;
     const effect = c.effect ?? `read:${ref.attempt}:${c.connection}.${c.tool}:${createHash("sha256").update(canonicalJson(c.args ?? null)).digest("hex")}`;
     const r = await d.store.tx((tx) => releaseResult(tx, d.ws, { policy: facts.policy, attempt: ref.attempt, capability: facts.outside.capability, effect }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
-    return r.ok ? { kind: "ok", result: r.result } : refuse(r.code, r.why);
+    return r.ok ? { kind: "ok", result: evidenced(r) } : refuse(r.code, r.why);
   };
   // The transport call, then the module's `hook:result`, then the cap.
   const readRaw = async (ref: AttemptRef | undefined, c: ToolCall, b: Bounds | undefined, by: CallBy | undefined, outside: Outside | undefined): Promise<ToolResult> => {

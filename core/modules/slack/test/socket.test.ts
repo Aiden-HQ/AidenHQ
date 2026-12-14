@@ -204,7 +204,9 @@ describe("the instance's socket", () => {
   let api: Api;
   beforeAll(async () => {
     ({ h: x, api } = await world({ declare: "dee" }));
-    await x.agent("ada");
+    const ada = await x.agent("ada");
+    // Ada offers a conversation service to anyone, so a coworker who summons her is admitted to it.
+    await x.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'help', 1, 'test', 'addressed', 'anyone', 'Help them.', 'none', 'conversation')", [x.ws, ada]);
     // With the owner paired, a channel message naming them is Intake's (nobody is the owner before: neither copy is attested).
     await pair(x, "instance");
   });

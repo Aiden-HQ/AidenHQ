@@ -3,6 +3,7 @@ import { AgentId as AgentIdSchema, Cell, Tier, ToolOutside, type AgentId, type C
 import type { Tx } from "../store/index.ts";
 import type { Member } from "./audience.ts";
 import { revokePolicies } from "./request.ts";
+import { eligibleFrom, floorOf } from "./decide-admit.ts";
 
 // What an agent offers people outside its team, and what the owner narrowed. The module declares ceilings (`core.offers`, written by
 // the loader); the owner's `agent_offers` setting only ever narrows them; a call reads the minimum, so a value wider than the module
@@ -165,9 +166,9 @@ export async function resolveOffers(tx: Tx, ws: WorkspaceId, agent: AgentId): Pr
   return out;
 }
 
-/** The offers this principal may be admitted to in this audience, each cell at most min(module, owner, principal, audience floor). Lane 0 stub: none. */
-export async function eligibleOffers(_tx: Tx, _ws: WorkspaceId, _agent: AgentId, _principal: Principal, _audience: Member[]): Promise<EligibleOffer[]> {
-  return [];
+/** The offers this principal may be admitted to in this audience, each cell at most min(module, owner, principal, audience floor). */
+export async function eligibleOffers(tx: Tx, ws: WorkspaceId, agent: AgentId, principal: Principal, audience: Member[]): Promise<EligibleOffer[]> {
+  return eligibleFrom(await resolveOffers(tx, ws, agent), principal, floorOf(audience));
 }
 
 // ---- The owner's setting.

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseManifest, SEND_HEADER, type HostApi } from "@aidenhq/core-sdk";
 import { checkPlan } from "../../../src/modhost/index.ts";
 import { type Api, GoogleApiError, type Google, GOOGLE } from "../src/client.ts";
-import { gmailWrites } from "../src/gmail-writes.ts";
+import { gmailWrites, summonReads } from "../src/gmail-writes.ts";
 import { agentSend } from "../src/mail-map.ts";
 
 // A summoned agent's answer by email: a reply-all to the message that summoned it, in its thread, with the recipients frozen from that
@@ -155,4 +155,15 @@ test("right before the send only the sending identity is read again: the recipie
 test("a reply without the code host's recipients is not planned", async () => {
   const a = AT_ADDRESS("m1");
   await expect(tool.plan(a, setup({ conversations: [a.conversation] }).ctx)).rejects.toThrow(/recipients are filled in by the code host/);
+});
+
+test("a summoned conversation's audience is the people the reply-all goes to, each a person of mail only, never the thread's whole readership", async () => {
+  const a = AT_ADDRESS("m1");
+  const { ctx } = setup();
+  const out = await summonReads.gmail_summon_audience!.run({ conversation: a.conversation, message: a.message }, ctx);
+  const person = (subject: string) => ({ subject, agent: false, member: false, guest: false, org: null, email: null, ns: "work" });
+  // Dana (the sender) and Lee (Cc), nobody twice; never the agent's address or the account's own.
+  expect(out).toEqual({ members: [person("dana@ext.com"), person("lee@ext.com")], complete: true, whole: false });
+  // Another account's conversation is not this mailbox's to describe.
+  await expect(summonReads.gmail_summon_audience!.run({ conversation: a.conversation, message: a.message }, setup({ owner: "other@corp.com" }).ctx)).rejects.toThrow(/another Google account/);
 });

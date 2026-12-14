@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { append } from "../../src/events/index.ts";
 import { SandboxId, type AgentId, type Capability, type PolicyCall, type Principal, type RequestPolicy, type TaskId } from "../../src/kinds/index.ts";
 import { loadOutsiderContext } from "../../src/loop/index.ts";
-import { AUDIENCE_FRESH_MS, audienceFacts, deliverable, recordAsk, recordPolicy, type NewPolicy } from "../../src/policy/index.ts";
+import { AUDIENCE_FRESH_MS, audienceFacts, deliverable, recordAsk, recordPolicy, refreshAudience, type NewPolicy } from "../../src/policy/index.ts";
 import { sandboxCaller } from "../../src/sandbox/index.ts";
 import { comment, createTask } from "../../src/work/index.ts";
 import { until } from "../until.ts";
@@ -283,6 +283,24 @@ test("a mail reply's prepared recipients beyond the ask's are refused", async ()
   expect(await deliver(p, mail({ to: ["a@x.com"] }))).toEqual({ ok: true });
   // Before its preparation names the recipients, the reply may reach any of the ask's people: b@x.com refuses it.
   expect((await deliver(p, mail({ text: "hi" }))).ok).toBe(false);
+}, 60_000);
+
+test("an admitted outsider's mail reply, its audience read from the summoned mail, goes to exactly the ask's people", async () => {
+  const x = await start();
+  const agent = await x.agent("helper");
+  await x.q("insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, sends) values ($1, 'google_workspace', 'gmail_summon_reply', 'destructive', false, 'reply', '{}', $2) on conflict do nothing", [x.ws, { verify: { format: "mime", recipient: [{ arg: "to", at: "To" }, { arg: "cc", at: "Cc" }] } }]);
+  const conversation = "google_workspace|work|work@corp.com:ada@aidenhq.example|t1|gmail:work@corp.com:ada@aidenhq.example";
+  const dana: Principal = { subject: { issuer: "google_workspace:work", id: "dana@ext.com" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null };
+  const p = await policy(agent, { conversation, principal: dana, budget: { sender: "google_workspace:work:dana@ext.com", conversation } });
+  const a = await ask({ text: "when can we meet?", conversation, principal: dana, policy: p.id });
+  // What gmail_summon_audience answers for the summoning mail: its sender and Cc, people of mail only, never the whole readership.
+  const person = (subject: string) => ({ subject, agent: false, member: false, guest: false, org: null, email: null, ns: "work" });
+  const read = async (ref: string) => (ref === "google_workspace.gmail_summon_audience" ? { members: [person("dana@ext.com"), person("lee@ext.com")], complete: true, whole: false } : undefined);
+  const deps = { store: x.core.store, now: () => new Date(), identityOf: () => undefined, audienceOf: (c: string) => (c === "google_workspace" ? "google_workspace.gmail_summon_audience" : undefined), read };
+  expect(await refreshAudience(deps, x.ws, p, a.id)).toBe(true);
+  const mail = (args: unknown) => reply({ connection: "google_workspace", tool: "gmail_summon_reply", ask: a.id, args });
+  expect(await deliver(p, mail({ to: ["dana@ext.com"], cc: ["lee@ext.com"] }))).toEqual({ ok: true });
+  expect(await deliver(p, mail({ to: ["dana@ext.com"], cc: ["zed@ext.com"] }))).toMatchObject({ ok: false, why: expect.stringContaining("beyond") });
 }, 60_000);
 
 test("a bound run is handed mid-run only inputs of its own policy's root: one with no policy waits", async () => {

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeDigest } from "@aidenhq/core-sdk";
 import { AskAudience, PrincipalFacts, WriteId, type AgentId } from "../../src/kinds/index.ts";
-import { admitClaim, admitLine, admitLimits, eligibleOffers, principalOf } from "../../src/policy/index.ts";
+import { admitLimits, principalOf } from "../../src/policy/index.ts";
 import { createTask } from "../../src/work/index.ts";
 import { servicesWorld, type ServicesWorld } from "../services-world.ts";
 
@@ -188,15 +188,10 @@ test("the kernel's capabilities and the web carry their declarations", async () 
 });
 
 // The audience and the outsider context are real (L5): test/flows/outsider-context.test.ts.
-test("the admission, offer, identity and limit stubs answer today's behaviour", async () => {
+test("the offer, identity and limit stubs answer today's behaviour", async () => {
   const p = await s.policy(agent, { conversation: "stub|1" });
-  const claim = { id: "c", kind: "summon" as const, connection: "slack", conversation: "slack|T1|C1|1.0", message: "m", agent, sender: { issuer: "slack:T1", id: "U1" }, policy: null };
   await s.tx(async (w) => {
-    expect(await admitClaim(w.tx, w.ws, claim)).toEqual({ kind: "legacy" });
-    expect(await admitClaim(w.tx, w.ws, { ...claim, kind: "represent" })).toEqual({ kind: "close" });
-    expect(await admitLine(w.tx, w.ws, claim, "a")).toEqual({ kind: "legacy" });
     expect(await principalOf(w.tx, w.ws, { issuer: "slack:T1", id: "U1" })).toMatchObject({ email: null, team: false, verifiedAt: null });
-    expect(await eligibleOffers(w.tx, w.ws, agent, p.principal, [])).toEqual([]);
     expect(await admitLimits(w.tx, w.ws, { sender: "s", conversation: null })).toEqual({ ok: true });
   });
 });

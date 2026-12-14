@@ -37,10 +37,11 @@ const thread = { id: "t-0001", messages: [{ id: "m1", threadId: "t-0001" }, { id
 
 test("every tool is described with its input schema, and every write declares a checked send", async () => {
   g = fresh(one);
-  const rows = await g.h.q("select tool, access, input_schema, sends from core.tools where connection = $1", [CONN]);
+  const rows = await g.h.q("select tool, access, input_schema, sends, outside from core.tools where connection = $1", [CONN]);
   expect(rows.map((r) => r.tool)).toEqual(expect.arrayContaining(["gmail_search", "gmail_send"]));
   for (const r of rows) {
-    expect(Object.keys((r.input_schema as { properties?: object }).properties ?? {})).toContain("account");
+    // A service capability (`outside`) acts on the account its policy is bound to: no caller picks another.
+    if (r.outside === null) expect(Object.keys((r.input_schema as { properties?: object }).properties ?? {})).toContain("account");
     if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   }
 }, 60_000);
