@@ -4,11 +4,12 @@ export { boxHolds, holds, holdsUnderTaskLock } from "./held.ts";
 export { readTotals, billedCall, cappedTasks, CAP_REFUSAL, chargeChild, closeEnvelope, envelopeUsd, interruptChildren, isEnvelope, leaveUnpriced, noteCall, modelStep, COUNTED, openTaskSpend, PolicyRefused, reconcileSpend, recordPlanCost, settleEstimates, releaseUnstarted, reserveEnvelope, reserveKeyed, settle, spent, taskSpentUsd, stampGeneration, TASK_USD, type BilledOpts, type CallRecord, type GenerationLookup, type KeyedBilling, type SpendRef, type SpendRow, type KeyedStatus, type Limits, type LimitsOf, type ModelAttempt, type ModelStep, type TrueUp } from "./spend.ts";
 export { scopeOf } from "./scope.ts";
 export { spendMeter } from "./meter.ts";
-export { outsideOf, policyFor, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
+export { outsideOf, policyFor, principalNow, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
 export { boundStart, pruneUsage } from "./limits.ts";
 export { outsideBudget, reserveCall, BOUND_CALLS, USAGE_DAYS, SPEND_DEFAULTS, SENDER_ASKS, CONVERSATION_TURNS_DAY, OUTSIDE_SHARE, BOUND_ATTEMPTS } from "./limits.ts"; // test seam: the limits' bounds and counters, pinned by request-limits.test.ts (BOUND_CALLS is L2's cap)
 export { releaseResult } from "./release.ts";
-export { actionOf, normalizedArgs } from "./decide-bound.ts";
+export { actionOf, argsRefusal, normalizedArgs } from "./decide-bound.ts";
+export { boundRule } from "./decide-bound.ts"; // test seam: the bound rule's cases a flow reaches only once admission, audience and limits are real
 // The request policy's contracts whose callers land with their lanes (admission, offers, identity, audience, limits); the
 // services fixture drives them today.
 export { recordAsk, recordDecision, recordPolicy, type NewPolicy } from "./request.ts"; // test seam: Lane 0 contract; admission (L8) records asks and policies

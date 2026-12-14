@@ -36,7 +36,9 @@ export const REPLY_HELD = "Not posted in the conversation: work this task handed
 /** The note on the task when a summoned answer did not go out and is not sent back; undefined when it went out, or when its ask
  *  already has its one reply (another agent's or another door's: this one drops quietly). */
 export const replyNotPosted = (r: ToolResult | undefined): string | undefined => {
-  if (!r || r.kind === "ok" || (r.kind === "refused" && (r.code === "stale_authority" || r.code === "action_taken"))) return undefined;
+  // A reply its service never allows (the usefulness gate, a delegated task's), or one whose ask already has its reply, is quiet by
+  // design: nothing for the owner.
+  if (!r || r.kind === "ok" || (r.kind === "refused" && (r.code === "stale_authority" || r.code === "not_offered" || r.code === "action_taken"))) return undefined;
   if (r.kind === "unknown") return "The reply may or may not have been posted in the conversation: its delivery is unknown, so it is not sent again.";
   return `The reply was not posted in the conversation: ${r.kind === "failed" ? r.error.slice(0, 500) : `${r.code}: ${r.why.slice(0, 500)}`}.`;
 };

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { append } from "../../src/events/index.ts";
-import { WorkspaceId, type AgentId, type AnswerVerdict, type Principal } from "../../src/kinds/index.ts";
+import { SandboxId, WorkspaceId, type AgentId, type AnswerVerdict, type Principal } from "../../src/kinds/index.ts";
 import { recordAsk, recordPolicy } from "../../src/policy/index.ts";
 import { askReview, askSeams, gateAnswer, itemOwner } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -36,25 +36,29 @@ const askOf = async (line: { id: string; position: bigint }, policy?: string) =>
   (await l.tx((w) => recordAsk(w.tx, w.ws, { key: `chat|${line.id}`, position: line.position, principal: asker, conversation: "chat|acct|C1|", message: line.id, at: new Date(), ...(policy ? { policy } : {}) }))).id;
 
 // An agent's attempt waiting on its box.
-async function onBox(key: string) {
+async function onBox(key: string, grants: string[] = []) {
   const agent: AgentId = await l.agent(key);
+  for (const tool of grants) await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', $3) on conflict do nothing", [l.ws, agent, tool]);
   const task = await l.task(agent, { title: "Answer the colleague" });
   const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
-  const owner = await l.core.store.tx((tx) => itemOwner(tx, ws(), String(row.work_item)));
-  if (!owner.ref) throw new Error("no attempt");
-  return { agent, task, attempt: owner.ref.attempt };
+  const item = String(row.work_item);
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, ws(), item));
+  const ac = l.core.agentCalls;
+  if (!owner.ref || !ac) throw new Error("no attempt or no agent calls");
+  const caller = { ws: ws(), sandbox: SandboxId.parse(row.id), gen: 1, kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
+  return { agent, task, attempt: owner.ref.attempt, call: (tool: string, args: Record<string, unknown>) => ac.call(caller, tool, args) };
 }
 
 // An agent's attempt waiting on its box, bound to a represent policy (gate useful) and an ask, as admission (L8) will bind it.
 async function represented(key: string, o: { gate?: "useful" | "none" } = {}) {
-  const { agent, task, attempt } = await onBox(key);
+  const { agent, task, attempt, call } = await onBox(key, ["answer"]);
   const policy = await l.tx((w) => recordPolicy(w.tx, w.ws, { kind: "represent", provenance: "claim", principal: asker, agent, offer: { name: "represent", version: 1 }, uses: [], gate: o.gate ?? "useful", context: "conversation", conversation: `chat|acct|C1|${key}`, budget: { sender: `slack:T1:${ASKER}`, conversation: null } }));
   const line = await post();
   const ask = await askOf(line, policy.id);
   await l.q("update core.attempts set policy_id = $2, ask_id = $3 where id = $1", [attempt, policy.id, ask]);
   const release = (id: string, p = policy.id) => l.q("insert into core.request_releases (workspace_id, id, policy_id, capability, version, resource, tier) values ($1, $2, $3, 'core.request_status', 1, 'r', 'team')", [l.ws, id, p]);
   const gate = (v: AnswerVerdict) => l.core.store.tx((tx) => gateAnswer(tx, ws(), { attempt, task, agent }, v));
-  return { agent, task, policy, line, ask, release, gate, attempt };
+  return { agent, task, policy, line, ask, release, gate, attempt, call };
 }
 
 test("each failing field of the gate holds the reply back, and a deferral citing only the question is never posted", async () => {
@@ -83,6 +87,16 @@ test("each failing field of the gate holds the reply back, and a deferral citing
   await l.q("update core.asks set first_position = 999999999 where id = $1", [r.ask]);
   expect(await field({})).toBe("unread");
   expect((await l.q("select reply_state from core.asks where id = $1", [r.ask]))[0]?.reply_state).toBe("open");
+}, 60_000);
+
+test("through the run: a reply that fails the gate posts nothing, notes the task and leaves one digest line", async () => {
+  const r = await represented("rep-run");
+  const out = await r.call("core__answer", { kind: "answer", confidence: "medium", evidence: [], new: true, text: "Probably Friday." });
+  expect(out.text).toContain("not posted: its confidence was medium");
+  expect(await l.q("select body from core.comments where task_id = $1 and body like 'Reply not posted:%'", [r.task])).toEqual([{ body: "Reply not posted: its confidence was medium." }]);
+  const notices = await l.q("select body->>'kind' as kind, body->>'text' as text from events.log where kind = 'notice.owner' and source_id = $1", [`ask:${r.ask}`]);
+  expect(notices).toEqual([{ kind: "info", text: expect.stringContaining("held back a reply on task #") }]);
+  expect(await l.q("select 1 from core.writes where task_id = $1", [r.task])).toEqual([]);
 }, 60_000);
 
 test("the gate reads its evidence and the thread from the host", async () => {

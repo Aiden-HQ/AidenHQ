@@ -123,6 +123,8 @@ export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: stri
   const { tool } = facts;
   const prov = await policyOfPositions(tx, ws, by.of);
   const policy = await policyFor(tx, { ws, policy: prov.policy });
+  // Only a bound policy's own run answers its outsider, where its prepared arguments are checked: never a module's own call.
+  if (isBound(policy)) return { kind: "refused", code: "not_offered", why: "a module's own call never answers someone other than the owner" };
   const v = check({
     agent,
     enabled: rows[0].enabled === true,
