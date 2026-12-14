@@ -256,3 +256,17 @@ test("a module that widens an audience leaves the owner's narrower cell where it
   expect(o?.to).toBe("team");
   expect(o?.uses[0]?.tier).toBe("team");
 });
+
+test("a module that returns after being turned off keeps what its offers were", async () => {
+  const none = dirOf();
+  w = await hostWorld({ dirs: { official: none } });
+  const root = dirOf();
+  module(root, "demo", { offers: offer("scheduling") });
+  await loadOnce(w, { official: root });
+  const [agent] = await w.q("select id from core.agents where key = 'helper'");
+  await loadOnce(w, { official: none });
+  expect(await w.tx((x) => resolveOffers(x.tx, x.ws, agent.id))).toEqual([]);
+  expect(await w.q("select 1 from core.offers where module = 'demo'")).toHaveLength(1);
+  await loadOnce(w, { official: root });
+  expect((await w.tx((x) => resolveOffers(x.tx, x.ws, agent.id))).map((o) => o.name)).toEqual(["scheduling"]);
+});

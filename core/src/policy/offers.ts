@@ -221,6 +221,9 @@ export async function revokeOffer(tx: Tx, ws: WorkspaceId, agentKey: string, off
 /** Holds an offer's narrowing at least as narrow as `pin` (a module widened it; the owner's cells never widen on upgrade). */
 export async function pinOffer(tx: Tx, ws: WorkspaceId, agentKey: string, offer: string, pin: OwnerOffer): Promise<void> {
   if (!Object.keys(pin).length) return;
+  // The setting's revision lock first, as every save takes it: the pin reads what the owner last committed and a save waits for the pin.
+  await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, 'setting:agent_offers') on conflict do nothing", [ws]);
+  await tx.query("select 1 from core.subject_revs where workspace_id = $1 and subject_key = 'setting:agent_offers' for update", [ws]);
   const saved = await savedOffers(tx, ws);
   const next: AgentOffers = { ...saved, [agentKey]: { ...saved[agentKey], [offer]: narrowest(saved[agentKey]?.[offer], pin) } };
   await tx.query("insert into core.settings (workspace_id, key, value) values ($1, 'agent_offers', $2) on conflict (workspace_id, key) do update set value = excluded.value", [ws, JSON.stringify(next)]);

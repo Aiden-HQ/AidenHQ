@@ -78,7 +78,7 @@ describe("agent page", () => {
 
   const services = {
     rev: 3,
-    saved: { other: { x: { on: false } } },
+    saved: { other: { x: { on: false } }, iris: { scheduling: { uses: { "cal.gone": "off" } } } },
     rows: [
       { offer: "scheduling", title: "Scheduling", what: "Find a time with the owner.", ceiling: "anyone", on: true, to: "anyone", caps: [{ tool: "cal.slots", label: "Open slots in the owner's calendar.", ceiling: "anyone", cell: "anyone" }, { tool: "cal.book", label: "A booking confirmation.", ceiling: "team", cell: "team" }] },
       { offer: "notes", title: "Notes", what: "Share notes.", ceiling: "team", on: false, to: "team", caps: [] },
@@ -97,7 +97,7 @@ describe("agent page", () => {
     await act(async () => button(el.querySelector("[aria-label='Notes: who may use it']") as HTMLElement, "Team").click());
     await act(async () => button(el, "Save services").click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "setting", key: "agent_offers" }, value: { other: { x: { on: false } }, iris: { scheduling: { to: "team" } } }, base: 3 }] });
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "setting", key: "agent_offers" }, value: { other: { x: { on: false } }, iris: { scheduling: { to: "team", uses: { "cal.gone": "off" } } } }, base: 3 }] });
   });
 
   it("shows no Services card for an agent that offers nothing", async () => {

@@ -890,7 +890,7 @@ export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: strin
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, module]);
   const off = await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 returning id", [ws, module]);
   for (const r of off.rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
-  await tx.query("delete from core.offers where workspace_id = $1 and module = $2", [ws, module]);
+  // Its offer rows stay (its agents are off, so nothing resolves): when the module returns, an offer already declared is not new.
 }
 
 // ---- Teams
