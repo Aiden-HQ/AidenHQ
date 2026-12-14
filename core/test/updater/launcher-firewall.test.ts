@@ -5,12 +5,13 @@ import { launcherRules, syncLauncherRules } from "../../src/updater/index.ts";
 type Exec = Parameters<typeof syncLauncherRules>[0];
 
 /** A host with ufw (or none): `ufw show added` lists what it holds; allow and delete change it, as ufw does. */
-function ufwHost(o: { ufw?: boolean; kernelNetwork?: string | null; own?: string[]; noValue?: string } = {}) {
+function ufwHost(o: { ufw?: boolean; kernelNetwork?: string | null; own?: string[]; noValue?: string; dockerDown?: boolean } = {}) {
   const rules = new Set<string>(o.own ?? ["ufw allow OpenSSH"]);
   const calls: string[] = [];
   const run: Exec = async (argv) => {
     calls.push(argv.join(" "));
-    if (argv[0] === "docker") return o.kernelNetwork === null ? { code: 1, out: "", err: "network not found" } : { code: 0, out: `${o.kernelNetwork ?? "caf3cc5c3fcb0a7b7442eff7"}|${o.noValue ?? "<no value>"}\n`, err: "" };
+    if (argv[0] === "docker" && o.dockerDown) return { code: 1, out: "", err: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" };
+    if (argv[0] === "docker") return o.kernelNetwork === null ? { code: 1, out: "", err: "Error response from daemon: network aidenhq_internal not found" } : { code: 0, out: `${o.kernelNetwork ?? "caf3cc5c3fcb0a7b7442eff7"}|${o.noValue ?? "<no value>"}\n`, err: "" };
     if (o.ufw === false) return { code: 127, out: "", err: "ufw: not found" };
     const [, verb, ...rest] = argv;
     if (verb === "show") return { code: 0, out: `Added user rules (see 'ufw status' for running firewall):\n${[...rules].join("\n")}\n`, err: "" };
@@ -61,4 +62,10 @@ test("before the kernel's network exists only the box listener is allowed, and a
   const none = ufwHost({ ufw: false });
   await syncLauncherRules(none.run, await launcherRules(none.run));
   expect(none.calls.filter((c) => c.startsWith("ufw"))).toEqual(["ufw show added"]);
+});
+
+test("Docker that can't answer keeps the rules as they are: the sync throws before it changes anything", async () => {
+  const h = ufwHost({ own: ["ufw allow OpenSSH", BOX, CONTROL], dockerDown: true });
+  await expect(launcherRules(h.run).then((want) => syncLauncherRules(h.run, want))).rejects.toThrow("reading the aidenhq_internal network failed");
+  expect([...h.rules]).toEqual(["ufw allow OpenSSH", BOX, CONTROL]);
 });

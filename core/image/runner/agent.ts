@@ -112,7 +112,7 @@ export class ListenerUnreachable extends Error {}
 function connects(url: string, ms: number): Promise<boolean> {
   const u = new URL(url);
   return new Promise((ok) => {
-    const s = createConnection({ host: u.hostname, port: Number(u.port) || 80 });
+    const s = createConnection({ host: u.hostname, port: Number(u.port) || (u.protocol === "https:" ? 443 : 80) });
     const done = (v: boolean) => (s.destroy(), ok(v));
     s.setTimeout(ms, () => done(false));
     s.once("connect", () => done(true));

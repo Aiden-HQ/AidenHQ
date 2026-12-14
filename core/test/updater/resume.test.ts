@@ -196,12 +196,23 @@ describe("runUpgrade", () => {
     expect(alert?.text).toContain("a host firewall drops traffic from agent computers (interface ahq-core-boxes) to 10.231.10.1 port 8200");
     expect(alert?.text).toContain("sudo ufw insert 1 allow in on ahq-core-boxes to 10.231.10.1 port 8200 proto tcp");
     expect(problems).toEqual([expect.stringMatching(new RegExp(`^box_network ${TARGET.release}:\\d{4}-`))]);
+    // The same block at the next update says nothing new; a different one replaces the alert with what is blocked now.
+    const reach = async () => (await w.store.alerts()).filter((a) => a.id.startsWith("launcher-reach:")).map((a) => `${a.kind ?? "alert"}${a.text.includes("port 8201") ? " 8201" : ""}`);
+    // Each later update is its own attempt (a minute apart).
+    const at = (min: number) => ({ ...opts, now: () => new Date(Date.UTC(2026, 11, 7, 0, min)) });
+    expect(await runUpgrade(w.host, store, manifest({ release: "core-2026.12.21", schema: 19 }), at(1))).toMatchObject({ phase: "good", settled: true });
+    expect(await reach()).toEqual(["alert"]);
+    legs = [{ leg: "control", iface: "br-caf3cc5c3fcb" }];
+    expect(await runUpgrade(w.host, store, manifest({ release: "core-2026.12.22", schema: 19 }), at(2))).toMatchObject({ phase: "good", settled: true });
+    expect(await reach()).toEqual(["alert", "resolved", "alert 8201"]);
+    // A resumed settle of the same attempt that finds another block still leaves one open alert naming it.
+    legs = [{ leg: "box", iface: "ahq-core-boxes" }];
+    expect(await runUpgrade(w.host, store, manifest({ release: "core-2026.12.22.2", schema: 19 }), at(2))).toMatchObject({ phase: "good", settled: true });
+    expect(await reach()).toEqual(["alert", "resolved", "alert 8201", "resolved", "alert"]);
     // Fixed by the next update: resolved, and nothing new is raised.
     legs = [];
-    const next = manifest({ release: "core-2026.12.21", schema: 19 });
-    expect(await runUpgrade(w.host, store, next, opts)).toMatchObject({ phase: "good", settled: true });
-    expect((await w.store.alerts()).filter((a) => a.id.startsWith("launcher-reach:")).map((a) => a.kind ?? "alert")).toEqual(["alert", "resolved"]);
-    expect(problems).toHaveLength(1);
+    expect(await runUpgrade(w.host, store, manifest({ release: "core-2026.12.23", schema: 19 }), at(3))).toMatchObject({ phase: "good", settled: true });
+    expect(await reach()).toEqual(["alert", "resolved", "alert 8201", "resolved", "alert", "resolved"]);
   });
 
   test("a stop's min_from holds the older hop", async () => {

@@ -173,12 +173,12 @@ async function launcherReach(server: ServerSteps, store: StateStore, s: UpdaterS
     console.error("updater: probing the launcher's listeners failed", e);
     return;
   }
-  const open = openEpisodes(await store.alerts()).get(REACH_CAUSE);
+  const alerts = await store.alerts();
+  const open = openEpisodes(alerts).get(REACH_CAUSE);
   if (!legs.length) {
     if (open !== undefined) await store.alert(`${REACH_CAUSE}:${open}:resolved`, "Agent computers reach AidenHQ on this server again.", "resolved", { cause: REACH_CAUSE, episode: open });
     return;
   }
-  if (open !== undefined) return;
   const blocked = legs.map((l) => `from ${LEGS[l.leg].who}${l.iface ? ` (interface ${l.iface})` : ""} to ${BOX_NET.gateway} port ${LEGS[l.leg].port}`).join(", and ");
   // A bridge Docker could not name (its network unreadable) gets no command to paste, only where to find it.
   const fixes = legs.map((l) =>
@@ -186,12 +186,15 @@ async function launcherReach(server: ServerSteps, store: StateStore, s: UpdaterS
       ? `\`sudo ufw insert 1 allow in on ${l.iface} to ${BOX_NET.gateway} port ${LEGS[l.leg].port} proto tcp\``
       : `allow port ${LEGS[l.leg].port} in on the kernel's bridge (br- and the first 12 characters of \`docker network inspect ${PROJECT}_internal -f '{{.Id}}'\`)`,
   );
-  await store.alert(
-    `${REACH_CAUSE}:${s.attempt}`,
-    `Agent runs on this server fail: a host firewall drops traffic ${blocked}. AidenHQ allows this in ufw itself, so another firewall, or a ufw deny rule listed before its allow, blocks it. Allow that TCP traffic ahead of any deny (with ufw: ${fixes.join(", and ")}); the next update checks again.`,
-    "alert",
-    { cause: REACH_CAUSE, episode: s.attempt },
-  );
+  const text = `Agent runs on this server fail: a host firewall drops traffic ${blocked}. AidenHQ allows this in ufw itself, so another firewall, or a ufw deny rule listed before its allow, blocks it. Allow that TCP traffic ahead of any deny (with ufw: ${fixes.join(", and ")}); the next update checks again.`;
+  if (open !== undefined) {
+    // Still told as it is: nothing new. What is blocked changed: the old episode ends and this one says what is blocked now.
+    if (alerts.find((a) => a.id === `${REACH_CAUSE}:${open}`)?.text === text) return;
+    await store.alert(`${REACH_CAUSE}:${open}:resolved`, "What blocks agent computers on this server changed; the new alert says what to allow.", "resolved", { cause: REACH_CAUSE, episode: open });
+  }
+  // The episode names what is blocked too, so a resumed settle of the same attempt that finds it changed raises a new one.
+  const episode = `${s.attempt}/${legs.map((l) => `${l.leg}@${l.iface ?? "unknown"}`).join("+")}`;
+  await store.alert(`${REACH_CAUSE}:${episode}`, text, "alert", { cause: REACH_CAUSE, episode });
   await store.problem?.("box_network", `${s.to.release}:${s.attempt}`).catch((e: unknown) => console.error("updater: journaling the launcher problem failed", e));
 }
 

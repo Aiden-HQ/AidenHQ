@@ -20,10 +20,12 @@ const spec = (r: LauncherRule) => ["allow", "in", "on", r.iface, "to", BOX_NET.g
 // move our marker onto it) and never deleted.
 const SHOWN = /^ufw (allow in on \S+ to \S+ port \d+ proto tcp)(?: comment '([^']*)')?$/gm;
 
-/** The bridge a Docker network's containers arrive on: its own name option, else Docker's `br-<id>`; null when there is no such network. */
+/** The bridge a Docker network's containers arrive on: its own name option, else Docker's `br-<id>`; null when there is no such
+ *  network. An inspect that fails otherwise (Docker restarting) throws, so a sync never drops a rule it can't judge. */
 async function bridgeOf(run: Exec, network: string): Promise<string | null> {
   const r = await run(["docker", "network", "inspect", network, "-f", '{{.Id}}|{{index .Options "com.docker.network.bridge.name"}}']);
-  if (r.code !== 0) return null;
+  if (r.code !== 0 && /no such network|not found/i.test(r.err)) return null;
+  if (r.code !== 0) throw new Error(`reading the ${network} network failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
   // A missing option prints as `<no value>` or nothing, depending on Docker's version.
   const [id = "", name = ""] = r.out.trim().split("|");
   if (!/^[0-9a-f]{12,}$/.test(id)) return null;
