@@ -25,7 +25,7 @@ const deps = (o: Partial<AudienceDeps> = {}): AudienceDeps => ({
   store: s.core.store,
   now: () => clock,
   identityOf: (c) => (c === "slack" ? "slack_live.user_identity" : undefined),
-  audienceOf: (c) => (c === "slack" ? "slack_live.conversation_audience" : undefined),
+  audienceOf: (c) => (c === "slack" ? "slack_user.conversation_audience" : undefined),
   async read(ref, args) {
     if (ref !== "slack_live.user_identity") throw new Error(`unexpected read ${ref}`);
     const user = String(args.user);
@@ -205,7 +205,7 @@ test("audience lists members with their facts", async () => {
       { subject: "UBOT", agent: true, member: false, guest: false, org: null, email: null, ns: "T1" },
     ],
   };
-  const d = deps({ read: async (ref) => (ref === "slack_live.conversation_audience" ? answer : undefined) });
+  const d = deps({ read: async (ref) => (ref === "slack_user.conversation_audience" ? answer : undefined) });
   expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
   const rows = await s.q(
     `select a.subject, a.is_agent, f.member, f.guest from core.ask_audiences a left join core.principal_facts f on f.workspace_id = a.workspace_id and f.issuer = a.issuer and f.subject = a.subject
@@ -246,4 +246,36 @@ test("an audience from a connection that is no identity source records no facts"
   const d = deps({ identityOf: () => undefined, read: async () => ({ complete: true, members: [{ subject: "UANN", agent: false, ...member() }] }) });
   expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
   expect(await s.q("select 1 from core.principal_facts where workspace_id = $1 and subject = 'UANN'", [s.ws])).toEqual([]);
+});
+
+test("a colleague's DM to the owner has the owner and the colleague as its audience", async () => {
+  const p = await s.policy(agent, { kind: "represent", conversation: "slack|T1|D9|" });
+  const a = await s.ask(`slack|T1:D9:${Date.now()}`, { policy: p.id });
+  await s.q("update core.asks set conversation = 'slack|T1|D9|' where workspace_id = $1 and id = $2", [s.ws, a.id]);
+  // The Slack module's answer for the owner's own DM: exactly the two people in it.
+  // It came in on the owner's "acme" sign-in: the audience is read as that account.
+  await s.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, 'slack', 'slack|T1|D9|', 'D9:1.0', $2, 'acme', 'filed', '{1}', now() - interval '1 minute')", [s.ws, agent]);
+  // A newer summons in the same conversation through another sign-in holds other messages: it is not this ask's.
+  await s.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, 'slack', 'slack|T1|D9|', 'D9:2.0', $2, 'other', 'denied', '{99}', now())", [s.ws, agent]);
+  const d = deps({ read: async (ref, args) => (ref === "slack_user.conversation_audience" && args.conversation === "slack|T1|D9|" && args.account === "acme" ? { complete: true, whole: true, members: [{ subject: "UCOLL", agent: false, ...member() }, { subject: "UOWNER", agent: false, ...member() }] } : undefined) });
+  expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
+  const rows = await s.q("select subject, is_agent, whole from core.ask_audiences where workspace_id = $1 and ask_id = $2 order by subject", [s.ws, a.id]);
+  expect(rows).toEqual([{ subject: "UCOLL", is_agent: false, whole: true }, { subject: "UOWNER", is_agent: false, whole: true }]);
+  expect((await principal("UCOLL")).team).toBe(true);
+});
+
+test("a public channel with only the asker and our bot is not whole; only the identity source can say whole", async () => {
+  const p = await s.policy(agent, { conversation: "slack|T1|C5|1.0" });
+  const a = await s.ask(`slack|T1:C5:${Date.now()}`, { policy: p.id });
+  await s.q("update core.asks set conversation = 'slack|T1|C5|1.0' where workspace_id = $1 and id = $2", [s.ws, a.id]);
+  const two = [{ subject: "UANN", agent: false, ...member() }, { subject: "UBOT", agent: true, ...member({ member: false, email: null }) }];
+  const whole = async (answer: unknown, o: Partial<AudienceDeps> = {}) => {
+    expect(await refreshAudience(deps({ read: async () => answer, ...o }), s.ws, p, a.id)).toBe(true);
+    return (await s.q("select distinct whole from core.ask_audiences where workspace_id = $1 and ask_id = $2", [s.ws, a.id])).map((r) => r.whole);
+  };
+  expect(await whole({ complete: true, whole: false, members: two })).toEqual([false]);
+  // A list the source calls whole but not complete, or a source that is no identity source, is not whole.
+  expect(await whole({ complete: false, whole: true, members: two })).toEqual([false]);
+  expect(await whole({ complete: true, whole: true, members: two }, { identityOf: () => undefined })).toEqual([false]);
+  expect(await whole({ complete: true, whole: true, members: two })).toEqual([true]);
 });
