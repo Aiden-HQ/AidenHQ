@@ -612,8 +612,9 @@ const SourceEntry = z.strictObject({
   // `reply`: the signed write tool that posts a summoned agent's answer into the conversation it was summoned in (the kernel
   // composes its arguments: `account`, `conversation`, `message` and `text`); `reply_by_entry` names it per entry point, as
   // `by_entry` does the reaction. A conversation with no reply tool is answered only on its task.
-  // `reply_first`: a tool tried before `reply` for a conversation with no entry point (the owner's own): where the vendor refuses it
-  // (Slack's bot, not in that channel), `reply` answers, so the bot answers wherever it can post and the owner's account only elsewhere.
+  // `reply_first`: a tool tried before `reply` for a conversation with no entry point (the owner's own), or one whose entry names
+  // the same tool: where the vendor refuses it (Slack's bot, not in that channel), `reply` answers, so the bot answers wherever it
+  // can post and the owner's account only elsewhere.
   // `check` (default true): the source answers `summon_check` (whether the summoned conversation is one the owner excluded), asked before
   // the reaction. A source that never stores an excluded chat (Telegram, WhatsApp) declares `check: false`: its 👀 goes out at once, and a
   // summons whose 👀 did not land is still filed (the chat's eligibility was settled at ingest).

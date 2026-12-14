@@ -90,9 +90,11 @@ async function botSummonReply(input: unknown, ctx: HostApi): Promise<PlanResult>
 // the agent's entry of the secret `slack_agent_apps` (its bot token, sent by the kernel); this hook pins it from who is asking.
 // The kernel runs it when the write is decided and again right before it is sent.
 const entryOf = (conversation: string) => conversation.split("|")[4] ?? "";
-// The owner's own summons are answered from their account: a conversation that came in through a bot or an app is its bot's.
+// The owner's own summons are answered from their account. The kernel tries the instance bot's leg first, so the owner also answers
+// a `slack:bot` conversation where the bot could not reach it; an agent's own app is that app's alone.
 function ownerSummonReply(input: unknown): PlanResult {
-  if (entryOf(str(argsOf(input), "conversation") ?? "")) throw new Refused("a conversation that came in through a bot or an app is answered by that bot, not from the owner's account");
+  const entry = entryOf(str(argsOf(input), "conversation") ?? "");
+  if (entry && entry !== BOT_ENTRY) throw new Refused("a conversation that came in through an agent's own app is answered by that app, not from the owner's account");
   return summonReply(input);
 }
 // The agent whose own Slack app an entry (`slack:app:<id>`) names, while that app is connected.

@@ -119,10 +119,20 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   await x.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_user'", [x.ws]);
   await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_user', 'summon_reply')", [x.ws, ada]);
   const mine = { conversation: "slack|default|C0TEAM123|1712345678.123456", message: "C0TEAM123:1712345678.123456", text: "On it, as me." };
-  const asOwner = async (args: unknown, chat?: { channel: string; thread: string }) => {
+  // The bot's own leg failed on the same attempt: the kernel's proof that the owner's account is the fallback.
+  const botFailed = (a: { attempt: string; task: string; agent: string }, args: unknown) => {
+    const given = z.object({ conversation: z.string(), message: z.string() }).parse(args);
+    return x.db.owner.pool.query(
+      `insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, account, args, digest, effect_key, authority, state, outcome, unreached)
+       values ($1, $2, $3, $4, 'slack_bot', 'summon_reply', 'default', $5, 'test', $6, 'owner', 'failed', '"channel_not_found"', true)`,
+      [x.ws, a.attempt, a.task, a.agent, JSON.stringify({ ...given, text: "test" }), `test:bot-failed:${a.attempt}`],
+    );
+  };
+  const asOwner = async (args: unknown, chat?: { channel: string; thread: string }, o: { botFailed?: boolean } = {}) => {
     let r: unknown;
     x.bodies.set(ada, async (a) => {
       if (chat) await x.db.owner.pool.query("update core.tasks set conversation_channel = $2, conversation_thread = $3 where id = $1", [a.task, chat.channel, chat.thread]);
+      if (o.botFailed) await botFailed(a, args);
       r = await a.tool("owner-reply", { connection: "slack_user", tool: "summon_reply", args });
       return {};
     });
@@ -134,10 +144,20 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   expect(await asOwner(mine)).toMatchObject({ kind: "refused" });
   expect(await asOwner({ ...mine, conversation: "slack|default|C0OTHER99|1712345678.123456", message: "C0OTHER99:1712345678.123456" }, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "refused" });
   expect(posts).toHaveLength(sent);
-  // A bot's or an app's conversation is never answered from the owner's account.
+  // An agent's own app is never the owner's to answer; and a conversation that came in through the instance's bot is the owner's
+  // only as the kernel's fallback, after the bot's own leg failed. The bot here is connected, so a direct reply is refused: the
+  // bot's leg was not tried.
+  expect(await asOwner({ ...mine, conversation: `${mine.conversation}|slack:app:A0ADA` }, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "refused" });
+  expect(posts).toHaveLength(sent);
   expect(await asOwner({ ...mine, conversation: `${mine.conversation}|slack:bot` }, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "refused" });
-  expect(await asOwner(mine, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "ok" });
+  expect(posts).toHaveLength(sent);
+  // Once the bot's leg has failed on that conversation, the owner's account answers it (the kernel's fallback).
+  expect(await asOwner({ ...mine, conversation: `${mine.conversation}|slack:bot` }, { channel: "C0TEAM123", thread: "1712345678.123456" }, { botFailed: true })).toMatchObject({ kind: "ok" });
+  // The owner's own conversation is the same chain: its bot leg must fail first too.
+  expect(await asOwner(mine, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "refused" });
   expect(posts).toHaveLength(sent + 1);
+  expect(await asOwner(mine, { channel: "C0TEAM123", thread: "1712345678.123456" }, { botFailed: true })).toMatchObject({ kind: "ok" });
+  expect(posts).toHaveLength(sent + 2);
   expect(posts.at(-1)?.authorization).toBe("Bearer xoxp-test");
   expect(posts.at(-1)?.body).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456" });
   expect(posts.at(-1)?.body).not.toHaveProperty("username");
@@ -145,12 +165,13 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
 
   // The agent's timeline chat (no conversation of its own) answers in a DM its own filed claim names, and in no other.
   const dm = { conversation: "slack|default|D0SHARED1|", message: "D0SHARED1:1712345700.000100", text: "Back in the DM." };
-  const claimed = async (args: unknown) => {
+  const claimed = async (args: unknown, o: { botFailed?: boolean } = {}) => {
     let r: unknown;
     x.bodies.set(ada, async (a) => {
       await x.db.owner.pool.query("update core.tasks set conversation_channel = null, conversation_thread = null where id = $1", [a.task]);
       await x.db.owner.pool.query("delete from core.summon_claims where conversation = 'slack|default|D0SHARED1|'");
       await x.db.owner.pool.query("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, state, task_id) values ($1, 'slack', 'slack|default|D0SHARED1|', 'D0SHARED1:1712345700.000100', $2, 'filed', $3)", [x.ws, ada, a.task]);
+      if (o.botFailed) await botFailed(a, args);
       r = await a.tool("owner-reply", { connection: "slack_user", tool: "summon_reply", args });
       return {};
     });
@@ -161,7 +182,7 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   expect(await claimed({ ...dm, conversation: "slack|default|D0OTHER11|", message: "D0OTHER11:1712345700.000100" })).toMatchObject({ kind: "refused" });
   expect(await claimed({ ...dm, conversation: `${dm.conversation}|slack:bot` })).toMatchObject({ kind: "refused" });
   expect(posts).toHaveLength(before2);
-  expect(await claimed(dm)).toMatchObject({ kind: "ok" });
+  expect(await claimed(dm, { botFailed: true })).toMatchObject({ kind: "ok" });
   expect(posts.at(-1)?.body).toMatchObject({ channel: "D0SHARED1" });
   expect(posts.at(-1)?.body).not.toHaveProperty("thread_ts");
   expect(posts.at(-1)?.authorization).toBe("Bearer xoxp-test");
