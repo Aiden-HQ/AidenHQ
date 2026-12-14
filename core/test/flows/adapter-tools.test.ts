@@ -48,7 +48,7 @@ name: chatapp
 title: Chat app
 description: An adapter whose tool list is written by a test.
 connections:
-  live_chat: { transport: { kind: adapter, service: fake-live }, tools: { read: [telegram_read_chat] } }
+  live_chat: { transport: { kind: adapter, service: fake-live }, tools: { read: [telegram_read_chat, telegram_react] } }
   down_chat: { transport: { kind: adapter, service: fake-down }, tools: { read: [telegram_read_chat] } }
 `,
   );
@@ -116,6 +116,16 @@ test("a live refresh stores the adapter's tool description and input schema", as
   expect(schema.properties.limit).toMatchObject({ type: "integer", minimum: 1, maximum: 100 });
   expect(schema.required).toEqual(["chat_id"]);
   expect(row?.drift).toBeNull();
+}, 30_000);
+
+test("an adapter tool's unicode pattern validates emoji, not literal escape text", async () => {
+  const world = w;
+  if (!world) throw new Error("the test world did not start");
+  await world.host.refresh();
+  await world.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'live_chat'", [world.ws]);
+  const prepare = (emoji: string) => world.host.tools.prepare(undefined, { ws: world.ws, connection: "live_chat", tool: "telegram_react", args: { chat_id: "1", message_id: "2", emoji } });
+  expect(await prepare("👍")).toEqual({ args: { chat_id: "1", message_id: "2", emoji: "👍" } });
+  expect(await prepare("hello")).toMatchObject({ kind: "refused", code: "bad_args" });
 }, 30_000);
 
 test("an unreachable adapter's tools/list keeps the default schema and the refresh still succeeds", async () => {
