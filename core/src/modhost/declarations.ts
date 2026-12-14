@@ -602,7 +602,7 @@ async function toolsOn({ tx, ws, all }: Load, connection: string): Promise<ToolR
   }
   const { rows } = await tx.query("select tool, access from core.tools where workspace_id = $1 and connection = $2", [ws, connection]);
   if (!rows.length) return undefined;
-  // A service's own kernel tools come only by name.
+  // A service's own kernel tools come only by name, never with a broad `core: read` or `core: write`.
   return rows.map((r) => { const t = z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]) }).parse(r); return { ...t, named: connection === "core" && OFFER_ONLY.includes(t.tool) }; });
 }
 
@@ -626,7 +626,8 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
     for (const t of g) if (!have.has(t)) refuse(`${connection} has no tool ${t}`);
     return [...new Set(g)];
   }
-  return tools.filter((t) => (t.access === "read" && !t.named) || (g === "write" && t.access === "write")).map((t) => t.tool);
+  // A named tool (a read listed once, or a service's own kernel tool) comes only by name.
+  return tools.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
 }
 
 const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });

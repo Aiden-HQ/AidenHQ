@@ -501,20 +501,34 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   // The second leg's account (`=<account>`), `none` (it signs in and has none: that leg sends nothing) or `free` (it signs nobody in).
   const pin = (step: string, connection: string, named?: unknown) =>
     ctx.step(step, async () => (typeof named === "string" ? `=${named}` : await deps.accountOf?.(connection).then((a) => (a === null ? "none" : a === undefined ? "free" : `=${a}`)) ?? "free")).then((v) => z.string().parse(v));
-  // A bound run reads a connection's answer only as its release gives it (a vendor's failure too); the run's policy is fixed when it starts.
+  // A bound run reads a write's answer (a vendor's failure too) only as its release gives it, under the write that actually ran:
+  // the last of this call's legs (the step names `legs` and `conversationReply` use), or the resumed write. A read has no write
+  // here: the host released it with its capability. The run's policy is fixed when it starts.
   let runPolicy: Promise<RequestPolicy | null> | undefined;
-  const tool: ToolStep = async (name, call) => {
-    const out = await legs(name, call);
+  // A reply's own steps (`conversationReply`), each of which a routed send splits into its legs (`legs`).
+  const LEGS = ["", ":owner", ":retarget", ":retarget:owner", ":pace", ":pace:2"].flatMap((o) => ["", ":history", ":owner"].map((l) => `${o}${l}`));
+  const released = async (name: string, call: Parameters<ToolStep>[1], out: ToolResult): Promise<ToolResult> => {
     if (out.kind !== "ok" && out.kind !== "failed") return out;
     const policy = await (runPolicy ??= tx(async (w) => policyFor(w.tx, { ws: w.ws, policy: z.uuid().nullable().parse((await w.tx.query("select policy_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.policy_id ?? null) })));
-    if (!isBound(policy) || "resume" in call) return out;
-    // A read was released where the host answered it, with its capability; a write's answer is released here.
-    const row = z.object({ access: z.string(), version: z.number().nullable() }).optional().parse((await tx((w) => w.tx.query("select access, (outside->>'version')::int as version from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [w.ws, call.connection, call.tool]))).rows[0]);
-    if (row?.access === "read") return out;
-    const capability = row?.version ? { name: `${call.connection}.${call.tool}`, version: row.version } : null;
-    const r = await tx((w) => releaseResult(w.tx, w.ws, { policy, attempt: ref.attempt, capability, effect: effectKey(i.item, name) }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
+    if (!isBound(policy)) return out;
+    const ran = z
+      .object({ connection: z.string(), tool: z.string(), capability_version: z.number().nullable(), effect_key: z.string() })
+      .optional()
+      .parse(
+        (
+          await tx((w) =>
+            "resume" in call
+              ? w.tx.query("select connection, tool, capability_version, effect_key from core.writes where workspace_id = $1 and id = $2", [w.ws, call.resume])
+              : w.tx.query("select connection, tool, capability_version, effect_key from core.writes where workspace_id = $1 and effect_key = any($2) order by updated_at desc limit 1", [w.ws, LEGS.map((l) => effectKey(i.item, `${name}${l}`))]),
+          )
+        ).rows[0],
+      );
+    if (!ran) return out;
+    const capability = ran.capability_version ? { name: `${ran.connection}.${ran.tool}`, version: ran.capability_version } : null;
+    const r = await tx((w) => releaseResult(w.tx, w.ws, { policy, attempt: ref.attempt, capability, effect: ran.effect_key }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
     return r.ok ? { kind: "ok", result: r.result } : { kind: "refused", code: r.code, why: r.why };
   };
+  const tool: ToolStep = async (name, call) => released(name, call, await legs(name, call));
   const legs: ToolStep = async (name, call) => {
     if ("resume" in call) {
       // A first leg the owner approved, then refused for reach: the route goes on to its second leg, as it would have at once.
@@ -604,7 +618,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       const text = bound ? said : await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
-      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text, ...(bound ? { preview: false } : {}) }, account: on.account, ...(on.chat ? { detachDecision: true } : {}), ...(o?.gatedReply ? { gatedReply: true as const } : {}) });
+      // The kernel's delivery (retarget, pacing) reads the raw outcome; the run gets the final one as its release gives it.
+      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => legs(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text, ...(bound ? { preview: false } : {}) }, account: on.account, ...(on.chat ? { detachDecision: true } : {}), ...(o?.gatedReply ? { gatedReply: true as const } : {}) });
       // The source's app answers where it can post; where it could not reach the conversation (`unreached`), the owner's own account does.
       let sent = to.first ? await send(name, to.first) : undefined;
       let last = name;
@@ -653,7 +668,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       }
       // A refused or failed write left the conversation unanswered, so the channel still hears it.
       const held = sent.kind === "refused" && (sent.code === "delivery_unknown" || sent.code === "awaiting_owner");
-      return to.chat && (sent.kind === "ok" || sent.kind === "unknown" || held) ? { ...sent, answered: true } : sent;
+      const final = await released(name, { connection: leg.connection, tool: leg.tool, args: null }, sent);
+      return to.chat && (final.kind === "ok" || final.kind === "unknown" || held) ? { ...final, answered: true } : final;
     },
     comment: (name, text, on) =>
       local(`comment:${name}`, async (w) => {

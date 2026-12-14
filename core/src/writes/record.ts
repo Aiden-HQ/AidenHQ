@@ -594,7 +594,7 @@ export function createWrites(d: WriteDeps) {
       a.step(name, async (): Promise<First> => {
         const raw = call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") };
         if (call.reuse && raw && !(await store.tx((tx) => madeBefore(tx, ref.ws, key(call.op ?? name), raw)))) return refuse("not_recorded", "no earlier epoch of this work made this call");
-        const keyed = { ...call, effect: key(call.op ?? name) };
+        const keyed = { ...call, effect: key(call.op ?? name), ...(call.gatedReply ? { gated: true } : {}) };
         const v = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, keyed)));
         if (v.kind === "refused") return v;
         if (v.access === "read") {
@@ -608,7 +608,8 @@ export function createWrites(d: WriteDeps) {
         // The ports ran outside any transaction, so the intent is recorded only under the same authority and rules.
         const rec = await store.tx(async (tx) => {
           await lockTask(tx, ref.ws, ref.task);
-          const now = await d.authorize(tx, ref, call);
+          // Rechecked on the prepared request it records, under the same host facts.
+          const now = await d.authorize(tx, ref, { ...keyed, args: r.args });
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
           // A write that discloses beyond the workspace under a background policy is reviewed whatever the autonomy says.

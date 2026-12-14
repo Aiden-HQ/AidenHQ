@@ -165,7 +165,8 @@ test("the kernel's capabilities and the web carry their declarations", async () 
     { t: "web.fetch", egress: true, release: "conversation" },
     { t: "web.search", egress: true, release: "conversation" },
   ]);
-  // No agent holds a service's kernel tools until an offer grants them.
+  // A broad `core: write` (the fixture's agent holds one) grants none of a service's kernel tools.
+  expect((await s.q("select count(*)::int as n from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core'", [s.ws, agent]))[0]?.n).toBeGreaterThan(0);
   expect(await s.q("select 1 from core.grants where workspace_id = $1 and connection = 'core' and tool in ('answer', 'leave_message', 'request_status')", [s.ws])).toEqual([]);
 });
 

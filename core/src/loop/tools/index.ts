@@ -14,6 +14,7 @@ import { MEMORY_HANDLERS } from "./memory.ts";
 import { SIDE_HANDLERS } from "./side.ts";
 import { FLEET_HANDLERS } from "./fleet.ts";
 import { REQUEST_HANDLERS } from "./request.ts";
+import { resolveHolder } from "../assignee.ts";
 import { ANSWER_HANDLERS } from "./answer.ts";
 
 // The core tools (connection `core`), one handler each for every declaration in tool-rows. Each is a local action keyed by
@@ -75,11 +76,11 @@ async function scopeOf(tx: Tx, e: ToolEnv, tool: CoreToolName, raw: unknown): Pr
   }
   if (tool === "task_create") {
     const c = CORE_DECLS.task_create.schema.parse(raw);
-    const named = typeof c.assignee === "string" ? c.assignee : c.assignee?.agent;
-    if (named === undefined || c.owner || c.owner_decision || c.marker || c.markers?.length || c.related_markers?.length || c.standing === true) return none;
+    if (c.assignee === undefined || c.owner || c.owner_decision || c.marker || c.markers?.length || c.related_markers?.length || c.standing === true) return none;
     if (c.parent !== undefined && !(await own(c.parent))) return none;
-    const agent = named === "me" ? 1 : (await tx.query("select 1 from core.agents where workspace_id = $1 and enabled and (lower(key) = lower($2) or lower(name) = lower($2))", [e.a.ws, named])).rowCount;
-    return { ownTask: false, agentChild: Boolean(agent) };
+    // The same resolution the filing makes: what it files on the owner's board is never an agent child.
+    const held = await resolveHolder(e.store, e.a.ws, c.assignee, e.a.agent);
+    return { ownTask: false, agentChild: "found" in held && "agent" in held.found };
   }
   if (tool === "task_block") {
     const p = CORE_DECLS.task_block.schema.parse(raw);

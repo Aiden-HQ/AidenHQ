@@ -24,6 +24,7 @@ agents:
     connections:
       svc: [slots, book, peek]
       svchttp: [lookup]
+      core: write
     offers:
       scheduling:
         version: 1
