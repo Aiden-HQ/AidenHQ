@@ -53,11 +53,11 @@ export const DOOR_PORT = 8447;
 /** `${settings.door_url}` in a module service's environment: filled here from the exposure (the manifest's own name for it; the updater imports no SDK). */
 const DOOR_SETTING = "door_url";
 const KERNEL_PORT = 3000;
-// The computers network's gateway: where the launcher binds its box listener (core/launcher/computer-net.sh's host-network route).
-const BOX_GATEWAY = "10.231.10.1";
-// The launcher's control listener: on the computers network's gateway address, where the kernel container reaches it and computer-net.sh's
-// rule (one allowed port, 8200) keeps every box out.
-const LAUNCHER_CONTROL_PORT = 8201;
+// The computers network (core/launcher/computer-net.sh makes it from these): its bridge, and its gateway, where the launcher binds its
+// box listener (boxes call it) and its control listener (the kernel container calls it; computer-net.sh's rule keeps every box out).
+export const BOX_NET = { network: "aidenhq-core-boxes", bridge: "ahq-core-boxes", gateway: "10.231.10.1", boxPort: 8200, controlPort: 8201 } as const;
+const BOX_GATEWAY = BOX_NET.gateway;
+const LAUNCHER_CONTROL_PORT = BOX_NET.controlPort;
 
 /** The release's CI runner image key: the core release builds it from core/modules/ci/runner. */
 const CI_RUNNER_IMAGE = "ci-runner";
@@ -311,7 +311,7 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
       user: `${UID}:${UID}`,
       depends_on: { postgres: { condition: "service_healthy" } },
       env_file: [`${paths.opt}/kernel.env`],
-      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_MASTER_KEY_FILE: masterKeyFile(paths), AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, AIDENHQ_APP_ORIGIN: appOriginOf(e), ...(doorOriginOf(e) ? { AIDENHQ_DOOR_ORIGIN: doorOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_MASTER_KEY_FILE: masterKeyFile(paths), AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, AIDENHQ_APP_ORIGIN: appOriginOf(e), ...(doorOriginOf(e) ? { AIDENHQ_DOOR_ORIGIN: doorOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:${BOX_NET.boxPort}`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
       // The container files, the master key and the updater's socket directory are the kernel process's alone: the worker's sandbox binds none.
       volumes: [`${paths.secrets}:${paths.secrets}`, `${masterKeyFile(paths)}:${masterKeyFile(paths)}:ro`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],
@@ -366,7 +366,7 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
       user: "0:0",
       environment: {
         LAUNCHER_LISTEN: `${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`,
-        LAUNCHER_BOX_LISTEN: `${BOX_GATEWAY}:8200`,
+        LAUNCHER_BOX_LISTEN: `${BOX_GATEWAY}:${BOX_NET.boxPort}`,
         LAUNCHER_STATE: `${paths.data}/launcher`,
         LAUNCHER_KEY_FILE: `${paths.data}/launcher/key`,
         // The host's package scan leaves out the install's own folders (its data holds the secrets and dumps).

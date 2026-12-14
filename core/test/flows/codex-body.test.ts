@@ -387,6 +387,19 @@ test("a box killed for memory before any step resumes once by itself; a second k
   expect((await l.q("select outcome->>'code' as code from core.attempts where task_id = $1 order by started_at", [task])).map((r) => r.code)).toEqual(["lost", "lost"]);
 }, 40_000);
 
+// A box that never reached the launcher's listener: a host firewall, so the run ends at once as such and its item parks.
+test("a box that could not reach the server's listener fails as listener_unreachable, says the firewall, and parks", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("designer");
+  const task = await l.task(agent, { title: "Weekly sweep" });
+  const b = await box(l, task, 1);
+  await ends(l, b, { exit: "harness_failed", final: "", why: "this run's computer could not connect to AidenHQ's listener", unreachable: true, harnessSession: null }, { calls: 0, worked: false, created: 0 });
+  await l.settled(task);
+  expect(await l.q("select state, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", code: "listener_unreachable" }]);
+  expect((await l.comments(task)).map((c) => c.body)).toEqual([expect.stringContaining("a firewall on the server (such as ufw) drops the connection")]);
+  expect((await l.pending(agent, task))?.failed_rev).not.toBeNull();
+}, 30_000);
+
 test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");

@@ -50,6 +50,7 @@ export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[
       { kind: "update.outcome", id: id(6), at, from: "core-2026.12.10", to: "core-2026.12.11", trigger: "night", outcome: "good", failed_step: null, error_class: null, rolled_back: false, phase_s: { verified: 3, pulled: 40, good: 5 }, dark_s: 18, killed_at_grace: false, dumped: true, migrated: true },
       { kind: "host.daily", id: id(7), at, day, running: "core-2026.12.11", latest_seen: "core-2026.12.11", auto_update: true, phase: "good", retry_pending: false },
       { kind: "telemetry.gap", id: id(8), at, lost: 1, pruned: false },
+      { kind: "upgrade.problem", id: id(24), at, check: "box_network", module: "kernel", subject: null, run_end: null },
       { kind: "host.health", id: id(12), at: `${day}T11:40:00.000Z`, hour, disk_free_pct: 38, disk_free_gb: 180, disk_forecast_gb: 172, kernel_live: true, update: { phase: "migrated", phase_s: 120, overdue: false }, containers: [{ role: "kernel", running: true, restarts: 1, exit_code: null, oom_killed: false }, { role: "module", running: false, restarts: 4, exit_code: 137, oom_killed: true }], oom_kills: 1 },
     ],
   };

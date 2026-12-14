@@ -11,7 +11,7 @@ import { CoreManifest } from "./decide.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import { pruneBuildCache, reclaim } from "./reclaim.ts";
 import { BASELINE_MIGRATION, HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, errText, readyState, serviceName, until, type ModuleServiceSpec } from "../kinds/index.ts";
-import { HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { BOX_NET, HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { composeServices } from "./health.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
@@ -210,6 +210,8 @@ exit "$fail"
 const FRONT_SERVICES = new Set(["caddy", "front"]);
 // A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
 const PULL_ATTEMPTS = 3;
+/** How long the launcher probe waits for a listener's answer: a firewall's drop never answers. */
+const REACH_MS = 10_000;
 /** The kernel `busy` probe's bound before a package step decides whether sandbox work is live. */
 const PACKAGES_BUSY_MS = 5_000;
 /** A package run that failed is retried by the idle pass after this long, so an apt outage is not hammered every minute. */
@@ -343,7 +345,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
   async function networkUp(): Promise<{ ci: boolean }> {
     const script = o.computerNet ?? join(paths.opt, "computer-net.sh");
     if (!o.computerNet) writeWhole(script, computerNetScript, { mode: 0o755 });
-    await ok(["bash", script], "the computers network");
+    await ok(["bash", script], "the computers network", { env: { NET: BOX_NET.network, BRIDGE: BOX_NET.bridge, GATEWAY: BOX_NET.gateway, GATEWAY_PORT: String(BOX_NET.boxPort) } });
     // The CI runners' network (a migrated host's is adopted): nothing on the host open to it, no app
     // rules. Its own failure stops only the runners: the marker the launcher starts a runner by is written only once the rule is in
     // place this boot (/run is a tmpfs), and every runner container, started or only created, is removed.
@@ -799,6 +801,26 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     },
     verifyRoute: o.verifyRoute,
     selfReplace: o.selfReplace,
+    // Calls each launcher listener the way its caller does, with no model: a throwaway container of the release's image on the box
+    // network, and the kernel container itself. Any HTTP answer is reached; the probe's own exit 3 is not. Docker's own failure
+    // (an image not there) says nothing of the firewall: it throws.
+    async launcherReach(release: CoreManifest) {
+      if (!(await o.state()).launcher) return [];
+      const image = release.images.aidenhq;
+      if (!image) throw new Error(`${release.release} pins no kernel image`);
+      const call = (port: number) => `try { await fetch("http://${BOX_NET.gateway}:${port}/", { signal: AbortSignal.timeout(${REACH_MS}) }) } catch { process.exit(3) }`;
+      const legs = [
+        { leg: "box" as const, argv: ["docker", "run", "--rm", "--network", BOX_NET.network, "--entrypoint", "bun", image, "-e", call(BOX_NET.boxPort)] },
+        { leg: "control" as const, argv: ["docker", "exec", `${PROJECT}-kernel-1`, "bun", "-e", call(BOX_NET.controlPort)] },
+      ];
+      const out: ("box" | "control")[] = [];
+      for (const { leg, argv } of legs) {
+        const r = await run(argv, { timeoutMs: 120_000 });
+        if (r.code === 3) out.push(leg);
+        else if (r.code !== 0) throw new Error(`probing the launcher's ${leg} listener failed (exit ${r.code}): ${reason(r, 300)}`);
+      }
+      return out;
+    },
     // A package install restarts Docker. With an operator's own live-restore=false, app boxes with restart policy `no` stay down
     // and the later quiesce no longer sees them; start the ones this step stopped, in their start order. The restart also stops
     // checks, builds and sessions, which a normal update deliberately leaves running: with work in flight it is deferred to a

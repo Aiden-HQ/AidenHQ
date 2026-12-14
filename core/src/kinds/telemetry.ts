@@ -26,8 +26,9 @@ export const Reason = z.enum(["unauthorized", "unavailable", "timeout", "http_5x
 export const InFlightPhase = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
 export const Phase = z.union([InFlightPhase, z.enum(["good", "failed", "failed_forward", "failed_hard", "none"])]);
 const ErrorClass = z.enum(["timeout", "disk", "network", "docker", "migrate", "health", "other"]);
-/** Which of the kernel's after-update checks found an upgrade problem (core/src/lifecycle/problems.ts). */
-const ProblemCheck = z.enum(["module", "settings", "connection", "schedule", "runs"]);
+/** Which of the kernel's after-update checks found an upgrade problem (core/src/lifecycle/problems.ts); `box_network`: the updater's
+ *  probe after an install or update found the launcher's listeners unreachable from the box network or the kernel (a host firewall). */
+const ProblemCheck = z.enum(["module", "settings", "connection", "schedule", "runs", "box_network"]);
 /** How a run that counts as a problem ended: refusal codes are folded into `refused`, so no code text leaves. */
 const RunEnd = z.enum(["failed", "harness_failed", "refused"]);
 const SpendBand = z.enum(["0", "lt1", "1-10", "10-50", "50-200", "gt200"]);
@@ -362,7 +363,7 @@ export const ModelOutcome = z.enum(["ok", "quota", "auth", "request", "model_una
 export const RunEndCode = z.enum([
   "done", "superseded", "refused", "spend_limit", "stale_authority", "agent_off", "untrusted_plan", "task_limit", "engine_retries", "error",
   "no_start", "provider", "text_as_call", "no_call", "tool_loop", "tools_failing", "no_progress", "fault", "timeout", "harness_failed",
-  "no_computer", "signed_out", "untrusted", "lost", "stopped", "no_reply", "failed",
+  "no_computer", "signed_out", "untrusted", "lost", "stopped", "no_reply", "failed", "listener_unreachable",
 ]);
 export type RunEndCode = z.infer<typeof RunEndCode>;
 /** Why a tool call failed, set where it was answered: not offered, bad arguments, a repeat refused, the call threw, the tool said no. */
@@ -433,7 +434,7 @@ const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
   "update.outcome": ["updater"],
   "host.daily": ["updater"],
   "connection.transition": ["kernel"],
-  "upgrade.problem": ["kernel"],
+  "upgrade.problem": ["kernel", "updater"],
   "usage.daily": ["kernel"],
   "telemetry.gap": ["kernel", "updater"],
   "error.fingerprint": ["kernel"],

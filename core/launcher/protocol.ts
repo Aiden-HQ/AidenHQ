@@ -408,6 +408,8 @@ export const SessionResult = z
     // An agent run's turn went on its thread (false: it began a new one, its harness had no record of the old): what Claude Code
     // reports as its cost includes the resumed thread's only when true.
     resumed: z.boolean().optional(),
+    // The box never connected to the launcher's listener (a host firewall drops it): no turn ran, and none will until that is fixed.
+    unreachable: z.literal(true).optional(),
   });
 export type SessionResult = z.infer<typeof SessionResult>;
 

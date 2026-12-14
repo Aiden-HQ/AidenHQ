@@ -136,6 +136,8 @@ export interface StateStore {
   retryClear(release: string): Promise<void>;
   /** A run settled (or a settled one was resumed): wire.ts journals its outcome for product telemetry. */
   settled?(s: UpdaterState): Promise<void>;
+  /** A host problem an install or update found (wire.ts journals it for product telemetry), once per `episode`. */
+  problem?(check: "box_network", episode: string): Promise<void>;
 }
 
 /** How long a write to alerts.json or retries.json waits for another updater process's write (each lasts milliseconds). */

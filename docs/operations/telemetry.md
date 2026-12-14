@@ -2,8 +2,8 @@
 
 Installs report allowlisted health, update and usage events to `https://telemetry.aidenhq.ai/v1/batch`. This page says what
 they send, how to turn it off, and what the receiver keeps. What an install may send is the contract in `core/src/kinds/telemetry.ts`: strict objects of
-enums, numbers, booleans and bounded patterns, so no free text, names, URLs or secrets can be sent. Each kind has one allowed
-producer (the updater or the kernel).
+enums, numbers, booleans and bounded patterns, so no free text, names, URLs or secrets can be sent. Each kind names its allowed
+producers (the updater, the kernel, or both).
 
 ## The producers
 
@@ -11,7 +11,8 @@ producer (the updater or the kernel).
   when the machine id changes, so a cloned host is a new install and drops what it copied). It journals `update.outcome` at each
   run's settlement and at the installer's failures, plus one `host.daily` and one `host.health` an hour (`telemetry-host.ts`: disk
   free and its 24 h forecast from the disk job, its own kernel `/live` probe, an update in flight and whether it is overdue,
-  AidenHQ's containers by role, host OOM kills), and sends them itself outside the update lock. It lists
+  AidenHQ's containers by role, host OOM kills), and an `upgrade.problem` (check `box_network`) when its probe after an install or
+  update finds the launcher's listeners unreachable from the box network or the kernel, and sends them itself outside the update lock. It lists
   the `telemetry` capability and `telemetry` (id, opt-out, host facts) on `GET /status`.
 - **The kernel** (`core/src/lifecycle/telemetry.ts`) pages the event log (`connection.status` transitions and `upgrade.problem`)
   with one acknowledged cursor (`core.telemetry`) and adds `usage.daily` for each closed UTC day. Each UTC hour the kernel also logs one

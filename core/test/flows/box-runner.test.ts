@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentSessionSpec, type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
-import { mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
+import { ListenerUnreachable, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
 import { BundleUnavailable } from "../../image/runner/clone.ts";
 import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
 import { CODEX_MODEL_CATALOG, codex, codexArgv } from "../../image/runner/harness-codex.ts";
@@ -294,6 +294,21 @@ test("a turn starts only once the kernel serves the run's tools: it waits throug
   } finally {
     void refused.stop(true);
   }
+}, 30_000);
+
+test("a listener that never accepts a connection ends the wait as unreachable; one that accepts but is slow does not", async () => {
+  const abort = new AbortController();
+  // A port nothing listens on: refused, as a firewall's reject is (a drop only takes longer).
+  const closed = Bun.serve({ port: 0, fetch: () => new Response("") });
+  const port = closed.port;
+  void closed.stop(true);
+  const t = Date.now();
+  await expect(mcpReady(`http://127.0.0.1:${port}`, "tok", { deadline: new Date(Date.now() + 30_000), abort: abort.signal, progress() {}, unreachableMs: 1_500 })).rejects.toBeInstanceOf(ListenerUnreachable);
+  expect(Date.now() - t).toBeLessThan(10_000);
+  // Reached, with only 503s: the deadline ends the wait, never the unreachable window.
+  busy = 1000;
+  await expect(mcpReady(KERNEL, "tok", { deadline: new Date(Date.now() + 2_500), abort: abort.signal, progress() {}, unreachableMs: 500 })).rejects.toThrow("never served");
+  busy = 0;
 }, 30_000);
 
 test("a stop ends the wait for the run's tools at once, and a pick with no effort gives Codex none", async () => {
