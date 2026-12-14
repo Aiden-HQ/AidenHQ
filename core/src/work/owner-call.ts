@@ -68,7 +68,7 @@ export const OWNER_CALL_DOC =
 
 const HEADROOM_USD = 1;
 const DAY_MS = 86_400_000;
-const Conn = z.object({ status: z.string(), last_ok_at: z.date().nullable(), optional: z.boolean(), signin: z.string(), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
+const Conn = z.object({ status: z.string(), last_ok_at: z.date().nullable(), optional: z.boolean(), signin: z.string(), scope_groups: z.record(z.string(), z.unknown()).default({}), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
 const Failed = z.object({ tool: z.string(), repo: z.string().nullable(), at: z.date() });
 
 /** The refusal for a word to the owner that is not theirs alone: `why` says so, and the rest says what to do instead. */
@@ -109,7 +109,8 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     // Well under the cap (a dollar of room for the next call's reservation), the cap is not what holds the task.
     return spent <= cap - HEADROOM_USD ? notOwners(`task #${call.task} has spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} cap: it is not at the cap, so raising task_usd changes nothing`) : undefined;
   }
-  const row = (await tx.query("select status, last_ok_at, optional, coalesce(transport->'auth'->>'credential', name) as signin, lines from core.connections where workspace_id = $1 and name = $2", [ws, call.connection])).rows[0];
+  // A connection borrowing a sibling's sign-in is held to the scopes that sign-in granted: read the lender's groups.
+  const row = (await tx.query("select c.status, c.last_ok_at, c.optional, coalesce(c.transport->'auth'->>'credential', c.name) as signin, coalesce(l.transport->'auth'->'scopes'->'optional', '{}'::jsonb) as scope_groups, c.lines from core.connections c left join core.connections l on l.workspace_id = c.workspace_id and l.name = coalesce(c.transport->'auth'->>'credential', c.name) where c.workspace_id = $1 and c.name = $2", [ws, call.connection])).rows[0];
   if (!row) return refuse("unknown_connection", `no connection ${call.connection}`);
   const c = Conn.parse(row);
   // An optional extra is never the owner's to connect, whatever the call names: one that stopped is the fleet's (fleet_status
@@ -134,6 +135,8 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
   }
   if (call.need) {
     if ((c.lines ?? []).some((l) => l.key === call.need && l.state === "warn")) return undefined;
+    // An optional scope group the manifest declares is a grant the owner alone can give (Change access on the connection).
+    if (Object.hasOwn(c.scope_groups, call.need)) return undefined;
     const ownerAction = await tx.query("select 1 from core.tools where workspace_id = $1 and connection = $2 and owner_actions ? $3", [ws, call.connection, call.need]);
     return ownerAction.rowCount ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
   }
