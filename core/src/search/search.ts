@@ -396,7 +396,14 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
         const renamed = rows.filter((e) => e.kind === "settings.changed").flatMap((e) => Changed.safeParse(e.body).data?.subjects ?? []).flatMap((k) => AGENT_NAME.exec(k)?.[1] ?? []);
         if (renamed.length) for (const r of (await tx.query("select id from core.tasks where workspace_id = $1 and assignee_agent_id = any($2::uuid[])", [ws, renamed])).rows) tasks.add(TaskId.parse(r.id));
         // A task no event ever named has no row yet: it is indexed here, a batch at a time.
-        const unindexed = first ? await tx.query("select t.id from core.tasks t where t.workspace_id = $1 and not exists (select 1 from core.task_search s where s.workspace_id = t.workspace_id and s.task_id = t.id) limit $2", [ws, BATCH]) : undefined;
+        const unindexed = first
+          ? await tx.query(
+              `select t.id from core.tasks t where t.workspace_id = $1 and (not exists (select 1 from core.task_search s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+                 or (exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+                   and not exists (select 1 from core.task_search s where s.workspace_id = t.workspace_id and s.task_id = t.id and s.tsv @@ to_tsquery('simple', 'blocked')))) limit $2`,
+              [ws, BATCH],
+            )
+          : undefined;
         for (const r of unindexed?.rows ?? []) tasks.add(TaskId.parse(r.id));
         for (const t of tasks) await indexTask(tx, ws, t, p.summaries?.on() === true);
         const last = rows.at(-1)?.position;

@@ -586,3 +586,17 @@ test("the blocked keyword finds an open task while a blocker is open and stops m
   await s.indexer.pass();
   expect((await s.find("blocked")).rows).toEqual([]);
 });
+
+test("a task blocked before the keyword existed gets it when the indexer starts", async () => {
+  const s = await setup({ embeddings: false });
+  const waiting = await s.task("quarterly planning");
+  const first = await s.task("prerequisite");
+  await w.tx((x) => block(x, waiting, [first], { actor: w.owner, authority: "owner" }));
+  await s.indexer.pass();
+  await w.q("update core.task_search set tsv = to_tsvector('simple', 'quarterly planning') where task_id = $1", [waiting]);
+  expect((await s.find("blocked")).rows).toEqual([]);
+  const later = startSearchIndexer(w.core.store, s.ports, { backstopMs: 3_600_000 });
+  closers.push(() => later.close());
+  await later.pass();
+  expect((await s.find("blocked")).rows.map((r) => r.id)).toEqual([waiting]);
+});
