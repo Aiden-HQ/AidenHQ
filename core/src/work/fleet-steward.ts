@@ -242,10 +242,12 @@ const LINKS_SHOWN = 3;
  * owner review, `further` an ask that also names other work (a deployment, an announcement): neither the review nor the merge
  * settles it, and any other ask (`other`) only the item's merge or withdrawal. When the title names more than one of review,
  * approve and merge, the strictest wins ("Review and merge" closes only on the merge). */
+const ACTION = /^(?:also |to )?(?:deploy|ship|release|announce|notify|tell|post|send|publish|roll|verify|test|update|close|file|open|fix|check|document|write|run|restart|rebase|backport|tag|comment|reply|email|ping|monitor|confirm|schedule|cut|bump|clean|delete|remove|enable|disable|migrate|build|create|add|follow|share|merge)\b/;
 const askOf = (title: string): "merge" | "approve" | "review" | "further" | "other" => {
   const t = title.toLowerCase();
   const compound = /\b(?:and|then|before|after|once)\b|[&,;]/;
-  if (t.split(compound).some((c) => c.trim() && !/\b(merge|review|approv)/.test(c))) return "further";
+  // A clause that starts another action (not a noun joined by "and", as in "the frontend and backend fix") is further work.
+  if (t.split(compound).some((c) => ACTION.test(c.trim()) && !/\b(merge|review|approv)/.test(c))) return "further";
   if (/\bmerge\b/.test(t)) return "merge";
   // An ask that also says to do something after (a conjunction or a list) is not settled by the review or approval alone.
   if (compound.test(t)) return "other";

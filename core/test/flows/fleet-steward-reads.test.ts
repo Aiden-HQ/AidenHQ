@@ -571,7 +571,7 @@ test("a merge settles a recheck ask that names only the review, approval or merg
     await w!.q("update core.tasks set updated_at = now() - interval '3 days' where id = $1", [t]);
     return t;
   };
-  const titles = ["Review and merge the retry fix", "Review and deploy the retry fix", "Merge and deploy the retry fix", "Review the retry fix", "Approve, merge, then announce it"];
+  const titles = ["Review and merge the retry fix", "Review and deploy the retry fix", "Merge and deploy the retry fix", "Review the retry fix", "Approve, merge, then announce it", "Merge the frontend and backend fix"];
   for (const [i, t] of titles.entries()) await owner(t, 100 + i);
   const got = await w.tx((x) => ownerRecheck(x.tx, x.ws, new Date()));
   expect(Object.fromEntries(got.tasks.map((t) => [t.title, t.finishes]))).toEqual({
@@ -580,6 +580,7 @@ test("a merge settles a recheck ask that names only the review, approval or merg
     "Merge and deploy the retry fix": "further",
     "Review the retry fix": "review",
     "Approve, merge, then announce it": "further",
+    "Merge the frontend and backend fix": "merge",
   });
   const merged = { url: URL12, state: "merged" as const, merged_at: "2026-11-21T09:00:00Z" };
   expect(hints({ finishes: "further" }, [fact(merged)]).tasks[0]).not.toHaveProperty("close");
