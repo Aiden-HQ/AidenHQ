@@ -17,8 +17,8 @@ export const CONVERSATION_TURNS_DAY = 20;
 export const OUTSIDE_SHARE = 0.2;
 /** Bound attempts running at once, install-wide and per principal. */
 export const BOUND_ATTEMPTS = { install: 3, principal: 1 } as const;
-/** Tool effects one bound attempt may reserve. */
-export const BOUND_CALLS = 25;
+/** Tool effects one bound attempt may reserve: the bound rule's cap, defined beside it in the pure core. */
+export { BOUND_CALLS } from "./decide-bound.ts";
 /** The day and month spend limits' defaults when no workspace sets them: pinned equal to the settings catalog's by a test (policy cannot import settings). */
 export const SPEND_DEFAULTS = { dayUsd: 50, monthUsd: 1000 } as const;
 /** How long a usage row is kept: past every rolling window it is counted in. */

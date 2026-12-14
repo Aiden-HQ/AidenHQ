@@ -182,6 +182,13 @@ export async function requestStep(
   return refused ? { kind: "refused", ...refused } : { kind: "allow", policy };
 }
 
+/** The principal a stored write's `outside` carries when it is sent: its policy's, as of now (a lapsed member is `anyone`). */
+export async function principalNow(tx: Tx, ws: WorkspaceId, policy: string): Promise<Principal> {
+  const p = await policyFor(tx, { ws, policy });
+  if (!p) throw new Error(`request policy ${policy} is missing`);
+  return currentPrincipal(tx, ws, p);
+}
+
 /**
  * The `outside` facts of a capability call an attempt makes under a bound policy (the tool declares `outside`): who asks, the
  * offer, the capability and how its result may be released. Null for every other call.
@@ -193,5 +200,5 @@ export async function outsideOf(tx: Tx, ref: AttemptRef, call: { connection: str
   const row = await tx.query("select outside from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ref.ws, call.connection, call.tool]);
   const cap = ToolOutside.nullable().parse(row.rows[0]?.outside ?? null);
   if (!cap) return null;
-  return { policy, outside: { principal: policy.principal, offer: policy.offer, capability: { name: `${call.connection}.${call.tool}`, version: cap.version }, policy: policy.id, ask: at?.ask_id ?? null, release: cap.release } };
+  return { policy, outside: { principal: await currentPrincipal(tx, ref.ws, policy), offer: policy.offer, capability: { name: `${call.connection}.${call.tool}`, version: cap.version }, policy: policy.id, ask: at?.ask_id ?? null, release: cap.release } };
 }

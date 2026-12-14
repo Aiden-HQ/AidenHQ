@@ -3,6 +3,7 @@ import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { close, comment } from "../../src/work/index.ts";
+import { recordPolicy } from "../../src/policy/index.ts";
 import { isSummonReply, summonReplyTo } from "../../src/conversation/index.ts";
 import type { SourceCalls } from "../../src/sources/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -843,4 +844,22 @@ test("Slack: a thread chat under a bot DM's summons holds its notice while hande
   await s.lw.tx((x) => close(x, child, "done", { kind: "system" }));
   await s.lw.settled(thread, 2);
   expect(await notices(s.lw)).toHaveLength(2);
+});
+
+test("a reply its service's usefulness gate refuses posts nothing and alerts no one", async () => {
+  // Between intent and claim the reply is moved under a gated service for Ada, as a represent policy's run would hold it.
+  const review: ReviewHook = async (r) => {
+    const [w] = await s.lw.q("select rules->>'destination' as destination from core.writes where id = $1", [r.write.id]);
+    const p = await s.lw.tx((x) => recordPolicy(x.tx, x.ws, { kind: "represent", provenance: "claim", principal: { subject: { issuer: "slack:T1", id: "U9" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null }, agent: s.ada, offer: { name: "represent", version: 1 }, uses: [], gate: "useful", context: "conversation", conversation: w?.destination ?? null, budget: { sender: "slack:T1:U9", conversation: null } }));
+    await s.lw.q("update core.writes set policy_id = $2 where id = $1", [r.write.id, p.id]);
+    return { decision: "approve", reason: "fine" };
+  };
+  const s = await setup({ review });
+  s.lw.replyAs(s.ada, { events: answer("Paid, I think.") });
+  await s.post({ connection: "telegram_account", id: "-1001:95", resource: "-1001", text: "cc Ada is it paid?", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect((await s.writes("telegram_summon_reply")).map((r) => r["state"])).toEqual(["refused"]);
+  expect(s.sent).toEqual([]);
+  expect(await s.lw.q("select 1 from events.log where kind = 'notice.owner' and source_id = $1", [`summon-reply:${task}`])).toEqual([]);
 });
