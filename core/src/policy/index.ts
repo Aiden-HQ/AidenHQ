@@ -14,7 +14,7 @@ export { boundRule } from "./decide-bound.ts"; // test seam: the bound rule's ca
 // The request policy's contracts whose callers land with their lanes (admission, offers, identity, audience, limits); the
 // services fixture drives them today.
 export { recordAsk, recordDecision, recordPolicy, type NewPolicy } from "./request.ts"; // test seam: Lane 0 contract; admission (L8) records asks and policies
-export { admitClaim, admitLine, type ClaimRef } from "./admit.ts"; // test seam: Lane 0 contract; the settle run (L1, L8) calls it
+export { admitClaim, admitLine, admitSettle, cutoverLegacyClaims, subjectKey, type AdmissionDeps, type ClaimRef } from "./admit.ts"; // the settle run's admission (L1 calls admitSettle) and the cutover at start
 export { type AdmitDecision, type AdmitFacts } from "./decide-admit.ts"; // test seam: Lane 0 contract; admission's pure core (L8)
 export { eligibleOffers, effective, narrowest, wideningProblem, introduced, markIntroduced, minCell, offersProblem, offersSaved, offerStates, revokeOffer, savedOffers, thirdPartyProblem, pinFor, pinOffer, resolveOffers, wider, type Declared, type OfferState } from "./offers.ts"; // test seam: Lane 0 contract; the services card (L3) and admission (L8)
 export { principalOf } from "./principal.ts"; // test seam: Lane 0 contract; verified principals (L4)
