@@ -40,9 +40,9 @@ export function afterCheck(m: Machine, slot: Slot, r: Row, inWin: boolean, prior
   return { end: { end: "offer", item: { action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "patch", mode: slot.kind, hash: plan.hash, fingerprint: r.fingerprint, slot: `${slot.kind}|${slot.slot}` }, count } } };
 }
 
-/** What a pending reboot is owed now: dropped after 12 hours, told to the owner once on a machine that asks first, or offered as a run while its window is open. `known` is the host key the machine's last check saw. */
+/** What a pending reboot is owed now: retired after 12 hours (the record stays, marked offered, so a check that finds the same reboot needed does not start it over), told to the owner once on a machine that asks first, or offered as a run while its window is open. `known` is the host key the machine's last check saw. */
 export function afterPending(m: Machine, p: PendingReboot & { fingerprint: string | null }, now: Date, timeZone: string, known: string | null): { drop: string } | { ask: string } | { offer: Row } | undefined {
-  if (expired(p, now)) return { drop: `${m.name}: a pending reboot noted ${p.noted_at.toISOString()} is older than 12 hours and was dropped, not held.` };
+  if (expired(p, now)) return p.offered ? undefined : { drop: `${m.name}: a pending reboot noted ${p.noted_at.toISOString()} is older than 12 hours and is no longer offered.` };
   if (!p.offered && m.reboot_policy === "ask") return { ask: `${m.name}: a reboot is pending and this machine asks before it reboots: tell the owner, who reboots it from the Servers page.` };
   const id = rebootDue(m, p, now, timeZone);
   const fingerprint = p.fingerprint ?? known;
@@ -92,7 +92,7 @@ export const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
     const owed = p && afterPending(m, p, now, f.timeZone, known);
     if (!owed) continue;
     if ("drop" in owed) {
-      await db.dropPending(q, m.name);
+      await db.markOffered(q, m.name);
       notes.push(owed.drop);
     } else if ("ask" in owed) {
       await db.markOffered(q, m.name);

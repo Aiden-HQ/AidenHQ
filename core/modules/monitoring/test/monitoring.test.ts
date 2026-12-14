@@ -85,6 +85,22 @@ test("an open alert closes only once a rule evaluation has seen the fresh textfi
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "done", agent: "chief-of-staff" }]);
 });
 
+test("an open alert stays open when a later rule group evaluated while the textfile was stale, though the oldest group saw it fresh", async () => {
+  h = await monitoringWorld();
+  h.fakes.alerts = [pAlert("L1", "warning")];
+  await poll(h);
+  h.fakes.alerts = [];
+  h.fakes.evalAgeMs = 110_000;
+  h.fakes.laterEvalAgeMs = 40_000;
+  h.fakes.staleFromMs = Date.now() - 80_000;
+  h.fakes.freshSinceMs = Date.now() - 20_000;
+  await poll(h);
+  expect(await tasks(h, causeOf("L1"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  h.fakes.laterEvalAgeMs = 5_000;
+  await poll(h);
+  expect(await tasks(h, causeOf("L1"))).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+});
+
 test("a malformed entry keeps the pipeline incident open and the stored alert rows", async () => {
   h = await monitoringWorld();
   h.fakes.alerts = [pAlert("R1", "warning"), pAlert("R2", "warning")];

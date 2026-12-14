@@ -299,6 +299,20 @@ test("run records and reboot guards: a submitted run is read as cut off only whe
     expect(again.result.notes.filter((n) => n.includes("a reboot is pending"))).toEqual([]);
   });
 
+  await step("a reboot retired after 12 hours is reported once and not revived by the next check", async () => {
+    const { w, agent } = await setup([{ ...VM }]);
+    await call(w, agent, "server_manager_check", {});
+    await rows(w, "update sm.machines set noted_at = now() - interval '13 hours'");
+    const first = (await call(w, agent, "server_manager_due", {})).result as { result: { due: unknown[]; notes: string[] } };
+    expect(first.result.due).toEqual([]);
+    expect(first.result.notes.filter((n) => n.includes("older than 12 hours"))).toHaveLength(1);
+    await call(w, agent, "server_manager_check", {});
+    const next = (await call(w, agent, "server_manager_due", {})).result as { result: { due: unknown[]; notes: string[] } };
+    expect(next.result.due).toEqual([]);
+    expect(next.result.notes.filter((n) => n.includes("reboot"))).toEqual([]);
+    expect(await rows(w, "select noted_at < now() - interval '12 hours' as old, offered_at is not null as offered from sm.machines where pending is not null")).toEqual([{ old: true, offered: true }]);
+  });
+
   await step("a deferred patch frees its slot for the next window, and a check that finds no reboot needed clears a queued one", async () => {
     const at = (plus: number) => { const t = new Date(Date.now() + plus * 60_000); return `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}`; };
     const { w, agent, x } = await setup([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: at(120), quiet_end: at(180) }]);

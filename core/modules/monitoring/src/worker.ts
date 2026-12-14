@@ -88,12 +88,12 @@ async function unvouched(ctx: HostApi, deadline: number): Promise<string | undef
   const rules = await prometheus(ctx, "/api/v1/rules?type=alert", deadline);
   const groups = isMap(rules) && Array.isArray(rules.groups) ? rules.groups.filter(isMap) : [];
   if (!groups.length) return "Prometheus has no alerting rules loaded";
-  const evaluatedAt = Math.min(...groups.map((g) => Date.parse(String(g.lastEvaluation))));
+  const evaluatedAt = [...new Set(groups.map((g) => Date.parse(String(g.lastEvaluation))))];
   const stale = groups.filter((g) => !recent(g.lastEvaluation) || (Array.isArray(g.rules) && g.rules.some((r) => isMap(r) && r.health !== "ok"))).map((g) => str(g.name) ?? "a group");
   if (stale.length) return `rule groups not evaluating: ${stale.join(", ")}`;
-  // Both of the updater's textfiles, each present and fresh now and at the oldest rule evaluation: a rule that ran while one was stale fell silent.
+  // Both of the updater's textfiles, each present and fresh now and at every rule group's last evaluation: a rule that ran while one was stale fell silent.
   for (const file of ["units", "containers"]) {
-    for (const at of [undefined, evaluatedAt]) {
+    for (const at of [undefined, ...evaluatedAt]) {
       const age = await scalar(ctx, `time() - max(node_textfile_mtime_seconds{file=~".*/${file}\\\\.prom"})`, deadline, at);
       if (age === undefined || age > TEXTFILE_S) return `the host's ${file}.prom is missing or stale (what it reports is unknown)`;
     }

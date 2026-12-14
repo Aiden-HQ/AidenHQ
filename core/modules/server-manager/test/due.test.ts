@@ -33,7 +33,8 @@ for (const c of CHECKS) {
 const NOW = new Date("2026-11-27T04:00:00Z");
 const pending = (over: Record<string, unknown> = {}) => ({ pending: "p".repeat(64), fingerprint: null, noted_at: new Date("2026-11-27T03:00:00Z"), offered: false, ...over });
 const PENDING: { name: string; machine?: Partial<Machine>; p: ReturnType<typeof pending>; known?: string | null; want: unknown }[] = [
-  { name: "one noted over 12 hours ago is dropped, not held", p: pending({ noted_at: new Date("2026-11-26T15:00:00Z") }), want: { drop: expect.stringContaining("older than 12 hours") } },
+  { name: "one noted over 12 hours ago is retired and reported once", p: pending({ noted_at: new Date("2026-11-26T15:00:00Z") }), want: { drop: expect.stringContaining("older than 12 hours") } },
+  { name: "one noted over 12 hours ago that was already offered is left alone", p: pending({ noted_at: new Date("2026-11-26T15:00:00Z"), offered: true }), want: undefined },
   { name: "a machine that asks first tells the owner once", machine: { reboot_policy: "ask" }, p: pending(), want: { ask: expect.stringContaining("asks before it reboots") } },
   { name: "a machine that asks first, once told, is left alone", machine: { reboot_policy: "ask" }, p: pending({ offered: true }), want: undefined },
   { name: "an unoffered one in the open window is offered, bound to the key the last check saw", p: pending(), known: PIN, want: { offer: { action: "maintenance_run", machine: "vm-one", run: { machine: "vm-one", action: "reboot", pending_id: "p".repeat(64), fingerprint: PIN } } } },
