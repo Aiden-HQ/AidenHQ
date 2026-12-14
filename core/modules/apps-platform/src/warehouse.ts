@@ -17,7 +17,8 @@ const BYTES = 200_000;
 const SOURCE_BYTES = 40_000;
 const SOURCE_ROW_CHARS = 3_000;
 const PAGE_CHARS = 12_000;
-const ROW_CHARS = 20_000;
+// A warehouse_query row's JSON is cut here, so one row (escaped, if cut) and its continuation always fit what the model reads.
+const ROW_CHARS = 6_000;
 const VIEW = /^(src_[a-z0-9_]+)\.([a-z_][a-z0-9_]*)$/;
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const rowText = (alias: string, chars = ROW_CHARS) => `left((to_jsonb(${alias}) - 'tsv')::text, ${chars})`;
@@ -54,17 +55,20 @@ function parseRows(rows: { r?: unknown }[]): { rows: Record<string, unknown>[]; 
 
 const Query = z.strictObject({ sql: z.string().min(1).max(20_000), limit: z.number().int().min(1).max(500).optional(), cursor: z.number().int().min(0).optional() });
 
-/** One read-only SELECT on the shared warehouse: 15 s, at most 200 rows, whole rows up to about 4k characters a reply. */
+/** One read-only SELECT on the shared warehouse: 15 s, whole rows up to about 4k characters a reply, from `cursor` on. */
 export async function warehouseQuery(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = parse(Query, input, "warehouse_query");
   const body = a.sql.trim().replace(/;\s*$/, "");
   if (!body) throw new Refused("empty query");
-  const inner = `SELECT row_number() OVER () AS n, ${rowText("_q")} AS r FROM (${body}\n) _q LIMIT ${ROWS + 1}`;
-  const raw = await read(ctx, capped(inner, BYTES), [], [await ownSchema(ctx), "src_meta"]);
+  // The cursor is applied before the row and byte caps, so every row of the result is reachable; the first row always comes.
+  const from = a.cursor ?? 0;
+  const inner = `SELECT row_number() OVER () AS n, ${rowText("_q")} AS r FROM (${body}\n) _q OFFSET ${from} LIMIT ${ROWS + 1}`;
+  const raw = await read(ctx, capped(inner, BYTES, true), [], [await ownSchema(ctx), "src_meta"]);
   const got = parseRows(raw.slice(0, ROWS));
-  const truncated = got.cut || raw.length > ROWS || got.rows.some((x) => "_truncated_row" in x);
-  const page = pageRows(got.rows, { ...(a.cursor !== undefined ? { offset: a.cursor } : {}), ...(a.limit ? { limit: a.limit } : {}) });
-  return { rows: page.rows, truncated, ...(page.more ? { more: page.more } : {}) };
+  const page = pageRows(got.rows, { ...(a.limit ? { limit: a.limit } : {}) });
+  const next = from + page.rows.length;
+  const more = page.rows.length < got.rows.length || got.cut || raw.length > ROWS;
+  return { rows: page.rows, truncated: page.rows.some((x) => "_truncated_row" in x), ...(more ? { more: `more rows: call again with cursor ${next}` } : {}) };
 }
 
 // ---- Source streams ----

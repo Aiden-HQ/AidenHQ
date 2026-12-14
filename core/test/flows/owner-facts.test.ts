@@ -40,6 +40,8 @@ test("a result over the cap keeps whole rows and says how many were left out", (
   const wrapped = JSON.parse(fitResult({ account: "work", events })) as { account: string; events: unknown[]; output_truncated: { shown: number } };
   expect(wrapped.account).toBe("work");
   expect(wrapped.events.length).toBe(wrapped.output_truncated.shown);
+  // One row over the cap: its other fields (a cursor) stay whole and the row is said omitted, never cut as text.
+  expect(JSON.parse(fitResult({ rows: [{ t: "z".repeat(20_000) }], more: "call again with cursor 1" }))).toMatchObject({ rows: [], more: "call again with cursor 1", output_truncated: { omitted: 1 } });
 
   // Within the cap nothing changes.
   expect(fitResult(events.slice(0, 2))).toBe(JSON.stringify(events.slice(0, 2)));

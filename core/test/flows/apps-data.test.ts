@@ -13,6 +13,7 @@ import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { USERS } from "@aidenhq/core-sdk";
 import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
 import { appsImages, appsOfficial, gateFor } from "../apps-world.ts";
+import { resultText } from "../../src/tool-text/index.ts";
 
 // Phase 3b Task 9, the apps platform's data tools: an app's own API (`app_query` reads, `app_api` callers), the warehouse reads
 // and each agent's own cursor, the in-app requests and each viewer's own thread, people roles, one-off scripts, the Studio's
@@ -398,6 +399,25 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(resumed.rows.map((r) => r.text)).toEqual(["third"]);
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
 }, 120_000);
+
+test("a warehouse query's cursor reaches every row past the size caps, and a wide row keeps its continuation", async () => {
+  const a = await dataWorld();
+  const q = (sql: string, extra: Record<string, unknown> = {}) => a.read("warehouse_query", { sql, ...extra }) as Promise<{ rows: Record<string, unknown>[]; truncated: boolean; more?: string }>;
+  // 60 rows of 4,000 characters: more than one fetch's byte cap holds, so the later ones are read on from a cursor.
+  const wide = "select n, repeat('x', 4000) as t from generate_series(1, 60) n order by n";
+  const late = await q(wide, { cursor: 55 });
+  expect(late.rows.map((r) => r.n)).toEqual([56]);
+  expect(late.more).toContain("call again with cursor 56");
+  expect((await q(wide, { cursor: 59 })).rows.map((r) => r.n)).toEqual([60]);
+  expect((await q(wide, { cursor: 59 })).more).toBeUndefined();
+  // One row wider than the model reads: cut to fit, said so, and the next row stays reachable from what the model reads.
+  const two = "select n, case when n = 1 then repeat('y', 18000) else 'short' end as t from generate_series(1, 2) n order by n";
+  const text = resultText({ kind: "ok", result: await q(two) }, { connection: "apps", tool: "warehouse_query", fenced: false });
+  const seen = JSON.parse(text) as { rows: unknown[]; truncated: boolean; more?: string };
+  expect(seen.truncated).toBe(true);
+  expect(seen.more).toContain("call again with cursor 1");
+  expect((await q(two, { cursor: 1 })).rows).toEqual([{ n: 2, t: "short" }]);
+}, 60_000);
 
 test("source_new delivers a bounded page inside a tool result, and its cursor reaches every row once", async () => {
   const a = await dataWorld();
