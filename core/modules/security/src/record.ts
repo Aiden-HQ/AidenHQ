@@ -2,8 +2,8 @@
 // only for a change an agent should see (a new or changed finding, a resolution, a retirement); a daily re-sighting
 // (`last_seen`) and a moving EPSS score are written beside it, so they never re-deliver a row.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { REPORTED, type Finding, type ScanResult } from "./result.ts";
-import { keyOf, settle, type Known, type Plan } from "./settle.ts";
+import { REPORTED, type Briefing, type Finding, type ScanResult } from "./result.ts";
+import { keyOf, settle, type Plan } from "./settle.ts";
 
 type Query = HostApi["db"]["query"];
 const VERDICT_DAYS = 30;
@@ -13,26 +13,167 @@ const PURGE_BATCH = 5_000;
 // Every reported column whose change makes a finding news. A KEV listing is news; the two scores move daily and are not.
 const MATERIAL = REPORTED.filter((c) => c !== "epss" && c !== "epss_percentile");
 
-// The module's database answers at most 10,000 rows to one statement, so a table is read a page at a time, by key.
-const PAGE = 2_000;
-async function* grypeRows(q: Query, columns: string, where: string, params: unknown[] = []): AsyncGenerator<Record<string, unknown>> {
-  const n = params.length;
-  let after: unknown[] | undefined;
+// The module's database answers at most 10,000 rows to one statement, so reads are paged and writes are batched well under that.
+const BATCH = 2_000;
+// One worker host call is limited to 16 MiB: keep each encoded parameter well below it.
+const MAX_BATCH_BYTES = 4 * 1024 * 1024;
+const MAX_RECORD_BYTES = 12 * 1024 * 1024;
+const jsonOf = (value: unknown): string => JSON.stringify(value);
+// A parameter's size in the JSON-RPC frame, not just its raw bytes: quotes and control characters are escaped there.
+const encodedBytes = (part: string): number => Buffer.byteLength(jsonOf(part), "utf8") + 1;
+const checkRecordBytes = (bytes: number): void => {
+  if (bytes > MAX_RECORD_BYTES) throw new Error("a record's encoded payload exceeds the 12 MiB limit for the worker frame");
+};
+
+function* jsonBatches<T>(items: Iterable<T>, encode: (item: T) => string = jsonOf): Generator<string> {
+  let parts: string[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    const part = encode(item);
+    const size = encodedBytes(part);
+    checkRecordBytes(size);
+    if (parts.length && (parts.length >= BATCH || bytes + size > MAX_BATCH_BYTES)) {
+      yield `[${parts.join(",")}]`;
+      parts = [];
+      bytes = 0;
+    }
+    parts.push(part);
+    bytes += size;
+  }
+  if (parts.length) yield `[${parts.join(",")}]`;
+}
+
+function jsonBatcher<T>(flush: (json: string) => Promise<void>) {
+  let parts: string[] = [];
+  let bytes = 0;
+  const seal = async () => {
+    if (!parts.length) return;
+    const json = `[${parts.join(",")}]`;
+    parts = [];
+    bytes = 0;
+    await flush(json);
+  };
+  return {
+    async add(value: T) {
+      const part = jsonOf(value);
+      const size = encodedBytes(part);
+      checkRecordBytes(size);
+      if (parts.length && (parts.length >= BATCH || bytes + size > MAX_BATCH_BYTES)) await seal();
+      parts.push(part);
+      bytes += size;
+    },
+    seal,
+  };
+}
+
+function* sizedChunks<T>(items: readonly T[], sizeOf: (item: T) => number): Generator<T[]> {
+  let chunk: T[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = sizeOf(item);
+    checkRecordBytes(size);
+    if (chunk.length && (chunk.length >= BATCH || bytes + size > MAX_BATCH_BYTES)) {
+      yield chunk;
+      chunk = [];
+      bytes = 0;
+    }
+    chunk.push(item);
+    bytes += size;
+  }
+  if (chunk.length) yield chunk;
+}
+
+const COLUMN_TYPES = {
+  target: "text",
+  package: "text",
+  version: "text",
+  vuln_id: "text",
+  finding_id: "text",
+  target_kind: "text",
+  pkg_type: "text",
+  purl: "text",
+  locations: "text[]",
+  severity: "text",
+  cvss: "real",
+  fixed_version: "text",
+  fix_state: "text",
+  aliases: "text[]",
+  title: "text",
+  description: "text",
+  url: "text",
+  kev: "boolean",
+  kev_added: "date",
+  epss: "real",
+  epss_percentile: "real",
+} as const satisfies Record<keyof Finding, string>;
+const RECORD = Object.entries(COLUMN_TYPES).map(([c, t]) => `${c} ${t}`).join(", ");
+const KEY_RECORD = (["target", "package", "version", "vuln_id"] as const).map((c) => `${c} ${COLUMN_TYPES[c]}`).join(", ");
+const MATERIAL_RECORD = `${KEY_RECORD}, ${MATERIAL.map((c) => `${c} ${COLUMN_TYPES[c]}`).join(", ")}`;
+const MATERIAL_SET = MATERIAL.map((c) => `${c} = r.${c}`).join(", ");
+const MATERIAL_DIFF = MATERIAL.map((c) => `f.${c} is distinct from r.${c}`).join(" or ");
+
+const UPDATE_MATERIAL = `update findings f
+  set ${MATERIAL_SET}, present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, evidence_only=false, seq=nextval('seq'), changed_at=now()
+  from jsonb_to_recordset($1::jsonb) as r(${MATERIAL_RECORD})
+  where f.tool = 'grype' and f.target = r.target and f.package = r.package and f.version = r.version and f.vuln_id = r.vuln_id
+    and (f.present is not true or ${MATERIAL_DIFF})`;
+const UPDATE_EPSS = `update findings f
+  set epss = r.epss, epss_percentile = r.epss_percentile, last_seen = $2::timestamptz,
+      seq = case when (coalesce(f.epss, 0) >= 0.1) <> (coalesce(r.epss, 0) >= 0.1) then nextval('seq') else f.seq end,
+      changed_at = case when (coalesce(f.epss, 0) >= 0.1) <> (coalesce(r.epss, 0) >= 0.1) then now() else f.changed_at end
+  from jsonb_to_recordset($1::jsonb) as r(target text, package text, version text, vuln_id text, epss real, epss_percentile real)
+  where f.tool = 'grype' and f.target = r.target and f.package = r.package and f.version = r.version and f.vuln_id = r.vuln_id
+    and (f.epss is distinct from r.epss or f.epss_percentile is distinct from r.epss_percentile or f.last_seen is distinct from $2::timestamptz)`;
+const INSERT_NEW = `insert into findings (target, package, version, vuln_id, tool, finding_id, target_kind, pkg_type, purl, locations, severity, cvss, fixed_version, fix_state, aliases, title, description, url, kev, kev_added, epss, epss_percentile, last_seen, first_seen_at)
+  select r.target, r.package, r.version, r.vuln_id, 'grype', r.finding_id, r.target_kind, r.pkg_type, r.purl, r.locations, r.severity, r.cvss, r.fixed_version, r.fix_state, r.aliases, r.title, r.description, r.url, r.kev, r.kev_added, r.epss, r.epss_percentile, $2::timestamptz, $2::timestamptz
+  from jsonb_to_recordset($1::jsonb) as r(${RECORD})`;
+const RESOLVE = `update findings f
+  set present=false, resolved_at=$2::timestamptz, resolved_reason=null, out_of_scope_reason=null, evidence_only=false, seq=nextval('seq'), changed_at=now()
+  from jsonb_to_recordset($1::jsonb) as r(package text, version text, vuln_id text)
+  where f.tool = 'grype' and f.target = $3 and f.package = r.package and f.version = r.version and f.vuln_id = r.vuln_id
+    and (f.present or ($4::boolean and f.out_of_scope_reason is not null))`;
+const RETIRE_PLAIN = `update findings set present=false, resolved_at=$2::timestamptz, resolved_reason=$3, out_of_scope_reason=$3, seq=nextval('seq'), changed_at=now()
+  where target=$1 and tool = 'grype' and present`;
+const RETIRE_CARRIED = `update findings f
+  set present=false, resolved_at=$3::timestamptz, resolved_reason=$4, out_of_scope_reason=$4, seq=nextval('seq'), changed_at=now()
+  from unnest($2::text[]) as k(key)
+  where f.target=$1 and f.tool = 'grype' and f.present and f.package || '|' || f.version || '|' || f.vuln_id = k.key`;
+const INSERT_ZEROWIRE = `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at)
+  select z.guid, z.title, z.url, z.published, z.summary, z.cves, z.exploitation, now()
+  from jsonb_to_recordset($1::jsonb) as z(guid text, title text, url text, published timestamptz, summary text, cves text[], exploitation text)
+  on conflict (guid) do update set title=excluded.title, url=excluded.url, published=excluded.published, summary=excluded.summary, cves=excluded.cves, exploitation=excluded.exploitation, ingested_at=now(), seq=nextval('seq')
+  where (zerowire.title, zerowire.url, zerowire.published, zerowire.summary, zerowire.cves, zerowire.exploitation) is distinct from (excluded.title, excluded.url, excluded.published, excluded.summary, excluded.cves, excluded.exploitation)`;
+
+async function presentTargets(q: Query): Promise<string[]> {
+  const targets: string[] = [];
+  let after: string | undefined;
   for (;;) {
-    const keyed = after ? ` and (target, package, version, vuln_id) > ($${n + 1}, $${n + 2}, $${n + 3}, $${n + 4})` : "";
-    const { rows } = await q(`select ${columns} from findings where tool = 'grype' and ${where}${keyed} order by target, package, version, vuln_id limit ${PAGE}`, after ? [...params, ...after] : params);
-    for (const r of rows) yield r;
+    const { rows } = await q(
+      `select distinct target from findings where tool = 'grype' and present${after ? " and target > $1" : ""} order by target limit ${BATCH}`,
+      after ? [after] : [],
+    );
+    for (const r of rows) targets.push(String(r.target));
     const last = rows[rows.length - 1];
-    if (!last || rows.length < PAGE) return;
-    after = [last.target, last.package, last.version, last.vuln_id];
+    if (!last || rows.length < BATCH) return targets;
+    after = String(last.target);
   }
 }
 
-async function knownRows(q: Query): Promise<Known[]> {
-  const known: Known[] = [];
-  for await (const r of grypeRows(q, "target, package, version, vuln_id, present, out_of_scope_reason is not null as out_of_scope", "(present or out_of_scope_reason is not null)"))
-    known.push({ target: String(r.target), package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id), present: r.present === true, outOfScope: r.out_of_scope === true });
-  return known;
+type HeldRow = { package: string; version: string; vuln_id: string; present: boolean; out_of_scope: boolean };
+async function* heldRows(q: Query, target: string): AsyncGenerator<HeldRow> {
+  let after: [string, string, string] | undefined;
+  for (;;) {
+    const { rows } = await q(
+      `select package, version, vuln_id, present, out_of_scope_reason is not null as out_of_scope from findings
+       where tool = 'grype' and target = $1${after ? " and (package, version, vuln_id) > ($2, $3, $4)" : ""}
+       order by package, version, vuln_id limit ${BATCH}`,
+      after ? [target, ...after] : [target],
+    );
+    for (const r of rows) yield { package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id), present: r.present === true, out_of_scope: r.out_of_scope === true };
+    const last = rows[rows.length - 1];
+    if (!last || rows.length < BATCH) return;
+    after = [String(last.package), String(last.version), String(last.vuln_id)];
+  }
 }
 
 // A date column reaches the worker as an ISO timestamp, and a Date object in tests: both compare as the calendar day.
@@ -69,35 +210,51 @@ export async function upsertFinding(q: Query, f: Finding, o: { tool: string; cur
   return wrote;
 }
 
+async function upsertBatch(q: Query, rows: string, now: Date): Promise<number> {
+  const material = (await q(UPDATE_MATERIAL, [rows])).rowCount;
+  await q(UPDATE_EPSS, [rows, now]);
+  return material;
+}
+
+async function insertBatch(q: Query, rows: string, now: Date): Promise<number> {
+  return (await q(INSERT_NEW, [rows, now])).rowCount;
+}
+
 async function syncTarget(q: Query, t: { target: string; findings: Finding[]; fresh: boolean }, now: Date): Promise<number> {
   let written = 0;
   const reported = new Map(t.findings.map((f) => [keyOf(f), f]));
-  // The held rows are read a page at a time (keys never change while paging): each is updated or settled, and what is left of the report is new.
-  for await (const r of grypeRows(q, "*", "target = $1", [t.target])) {
-    const f = reported.get(keyOf({ package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id) }));
+  const upserts = jsonBatcher<Finding>(async (rows) => { written += await upsertBatch(q, rows, now); });
+  const resolves = jsonBatcher<{ package: string; version: string; vuln_id: string }>(async (rows) => {
+    written += (await q(RESOLVE, [rows, now, t.target, t.fresh])).rowCount;
+  });
+  // The held rows are read page by page (their key never changes while paging): each is updated or settled, and what is left of the report is new.
+  for await (const r of heldRows(q, t.target)) {
+    const key = keyOf(r);
+    const f = reported.get(key);
     if (f) {
-      reported.delete(keyOf(f));
-      written += await upsertFinding(q, f, { tool: "grype", cur: r, now });
+      reported.delete(key);
+      await upserts.add(f);
       continue;
     }
     // A stale inventory settles only present rows: a row settled out of scope is revived only by a fresh clean scan.
-    if (r.present !== true && (!t.fresh || r.out_of_scope_reason === null)) continue;
-    await q("update findings set present=false, resolved_at=$5, resolved_reason=null, out_of_scope_reason=null, evidence_only=false, seq=nextval('seq'), changed_at=now() where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, r.package, r.version, r.vuln_id, now]);
-    written++;
+    if (!r.present && (!t.fresh || !r.out_of_scope)) continue;
+    await resolves.add({ package: r.package, version: r.version, vuln_id: r.vuln_id });
   }
-  for (const f of reported.values()) written += await upsertFinding(q, f, { tool: "grype", cur: undefined, now });
+  await upserts.seal();
+  await resolves.seal();
+  for (const rows of jsonBatches(reported.values())) written += await insertBatch(q, rows, now);
   return written;
 }
 
 async function retire(q: Query, r: { target: string; replacement: string | null; reason: string; carried: string[] }, now: Date): Promise<number> {
-  const carried = new Set(r.carried);
-  const { rows } = await q("select package, version, vuln_id from findings where target = $1 and tool = 'grype' and present", [r.target]);
-  for (const f of rows) {
-    const key = keyOf({ package: String(f.package), version: String(f.version), vuln_id: String(f.vuln_id) });
-    const reason = r.replacement === null ? r.reason : carried.has(key) ? `covered by replacement ${r.replacement}: it was scanned in this pass and reports the same package, version and vulnerability` : `gone: replacement ${r.replacement} was scanned in this pass and does not report it`;
-    await q("update findings set present=false, resolved_at=$5, resolved_reason=$6, out_of_scope_reason=$6, seq=nextval('seq'), changed_at=now() where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, f.package, f.version, f.vuln_id, now, reason]);
+  if (r.replacement === null) return (await q(RETIRE_PLAIN, [r.target, now, r.reason])).rowCount;
+  const covered = `covered by replacement ${r.replacement}: it was scanned in this pass and reports the same package, version and vulnerability`;
+  const gone = `gone: replacement ${r.replacement} was scanned in this pass and does not report it`;
+  let written = 0;
+  for (const chunk of sizedChunks(r.carried, encodedBytes)) {
+    written += (await q(RETIRE_CARRIED, [r.target, chunk, now, covered])).rowCount;
   }
-  return rows.length;
+  return written + (await q(RETIRE_PLAIN, [r.target, now, gone])).rowCount;
 }
 
 /** A verdict holds only while the finding it judged is unchanged, and a not-affected one for 30 days. */
@@ -129,15 +286,17 @@ async function purgeResolved(q: Query, now: Date): Promise<void> {
 
 async function zerowire(q: Query, rows: ScanResult["zerowire"]): Promise<number> {
   let written = 0;
+  const seen = new Set<string>();
+  const batch = jsonBatcher<Briefing>(async (json) => {
+    written += (await q(INSERT_ZEROWIRE, [json])).rowCount;
+    seen.clear();
+  });
   for (const b of rows) {
-    const r = await q(
-      `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at) values ($1,$2,$3,$4,$5,$6,$7,now())
-       on conflict (guid) do update set title=excluded.title, url=excluded.url, published=excluded.published, summary=excluded.summary, cves=excluded.cves, exploitation=excluded.exploitation, ingested_at=now(), seq=nextval('seq')
-       where (zerowire.title, zerowire.url, zerowire.published, zerowire.summary, zerowire.cves, zerowire.exploitation) is distinct from (excluded.title, excluded.url, excluded.published, excluded.summary, excluded.cves, excluded.exploitation)`,
-      [b.guid, b.title, b.url, b.published, b.summary, b.cves, b.exploitation],
-    );
-    written += r.rowCount;
+    if (seen.has(b.guid)) await batch.seal();
+    await batch.add(b);
+    seen.add(b.guid);
   }
+  await batch.seal();
   return written;
 }
 
@@ -153,7 +312,7 @@ export type Recorded = { written: number; failure: string | null; plan: Plan };
 export async function record(q: Query, result: ScanResult, now: Date): Promise<Recorded> {
   // One writer at a time, so sequence numbers commit in order and a cursor never skips a row.
   await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
-  const plan = settle(result, await knownRows(q), now.getTime());
+  const plan = settle(result, await presentTargets(q), now.getTime());
   let written = 0;
   for (const t of plan.sync) written += await syncTarget(q, t, now);
   for (const r of plan.retire) written += await retire(q, r, now);
