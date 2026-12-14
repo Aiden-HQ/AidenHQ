@@ -111,7 +111,7 @@ const setting: SubjectKind = {
   async effect(tx, ws, s, before, after) {
     if (s.kind === "setting" && s.key === "agent_offers") await offersSaved(tx, ws, before, after);
     // Representing the owner switched off ends what the representative was answering, so no reply of it is sent.
-    if (s.kind === "setting" && s.key === "represent" && after !== "on") {
+    if (s.kind === "setting" && s.key === "represent" && before === "on" && after !== "on") {
       const { rows } = await tx.query("select agent_id from core.offers where workspace_id = $1 and when_ = 'owner_addressed'", [ws]);
       for (const r of rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.agent_id), kind: "represent" });
     }
