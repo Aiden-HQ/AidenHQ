@@ -134,10 +134,13 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   expect(await asOwner(mine)).toMatchObject({ kind: "refused" });
   expect(await asOwner({ ...mine, conversation: "slack|default|C0OTHER99|1712345678.123456", message: "C0OTHER99:1712345678.123456" }, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "refused" });
   expect(posts).toHaveLength(sent);
-  // A bot's or an app's conversation is never answered from the owner's account.
-  expect(await asOwner({ ...mine, conversation: `${mine.conversation}|slack:bot` }, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "refused" });
+  // A conversation that came in through the instance's bot is answered from the owner's account as the kernel's fallback; an
+  // agent's own app is never.
+  expect(await asOwner({ ...mine, conversation: `${mine.conversation}|slack:app:A0ADA` }, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "refused" });
+  expect(posts).toHaveLength(sent);
+  expect(await asOwner({ ...mine, conversation: `${mine.conversation}|slack:bot` }, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "ok" });
   expect(await asOwner(mine, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "ok" });
-  expect(posts).toHaveLength(sent + 1);
+  expect(posts).toHaveLength(sent + 2);
   expect(posts.at(-1)?.authorization).toBe("Bearer xoxp-test");
   expect(posts.at(-1)?.body).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456" });
   expect(posts.at(-1)?.body).not.toHaveProperty("username");

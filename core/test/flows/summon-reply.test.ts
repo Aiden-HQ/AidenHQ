@@ -467,7 +467,7 @@ test("the reply grant covers only the claim's own conversation and message", () 
 
 // The owner's own summons on Slack are answered by the Aiden app wherever it can post, and from the owner's account only where it
 // cannot (`summon.reply_first`, then `reply`).
-const botRefuses = (channel: string) => channel.startsWith("D") || channel === "C0PRIVOUT";
+const botRefuses = (channel: string) => channel.startsWith("D") || channel.startsWith("G") || channel === "C0PRIVOUT";
 const slackWrites = async (s: Awaited<ReturnType<typeof setup>>) => (await s.writes("summon_reply")).map((r) => `${String(r["connection"])}:${String(r["state"])}`);
 
 test("Slack: the owner's `cc Ada` in a public channel, or a private one the app is in, is answered through the app, signed, and no owner-account post goes", async () => {
@@ -494,6 +494,27 @@ test("Slack: a DM, or a private channel the app is not in, falls back to the own
     // The same words, signed once, went to the owner's account.
     expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => `${x.connection}:${String((x.args as { text: string }).text)}`)).toEqual([`slack_bot:${signed("Through the owner.")}`, `slack_user:${signed("Through the owner.")}`]);
   }
+});
+
+test("Slack: an MPIM summons stored with `slack:bot` falls back to the owner's account when the bot is refused", async () => {
+  const s = await setup({ botFirst: true, botRefuses });
+  s.lw.replyAs(s.ada, { events: answer("Through the owner.") }, { events: answer("Through the app.") });
+  // A summons recorded before the source answered through its bot keeps the entry in its conversation key.
+  await s.post({ connection: "slack", id: "G0MPIM:340.1", resource: "G0MPIM", text: "can you check the build?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" });
+  const task = await s.filed();
+  // The stored entry resolves to the source's first leg, so the owner's account is the answer and the bot leg is tried first.
+  const summonOf = () => ({ src: { module: "slack", connection: "slack", chats: true, summon: { ...SOURCES[0]!.summon, reply_first: "slack_bot.summon_reply" } } as never, react: undefined });
+  const target = await s.lw.tx((x) => summonReplyTo(x.tx, x.ws, task, s.ada, summonOf));
+  expect(target?.first).toEqual({ connection: "slack_bot", tool: "summon_reply" });
+  expect(target).toMatchObject({ connection: "slack_user", tool: "summon_reply" });
+  await s.lw.settled(task);
+  expect(await slackWrites(s)).toEqual(["slack_bot:failed", "slack_user:delivered"]);
+  // The bot's refusal falls through to the owner's account with the same signed words.
+  expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => `${x.connection}:${String((x.args as { text: string }).text)}`)).toEqual([`slack_bot:${signed("Through the owner.")}`, `slack_user:${signed("Through the owner.")}`]);
+  // A stored entry the bot can reach answers through the bot alone, with no owner-account post.
+  await s.post({ connection: "slack", id: "C0PUB:341.1", resource: "C0PUB", thread: "341.1", text: "can you check the build?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" });
+  await s.lw.settled(await s.filed(2));
+  expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => `${x.connection}:${String((x.args as { text: string }).text)}`)).toEqual([`slack_bot:${signed("Through the owner.")}`, `slack_user:${signed("Through the owner.")}`, `slack_bot:${signed("Through the app.")}`]);
 });
 
 test("Slack: an app reply the reviewer rejects is not retried from the owner's account", async () => {

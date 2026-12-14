@@ -567,7 +567,12 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
             }),
           ),
         );
-        if (moved) sent = await send(`${name}:retarget`, moved, (target = moved));
+        // Retarget the leg that failed: the first leg when it was the one tried, else the owner's account; one unreachable
+        // again on the standing line hands over to the owner's account.
+        if (moved && last === name && to.first) {
+          sent = await send(`${name}:retarget`, moved.first ?? to.first, (target = moved));
+          if (unreached(sent)) sent = await send(`${name}:retarget:owner`, moved, target);
+        } else if (moved) sent = await send(`${name}:retarget`, moved, (target = moved));
       }
       // The account's per-chat pacer names when the same words may go again: when that is near, wait it out and re-send under
       // its own key (the refused write stays failed under its own). The hourly cap, or a far instant, keeps today's alert.
