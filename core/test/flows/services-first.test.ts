@@ -41,7 +41,9 @@ async function claim(o: { agent: AgentId; who: string; text: string; owner?: boo
     return r.position;
   });
   if (!o.owner) await s.tx((w) => recordAsk(w.tx, w.ws, { key: `svc|${id}`, position, principal: s.principal(o.who), conversation, message: id, at: new Date() }));
-  const [row] = await s.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, kind) values ($1, 'svc', $2, $3, $4, '', 'pending', $5, $6) returning id", [s.ws, conversation, id, o.agent, [position.toString()], o.kind ?? "summon"]);
+  // A represent claim holds no line (Intake has it): its ask names the message.
+  const held = o.kind === "represent" ? [] : [position.toString()];
+  const [row] = await s.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, kind) values ($1, 'svc', $2, $3, $4, '', 'pending', $5, $6) returning id", [s.ws, conversation, id, o.agent, held, o.kind ?? "summon"]);
   return { id: String(row?.id), kind: o.kind ?? "summon", connection: "svc", conversation, message: id, agent: o.agent, sender: { issuer: "slack:T1", id: o.who }, policy: null };
 }
 const decisions = (c: ClaimRef) => s.q("select d.outcome, d.code from core.request_decisions d join core.asks a on a.id = d.ask_id where a.message = $1", [c.message]);

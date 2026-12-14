@@ -146,20 +146,30 @@ const lineWho = (p: Principal, claim: ClaimRef, ask: string) => ({ sender: subje
 /** How a principal's budget and release recipients name them: `<issuer>:<id>`. */
 const subjectKey = (p: Principal): string => `${p.subject.issuer}:${p.subject.id}`;
 
-const ClaimEvents = z.object({ events: z.array(z.coerce.bigint()) });
+// A claim's opening position: its first held line, else (a represent claim holds no line: Intake has it) its ask's.
+async function openingPosition(tx: Tx, ws: WorkspaceId, claim: string): Promise<bigint | undefined> {
+  const { rows } = await tx.query(
+    `select coalesce(c.events[1], (select a.first_position from core.asks a where a.workspace_id = c.workspace_id and a.conversation = c.conversation and a.message = c.message order by a.first_position limit 1)) as position
+     from core.summon_claims c where c.workspace_id = $1 and c.id = $2`,
+    [ws, claim],
+  );
+  const p = z.coerce.bigint().nullable().parse(rows[0]?.position ?? null);
+  return p ?? undefined;
+}
 const Opening = z.looseObject({ text: z.string().optional() });
 // The claim's opening line: who wrote it (the attested owner?) and what it says.
 async function openingOf(tx: Tx, ws: WorkspaceId, claim: string): Promise<{ owner: boolean; text: string; position: bigint }> {
-  const { rows } = await tx.query("select events from core.summon_claims where workspace_id = $1 and id = $2", [ws, claim]);
-  const position = ClaimEvents.parse(rows[0]).events[0];
-  if (position === undefined) throw new Error(`summon claim ${claim} holds no line`);
+  const position = await openingPosition(tx, ws, claim);
+  if (position === undefined) throw new Error(`summon claim ${claim} names no line`);
   const e = (await read(tx, ws, position - 1n, { limit: 1 })).rows[0];
   if (!e || e.position !== position) throw new Error(`summon claim ${claim}'s opening line ${position} is missing`);
   return { owner: e.actor.kind === "connector" && e.actor.attestedOwner === true, text: Opening.catch({}).parse(e.body).text ?? "", position };
 }
 // The ask the claim's opening line is (the router records it before the claim), if any.
 async function askOfClaim(tx: Tx, ws: WorkspaceId, claim: string): Promise<string | null> {
-  const { rows } = await tx.query("select a.id from core.summon_claims c join core.asks a on a.workspace_id = c.workspace_id and a.first_position = c.events[1] where c.workspace_id = $1 and c.id = $2", [ws, claim]);
+  const position = await openingPosition(tx, ws, claim);
+  if (position === undefined) return null;
+  const { rows } = await tx.query("select id from core.asks where workspace_id = $1 and first_position = $2", [ws, position.toString()]);
   return z.uuid().nullable().parse(rows[0]?.id ?? null);
 }
 async function askOf(tx: Tx, ws: WorkspaceId, ask: string): Promise<{ principal: Principal }> {
