@@ -167,10 +167,8 @@ async function onState(tx: Tx, cfg: Awaited<ReturnType<typeof loadConfig>>, raw:
   if (!p.success) throw new Error(`code-review: a github.pr_state it can't read: ${p.error.issues[0]?.message ?? "invalid"}`);
   const repo = p.data.body.resource.toLowerCase();
   const s = p.data.body.data;
-  if (!entryOf(cfg, repo)) {
-    for (const pr of s.prs) if (awaitsAdd(cfg, repo)) await markUnlisted(tx, { repo, number: pr.number, author_kind: pr.author_kind }, p.data.position);
-    return;
-  }
+  // A fleet-org repo not added yet is read as a watched one: what drifted is marked due, and the work pass adds the repo first.
+  if (!entryOf(cfg, repo) && !awaitsAdd(cfg, repo)) return;
   const prior = (await tx.query("select position, fingerprint from snapshots where repo = $1 for update", [repo])).rows[0];
   if (prior && BigInt(String(prior.position)) >= BigInt(p.data.position)) return;
   const prs = s.prs.map((pr) => ({ number: pr.number, head: pr.head, base_ref: pr.base_ref, draft: pr.draft, fork: pr.fork, author: pr.author, kind: pr.author_kind, ...authorFacts(pr.author_kind, pr.fork), status: pr.statuses[CONTEXT] ?? null }));
@@ -252,7 +250,7 @@ export async function driftEvent(ctx: HostApi, key: [string, number], row: Recor
 }
 
 /**
- * A PR of a fleet-org repo the setting doesn't name yet: marked due to be read live, as a snapshot's drift is, and the work pass
+ * A PR event of a fleet-org repo the setting doesn't name yet: marked due to be read live, as a snapshot's drift is, and the work pass
  * adds the repo to the setting before it claims the mark (`addFleetRepos`), so the PR is reviewed from that read.
  */
 async function markUnlisted(tx: Tx, pr: { repo: string; number: number; author_kind: string }, position: string): Promise<void> {

@@ -178,8 +178,13 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     if (!c) return undefined;
     const key: [string] = [text(c.position)];
     return { key, run: async () => {
-      await tx.query("delete from inbox where position = $1", key);
       const repo = isMap(c.body) ? text(c.body.resource).toLowerCase() : "";
+      // Its repo couldn't be added to the setting this pass: the comment waits a minute for the next try.
+      if (awaitsAdd(cfg, repo)) {
+        await tx.query("update inbox set ready_at = now() + interval '1 minute' where position = $1", key);
+        return [];
+      }
+      await tx.query("delete from inbox where position = $1", key);
       return kept(tx, await onComment(ctx, tx, entryOf(cfg, repo), { position: key[0], kind: text(c.kind), body: c.body }, position));
     } };
   }, roomy);
