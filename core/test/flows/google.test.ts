@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import PostalMime from "postal-mime";
+import { fleetStatus } from "../../src/work/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { CONN, googleWorld, type GoogleWorld } from "../google-world.ts";
 import { until } from "../until.ts";
@@ -44,6 +45,24 @@ test("every tool is described with its input schema, and every write declares a 
     if (r.outside === null) expect(Object.keys((r.input_schema as { properties?: object }).properties ?? {})).toContain("account");
     if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   }
+}, 60_000);
+
+test("gmail_label removing an absent label is a delivered no-op with no Google write or dead event", async () => {
+  g = fresh(one);
+  g.vendor.state.answer = (r) => {
+    if (r.method === "GET" && path(r).endsWith("/labels")) return { status: 200, body: { labels: [{ id: "INBOX", name: "Inbox", type: "system" }, { id: "Label_1", name: "Clients", type: "user" }] } };
+    return { status: 500, body: { error: "unexpected request" } };
+  };
+  const deadEvents = async () => (await g.h.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items.filter((e) => e.why.includes("gmail_label"));
+  const before = await deadEvents();
+  const r = await g.call("gmail_label", { thread_id: "t-0001", remove: ["Aiden"] });
+  expect(r).toEqual({ kind: "ok", result: null });
+  expect(writes(g)).toEqual([]);
+  expect(g.vendor.seen.map((x) => `${x.method} ${path(x)}`)).toEqual(["GET /gmail/v1/users/me/labels"]);
+  const [row] = await g.h.q("select state, rendered from core.writes where connection = $1 and tool = 'gmail_label' order by created_at desc limit 1", [CONN]);
+  expect(row).toMatchObject({ state: "delivered", rendered: { requests: [] } });
+  expect(await g.h.q("select 1 from core.writes where connection = $1 and tool = 'gmail_label' and state = 'refused'", [CONN])).toEqual([]);
+  expect(await deadEvents()).toEqual(before);
 }, 60_000);
 
 test("a search with no account runs in every account with its own credential; one lapsed account is a labelled error", async () => {

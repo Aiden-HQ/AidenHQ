@@ -58,6 +58,7 @@ export { keyId } from "./app-identity.ts";
 export { createExecutor } from "./executor.ts";
 export type { AppMint, AppMints } from "./app-account.ts";
 export { checkPlan } from "./plan-check.ts";
+export { Plan, Rendered } from "./plan-check.ts"; // test seam: core flow tests check the plan and stored rendered schemas directly
 export type { Vault } from "./moddb.ts";
 export { MASTER_KEY_FILE, openVault, readMasterKey, rewrapServer, secretPath, type DbVault } from "./vault.ts";
 export { openServerWrap, openWrapsFile, parseWrapsFile, serverWrap, Wrap, type WrapsFile } from "./keywrap.ts";
