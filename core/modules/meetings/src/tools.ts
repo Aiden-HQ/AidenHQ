@@ -424,8 +424,11 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
     if (Number.isNaN(st) || Number.isNaN(en)) return false;
     return (!titleDate || coversTitleDate(e)) && fitsWindow(at, st, en);
   };
+  // A transcript is one occurrence's own document, so the Gemini notes already linked to that meeting are its companion, not a rival;
+  // any other document already holding the occurrence is (a late set of notes never overwrites what a transcript holds).
+  const transcript = meetDocKind(s.title) === "occurrence";
   const otherSource = async (id: string) =>
-    Boolean((await q("select 1 from meeting_sources l join sources o on o.id = l.source_id where l.meeting_id = $1 and o.file_id <> $2 limit 1", [id, s.file_id])).rowCount);
+    (await q("select o.title from meeting_sources l join sources o on o.id = l.source_id where l.meeting_id = $1 and o.file_id <> $2", [id, s.file_id])).rows.some((o) => !(transcript && meetDocKind(String(o.title)) === "series"));
   const lagFits = (e: CalendarEvent | undefined) => !!e && editMs - Date.parse(e.end) <= FIRST_WRITE_MAX_LAG_MS;
   const titled = new Set(candidates.filter((c) => fits(events.get(c.event_id), startMs)).map((c) => c.event_id));
   // The date hint comes from the stale title itself, so it is no evidence against the edit time.
@@ -695,7 +698,13 @@ async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
       ...x,
       summary: fix(x.summary),
       decisions: x.decisions.map((d) => ({ ...d, text: fix(d.text) })),
-      actions: x.actions.map((act) => ({ ...act, owner: act.owner === null ? null : fix(act.owner), action: fix(act.action), ...(act.source_quote === undefined ? {} : { source_quote: fix(act.source_quote) }) })),
+      // Whose action it is follows its owner text: a corrected owner is no longer the person `mine` was decided for, so the flag
+      // goes and filing reads the corrected name (same key, so the commitment already filed is not filed twice).
+      actions: x.actions.map((act) => {
+        const who = act.owner === null ? null : fix(act.owner);
+        const { mine, ...rest } = act;
+        return { ...rest, ...(mine !== undefined && who === act.owner ? { mine } : {}), owner: who, action: fix(act.action), ...(act.source_quote === undefined ? {} : { source_quote: fix(act.source_quote) }) };
+      }),
       open_questions: x.open_questions.map(fix),
       context: x.context.map(fix),
       people: x.people.map(fix),

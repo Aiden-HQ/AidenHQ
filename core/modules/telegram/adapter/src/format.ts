@@ -58,7 +58,7 @@ export function renderTelegram(markdown: string): Out {
       i--;
       entities.push({ _: "textEntity", offset: start, length: text.length - 1 - start, type: { _: "textEntityTypeBlockQuote" } });
     } else if (TABLE_ROW.test(line)) {
-      if (!TABLE_RULE.test(line)) emit(line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim()).filter(Boolean).join(" · "));
+      if (!TABLE_RULE.test(line)) emit(line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim() || "—").join(" · "));
     } else if (/^\s{0,3}#{1,6}[ \t]+/.test(line)) emit(line.replace(/^\s*#{1,6}[ \t]+/, "").replace(/[ \t]+#*$/, ""), { _: "textEntityTypeBold" });
     else if (/^\s*[-*][ \t]+/.test(line)) emit(line.replace(/^(\s*)[-*][ \t]+/, "$1• "));
     else emit(line);

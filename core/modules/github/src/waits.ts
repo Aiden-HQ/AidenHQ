@@ -184,7 +184,7 @@ async function wakeFlipped(q: Query, position: string, repo: string, flipped: Re
 }
 
 /** The feed's closes (a PR closed or merged, an issue closed, the code host's own merge or close) end the waits armed before
- * them; a push (the default branch's move, the only branch the feed follows) ends the commit waits on any commit it brought. */
+ * them; a push of the default branch (the feed's, which lists its commits) ends the commit waits on any commit it brought. */
 export function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
   return deliverBatch(ctx, eventsOf(input, Ev), stored, async (e, { query: q }) => {
     const d = e.body.data;
@@ -208,7 +208,9 @@ export function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
         for (const r of gone) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: `${said(e.body.resource, d.number, { merged, reason: d.state_reason, pr })} No deploy will carry it.`, wake: true });
       }
     }
-    if (e.kind === "push" && d?.after) {
+    // Only the feed's push (the default branch's move, which lists the commits it brought) lands a commit there: an auto-deploying
+    // app's branch scope says `push` too, with no commits.
+    if (e.kind === "push" && d?.after && d.commits !== undefined) {
       // Any move that brought it ends the wait, whenever the feed logged it: a commit on the default branch stays there.
       const brought = [...new Set([...(d.commits ?? []), d.after].map((c) => c.toLowerCase()))];
       const rows = (await q("delete from task_sha_waits w where repo = $1 and exists (select 1 from unnest($2::text[]) c where c like w.sha || '%') returning task, sha", [e.body.resource.toLowerCase(), brought])).rows;

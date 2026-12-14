@@ -27,16 +27,18 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   const data = body.data ?? {};
   const number = Number(data.number);
   if (!Number.isInteger(number) || number < 1) return [];
-  const ref = `${r.repo}#${number}`;
   // The tables key a repo in lower case (a listed repo's own spelling may differ from the feed's).
   const rk = r.repo.toLowerCase();
   const label = typeof data.label === "string" ? data.label : "";
   const decides = r.fixes || r.features;
-  // A PR that says it closes an issue is that issue's fix in flight (not a fork's, nor an outsider's: neither is a claim on the work): the tasks the Maintainer keeps on the issue are told, so
-  // they follow it (or rebase onto it) instead of briefing another. The text names refs only, never the PR's words.
+  // A PR that says it closes an issue is that issue's fix in flight (not a fork's, nor an outsider's: neither is a claim on the work):
+  // the tasks the Maintainer keeps on the issue are told, so they follow it (or rebase onto it) instead of briefing another. Told only
+  // once the pass has read that the PR is still open (an open and a close delivered together tell nothing). The pass keeps the issue
+  // numbers, never the PR's words.
   if (kind === "pull_request.opened") {
     if (data.fork === true || data.author_kind === "outside") return [];
-    return closedIssues(body.text ?? "", r.repo).map((n): Effect => ({ position, kind: "comment_marked", markers: [...["maintainer-issue", "maintainer-build", "maintainer-triage", "maintainer-fix"].map((m) => `${m}:${r.repo}#${n}`), `issue:${r.repo.toLowerCase()}#${n}`], body: `${r.repo}#${number} is open and says it closes ${r.repo}#${n}. Follow it (see its state and review) instead of briefing or building a second fix; a task of yours already on this fix stops or rebases onto it, unless this PR is your own.` }));
+    const closes = closedIssues(body.text ?? "", r.repo);
+    return closes.length && (await owe(q, position, "pr_opened", r.repo, number, { closes })) ? [due(position)] : [];
   }
   // A merged PR closes the loop on the issues it fixes (read in the pass: the event carries no body).
   // A closed PR settles the issues it says it fixes (read in the pass: the event carries no body): merged, the loop closes; closed

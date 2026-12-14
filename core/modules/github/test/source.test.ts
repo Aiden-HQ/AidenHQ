@@ -394,6 +394,37 @@ test("org: a board whose items can't be read marks nothing removed", () =>
     expect(await s.w.q("select item_id, removed from src_github.project_item order by item_id")).toEqual(before);
   }));
 
+test("org: a board that is gone leaves the queue unread and removes nothing; the next board is still read, and a refusal that is not a gone board is read again", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    const input = tape("org.input.json");
+    input.boards = [...input.boards, { ...input.boards[0], number: 2, title: "Second", url: "https://github.com/orgs/o/projects/2" }];
+    input.items["2"] = [input.items["1"][0]];
+    serveOrg(s, input);
+    await s.connect();
+    await s.idle("org:o");
+    const before = await s.w.q("select project, item_id, removed from src_github.project_item order by project, item_id");
+    expect(before.some((r) => r.project === "o/2")).toBe(true);
+    // Board 1 is deleted: GitHub answers NOT_FOUND on the project.
+    const gone = (v: Record<string, unknown>) => ({ data: { organization: { projectV2: null } }, errors: [{ type: "NOT_FOUND", path: ["organization", "projectV2"], message: `Could not resolve to a ProjectV2 with the number ${String(v["number"])}.` }] });
+    const asked: string[] = [];
+    s.gh.gql("board_items", (v) => {
+      asked.push(String(v["number"]));
+      return String(v["number"]) === "1" ? gone(v) : { data: { organization: { projectV2: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: input.items["2"] } } } } };
+    });
+    s.ref.offsetMs += 2 * 3_600_000;
+    s.w.clock.offsetMs = s.ref.offsetMs;
+    await s.nextPass("org:o");
+    await s.idle("org:o");
+    expect(asked).toEqual(["1", "2"]);
+    expect(await s.w.q("select project, item_id, removed from src_github.project_item order by project, item_id")).toEqual(before);
+    // A refusal on the project that is not NOT_FOUND (partial: an item error too) is read again, never dropped.
+    s.gh.gql("board_items", () => ({ data: { organization: { projectV2: null } }, errors: [{ type: "NOT_FOUND", path: ["organization", "projectV2"], message: "gone" }, { type: "SERVICE_UNAVAILABLE", message: "try later" }] }));
+    s.ref.offsetMs += 2 * 3_600_000;
+    s.w.clock.offsetMs = s.ref.offsetMs;
+    await s.nextPass("org:o").catch(() => undefined);
+    expect(await s.w.q("select project, item_id, removed from src_github.project_item order by project, item_id")).toEqual(before);
+  }));
+
 test("velocity_coverage says how far the repo is read, and baselined once the whole walk has run", () =>
   run({ coverage: ["o/r"] }, async (s) => {
     s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });

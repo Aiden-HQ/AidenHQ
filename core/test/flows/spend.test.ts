@@ -26,7 +26,7 @@ import {
   type SpendRef,
 } from "../../src/policy/index.ts";
 import { openStore, type Store } from "../../src/store/index.ts";
-import { resumeCapped } from "../../src/work/index.ts";
+import { resumeCapped, retry } from "../../src/work/index.ts";
 import { attemptDb, modelAttempt } from "../attempt-world.ts";
 import { boardWorld } from "../board-world.ts";
 import { world, type World } from "../fixture.ts";
@@ -229,17 +229,34 @@ test("only the sandbox reconciler settles a live box's spend", async () => {
 
 // ---- what a call is checked against
 
-test("a call is checked against today's ledger, wherever its envelope was reserved", async () => {
-  const x = await fresh();
-  const limits = { dayUsd: 10, monthUsd: 1000, taskUsd: 100 };
-  const env = await x.envelope(5, limits);
-  // The envelope was reserved yesterday; today's budget is already spent elsewhere.
-  await x.db.owner.tx(async (tx) => {
-    await tx.query("update core.spend set day = current_date - 1 where id = $1", [env.id]);
-    await tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'other', 'other', 'settled', 10)", [x.ws]);
+// A child counts in the day it is charged; its envelope in the day it was reserved. So a charge within an envelope from an
+// earlier day adds its whole cost to today, while one within today's envelope adds only its raise.
+for (const metered of [false, true]) {
+  test(`a call is checked against today's ledger, wherever its envelope was reserved${metered ? " (with the meter)" : ""}`, async () => {
+    const x = await fresh();
+    const base = { dayUsd: 10, monthUsd: 1000, taskUsd: 100, timezone: "UTC" };
+    const limits: Limits = metered ? { ...base, meter: spendMeter(x.db.store, readTotals) } : base;
+    const env = await x.envelope(5, limits);
+    // The envelope was reserved yesterday; today $9.50 is already spent elsewhere.
+    await x.db.owner.tx(async (tx) => {
+      await tx.query("update core.spend set at = now() - interval '1 day', day = current_date - 1 where id = $1", [env.id]);
+      await tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'other', 'other', 'settled', 9.5)", [x.ws]);
+    });
+    if (limits.meter) await limits.meter.reconcile(limits);
+    expect(await chargeChild(x.db.store, env, 0.5, "m", limits)).toMatchObject({ id: expect.any(String) });
+    // The day is used up: a call still inside yesterday's envelope is refused.
+    expect(await chargeChild(x.db.store, env, 0.5, "m", limits)).toMatchObject({ code: "spend_limit" });
+    expect((await x.q("select 1 from core.spend where parent_id is not null")).length).toBe(1);
   });
+}
+
+test("a call within today's envelope adds nothing to the day: the envelope already holds it", async () => {
+  const x = await fresh();
+  const limits = { dayUsd: 10, monthUsd: 1000, taskUsd: 100, timezone: "UTC" };
+  const env = await x.envelope(5, limits);
+  await x.db.owner.pool.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'other', 'other', 'settled', 5)", [x.ws]);
+  for (let i = 0; i < 5; i++) expect(await chargeChild(x.db.store, env, 1, "m", limits)).toMatchObject({ id: expect.any(String) });
   expect(await chargeChild(x.db.store, env, 1, "m", limits)).toMatchObject({ code: "spend_limit" });
-  expect((await x.q("select 1 from core.spend where parent_id is not null")).length).toBe(0);
 });
 
 test("a standing run's envelope and calls count from its window, not the task's whole life", async () => {
@@ -401,6 +418,31 @@ test("a plain task's spend adds what was pruned, a standing task's counts only t
   expect(await rank()).toEqual([{ task: t2, spent: 3 }, { task: x.task, spent: 0.25 }]);
   await x.db.owner.pool.query("update core.tasks set status = 'done' where id = $1", [x.task]);
   expect(await rank()).toEqual([{ task: t2, spent: 3 }]);
+});
+
+test("an attempt's trace shows only the model output it paid for: a retry's output is the retry's", async () => {
+  const b = await boardWorld({ attempts: 1 });
+  try {
+    const agent = await b.agent("a");
+    let runs = 0;
+    b.bodies.set(agent, async (a) => {
+      // The first execution pays for an answer that is no answer (it fails its schema) and fails; the retry's is stored.
+      const first = runs++ === 0;
+      const value = first ? {} : { text: "retried" };
+      await a.model("say", { schema: z.object({ text: z.string().optional() }).refine((v) => v.text !== undefined), estimateUsd: 0.01, call: async () => ({ value, receipt: { model: "m", tokens: { input: 1, output: 1 }, costUsd: 0.01 } }) });
+      return {};
+    });
+    const task = await b.task(agent);
+    await b.settled(task);
+    await b.tx((x) => retry(x, agent, task, b.owner));
+    await b.settled(task, 2);
+    const [failed, retried] = (await b.attempts(task)).map((r) => String(r.id));
+    const outputs = async (id: string | undefined) => z.object({ outputs: z.array(z.object({ step: z.string() })) }).parse((await b.call("GET", "/api/attempts/:id", { params: { id: id ?? "" } })).body).outputs;
+    expect(await outputs(failed)).toEqual([]);
+    expect((await outputs(retried)).map((o) => o.step)).toEqual(["say"]);
+  } finally {
+    await b.close();
+  }
 });
 
 // ---- the sweeps

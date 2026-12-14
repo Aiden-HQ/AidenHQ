@@ -292,6 +292,9 @@ test("a fact whose words name a task ends with it, and a rewrite counts the line
   expect(await noted(`The hold from WOR-${c} is over.`)).toMatchObject({ code: "bad_ends" });
   expect(await noted(`See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`)).toEqual({ ok: true });
   expect(await noted("A lesson about a tool.", `#${c}`)).toEqual({ ok: true });
+  // A pull request's number is not a task's: PR #n keeps the lifetime asked for, whether task n is open or closed.
+  expect(await noted(`PR #${c} documented the compatibility exception.`)).toEqual({ ok: true });
+  expect(await noted(`The pull request #${o} fixed it.`)).toEqual({ ok: true });
   expect((await factsNow()).facts.map((f) => [f.fact, f.ends])).toEqual([
     ["A quirk with a closed source.", "never"],
     ["A state tied to an open source.", "never"],
@@ -299,16 +302,18 @@ test("a fact whose words name a task ends with it, and a rewrite counts the line
     [`Merges wait for the fix in T-${o}.`, `#${o}`],
     [`See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "never"],
     ["A lesson about a tool.", "never"],
+    [`PR #${c} documented the compatibility exception.`, "never"],
+    [`The pull request #${o} fixed it.`, "never"],
   ]);
 
   // The open ones end when their task closes.
   await l.tx((x) => close(x, open, "done", l.owner ?? external));
   const done = await factsNow();
-  expect(done.facts.map((f) => f.fact)).toEqual(["A quirk with a closed source.", "A state tied to an open source.", "Nothing names a task here.", `See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "A lesson about a tool."]);
+  expect(done.facts.map((f) => f.fact)).toEqual(["A quirk with a closed source.", "A state tied to an open source.", "Nothing names a task here.", `See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "A lesson about a tool.", `PR #${c} documented the compatibility exception.`, `The pull request #${o} fixed it.`]);
 
   // A rewrite that rewords every line reports the lines that remain, not the lines it changed.
   const reworded = done.facts.map((f) => ({ ...f, fact: `${f.fact} (reworded)` }));
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: reworded, digest: done.digest }, key()))).toMatchObject({ ok: true, lines: 5, before: 5 });
+  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: reworded, digest: done.digest }, key()))).toMatchObject({ ok: true, lines: 7, before: 7 });
 });
 
 test("task_comment with `note` is a line for the record: a scheduled run's note on its own task wakes no one, a plain comment does", async () => {

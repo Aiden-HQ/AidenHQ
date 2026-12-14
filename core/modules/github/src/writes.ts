@@ -235,6 +235,7 @@ export const writes: Record<string, Write> = {
       body: z.string().min(1).max(60_000).describe("Review text"),
       comments: z.array(z.object({ path: z.string().min(1).max(500), line: z.number().int().min(1), end_line: z.number().int().min(1).optional(), body: z.string().min(1).max(9000) })).max(50).optional().describe("Line comments on the new side of the diff; end_line makes a range"),
       commit_id: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("The head commit you reviewed (head_sha from github_issue_read): refused when the pull request moved since; left out, the current head"),
+      base: z.string().min(1).max(255).optional().describe("The base branch you reviewed against: refused when the pull request was retargeted since"),
     }),
     async (a) => {
       const r = parseRef(a);
@@ -246,10 +247,11 @@ export const writes: Record<string, Write> = {
     },
     async (a, { gh }) => {
       const r = parseRef(a);
-      const pr = await gh.get<{ state: string; merged?: boolean; head: { sha: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
+      const pr = await gh.get<{ state: string; merged?: boolean; head: { sha: string }; base: { ref: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
       // A review of a merged PR is allowed (a backtest of a reviewer on past work); one closed unmerged is not.
       if (pr.state !== "open" && pr.merged !== true) throw new Refused(`${r.owner}/${r.repo}#${r.number} isn't open or merged`);
       if (a.commit_id && a.commit_id !== pr.head.sha) throw new Refused(`${r.owner}/${r.repo}#${r.number} moved to ${pr.head.sha.slice(0, 7)} since ${a.commit_id.slice(0, 7)}: read its new changes and review again`);
+      if (a.base !== undefined && a.base !== pr.base.ref) throw new Refused(`${r.owner}/${r.repo}#${r.number} now targets ${pr.base.ref}, not ${a.base}: review its change against the new base`);
       return { ...a, commit_id: pr.head.sha, body: cleaned(a.body), ...(a.comments ? { comments: a.comments.map((c) => ({ ...c, body: cleaned(c.body) })) } : {}) };
     },
   ),

@@ -63,8 +63,8 @@ How the product is designed. `conventions-code.md` comes first (rule ids, citing
 - **[R:design.code-over-prompt]** SHOULD: everything that can be deterministic code is code.
   - Code owns routing, matching, dedupe, waits and wakes, retries, argument validation, limits, signatures and checks
     that a claimed action happened; a tool's shape, defaults and errors steer the model. The model keeps only judgment.
-  - A misbehaving agent is fixed with a code check, a tool change or a test, never a new prompt rule; touching a
-    handbook deletes rules that code now enforces or that never worked.
+  - A misbehaving agent is fixed by a code check, a tool change or a test when all else is equal; a handbook rule is fine
+    when it is the simpler, more reliable fix. Touching a handbook deletes rules that code now enforces or that never worked.
   - Fixes are generic and at the root cause: nothing keyed to eval case ids, phrasings, agents or dates.
 - **[R:design.every-owner]** SHOULD: design each feature for any owner, not only the instance you test on. A design note has a
   "New installs" section: what a fresh install sees first (empty states, the default bundle alone, routines waiting for

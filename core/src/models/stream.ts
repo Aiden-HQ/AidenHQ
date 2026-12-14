@@ -8,13 +8,18 @@ export class StreamFailure extends Error {
   readonly produced: boolean;
   /** Any event that was not a failure came first: the vendor accepted the call. */
   readonly started: boolean;
-  constructor(data: string, produced: boolean, started = false) {
+  /** What the failure event says the call used: the vendor billed it, so it ran. */
+  readonly spent: Spent | undefined;
+  constructor(data: string, produced: boolean, started = false, spent?: Spent) {
     super("the model's stream reported a failure");
     this.data = data;
     this.produced = produced;
     this.started = started;
+    this.spent = spent;
   }
 }
+/** The usage an event reports: its tokens and, when the vendor prices it, its cost. */
+export type Spent = { tokens: Tokens; costUsd?: number | undefined };
 /** The stream ended before `response.completed` or `response.incomplete`. */
 export class StreamCut extends Error {
   /** Output came before the cut, or the stream had named its generation: the vendor may have run (and billed) the call. */
@@ -29,7 +34,7 @@ const Usage = z.looseObject({
   input_tokens: z.number().optional(),
   output_tokens: z.number().optional(),
   input_tokens_details: z.looseObject({ cached_tokens: z.number().optional() }).nullish(),
-  cost: z.number().optional(),
+  cost: z.number().nullish(),
 });
 const Done = z.looseObject({
   id: z.string().optional(),
@@ -55,6 +60,17 @@ const FnCall = z.looseObject({
   name: z.string(),
   arguments: z.string().optional(),
 });
+
+type UsageIn = z.infer<typeof Usage> | null | undefined;
+function tokensOf(u: UsageIn): Tokens {
+  const cached = u?.input_tokens_details?.cached_tokens ?? 0;
+  return { input: Math.max(0, (u?.input_tokens ?? 0) - cached), cached, output: u?.output_tokens ?? 0 };
+}
+// What a failure event reports it used, absent unless it names tokens or a cost above zero (a refusal may report zeros).
+function spentOf(u: UsageIn): Spent | undefined {
+  if (!((u?.input_tokens ?? 0) > 0 || (u?.output_tokens ?? 0) > 0 || (u?.cost ?? 0) > 0)) return undefined;
+  return { tokens: tokensOf(u), ...(typeof u?.cost === "number" ? { costUsd: u.cost } : {}) };
+}
 
 type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: number; usage: boolean; produced: boolean };
 
@@ -117,7 +133,7 @@ export async function readStream(
       output.push(e.item);
       return;
     }
-    if (failed) throw new StreamFailure(data, produced, started);
+    if (failed) throw new StreamFailure(data, produced, started, spentOf(e.response?.usage));
     if (e.type !== "response.completed" && e.type !== "response.incomplete") return;
     const r = e.response ?? {};
     if (r.model) model = r.model;
@@ -125,12 +141,8 @@ export async function readStream(
     // The terminal response's output is the whole answer: it wins over the items the stream announced one by one.
     if (r.output) output.splice(0, output.length, ...r.output);
     reported = r.usage?.input_tokens !== undefined || r.usage?.output_tokens !== undefined;
-    const u = r.usage ?? {};
-    const cached = u.input_tokens_details?.cached_tokens ?? 0;
-    tokens.input = Math.max(0, (u.input_tokens ?? 0) - cached);
-    tokens.cached = cached;
-    tokens.output = u.output_tokens ?? 0;
-    costUsd = u.cost;
+    Object.assign(tokens, tokensOf(r.usage));
+    costUsd = r.usage?.cost ?? undefined;
     done = true;
   };
 

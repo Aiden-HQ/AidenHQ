@@ -1244,6 +1244,23 @@
                         }
                       ]
                     },
+                    "attachments": {
+                      "type": "object",
+                      "properties": {
+                        "route": {
+                          "type": "string"
+                        },
+                        "arg": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "route",
+                        "arg"
+                      ],
+                      "additionalProperties": false
+                    },
                     "routes": {
                       "minItems": 1,
                       "type": "array",

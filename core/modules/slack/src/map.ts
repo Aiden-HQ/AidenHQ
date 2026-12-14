@@ -156,12 +156,12 @@ export function addressingOf(m: { type: string | undefined; text: string; owner:
 }
 
 // What a pin is announced as: one event per observed transition, keyed by the message and the transition's own time. It has no `object` of its
-// own to share with the message it is on (each transition is its own work for Intake); `thread` is the message it is on, `data.target` names it
+// own to share with the message it is on (each transition is its own work for Intake); `thread` is the thread the message is in (the message itself when it starts none), so a pin on a reply is its thread's, `data.target` names it
 // for the scope's held pins.
 export type Pin = { channel: string; ts: string };
-export const pinEvent = (pin: Pin, kind: "reaction_added" | "reaction_removed", at: string, owner: string, team: string, how: "event" | "seen" = "event"): SourceEvent => ({
+export const pinEvent = (pin: Pin, kind: "reaction_added" | "reaction_removed", at: string, owner: string, team: string, how: "event" | "seen" = "event", root?: string): SourceEvent => ({
   connection: "slack", ns: team, resource: pin.channel, id: `${eventId(pin.channel, pin.ts)}:${kind}:${how === "seen" ? "seen:" : ""}${at}`, kind, author: owner,
-  text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${pin.ts}`, bot: false, url: permalink(pin.channel, pin.ts), thread: pin.ts,
+  text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${pin.ts}`, bot: false, url: permalink(pin.channel, pin.ts), thread: root ?? pin.ts,
   data: { emoji: TASK_EMOJI, ...(tsDate(pin.ts) ? { sent_at: tsDate(pin.ts) } : {}), target: { channel: pin.channel, ts: pin.ts } },
 });
 

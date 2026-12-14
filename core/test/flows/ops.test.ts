@@ -152,6 +152,26 @@ test("pause {agent} stops that agent and resume restores only what the pause cha
   gate.resolve();
 }, 60_000);
 
+test("pause {agent} saves the pause but answers a refusal for a run it could not stop", async () => {
+  const { w, call } = await boot();
+  const gate = Promise.withResolvers<void>();
+  const alpha = await w.agent("alpha");
+  w.bodies.set(alpha, async () => (await gate.promise, {}));
+  const task = await w.task(alpha);
+  await until("alpha's run is live", async () => (await w.q("select 1 from core.pending where agent_id = $1 and live_run is not null", [alpha])).length > 0 || undefined);
+  // The run waits on a send whose outcome is unknown: stopping it would hide that.
+  await w.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'delivery', 'wait', 'w:delivery', 'write', gen_random_uuid()::text, 'run', 'r') where id = $1", [task]);
+  try {
+    const paused = await call("pause", { agent: "alpha" });
+    expect(paused.status).toBe(409);
+    expect(JSON.stringify(paused.json)).toContain("resolve the delivery this task waits on first");
+    expect((await w.q("select enabled from core.agents where id = $1", [alpha]))[0].enabled).toBe(false);
+    expect((await w.events("ops.audit")).map((e) => e.body)).toContainEqual({ route: "pause", agent: "alpha", result: "error 409" });
+  } finally {
+    gate.resolve();
+  }
+}, 30_000);
+
 test("the instance pause and resume go to the host's updater, and are refused without one", async () => {
   const calls: string[] = [];
   const { call, deps, w } = await boot({ updater: stubUpdater(calls) });

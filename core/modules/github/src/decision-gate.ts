@@ -50,19 +50,31 @@ function cited(ref: string): { kind: "thread"; repo: string; number: number } | 
   return DOC.test(t) || MEMORY.test(t) ? { kind: "text" } : undefined;
 }
 
-/** A cited thread must exist, be another one than the issue itself, and hold a member's word (the author's, or a comment). */
+const THREAD_PAGES = 10;
+
+/** Whether any record `path` lists (a page of 100 at a time, at most THREAD_PAGES) carries a member's word. */
+async function memberWord(gh: GitHub, path: string): Promise<boolean> {
+  for (let page = 1; page <= THREAD_PAGES; page++) {
+    const batch = z.array(z.object({ author_association: z.string().optional(), state: z.string().optional() })).parse(await gh.get(path, { per_page: 100, page }));
+    // A pending review is its author's draft, not yet anyone's word.
+    if (batch.some((c) => c.state !== "PENDING" && MEMBERS.has(String(c.author_association ?? "")))) return true;
+    if (batch.length < 100) return false;
+  }
+  return false;
+}
+
+/** A cited thread must exist, be another one than the issue itself, and hold a member's word (the author's, a comment, or a submitted review of a pull request). */
 async function threadProblem(gh: GitHub, t: { repo: string; number: number }, self: Target, number: number): Promise<string | undefined> {
   if (t.repo.toLowerCase() === self.repo.toLowerCase() && t.number === number) return "decision_ref is this issue itself: cite the earlier decision it reverses";
   const base = `/repos/${t.repo}/issues/${t.number}`;
-  let issue: { author_association?: string | undefined };
-  let comments: { author_association?: string | undefined }[];
+  let member: boolean;
   try {
-    issue = await gh.get(base);
-    comments = z.array(z.object({ author_association: z.string().optional() })).parse(await gh.get(`${base}/comments`, { per_page: 100 }));
+    const issue = z.object({ author_association: z.string().optional(), pull_request: z.unknown().optional() }).parse(await gh.get(base));
+    member = MEMBERS.has(String(issue.author_association ?? "")) || (await memberWord(gh, `${base}/comments`)) || (issue.pull_request !== undefined && (await memberWord(gh, `/repos/${t.repo}/pulls/${t.number}/reviews`)));
   } catch (err) {
     return `decision_ref ${t.repo}#${t.number} can't be read (${err instanceof Error ? err.message.slice(0, 120) : String(err)}): cite a thread this install can read`;
   }
-  return [issue, ...comments].some((c) => MEMBERS.has(String(c.author_association ?? ""))) ? undefined : `decision_ref ${t.repo}#${t.number} holds no word of a member of ${t.repo}: cite where the owner decided`;
+  return member ? undefined : `decision_ref ${t.repo}#${t.number} holds no word of a member of ${t.repo}: cite where the owner decided`;
 }
 
 /** Where a trusted collaborator (a person, never an App's cleanup) already took needs-decision off this issue: the answer is on it, so it is never asked again. */

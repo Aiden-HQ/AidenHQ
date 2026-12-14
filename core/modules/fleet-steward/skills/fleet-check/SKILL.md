@@ -69,7 +69,7 @@ Read `references/settling-each-kind.md` for the kind you are settling: `queued`,
 ## Fixing the source
 
 Per item: why did it stick, and why didn't its owner settle it? One fix per cause, once: code, a tool's shape or a check that makes the mistake impossible, a product bug
-(`references/product-bug.md`; a handbook edit only to delete a rule code now enforces or one that never worked); a step no agent can do, a task for the Engineer to build it. Log the fix's task
+(`references/product-bug.md`), or a handbook rule when that is the simpler, more reliable fix (delete rules code now enforces or that never worked); a step no agent can do, a task for the Engineer to build it. Log the fix's task
 number or `source: one-off`.
 
 ## The owner

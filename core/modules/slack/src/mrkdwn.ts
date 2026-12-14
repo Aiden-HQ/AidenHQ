@@ -27,7 +27,7 @@ export function toSlackMrkdwn(text: string, o: { boardUrl?: string; labelled?: b
   const blocks = (part: string) =>
     part
       .split("\n")
-      .flatMap((line) => (TABLE_RULE.test(line) ? [] : TABLE_ROW.test(line) ? [line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim()).filter(Boolean).join(" · ")] : [line]))
+      .flatMap((line) => (TABLE_RULE.test(line) ? [] : TABLE_ROW.test(line) ? [line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim() || "—").join(" · ")] : [line]))
       .join("\n")
       .replace(/^[ \t]*#{1,6}[ \t]+(.+?)[ \t]*$/gm, "*$1*")
       .replace(/^([ \t]*)[-*][ \t]+/gm, "$1• ")

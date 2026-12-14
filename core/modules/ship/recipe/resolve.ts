@@ -98,9 +98,8 @@ or, when unsure: {"unsure": "why, in one sentence"}`;
 
 /** The model's answer as one replacement per conflict, or why it can't be used. */
 function answerOf(raw: string, count: number): { texts: string[] } | { why: string } {
-  const body = /```(?:json)?\s*([\s\S]*?)```/.exec(raw)?.[1] ?? raw;
   let j: unknown;
-  try { j = JSON.parse(body.trim()); } catch { return { why: "its answer isn't JSON" }; }
+  try { j = JSON.parse(raw.trim()); } catch { return { why: "its answer isn't JSON" }; }
   if (typeof j !== "object" || j === null) return { why: "its answer isn't a JSON object" };
   const o = j as { unsure?: unknown; hunks?: unknown }; // as: checked field by field below
   if (typeof o.unsure === "string") return { why: `the model was unsure: ${o.unsure.replace(/[\r\n`]/g, " ").slice(0, 200)}` };
@@ -115,7 +114,7 @@ function answerOf(raw: string, count: number): { texts: string[] } | { why: stri
   return { texts: texts as string[] }; // as: every entry was checked to be a string
 }
 
-/** The resolved file, or why not: a resolution may not leave a marker line that no side has, nor drop a line either side added or changed. */
+/** The resolved file, or why not: a resolution may not leave a marker line that no side has, drop a line either side added or changed, nor restore one a side deleted. */
 function applyAnswer(p: Parsed, texts: string[]): { text: string } | { why: string } {
   let out = "";
   for (const part of p.parts) {
@@ -125,13 +124,19 @@ function applyAnswer(p: Parsed, texts: string[]): { text: string } | { why: stri
     if (t && !t.endsWith("\n") && (part.ours.endsWith("\n") || part.theirs.endsWith("\n"))) t += "\n";
     const known = new Set([part.ours, part.base, part.theirs].flatMap((s) => s.split("\n")));
     if (t.split("\n").some((l) => MARKER.test(l) && !known.has(l))) return { why: `its resolution of conflict ${n + 1} left a conflict marker` };
-    // Both sides' changes stand: every copy of a line a side added to BASE (indentation counts) is in the resolution, or the Engineer decides.
+    // Both sides' changes stand: every copy of a line a side added to BASE (indentation counts) is in the resolution, and no copy
+    // of a BASE line a side removed comes back; either way the Engineer decides.
     const count = (x: string) => { const m = new Map<string, number>(); for (const l of x.split("\n")) if (l.trim()) m.set(l, (m.get(l) ?? 0) + 1); return m; };
-    const [kept, baseLines] = [count(t), count(part.base)];
+    const [kept, baseLines, oursLines, theirsLines] = [count(t), count(part.base), count(part.ours), count(part.theirs)];
     for (const [side, text] of [["OURS", part.ours], ["THEIRS", part.theirs]] as const) {
       const lost = [...count(text)].find(([l, c]) => c > (baseLines.get(l) ?? 0) && (kept.get(l) ?? 0) < c - (baseLines.get(l) ?? 0));
       if (lost) return { why: `its resolution of conflict ${n + 1} dropped a line the ${side} side changed` };
     }
+    const revived = [...baseLines].find(([l, b]) => {
+      const [o, th] = [oursLines.get(l) ?? 0, theirsLines.get(l) ?? 0];
+      return Math.min(o, th) < b && (kept.get(l) ?? 0) > Math.min(o, th) + Math.max(0, Math.max(o, th) - b);
+    });
+    if (revived) return { why: `its resolution of conflict ${n + 1} restored a line a side deleted` };
     out += t;
   }
   return { text: out };

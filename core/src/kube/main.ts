@@ -8,9 +8,8 @@ import { Pool } from "pg";
 import { z } from "zod";
 import { Config, CoreManifest, Refused, createApi, runningOf, settled, untrustedImage, type ConfigResult } from "../updater/index.ts";
 import { reserveBytes, errText, log } from "../kinds/index.ts";
-import { Conflict, apply, inCluster, type KubeClient } from "./client.ts";
+import { Conflict, inCluster, type KubeClient } from "./client.ts";
 import { kubeHost, type Cli, type KubeHost } from "./host.ts";
-import { annotated } from "./pods.ts";
 import { startLauncher } from "./launcher.ts";
 import { kubeRuntime } from "./runtime.ts";
 import { FILES_DIR, HOSTED_RESERVED, HOST_KEYS_SECRET, UPDATER_KEY_FILE, UPDATER_PORT } from "./names.ts";
@@ -83,14 +82,8 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
     moduleServices: async () => (await k.list("deployments", { "aidenhq.ai/owner": "host", "aidenhq.ai/part": "release" })).map((d) => d.metadata.name).filter((n) => !new Set<string>(HOSTED_RESERVED).has(n)).sort(),
     async restart(service) {
       if (await rec.held()) throw new Refused("the instance is held (paused, upgrading or offboarded)");
-      const d = await k.get("deployments", service);
-      if (!d) throw new Refused(`no module service ${service}`);
-      // The vault files again first: a value pasted since the last apply reaches the service's Secret (a mounted Secret file never
-      // changes in a running pod, and the kernel's vault is not shared with it as a server's folder is).
-      await host.refreshFiles(await running(), service);
-      const now = await k.get("deployments", service);
-      if (!now) throw new Refused(`no module service ${service}`);
-      await apply(k, "deployments", annotated(now, { "aidenhq.ai/restarted": new Date().toISOString() }));
+      if (!(await k.get("deployments", service))) throw new Refused(`no module service ${service}`);
+      await host.restartService(await running(), service);
     },
   });
   const authed = (req: Request, key = o.key) => {

@@ -67,8 +67,8 @@ async function prometheus(ctx: HostApi, path: string, deadline = Date.now() + GR
   if (!isMap(body) || body.status !== "success") throw new Error(`prometheus did not answer ${path.split("?")[0]}`);
   return body.data;
 }
-const scalar = async (ctx: HostApi, q: string, deadline: number): Promise<number | undefined> => {
-  const d = await prometheus(ctx, `/api/v1/query?query=${encodeURIComponent(q)}`, deadline);
+const scalar = async (ctx: HostApi, q: string, deadline: number, at?: number): Promise<number | undefined> => {
+  const d = await prometheus(ctx, `/api/v1/query?query=${encodeURIComponent(q)}${at === undefined ? "" : `&time=${at / 1000}`}`, deadline);
   const v = isMap(d) && Array.isArray(d.result) && isMap(d.result[0]) && Array.isArray(d.result[0].value) ? Number(d.result[0].value[1]) : NaN;
   return Number.isFinite(v) ? v : undefined;
 };
@@ -88,12 +88,15 @@ async function unvouched(ctx: HostApi, deadline: number): Promise<string | undef
   const rules = await prometheus(ctx, "/api/v1/rules?type=alert", deadline);
   const groups = isMap(rules) && Array.isArray(rules.groups) ? rules.groups.filter(isMap) : [];
   if (!groups.length) return "Prometheus has no alerting rules loaded";
+  const evaluatedAt = [...new Set(groups.map((g) => Date.parse(String(g.lastEvaluation))))];
   const stale = groups.filter((g) => !recent(g.lastEvaluation) || (Array.isArray(g.rules) && g.rules.some((r) => isMap(r) && r.health !== "ok"))).map((g) => str(g.name) ?? "a group");
   if (stale.length) return `rule groups not evaluating: ${stale.join(", ")}`;
-  // Both of the updater's textfiles, each present and fresh: a rule reading the missing one would fall silent.
+  // Both of the updater's textfiles, each present and fresh now and at every rule group's last evaluation: a rule that ran while one was stale fell silent.
   for (const file of ["units", "containers"]) {
-    const age = await scalar(ctx, `time() - max(node_textfile_mtime_seconds{file=~".*/${file}\\\\.prom"})`, deadline);
-    if (age === undefined || age > TEXTFILE_S) return `the host's ${file}.prom is missing or stale (what it reports is unknown)`;
+    for (const at of [undefined, ...evaluatedAt]) {
+      const age = await scalar(ctx, `time() - max(node_textfile_mtime_seconds{file=~".*/${file}\\\\.prom"})`, deadline, at);
+      if (age === undefined || age > TEXTFILE_S) return `the host's ${file}.prom is missing or stale (what it reports is unknown)`;
+    }
   }
   return undefined;
 }
@@ -123,14 +126,14 @@ async function settle(ctx: HostApi): Promise<ParsedAlerts | Error> {
     const t = taskFor(a);
     await raise(ctx, { cause: cause(a.fingerprint), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts: { alertname: a.alertname.slice(0, 500) } });
   }
-  const why = unvouchedBy ?? (read instanceof Error ? read.message : undefined);
+  const why = unvouchedBy ?? (read instanceof Error ? read.message : read.skipped > 0 ? `${read.skipped} entr${read.skipped === 1 ? "y" : "ies"} of Prometheus's alert list could not be read` : undefined);
   const pipeline = open.find((o) => o.cause === PIPELINE);
   if (why) {
     if (!pipeline) await raise(ctx, { cause: PIPELINE, episode: String(now), title: "Monitoring cannot vouch for the host's alerts", body: `Prometheus cannot tell whether an alert that went away has cleared: ${why}. No alert is closed until it can. Find why (the monitoring services, their scrape targets, node-exporter's textfiles) and fix it.` });
     return read;
   }
   if (pipeline) await resolve(ctx, { cause: PIPELINE, episode: pipeline.episode, evidence: "every scrape target is up, every rule group evaluates, and the host textfiles are fresh" });
-  if (read instanceof Error || read.skipped > 0) return read;
+  if (read instanceof Error) return read;
   for (const o of open) {
     if (!o.cause.startsWith("alert:") || read.held.has(o.cause.slice("alert:".length))) continue;
     await resolve(ctx, { cause: o.cause, episode: o.episode, evidence: `Prometheus, scraping and evaluating every rule, no longer fires ${o.facts.alertname ?? "the alert"}` });
@@ -139,7 +142,8 @@ async function settle(ctx: HostApi): Promise<ParsedAlerts | Error> {
 }
 
 // A complete list each pass: every alert still firing (a `replace` retires the rows of alerts that cleared), and the incidents settled on it.
-// A list that cannot be read files the pipeline incident and fails the poll, so no stored row is replaced.
+// A list that cannot be read files the pipeline incident and fails the poll, so no stored row is replaced; one with an unreadable entry
+// keeps the pipeline incident and replaces nothing (the readable alerts still upsert).
 async function fetchAlerts(ctx: HostApi) {
   const now = new Date().toISOString();
   const read = await settle(ctx);
@@ -148,7 +152,7 @@ async function fetchAlerts(ctx: HostApi) {
   const items: Record<string, unknown>[] = alerts.map((a) => ({ at: now, table: "alert", row: row(a) }));
   return {
     page: {
-      items: [...items, { at: now, replace: { table: "alert", where: { source: SCOPE }, keys: alerts.map((a) => ({ source: SCOPE, fingerprint: a.fingerprint, starts_at: a.starts_at })) } }],
+      items: [...items, ...(read.skipped > 0 ? [] : [{ at: now, replace: { table: "alert", where: { source: SCOPE }, keys: alerts.map((a) => ({ source: SCOPE, fingerprint: a.fingerprint, starts_at: a.starts_at })) } }])],
       done: true,
       next: { kind: "time", high: now },
     },

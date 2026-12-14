@@ -31,7 +31,7 @@ import { hostSetup, type Roots } from "./setup.ts";
 import { Busy, STATE_DIR, chainStore, cutoverStore, fileStore, type StateStore } from "./state.ts";
 import { productTelemetry } from "./telemetry.ts";
 import { hostHealth } from "./telemetry-host.ts";
-import { legacyHost } from "./legacy-host.ts";
+import { legacyLeftovers } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
 import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
@@ -546,7 +546,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       cutover: () => cutoverStore(dir).read(),
       read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
       write: (text) => writeWhole(record, text, { mode: 0o600 }),
-      leftovers: (root) => legacyHost({ root, exec }).leftovers(),
+      leftovers: (root) => legacyLeftovers({ root, exec }),
       protect: Object.values(paths),
       alert: (id, text, kind) => store.alert(id, text, kind),
       // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.

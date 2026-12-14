@@ -68,6 +68,55 @@ test("an alert that went away while Prometheus cannot vouch for it stays open; o
   expect((await tasks(h, causeOf("G1"))).map((t) => t.status)).toEqual(["done", "open"]);
 });
 
+test("an open alert closes only once a rule evaluation has seen the fresh textfiles, not on a stale-era evaluation that is still recent", async () => {
+  h = await monitoringWorld();
+  h.fakes.alerts = [pAlert("F1", "warning")];
+  await poll(h);
+  // The textfile became fresh 30 s ago; the rules last evaluated 100 s ago, when it was stale and the unit rule fell silent.
+  h.fakes.alerts = [];
+  h.fakes.freshSinceMs = Date.now() - 30_000;
+  h.fakes.evalAgeMs = 100_000;
+  await poll(h);
+  expect(await tasks(h, causeOf("F1"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  h.fakes.evalAgeMs = 5_000;
+  await poll(h);
+  expect(await tasks(h, causeOf("F1"))).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+});
+
+test("an open alert stays open when a later rule group evaluated while the textfile was stale, though the oldest group saw it fresh", async () => {
+  h = await monitoringWorld();
+  h.fakes.alerts = [pAlert("L1", "warning")];
+  await poll(h);
+  h.fakes.alerts = [];
+  h.fakes.evalAgeMs = 110_000;
+  h.fakes.laterEvalAgeMs = 40_000;
+  h.fakes.staleFromMs = Date.now() - 80_000;
+  h.fakes.freshSinceMs = Date.now() - 20_000;
+  await poll(h);
+  expect(await tasks(h, causeOf("L1"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  h.fakes.laterEvalAgeMs = 5_000;
+  await poll(h);
+  expect(await tasks(h, causeOf("L1"))).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+});
+
+test("a malformed entry keeps the pipeline incident open and the stored alert rows", async () => {
+  h = await monitoringWorld();
+  h.fakes.alerts = [pAlert("R1", "warning"), pAlert("R2", "warning")];
+  await poll(h);
+  h.fakes.alerts = [pAlert("R1", "warning"), { labels: { alertname: 7 } }];
+  const got = (await poll(h)) as { page: { items: Record<string, unknown>[] } };
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  expect(await tasks(h, causeOf("R2"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  expect(got.page.items.some((i) => i.replace)).toBe(false);
+  // Whole again: the pipeline closes and the replacement is the full list.
+  h.fakes.alerts = [pAlert("R1", "warning")];
+  const whole = (await poll(h)) as { page: { items: Record<string, unknown>[] } };
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+  expect(whole.page.items.some((i) => i.replace)).toBe(true);
+});
+
 test("an alerts list that cannot be read files the pipeline incident, closes nothing and keeps the stored rows", async () => {
   h = await monitoringWorld();
   h.fakes.alerts = [pAlert("D1", "warning")];

@@ -5,8 +5,9 @@
 import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { CoreManifest, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
+import { CoreManifest, Refused, RestartUnknown, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
 import { BASELINE_MIGRATION, readyState, until, errText } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import { probeReady } from "../lifecycle/index.ts";
 import { apply, type KubeClient, type Obj } from "./client.ts";
 import { WANT_ANNOTATION, COMPONENT_LABEL, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
@@ -73,8 +74,9 @@ export type KubeHost = Host & {
   stopDatabase(): Promise<void>;
   /** Postgres as it was last applied, at 1 again (a node move scaled it to 0): an interrupted run's recovery reads the database. */
   startDatabase(): Promise<void>;
-  /** One service's vault files again (a value pasted since the last apply) into its Secret, nothing else rewritten. */
-  refreshFiles(release: CoreManifest, service: string): Promise<void>;
+  /** One module service restarted: its vault files again (a value pasted since the last apply) into its Secret, then a new pod,
+   * answered once that replacement rolled out; `RestartUnknown` when it did not within the rollout wait. */
+  restartService(release: CoreManifest, service: string): Promise<void>;
   /** Throws unless this host runs `release`'s own `aidenhq` image: checked before anything changes. */
   checkImage(release: CoreManifest): void;
   render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered>;
@@ -415,10 +417,24 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       await rollout(["postgres"]);
       if (!(await host.dbReady(120_000))) throw new Error("postgres did not accept connections within 120 s");
     },
-    async refreshFiles(release, service) {
+    async restartService(release, service) {
+      // A mounted Secret file never changes in a running pod, and the kernel's vault is not shared with it as a server's folder is.
       await provision(release);
       const r = await render(release, (await store.host()).gen, (name) => name === service);
       for (const s of r.secrets) await apply(k, "secrets", s);
+      const now = await k.get("deployments", service);
+      if (!now) throw new Refused(`no module service ${service}`);
+      const at = new Date().toISOString();
+      await apply(k, "deployments", annotated(now, { "aidenhq.ai/restarted": at }));
+      // The replacement this restart asked for: a later restart's own template counts too, an earlier one's never does.
+      const replaced = (d: Obj) => (d.spec?.template?.metadata?.annotations?.["aidenhq.ai/restarted"] ?? "") >= at && rolledOut(d);
+      // Inside the kernel's own 60 s call to this API (lifecycle httpCall), so it hears the answer; a stalled read never holds the lock past it.
+      const budget = Math.min(wait, 45_000);
+      const rolled = waitFor(`${service} to roll out`, budget, async () => {
+        const d = await k.get("deployments", service);
+        return d !== null && replaced(d);
+      }).then(() => true, () => false);
+      if (!(await within(rolled, budget + poll, () => false))) throw new RestartUnknown(`restarting ${service} took over ${Math.round(budget / 1000)} s to roll out: it may have restarted, or its new pod may not start`);
     },
     async bootstrap(release) {
       await applyRelease(release, { only: ["postgres"] });

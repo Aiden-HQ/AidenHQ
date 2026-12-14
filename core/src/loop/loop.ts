@@ -26,6 +26,7 @@ type LoopDeps = Omit<ContextDeps, "coreTools"> &
     models: Models;
     ackAfterMs?: number;
     pauseMs?: number;
+    beatMs?: number;
     stream?: StreamBus;
   };
 

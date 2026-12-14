@@ -74,6 +74,7 @@ const READS = {
   // which the next 5,000 are read, and `thread_known` asks about one thread.
   known_threads: `SELECT COALESCE(thread_ts, ts) AS thread_ts, max(ts) AS last_ts, bool_or(thread_ts IS NOT NULL) AS replied FROM src_slack.message WHERE ${IN_IT} AND COALESCE(thread_ts, ts) > $4 GROUP BY 1 ORDER BY 1 LIMIT 5000`,
   thread_known: `SELECT 1 AS known FROM src_slack.message WHERE ${IN_IT} AND COALESCE(thread_ts, ts) = $4 LIMIT 1`,
+  thread_of: "SELECT thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND ts = $4 AND NOT deleted LIMIT 1",
   week_messages: "SELECT ts, thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND ts > $4 AND ts < $5",
   // Whether a conversation was served at all: any stored message (a live push included) is evidence it was readable.
   stored_message: "SELECT 1 AS served FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 LIMIT 1",
@@ -487,7 +488,8 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     const w = messageWrite(team, channel, m, type, direct);
     const ts = String(m.ts);
     seen.add(ts);
-    newest = Math.max(newest, Number(ts));
+    // A resumed page read no history: a reply's time is no proof that the top-level posts before it were read.
+    if (!resume) newest = Math.max(newest, Number(ts));
     if (week) return;
     // A pairing code in the instance's own DM is never an event.
     const keep = !w.tombstone && !(direct && carriesCode(m));
@@ -624,16 +626,22 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
   for (const k of found) {
     if (held.has(k)) continue;
     const [channel = "", ts = ""] = k.split(/:(.+)/);
-    items.push({ at: initial ? (tsDate(ts) ?? iso(readAt)) : iso(readAt), events: [pinEvent({ channel, ts }, "reaction_added", tsAt(readAt), owner, team, "seen")], requiredBy: ["intake"] });
+    items.push({ at: initial ? (tsDate(ts) ?? iso(readAt)) : iso(readAt), events: [pinEvent({ channel, ts }, "reaction_added", tsAt(readAt), owner, team, "seen", await rootOf(env.read, team, channel, ts))], requiredBy: ["intake"] });
     set[PIN + k] = true;
   }
   for (const k of held) {
     if (found.has(k)) continue;
     const [channel = "", ts = ""] = k.split(/:(.+)/);
-    items.push({ at: iso(readAt), events: [pinEvent({ channel, ts }, "reaction_removed", tsAt(readAt), owner, team, "seen")], requiredBy: ["intake"] });
+    items.push({ at: iso(readAt), events: [pinEvent({ channel, ts }, "reaction_removed", tsAt(readAt), owner, team, "seen", await rootOf(env.read, team, channel, ts))], requiredBy: ["intake"] });
     del.push(PIN + k);
   }
   return { items, done: true as const, cursor: undefined, state: { set, del } };
+}
+
+/** The thread a pinned message is in, when the warehouse holds it as a reply: a pin on a reply belongs to its thread's conversation. */
+async function rootOf(read: Env["read"], team: string, channel: string, ts: string): Promise<string | undefined> {
+  const root = str((await read("thread_of", [team, channel, ts]))[0]?.thread_ts);
+  return root && root !== ts ? root : undefined;
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
@@ -855,6 +863,8 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     // A pin is state as well as an event: the scope's held pins follow it, so the daily listing announces nothing already seen.
     if (mapped?.event.kind === "reaction_added" || mapped?.event.kind === "reaction_removed") {
       const target = isObj(mapped.event.data?.target) ? mapped.event.data.target : {};
+      const root = await rootOf(push.read, team, String(target.channel), String(target.ts));
+      if (root) mapped = { ...mapped, event: { ...mapped.event, thread: root } };
       const k = `${PIN}${String(target.channel)}:${String(target.ts)}`;
       return { account, scope: pinsScope(team), items: [{ at: reactionAt(ev) ?? at, events: [mapped.event], requiredBy: ["intake"] }], state: mapped.event.kind === "reaction_added" ? { set: { [k]: true } } : { del: [k] } };
     }

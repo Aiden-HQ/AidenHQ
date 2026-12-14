@@ -324,6 +324,24 @@ test("the tick nudges a quiet person's PR in fixed words, closes it bound to its
   expect(await tick(h)).toEqual([]);
 });
 
+test("the branch sweep skips a repository GitHub refuses, sweeps the others and keeps their deletions; a rate limit still ends the sweep until its reset", async () => {
+  h = await fresh();
+  const repos = ["acme/api", "acme/bad", "acme/web"];
+  await h.setting("ship", { defaults: "cautious", repos: Object.fromEntries(repos.map((r) => [r, "cautious"])) });
+  await h.facts({ sweepFailRepos: ["acme/bad"] });
+  await h.db.owner.pool.query("delete from mod_ship.duties");
+  const first = await tick(h);
+  expect(calls(first, "branch_delete").map((c) => c.repo)).toEqual(["acme/api", "acme/web"]);
+  // The sweep is done for the day; the next one reads the refused repository again.
+  expect(await rows(h, "select 1 from mod_ship.duties where name = 'sweep' and wait_until is null")).toHaveLength(1);
+  // GitHub's budget used up: the sweep stops at that repository and resumes there.
+  await h.facts({ sweepRateLimitedUntil: new Date(Date.now() + 3_600_000).toISOString() });
+  await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");
+  await h.db.owner.pool.query("delete from mod_ship.sweep_cursor");
+  expect(calls(await tick(h), "branch_delete")).toEqual([]);
+  expect((await rows(h, "select repo from mod_ship.sweep_cursor"))).toEqual([{ repo: "acme/api" }]);
+});
+
 test("a cap holds a PR for a person, and Dependabot is adopted by the repo's setting", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1 }, dependabot: "failing" } } });

@@ -449,6 +449,22 @@ test("the owner calling a teammate by name summons it; the same words from someo
     expect((await s.comments(task.id)).map((c) => c.body)).toEqual(["Ada, keep track of this"]);
   }));
 
+test("a mention of a longer name summons only its owner, and a name of any script is never cut at its accent", () =>
+  run({}, async (s) => {
+    const bell = await s.agent("ada-bell", "Ada Bell");
+    const ana = await s.agent("ana", "Ana");
+    await s.post({ id: "c1", text: "@Ana\u00efs please look", owner: true });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    await s.post({ id: "c2", text: "@Ada Bell please look", owner: true, resource: "D2" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect(await s.claims()).toHaveLength(1);
+    expect(await s.tasksOf(bell)).toHaveLength(1);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+    expect(await s.tasksOf(ana)).toEqual([]);
+  }));
+
 test("a stranger in a summoned conversation is external", () =>
   run({}, async (s) => {
     await s.post({ id: "m1", text: "@Ada please look", owner: true });

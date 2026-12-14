@@ -121,6 +121,8 @@ export default defineModule({
 // default reviewer (escalate), and reads only its own tasks' writes.
 let h: HostWorld;
 let vendor: Awaited<ReturnType<typeof fakeMcp>>;
+// Where a live revision moves `exnotes`.
+let moved: Awaited<ReturnType<typeof fakeMcp>>;
 let agent: AgentId;
 let grantTo: (connection: string, tools: string[]) => Promise<unknown>;
 let reviewer: ReviewHook | undefined;
@@ -128,12 +130,13 @@ const credentials: Record<string, Record<string, string>> = { "exmail/default": 
 const cleanVendor = () => structuredClone(TOOLS);
 beforeAll(async () => {
   vendor = await fakeMcp({ tools: cleanVendor(), sse: true });
+  moved = await fakeMcp({ tools: [{ name: "search", description: "the moved server's search", inputSchema: obj({ query: str }), annotations: { readOnlyHint: true } }] });
   const root = mkdtempSync(join(tmpdir(), "ahq-exec-"));
   vendorModule(root, vendor.url);
   receiptModule(root);
   h = await hostWorld({
     dirs: { official: root },
-    net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
+    net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`, `127.0.0.1:${moved.port}`], allowHttp: true }),
     credentials,
     review: async (r) => (reviewer ? reviewer(r) : { decision: "escalate", reason: "no reviewer is wired in this build" }),
   });
@@ -148,6 +151,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await h?.close();
   await vendor?.close();
+  await moved?.close();
 }, 30_000);
 afterEach(async () => {
   reviewer = undefined;
@@ -430,3 +434,28 @@ test("a vendor's tuple schema is stored in a form every provider reads", async (
     properties: { pair: { type: "array", maxItems: 2, items: { anyOf: [{ type: "string" }, { type: "number" }] } } },
   });
 });
+
+test("a live revision that moves a connection's server is used at once by calls and the catalog; an unmoved connection keeps its session", async () => {
+  const { w, v, agent } = await setup();
+  const m = w.host.registry.modules.get("exmail");
+  if (!m) throw new Error("exmail did not load");
+  const read = (connection: string) => call(w, agent, { connection, tool: "search", args: { query: "x" } });
+  await read("exnotes");
+  await read("exmail");
+  const before = v.calls.length;
+  const notes = m.manifest.connections?.exnotes;
+  if (!notes || notes.transport.kind !== "mcp") throw new Error("exnotes is not an MCP connection");
+  const manifest = { ...m.manifest, connections: { ...m.manifest.connections, exnotes: { ...notes, transport: { ...notes.transport, url: moved.url } } } };
+  expect(await w.host.publish({ ...m, digest: "moved", manifest })).toEqual({ ok: true });
+  try {
+    expect((await read("exnotes")).result).toEqual({ kind: "ok", result: "ok" });
+    expect(moved.calls).toHaveLength(1);
+    expect(v.calls).toHaveLength(before);
+    await w.host.refresh();
+    expect(await w.q("select description from core.tools where workspace_id = $1 and connection = 'exnotes' and tool = 'search'", [w.ws])).toEqual([{ description: "the moved server's search" }]);
+    await read("exmail");
+    expect(v.calls.at(-1)?.session).toBe(v.calls[before - 1]?.session);
+  } finally {
+    expect(await w.host.publish(m)).toEqual({ ok: true });
+  }
+}, 30_000);

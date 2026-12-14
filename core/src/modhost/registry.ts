@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSyn
 import { join, relative } from "node:path";
 import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { AgentId, type WorkspaceId } from "../kinds/index.ts";
 import type { Channel } from "../notify/index.ts";
 import { lockDeclarations, type Store, type Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
@@ -274,7 +274,16 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
     if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
     // Every row this revision may report on is locked before the first status event takes the event head.
-    await tx.query(`select 1 from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
+    const held = await tx.query(`select name, module from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
+    // A name another module's admitted revision dropped is left until that revision finishes (dropUndeclared): this one takes it now.
+    const released = held.rows.flatMap((r) => {
+      const was = o.admitted.get(String(r.module));
+      return was && was.name !== m.name && was.manifest.connections?.[String(r.name)] === undefined ? [String(r.name)] : [];
+    });
+    if (released.length) {
+      await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, released]);
+      await tx.query("delete from core.connections where workspace_id = $1 and name = any($2)", [ws, released]);
+    }
     for (const [name, c] of declared) {
       // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
       // A problem the loader set (a refusal, hanging) clears with a good revision, and one this revision has replaces
@@ -299,13 +308,8 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
         await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [ws, name]);
         await revokePolicies(tx, ws, { connection: name });
       }
-      const tools = toolsOf(c);
-      await upsertTools(tx, ws, name, c, tools);
-      const gone = await tx.query("delete from core.tools where workspace_id = $1 and connection = $2 and not (tool = any($3)) returning tool", [ws, name, tools.map((t) => t.tool)]);
-      await retractGrants(tx, ws, name, gone.rows.map((r) => String(r.tool)));
+      await upsertTools(tx, ws, name, c, toolsOf(c));
     }
-    const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, names]);
-    if (stale.rows.length) await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, stale.rows.map((r) => String(r.name))]);
     await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]), settled: o.settled }, m, o);
     // Its holders granted before the rule was first recorded (later grants are remembered as they are made).
     if (m.manifest.publish_scope) {
@@ -317,6 +321,31 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     const appTaken = await writeApps(tx, ws, m);
     if (appTaken) throw new DeclRefused(appTaken);
     return { ok: true };
+  });
+}
+
+/**
+ * What a revision no longer declares goes once it runs (its migration and its worker both took it): its dropped tools with
+ * their grants, its dropped connections with their accounts, and its dropped agents stop. Until then a revision refused at
+ * either step leaves the running one's rows whole. Repeating it changes nothing.
+ */
+export async function dropUndeclared(store: Store, ws: WorkspaceId, m: LoadedModule): Promise<void> {
+  await store.tx(async (tx) => {
+    await lockDeclarations(tx, ws);
+    // Another process may have published a newer revision since: that revision's own run of this decides.
+    const now = await tx.query("select digest from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
+    if (now.rows[0]?.digest !== m.digest) return;
+    const declared = Object.entries(m.manifest.connections ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const [name, c] of declared) {
+      const gone = await tx.query("delete from core.tools where workspace_id = $1 and connection = $2 and not (tool = any($3)) returning tool", [ws, name, toolsOf(c).map((t) => t.tool)]);
+      await retractGrants(tx, ws, name, gone.rows.map((r) => String(r.tool)));
+    }
+    const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, declared.map(([n]) => n)]);
+    if (stale.rows.length) await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, stale.rows.map((r) => String(r.name))]);
+    for (const r of stale.rows) await revokePolicies(tx, ws, { connection: String(r.name) });
+    // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
+    const stopped = await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null returning id", [ws, m.name, Object.keys(m.manifest.agents ?? {})]);
+    for (const r of stopped.rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.id) });
   });
 }
 

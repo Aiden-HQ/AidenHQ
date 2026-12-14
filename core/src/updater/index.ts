@@ -3,7 +3,7 @@
 export { CoreManifest, untrustedImage, FORMAT, Retries, UpdaterState, compareCore, runningOf, retryAfter, settled } from "./decide.ts";
 export { InFlight } from "./decide.ts"; // test seam: the telemetry contract's in-flight phases are pinned equal to the updater's
 export { Refused } from "./manifest.ts";
-export { Restart, archKey, repair, resume, runUpgrade, type Host } from "./run.ts";
+export { Restart, archKey, repair, rerunPath, rerunSelf, resume, runUpgrade, type Host } from "./run.ts";
 export { Alert, Busy, STATE_DIR, fileStore, withLock, type Incident, type StateStore } from "./state.ts";
 export { chainStore } from "./state.ts"; // test seam: the update-chain flows give the in-process updater its chain.json over the test's files
 export { Paths, masterKeyFile, provisionPlan } from "./compose.ts";
@@ -11,7 +11,7 @@ export { renderCompose, type Exposure } from "./compose.ts"; // test seam: the r
 export { renderCaddy } from "./caddy.ts"; // test seam: updater tests render Caddyfiles directly
 export { restorableRoles, ROLES_SQL } from "./host.ts";
 export { dockerHost, exec } from "./host.ts"; // test seam: real-Docker worker-boundary test and the updater tests drive the host and exec directly
-export { Config, createApi, type ConfigResult } from "./api.ts";
+export { Config, RestartUnknown, createApi, type ConfigResult } from "./api.ts";
 export { type Available } from "./api.ts"; // test seam: updater API tests name the availability port
 export { install } from "./install.ts";
 export { SelfUpdated, wire } from "./wire.ts";

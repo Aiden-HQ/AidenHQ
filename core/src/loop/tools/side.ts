@@ -50,16 +50,16 @@ type WebAnswer = (text: string, output: Record<string, unknown>[]) => { text: st
 /**
  * A paid side call (the advisor, fan-out, the chat's promise check, the web search) in its own step: a failure is
  * journaled as such. `web`: the provider's hosted search runs in the call; its fee is reserved beside the tokens, and the
- * answer comes back with the links it cites.
+ * answer comes back with the links it cites. `signal` ends the call and its retries.
  */
-export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "billedCall" | "taskSince">, step: string, role: Role, instructions: string, text: string, o: { web?: WebAnswer } = {}): Promise<{ text: string; searched?: boolean | undefined } | { failed: string }> {
+export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "billedCall" | "taskSince">, step: string, role: Role, instructions: string, text: string, o: { web?: WebAnswer; signal?: AbortSignal } = {}): Promise<{ text: string; searched?: boolean | undefined } | { failed: string }> {
   const { a } = e;
   const out = await a.step(step, async () => {
     const pick = e.models.resolve(`role:${role}`);
     const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user", content: text }], tools: [], affinity: a.agent, maxOutput: 0, ...(o.web ? { web: true } : {}) };
     const est = e.models.estimateUsd(req, TASK_USD);
     // Only the provider's failure is this call's own: policy, billing and storage failures end the step as usual.
-    const call = (billed: string) => billedTurn(e, refOf(a), billed, req, { taskSince: e.taskSince, estimate: { usd: est.usd + (o.web ? WEB_SEARCH_RESERVE_USD : 0), maxOutput: est.maxOutput } });
+    const call = (billed: string) => billedTurn(e, refOf(a), billed, req, { taskSince: e.taskSince, ...(o.signal ? { signal: o.signal } : {}), estimate: { usd: est.usd + (o.web ? WEB_SEARCH_RESERVE_USD : 0), maxOutput: est.maxOutput } });
     // The provider call retries itself (`billedTurn` owns that); what comes back is the answer or a failure that stays.
     const turn = await call(step);
     if (turn instanceof ModelError) return { failed: turn.message.slice(0, 300) };

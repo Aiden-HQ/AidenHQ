@@ -169,11 +169,12 @@ export function linear(now: () => Date = callNow): SourceImpl {
       }
       const prior = new Map<string, string | null>();
       const mineAssigned = issues.filter((i) => i.assignee_id === owner.id).map((i) => i.issue_id);
-      if (live && mineAssigned.length) for (const r of await readOwn(ctx, "assignee_of", [mineAssigned])) prior.set(String(r.issue_id), r.assignee_id === null ? null : String(r.assignee_id));
+      if (mineAssigned.length) for (const r of await readOwn(ctx, "assignee_of", [mineAssigned])) prior.set(String(r.issue_id), r.assignee_id === null ? null : String(r.assignee_id));
       const mine: Issue[] = [];
       for (const i of issues) {
         // An assignment is a changed assignee on a row we hold, or an issue created after the connect time: an old issue we hold no row for was not assigned just now.
-        const assigned = live && i.assignee_id === owner.id && (prior.has(i.issue_id) ? prior.get(i.issue_id) !== owner.id : Date.parse(i.created_at_src ?? "") >= (baselineAt ?? 0));
+        // A recovery walk offers the same events as a live read: the kernel decides from the item's time whether they are news, owed or silent.
+        const assigned = i.assignee_id === owner.id && (prior.has(i.issue_id) ? prior.get(i.issue_id) !== owner.id : Date.parse(i.created_at_src ?? "") >= (baselineAt ?? 0));
         items.push({ at: i.source_updated_at, table: "issue", row: { ...i }, ...(assigned ? { events: [assignedEvent(i)] } : {}) });
         if (i.assignee_id === owner.id || i.creator_id === owner.id) mine.push(i);
       }
@@ -185,7 +186,7 @@ export function linear(now: () => Date = callNow): SourceImpl {
             table: "comment",
             row: { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url },
             // News is a comment made inside this read's window and after the connect: an issue newly relevant to the owner brings its older discussion to the warehouse alone.
-            ...(live && !byOwner && Date.parse(c.created_at) >= Math.max(Date.parse(from.since), baselineAt ?? 0) ? { events: [commentEvent(i, c, owner)] } : {}),
+            ...(!byOwner && Date.parse(c.created_at) >= Math.max(Date.parse(from.since), baselineAt ?? 0) ? { events: [commentEvent(i, c, owner)] } : {}),
           });
         }
       }

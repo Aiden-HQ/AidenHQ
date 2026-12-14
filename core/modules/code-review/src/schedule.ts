@@ -1,6 +1,6 @@
 // What a PR head's tier owes: the coverage decision (coverage.ts `need`, which the gate reads too) acted on as queued, retried and
 // skipped review runs, and the asks of a member that queue a fresh one.
-import { isMap, repoNumberArgs, text, type HostApi, passRead } from "@aidenhq/core-sdk";
+import { isMap, isPassCut, repoNumberArgs, text, type HostApi, passRead } from "@aidenhq/core-sdk";
 import { TOO_MANY_RULE } from "../recipe/tiers.ts";
 import { entryOf, label, reviewsItself, sameCombo, tierOf, type Combo, type Entry, type Moment, type TierCfg } from "./config.ts";
 import { POST_CONFIRM_MS, need, retryAfterMs } from "./coverage.ts";
@@ -54,7 +54,6 @@ export async function reconcile(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retar
       if (due <= now) await queueRuns(tx, p, [{ combo: slot.combo, moment: slot.moment }], `command:retry-${r.id}`);
       else at(due);
     } else if (slot.state === "running" && r) {
-      await probe(ctx, tx, r.id);
       at(now + PROBE_MS);
     } else if (slot.state === "posting") at(now + POST_CONFIRM_MS);
   }
@@ -79,12 +78,24 @@ export async function reconcile(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retar
 /** How often a running review's check is looked at, in case its end was never delivered. */
 const PROBE_MS = 30 * 60_000;
 
-/** A running review whose check ended with no `check.finished` delivered: queued for settling, as the event would have. */
-async function probe(ctx: HostApi, tx: Tx, run: string): Promise<void> {
-  const r = (await tx.query("select check_id, started_at < now() - interval '30 minutes' as old from runs where id = $1", [run])).rows[0];
-  if (typeof r?.check_id !== "string" || r.old !== true) return;
-  const view = await passRead(ctx, "probing a review", () => ctx.host("checks.result", { id: r.check_id }));
-  if (isMap(view) && view.state === "exited") await tx.query("insert into finished (check_id) values ($1) on conflict do nothing", [r.check_id]);
+/**
+ * Each running review of the PR (a one-off or advisory one too, watched repo or not) whose check ended with no `check.finished`
+ * delivered: queued for settling, as the event would have. A run still running has the PR looked at again later.
+ */
+export async function probeRunning(ctx: HostApi, tx: Tx, p: { repo: string; number: number }): Promise<void> {
+  const { rows } = await tx.query("select check_id, started_at < now() - interval '30 minutes' as old from runs where repo = $1 and number = $2 and status = 'running' and check_id is not null", [p.repo, p.number]);
+  for (const r of rows) {
+    if (r.old !== true) continue;
+    // A check the kernel can't answer for (pruned, say) is left for its next look: it never holds up the PR's own reconcile.
+    const view = await passRead(ctx, "probing a review", () => ctx.host("checks.result", { id: text(r.check_id) })).catch((e: unknown) => {
+      if (isPassCut(e)) throw e;
+      console.warn(`code-review: check ${text(r.check_id)} could not be probed: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+      return undefined;
+    });
+    // Committed at once, outside the PR's item: a pass cut short later keeps what it found, and the settle step takes it.
+    if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [r.check_id]);
+  }
+  if (rows.length) await markDue(tx, p, new Date(Date.now() + PROBE_MS));
 }
 
 /** One run per owed review, queued for `startQueued`: the same head, moment, kind and combo give the same run, so a replay queues nothing twice. A run a newer head superseded is queued again when its head returns (a force-push back); its old check no longer names it. */
