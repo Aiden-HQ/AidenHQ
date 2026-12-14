@@ -25,7 +25,8 @@ export type Route =
   | { route: "deliver"; strip: boolean; close: string[]; declined?: true }
   | { route: "echo"; strip: boolean }
   // `ack`: the message names a teammate who already holds the conversation; its line goes to that claim, and it still takes its own 👀.
-  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[]; declined?: true; ack?: true }
+  // `others`: teammates someone other than the owner also named, after the first: only the first named answers them.
+  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[]; declined?: true; ack?: true; others?: string[] }
   | { route: "held"; strip: boolean; filed: string[]; close: string[]; declined?: true; ack?: true };
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -35,6 +36,11 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // that opens by calling the teammate by name also summons it: `<Name>, …` or `<Name>: …` (after an optional "hey" or "hi").
 // A plain mention of a name never summons. At one mention the longest exact name wins: `@Ada Bell` summons Ada Bell, not Ada.
 export function matchSummons(text: string, roster: readonly Pick<Teammate, "key" | "name">[], o: { vocative?: boolean } = {}): string[] {
+  const at = summonAt(text, roster, o);
+  return roster.map((t) => t.key).filter((k) => at.has(k));
+}
+// Where in the text each summoned teammate is first named (a vocative opening counts as the start).
+function summonAt(text: string, roster: readonly Pick<Teammate, "key" | "name">[], o: { vocative?: boolean }): Map<string, number> {
   const word = "[\\p{L}\\p{N}_]";
   const hits: { key: string; at: number; len: number }[] = [];
   const called: string[] = [];
@@ -47,9 +53,9 @@ export function matchSummons(text: string, roster: readonly Pick<Teammate, "key"
     for (const m of text.matchAll(re)) hits.push({ key: t.key, at: m.index, len: m[0].length });
     if (o.vocative === true && new RegExp(`^\\s*(?:(?:hey|hi)\\s+)?${n}\\s*[,:]`, "iu").test(text)) called.push(t.key);
   }
-  const out = new Set(called);
-  for (const h of hits) if (!hits.some((x) => x.key !== h.key && x.at === h.at && x.len > h.len)) out.add(h.key);
-  return roster.map((t) => t.key).filter((k) => out.has(k));
+  const out = new Map<string, number>(called.map((k) => [k, 0]));
+  for (const h of hits) if (!hits.some((x) => x.key !== h.key && x.at === h.at && x.len > h.len)) out.set(h.key, Math.min(out.get(h.key) ?? h.at, h.at));
+  return out;
 }
 
 export function route(i: RouteInput): Route {
@@ -66,7 +72,12 @@ export function route(i: RouteInput): Route {
   const open = i.claims.filter((c) => !close.includes(c.id));
   const busy = new Set(open.map((c) => c.agent));
   const named = owner && !reach ? matchSummons(f.text ?? "", i.roster, { vocative: true }) : reach === "*" ? matchSummons(f.text ?? "", i.roster, { vocative: owner }) : [];
-  const keys = reach && reach !== "*" ? [reach] : named;
+  const all = reach && reach !== "*" ? [reach] : named;
+  // Someone other than the owner who names several teammates is answered by the first one named in the text.
+  const at = summonAt(f.text ?? "", i.roster, { vocative: owner });
+  const first = all.length > 1 && !owner ? [...all].sort((a, b) => (at.get(a) ?? Infinity) - (at.get(b) ?? Infinity)).slice(0, 1) : all;
+  const others = all.filter((k) => !first.includes(k));
+  const keys = first;
   const wanted = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
   const opens = i.on ? wanted : [];
   // A line reaches every teammate holding the conversation: attached to each pending claim, a comment on each filed task.
@@ -74,7 +85,7 @@ export function route(i: RouteInput): Route {
   const filed = open.filter((c) => c.state === "filed").map((c) => c.id);
   const declined = wanted.length && !i.on ? { declined: true as const } : {};
   const ack = i.on && i.roster.some((t) => keys.includes(t.key) && busy.has(t.id)) ? { ack: true as const } : {};
-  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close, ...declined, ...ack };
+  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close, ...declined, ...ack, ...(others.length ? { others } : {}) };
   if (filed.length) return { route: "held", strip, filed, close, ...declined, ...ack };
   return { route: "deliver", strip, close, ...declined };
 }

@@ -41,11 +41,31 @@ export async function admitSettle(d: AdmissionDeps, ws: WorkspaceId, claim: Clai
   await d.refreshPrincipal(ws, ask === undefined ? claim.sender : await d.store.tx(async (tx) => (await askOf(tx, ws, ask)).principal.subject));
   let out = await d.store.tx((tx) => (ask === undefined ? admitClaim(tx, ws, claim) : admitLine(tx, ws, claim, ask)));
   if (out.kind === "route") out = await routeOffer(d, ws, claim, out.offers);
-  if (out.kind === "admit") {
-    const policy = await d.store.tx((tx) => claimPolicy(tx, ws, claim.id));
-    if (policy) await d.refreshAudience(ws, policy, ask ?? (await d.store.tx((tx) => askOfClaim(tx, ws, claim.id))));
+  if (out.kind !== "admit") return out;
+  // The room is read only once a policy exists to file its snapshot under: the offer was picked for the asker alone, and is
+  // checked against everyone who can read the reply now. An audience that can't be read is nobody known: `anyone`.
+  const policy = await d.store.tx((tx) => claimPolicy(tx, ws, claim.id));
+  if (!policy) return out;
+  const asked = ask ?? (await d.store.tx((tx) => askOfClaim(tx, ws, claim.id)));
+  await d.refreshAudience(ws, policy, asked);
+  return d.store.tx((tx) => checkRoom(tx, ws, { claim, policy, ask: asked, decision: out }));
+}
+
+// The admitted offer against the conversation's audience: one whose `to` no longer admits its floor (a guest or someone
+// unknown can read the reply) is withdrawn, its policy revoked and its ask unbound, and the request ends as not admitted.
+async function checkRoom(tx: Tx, ws: WorkspaceId, o: { claim: ClaimRef; policy: RequestPolicy; ask: string | null; decision: AdmitDecision }): Promise<AdmitDecision> {
+  const { claim, policy, ask } = o;
+  const offers = await eligibleOffers(tx, ws, claim.agent, policy.principal, await audienceOf(tx, ws, claim.conversation));
+  if (offers.some((x) => x.name === policy.offer?.name)) return o.decision;
+  // A follow-up only leaves the policy; a first admission takes it back whole.
+  if (o.claim.policy === null) {
+    await tx.query("update core.request_policies set revoked_at = now() where workspace_id = $1 and id = $2 and revoked_at is null", [ws, policy.id]);
+    await tx.query("update core.summon_claims set policy_id = null where workspace_id = $1 and id = $2 and policy_id = $3", [ws, claim.id, policy.id]);
   }
-  return out;
+  if (ask) await tx.query("update core.asks set policy_id = null where workspace_id = $1 and id = $2 and policy_id = $3", [ws, ask, policy.id]);
+  const why = "someone in this conversation may not see this service's answer";
+  await recordDecision(tx, ws, { policy: policy.id, ask, stage: "admit", outcome: "refused", code: "outside_bounds", detail: why });
+  return claim.kind === "represent" && o.claim.policy === null ? { kind: "close" } : { kind: "deny", code: "outside_bounds", why };
 }
 
 /** The claim's admission, in the caller's transaction. On `admit` the policy is recorded (or the claim's reused) and bound. */
@@ -57,7 +77,8 @@ export async function admitClaim(tx: Tx, ws: WorkspaceId, claim: ClaimRef): Prom
   const ask = await askOfClaim(tx, ws, claim.id);
   // Keyed by the ask, so a replayed admission counts once.
   const who = { ...budget, key: ask ?? `claim:${claim.id}` };
-  const audience = await audienceOf(tx, ws, claim.conversation);
+  // The asker alone: the room is checked once its audience is read (`checkRoom`).
+  const audience = [{ principal, agent: false }];
   const offers = await eligibleOffers(tx, ws, claim.agent, principal, audience);
   const decision = admitRequest({
     claim: { kind: claim.kind, policy: claim.policy },
@@ -79,7 +100,7 @@ export async function admitLine(tx: Tx, ws: WorkspaceId, claim: ClaimRef, ask: s
     policy,
     principal,
     limits: policy ? await admitLimits(tx, ws, lineWho(principal, claim, ask)) : { ok: true },
-    offers: policy ? await eligibleOffers(tx, ws, claim.agent, principal, await audienceOf(tx, ws, claim.conversation)) : [],
+    offers: policy ? await eligibleOffers(tx, ws, claim.agent, principal, [{ principal, agent: false }]) : [],
   });
   if (decision.kind === "legacy") return decision;
   return land(tx, ws, claim, { principal, decision, ask });

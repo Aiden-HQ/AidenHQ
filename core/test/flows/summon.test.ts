@@ -57,7 +57,9 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
   };
   const seen: Delivered[] = [];
   const handled: Delivered[][] = [];
+  // Routing on its own: a colleague's summons files as it did before admission (services-first.test.ts admits).
   const w = await world({
+    admission: async () => ({ kind: "legacy" }),
     executor,
     sources: {
       loaded: [

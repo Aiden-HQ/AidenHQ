@@ -88,12 +88,18 @@ test("a stranger gets slots only", async () => {
 });
 
 test("a teammate is admitted with booking, and a follow-up from someone else never joins it", async () => {
-  await s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, org, email, verified_at) values ($1, 'slack:T1', 'U-dana', true, false, 'T1', 'dana@acme.test', now()) on conflict do nothing", [s.ws]);
+  // The identity source: Slack, whose paired owner is a member of T1; Dana is a fresh member of it.
+  await s.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'slack', 'svc', '{}', 'connected') on conflict (workspace_id, name) do update set status = 'connected'", [s.ws]);
+  await s.q("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'U-owner') on conflict (workspace_id, connection) do update set identity = excluded.identity", [s.ws]);
+  const fact = (id: string, email: string) =>
+    s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, org, email, verified_at) values ($1, 'slack:T1', $2, true, false, 'T1', $3, now()) on conflict (workspace_id, issuer, subject) do update set verified_at = now()", [s.ws, id, email]);
+  await fact("U-owner", "owner@acme.test");
+  await fact("U-dana", "dana@acme.test");
   const c = await claim({ agent: helper, who: "U-dana", text: "book me 30 minutes with the owner" });
   expect(await admitSettle(deps(), ws(), c)).toMatchObject({ kind: "admit" });
   const p = await claimPolicy(c);
   expect(p?.principal).toMatchObject({ team: true, email: "dana@acme.test" });
-  expect(p?.uses.map((u) => u.name).sort()).toEqual(["svc.book", "svc.slots"]);
+  expect(p?.uses.map((u) => u.name).sort()).toEqual(["svc.book", "svc.slots", "svchttp.lookup"]);
   // Dana's next line is admitted under her policy; a stranger's line on her claim is denied and never bound.
   const bound = { ...c, policy: p };
   const next = await s.ask(`svc|next-${crypto.randomUUID()}`, { who: team("U-dana") });
@@ -132,4 +138,14 @@ test("a named service is chosen; otherwise the routing step picks, and abstainin
   const c = await claim({ agent: helper, who: "U-r1", text: "scheduling please" });
   expect(await admitSettle(deps(), ws(), c)).toMatchObject({ kind: "admit", offer: { name: "scheduling" } });
   routed = null;
+});
+
+test("a Team service is withdrawn when the room has someone who is not Team", async () => {
+  await s.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'support', 1, 'svc', 'addressed', 'team', 'Help a teammate.', 'none', 'conversation') on conflict do nothing", [s.ws, plain]);
+  // Dana is Team, but the channel's audience was not read: someone unknown may see the answer.
+  const c = await claim({ agent: plain, who: "U-dana", text: "can you help?" });
+  expect(await admitSettle(deps(), ws(), c)).toMatchObject({ kind: "deny", code: "outside_bounds" });
+  expect(await claimPolicy(c)).toBeNull();
+  expect(await s.q("select revoked_at is not null as revoked from core.request_policies where agent_id = $1 and offer = 'support'", [plain])).toEqual([{ revoked: true }]);
+  expect(await s.q("select policy_id from core.asks where message = $1", [c.message])).toEqual([{ policy_id: null }]);
 });

@@ -38,6 +38,10 @@ async function setup() {
   await x.tx((t) => syncModuleSubscriptions(t.tx, t.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]));
   const agent = async (key: string, name: string) => (await x.q("insert into core.agents (workspace_id, key, name, model) values ($1, $2, $3, 'test') returning id", [x.ws, key, name]))[0].id as AgentId;
   const ada = await agent("ada", "Ada");
+  // Ada offers a conversation-only service to anyone, so a colleague who addresses her is admitted.
+  const offer = (id: AgentId, name: string, to = "anyone") =>
+    x.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, $3, 1, 'watcher', 'addressed', $4, 'Help them.', 'none', 'conversation')", [x.ws, id, name, to]);
+  await offer(ada, "help");
   // The source's reply: a message to a person.
   await x.q("insert into core.tools (workspace_id, connection, tool, access, signs, visibility) values ($1, $2, 'post', 'write', 'text', 'person') on conflict do nothing", [x.ws, CONN]);
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [x.ws, ada, CONN]);
@@ -48,7 +52,7 @@ async function setup() {
       await append(t.tx, t.ws, { ...e, body: { ...e.body, ...extra } });
     });
   const position = async (id: string) => String((await x.q("select position from events.log where source_id = $1", [id]))[0]?.position);
-  return { w: x, ref, reacts, ada, agent, send, position, claims: () => x.q("select state, kind, agent_id, events, task_id, principal from core.summon_claims order by opened_at") };
+  return { w: x, ref, reacts, ada, agent, offer, send, position, claims: () => x.q("select state, kind, agent_id, events, task_id, principal from core.summon_claims order by opened_at") };
 }
 const channel = { addressing: { conversation: "channel", mentions_owner: true } };
 const routed = async (x: World, id: string) => until(`${id} routed`, async () => (await x.q("select 1 from core.subscriptions s, events.log l where s.owner_kind = 'router' and l.source_id = $1 and s.position >= l.position", [id])).length > 0 || undefined);
@@ -88,14 +92,16 @@ test("the owner addressed: the representative's claim holds no line, takes no re
   expect(s.reacts).toEqual([]);
 });
 
-test("a colleague's direct summons files and answers as today, its input bound to the ask", async () => {
+test("a colleague's direct summons is admitted to the agent's service: filed under its policy, its input bound to the ask", async () => {
   const s = await setup();
   await s.send({ id: "a1", author: "UMARC", text: "@Ada can you look?" }, { to_agent: "ada" });
   await s.w.core.pass();
   await until("filed", async () => (await s.claims())[0]?.state === "filed" || undefined);
   const [c] = await s.claims();
   expect(c?.principal).toBe(JSON.stringify({ issuer: `${CONN}:acct`, id: "UMARC" }));
-  expect(await s.w.q("select policy_id from core.tasks where id = $1", [c?.task_id])).toEqual([{ policy_id: null }]);
+  const [p] = await s.w.q("select p.id, p.kind, p.offer from core.summon_claims c join core.request_policies p on p.id = c.policy_id where c.task_id = $1", [c?.task_id]);
+  expect(p).toMatchObject({ kind: "service", offer: "help" });
+  expect(await s.w.q("select policy_id from core.tasks where id = $1", [c?.task_id])).toEqual([{ policy_id: p?.id }]);
   const [ask] = await s.w.q("select id from core.asks");
   expect((await s.w.q("select ask_id from core.inputs where task_id = $1 and ask_id is not null", [c?.task_id])).map((r) => r.ask_id)).toContain(ask?.id);
   // The work that answers it carries the ask too, so its one reply is reserved against it.
@@ -189,4 +195,28 @@ test("a person's follow-up that arrives while their summons is pending is admitt
   await until("the follow-up landed", async () => (await s.w.q("select 1 from core.comments where task_id = $1 and body like '%PDF export%'", [task])).length > 0 || undefined);
   const [ask] = await s.w.q("select a.id from core.asks a join events.log l on l.source_id = 'p2' and a.first_position = l.position");
   expect((await s.w.q("select ask_id from core.inputs where task_id = $1 and ask_id is not null", [task])).map((r) => r.ask_id)).toContain(ask?.id);
+});
+
+test("a denied summons of an agent with no offer files nothing: no task, no reaction, its line kept", async () => {
+  const s = await setup();
+  const bob = await s.agent("bob", "Bob");
+  await s.send({ id: "d1", author: "UMARC", text: "@Bob can you look?" }, { to_agent: "bob" });
+  await s.w.core.pass();
+  await until("denied", async () => (await s.claims())[0]?.state === "denied" || undefined);
+  const [c] = await s.claims();
+  expect(c).toMatchObject({ agent_id: bob, task_id: null });
+  expect(await s.w.q("select 1 from core.tasks where assignee_agent_id = $1", [bob])).toEqual([]);
+  expect(s.reacts).toEqual([]);
+  expect(await s.w.q("select outcome, code from core.request_decisions where stage = 'admit'")).toEqual([{ outcome: "refused", code: "not_offered" }]);
+});
+
+test("someone who names two agents is answered by the first one named; the other is refused", async () => {
+  const s = await setup();
+  const bob = await s.agent("bob", "Bob");
+  await s.offer(bob, "help");
+  await s.send({ id: "n1", author: "UMARC", text: "@Bob or @Ada, can one of you look?" }, { to_agent: "*" });
+  await s.w.core.pass();
+  await until("filed", async () => (await s.claims())[0]?.state === "filed" || undefined);
+  expect((await s.claims()).map((c) => c.agent_id)).toEqual([bob]);
+  expect(await s.w.q("select outcome, why, detail->>'agent' as agent from core.dispositions where source_id = 'n1' and why = 'another_agent_addressed'")).toEqual([{ outcome: "refused", why: "another_agent_addressed", agent: "ada" }]);
 });

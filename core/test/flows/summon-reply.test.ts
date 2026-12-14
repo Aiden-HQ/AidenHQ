@@ -52,7 +52,8 @@ async function make(o: Opts = {}) {
   // The reviewer's verdict is the test's (the AI reviewer is its own suite): every send is reviewed, as a destructive one is.
   const review: ReviewHook = async (r) => (ctx.reviewed.push(`${r.write.connection}.${r.write.tool}`), ctx.o.review ? ctx.o.review(r) : { decision: "approve", reason: "fine" });
   const prepare = async (_ref: unknown, c: { connection: string; args: unknown }) => (ctx.o.botDown && c.connection === "slack_bot" ? { kind: "refused" as const, code: "not_connected", why: "slack_bot is not connected" } : { args: c.args });
-  return loopWorld({ executor, review, prepare: prepare as never, attests: (c) => ["slack", "telegram_account", "whatsapp_account", "google_workspace"].includes(c), sources: { loaded: o.botFirst ? SOURCES.map((x) => (x.module === "slack" ? { ...x, summon: { ...x.summon, reply_first: "slack_bot.summon_reply" } } : x)) : SOURCES, calls, vault: memVault() } });
+  // The reply plumbing on its own: a colleague's summons files as it did before admission (services-first.test.ts admits).
+  return loopWorld({ admission: async () => ({ kind: "legacy" }), executor, review, prepare: prepare as never, attests: (c) => ["slack", "telegram_account", "whatsapp_account", "google_workspace"].includes(c), sources: { loaded: o.botFirst ? SOURCES.map((x) => (x.module === "slack" ? { ...x, summon: { ...x.summon, reply_first: "slack_bot.summon_reply" } } : x)) : SOURCES, calls, vault: memVault() } });
 }
 const fresh = sharedWorld(
   make,

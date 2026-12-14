@@ -60,6 +60,8 @@ export type WorldOpts = {
   http?: { port: number };
   probeKey?: string;
   consumer?: Parameters<typeof startCore>[1]["consumer"];
+  // Admission in place of the request policy's: a routing test that files a colleague's summons as it did before admission.
+  admission?: Parameters<typeof startCore>[1]["admission"];
   // The Board, with stand-ins for what the kernel always gives it (the model catalog, the release proof, plan sign-in) unless the test sets them.
   board?: Omit<BoardOpts, "ws" | "models" | "boxProof" | "provider" | "library"> & Partial<Pick<BoardOpts, "models" | "boxProof" | "provider" | "library">>;
   apps?: Parameters<typeof startCore>[1]["apps"];
@@ -160,6 +162,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.http ? { http: o.http } : {}),
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
+    ...(o.admission ? { admission: o.admission } : {}),
     ...(o.board ? { board: { ...BOARD_PARTS, library: boardLibrary(), ...o.board, ws } } : {}),
     ...(o.search ? { search: { ...o.search, ws } } : {}),
     ...(o.apps ? { apps: o.apps } : {}),

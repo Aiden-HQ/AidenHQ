@@ -13,7 +13,7 @@ import { EMBEDDING_MODEL, keyedTurn, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
 import { createNotices, type Channel, type HeldReview, type Notices } from "../notify/index.ts";
 import { serialLane, singleFlight } from "../proc/index.ts";
-import { admitSettle, authorize, authorizeAgent, billedCall, cutoverUnboundClaims, refreshAudience, refreshPrincipal, type AdmissionDeps, type AudienceDeps, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
+import { admitSettle, authorize, authorizeAgent, billedCall, cutoverUnboundClaims, refreshAudience, refreshPrincipal, type AdmissionDeps, type AdmitDecision, type AudienceDeps, type ClaimRef, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, coreToolRows, createSettings, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
@@ -75,6 +75,8 @@ type CoreDeps = {
   // Task search, indexed by the kernel whether or not a Board runs: its embeddings (`models.embed`; absent, search is
   // keyword-only) and, with `models`, its summaries (setting `search_summaries`). Absent, a keyword-only index is kept only when a Board runs.
   search?: { ws: WorkspaceId; model?: string; embed?: SearchPorts["embed"]; models?: Models; ready?: SearchPorts["ready"] };
+  // Admission in place of the request policy's (a test that exercises routing on its own); absent, `admitSettle` decides.
+  admission?: (ws: WorkspaceId, claim: ClaimRef, ask?: string) => Promise<AdmitDecision>;
   // The models admission's routing step calls (a choice among several of an agent's services); absent, such a choice is denied quietly.
   models?: Models;
   // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
@@ -614,7 +616,7 @@ export async function startCore(
       };
       const attempt = attemptHandler(attemptDeps, body);
       forBox = boxAttempt(attemptDeps);
-      const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x), admission: (ws, claim, ask) => admitSettle(admission, ws, claim, ask) });
+      const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x), admission: deps.admission ?? ((ws, claim, ask) => admitSettle(admission, ws, claim, ask)) });
       return { attempt, summon, ...(sd ? { accounts: accountsHandler(sd, signedIn) } : {}) };
     },
     { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },

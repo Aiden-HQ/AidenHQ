@@ -439,6 +439,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
         opened++;
       }
     }
+    for (const key of r.others ?? []) await eventDisposition(tx, ws, e, "refused", "another_agent_addressed", { agent: key });
     await ack(opened);
     await setRoute(tx, ws, e.position, "pending");
     return;
