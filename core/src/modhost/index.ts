@@ -24,7 +24,7 @@ import { loadSkills, type SkillIndex } from "./skills.ts";
 import { rezoneRoutines, uncoveredRequiredConnection, type Seed } from "./declarations.ts";
 import { TIER } from "./module.ts";
 import { claimPass } from "./claims.ts";
-import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, restoreModuleStatus, retractModule, seedKernelModule, settleDeclarations, settleServices, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
@@ -42,7 +42,7 @@ import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { moduleSecrets, type ModuleSecrets, type SecretCheck } from "./module-secrets.ts";
 export { moduleSecretName, pasteableSecrets, readModuleSecret } from "./module-secrets.ts";
-import { reportModuleStatus, reportStatus } from "./status.ts";
+import { reportModuleStatus, reportStatus, StatusRow, type StatusReport } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 import { errText, log } from "../kinds/index.ts";
@@ -190,6 +190,7 @@ export type ModuleHost = {
 };
 
 const HUNG_KILLS = 3;
+const PriorRow = z.object({ name: z.string(), status: StatusRow.shape.status, problem: z.string().nullable(), unbound: z.boolean(), connected_at: z.date().nullable(), last_ok_at: z.date().nullable(), outage_since: z.date().nullable(), app_refused: z.boolean() });
 const SDK = new URL("../../sdk/src/", import.meta.url);
 
 // The SDK and the worker's main file, built once per start: every module bundle resolves the SDK to this file.
@@ -717,6 +718,35 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
   for (const [k, f] of Object.entries(findFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
+  // A module's hanging mark and its recovery run in order on one chain, so an answer cannot race the mark.
+  const hangMarks = new Map<string, { restoring: boolean }>();
+  // Each connection's state before the hang, restored when the module answers.
+  const priorStatus = new Map<string, Map<string, StatusReport>>();
+  const pendingStatus = new Map<string, Promise<void>>();
+  const statusInOrder = (module: string, run: () => Promise<void>): void => {
+    const before = pendingStatus.get(module) ?? Promise.resolve();
+    const next = before.then(run, run).catch((err: unknown) => log("error", "modhost", `updating ${module}'s status failed`, err));
+    pendingStatus.set(module, next);
+    void next.finally(() => {
+      if (pendingStatus.get(module) === next) pendingStatus.delete(module);
+    });
+  };
+  const answered = (module: string): void => {
+    const mark = hangMarks.get(module);
+    if (!mark || mark.restoring) return;
+    mark.restoring = true;
+    statusInOrder(module, async () => {
+      try {
+        const m = registry.modules.get(module);
+        if (!m) return;
+        await restoreModuleStatus(store, o.ws, m, priorStatus.get(module));
+        priorStatus.delete(module);
+        if (hangMarks.get(module) === mark) hangMarks.delete(module);
+      } finally {
+        mark.restoring = false;
+      }
+    });
+  };
   // Where the sandbox can't start, the registry refused every module with code, so no worker is spawned at all.
   const workers = startWorkers({
     runDir: o.runDir,
@@ -729,10 +759,37 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ops,
     hung: (module, kills) => {
       if (kills < HUNG_KILLS) return;
-      void store
-        .tx((tx) => reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" }))
-        .catch((err: unknown) => log("error", "modhost", "recording a hanging module failed", err));
+      hangMarks.set(module, { restoring: false });
+      statusInOrder(module, async () => {
+        const saved = priorStatus.get(module) ?? new Map<string, StatusReport>();
+        const before = new Map<string, StatusReport>();
+        await store.tx(async (tx) => {
+          const { rows } = await tx.query(
+            `select name, status, problem, unbound, connected_at, last_ok_at, outage_since, app_refused from core.connections where workspace_id = $1 and module = $2 order by name collate "C" for update`,
+            [o.ws, module],
+          );
+          for (const row of rows) {
+            const r = PriorRow.parse(row);
+            if (r.status === "problem" && r.problem === "keeps hanging") {
+              const kept = saved.get(r.name);
+              if (kept) before.set(r.name, kept);
+              continue;
+            }
+            before.set(r.name, {
+              status: r.status,
+              problem: r.problem,
+              ...(r.status === "connected" ? { connectedAt: r.connected_at, lastOkAt: r.last_ok_at } : {}),
+              ...(r.unbound ? { unbound: true as const } : {}),
+              ...(r.app_refused ? { appRefused: true as const } : {}),
+              ...(r.status === "problem" && r.outage_since !== null ? { outage: true as const, outageSince: r.outage_since } : {}),
+            });
+          }
+          await reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" });
+        });
+        priorStatus.set(module, before);
+      });
     },
+    answered,
   });
 
   const mcp = createMcp({

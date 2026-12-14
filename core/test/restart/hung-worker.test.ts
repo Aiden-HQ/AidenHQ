@@ -43,6 +43,14 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'hang', 'spin'), ($1, $3, 'hvendor', 'post')", [w.ws, caller, writer]);
   // The worker answers before anything is timed: its start (and the queue its first calls wait in) is not the deadline.
   expect(await probe(w, [])).toEqual({ ok: true, value: [] });
+  // Connections of the module keep their own pre-hang state and timestamps across the hang, including a sign-in state and an outage.
+  await w.q(
+    `insert into core.connections (workspace_id, name, module, transport, status, problem, last_ok_at, connected_at, outage_since)
+     values
+       ($1, 'hang_vendor', 'hang', '{"kind":"http","base":"https://vendor.example/api","auth":{"kind":"header","header":"authorization","secret":"token"}}'::jsonb, 'connected', null, '2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z', null),
+       ($1, 'hang_outage', 'hang', '{"kind":"http","base":"https://vendor.example/api","auth":{"kind":"header","header":"authorization","secret":"token"}}'::jsonb, 'problem', 'vendor down', '2026-01-03T00:00:00Z', '2025-12-31T00:00:00Z', '2026-01-04T00:00:00Z')`,
+    [w.ws],
+  );
   const firstPid = w.host.workers.pid("official");
   const oldToken = w.host.workers.token("official") ?? "";
   let spun: { result: ToolResult; pid: number | undefined } | undefined;
@@ -85,14 +93,36 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   } finally {
     clearInterval(reader);
   }
-  // Two more hangs within five minutes: the module's connection shows the problem.
+  // Two more hangs within five minutes, each with another module's call in flight on the same worker: the hung
+  // module's connection shows the problem, never the sibling's.
   for (let i = 0; i < 2; i++) {
     // The replacement answers first, so the spin runs instead of timing out in the queue of a worker still starting.
     expect(await probe(w, [])).toEqual({ ok: true, value: [] });
     const pid = w.host.workers.pid("official");
+    const sibling = probe(w, [{ wait: "abort" }], { deadlineMs: 30_000 });
     expect(await w.host.workers.invoke("hang", "tool:hang.spin", {}, 1_000)).toMatchObject({ error: "timeout" });
     await until("the worker to be replaced", async () => w.host.workers.pid("official") !== pid && w.host.workers.pid("official") !== undefined, 8_000);
+    expect(await sibling).toMatchObject({ error: "worker_restarted" });
   }
   await until("the hang problem", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.problem === "keeps hanging", 3_000);
+  // A module with no handler for an optional hook did not answer for its own code, so the mark stays.
+  expect(await w.host.workers.invoke("hang", "hook:waits", {}, 5_000)).toMatchObject({ error: "no_handler" });
+  expect(await w.q("select status, problem from core.connections where name = 'hang'")).toEqual([{ status: "problem", problem: "keeps hanging" }]);
+  // The hung module answers for itself again: its kernel-set problem clears, while the sibling stays connected.
+  expect(await w.host.workers.invoke("hang", "tool:hang.ok", {}, 5_000)).toEqual({ ok: true, value: "ok" });
+  await until("the hang problem to clear", async () => {
+    const [row] = await w.q("select status, problem from core.connections where name = 'hang'");
+    return row?.status === "connected" && row?.problem === null;
+  }, 3_000);
+  expect(await w.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "connected", problem: null }]);
+  const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : new Date(String(v)).toISOString());
+  const after = await w.q("select name, status, problem, connected_at, last_ok_at, outage_since from core.connections where name in ('hang_vendor', 'hang_outage')");
+  const vendorRow = after.find((r) => r.name === "hang_vendor");
+  expect(vendorRow).toMatchObject({ status: "connected", problem: null });
+  expect(iso(vendorRow?.connected_at)).toBe("2026-01-01T00:00:00.000Z");
+  expect(iso(vendorRow?.last_ok_at)).toBe("2026-01-02T00:00:00.000Z");
+  const outageRow = after.find((r) => r.name === "hang_outage");
+  expect(outageRow).toMatchObject({ status: "problem", problem: "vendor down" });
+  expect(iso(outageRow?.outage_since)).toBe("2026-01-04T00:00:00.000Z");
 }, 60_000);
 

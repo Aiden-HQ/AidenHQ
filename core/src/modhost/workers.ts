@@ -93,8 +93,10 @@ type WorkersDeps = {
   verify(token: string): { worker: string; gen: number } | undefined;
   hostFns: Map<string, HostFn>;
   ops: Map<string, z.ZodType>;
-  // Told when a module's calls were in flight in a worker killed for hanging, with how many such kills in 5 minutes.
+  // Told when a module's calls timed out before its worker was killed for hanging, with how many such kills in 5 minutes.
   hung(module: string, kills: number): void;
+  // Told when a module-level invoke succeeded for a module again: never a bare worker ping.
+  answered(module: string): void;
 };
 
 type Worker = {
@@ -240,7 +242,6 @@ export function startWorkers(d: WorkersDeps): Workers {
     w.stuck.clear();
     for (const c of [...live.values()]) {
       if (c.worker !== w.key) continue;
-      suspects.add(c.module.name);
       end(c.id, { error: "worker_restarted", why: `the worker restarted: ${why}` });
     }
     w.waiting.clear();
@@ -472,8 +473,10 @@ export function startWorkers(d: WorkersDeps): Workers {
             w.queue = w.queue.filter((q) => q.rpc !== rpc);
           });
         void request(w, "invoke", params, forget).then((res) => {
-          if ("result" in res) end(id, { ok: true, value: res.result });
-          else {
+          if ("result" in res) {
+            d.answered(m.name);
+            end(id, { ok: true, value: res.result });
+          } else {
             const data: unknown = res.error.code === ERR.later ? res.error.data : undefined;
             const at = typeof data === "object" && data !== null && "at" in data && typeof data.at === "number" && Number.isFinite(data.at) ? data.at : undefined;
             end(id, { error: errorOf(res.error.code), why: res.error.message, ...(at === undefined ? {} : { retryAt: at }) });
@@ -584,6 +587,8 @@ export function startWorkers(d: WorkersDeps): Workers {
             else if (p.cur && workers.get(p.slot) === p.cur) workers.delete(p.slot);
             if (p.cur) void drain(p.cur);
           }
+          // A readiness answer counts only once its admitted revision is routed; a staged or refused one changes nothing.
+          for (const m of pass.values()) if (ok(m) && m.bundle && byModule.get(m.name)) d.answered(m.name);
           for (const m of pass.values()) if (ok(m) && !m.bundle) byModule.delete(m.name);
         },
         abort: async () => {

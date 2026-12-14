@@ -18,7 +18,7 @@ export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
-import { reportModuleStatus, reportStatus } from "./status.ts";
+import { reportModuleStatus, reportStatus, type StatusReport } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
 import { dropParked, parkSubscriptions } from "../work/index.ts";
 
@@ -230,6 +230,25 @@ const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" 
   const auth = authOf(t);
   return signsIn(auth) || auth.kind === "pairing" ? { status: "needs_connect", problem: null } : { status: "connected", problem: null };
 };
+
+/** A module that answered again clears the kernel's hanging mark, restoring each connection's saved pre-hang state or its transport's current state. */
+export async function restoreModuleStatus(store: Store, ws: WorkspaceId, m: LoadedModule, before?: ReadonlyMap<string, StatusReport>): Promise<void> {
+  await store.tx(async (tx) => {
+    const { rows } = await tx.query(
+      `select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' order by name collate "C" for update`,
+      [ws, m.name],
+    );
+    for (const r of rows) {
+      const name = z.string().parse(r.name);
+      const prior = before?.get(name);
+      if (prior) await reportStatus(tx, ws, name, prior);
+      else {
+        const c = m.manifest.connections?.[name];
+        if (c) await reportStatus(tx, ws, name, transportStatus(m, c));
+      }
+    }
+  });
+}
 
 // One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
 // module owns refuses it), then this revision's module, connection, tool and declaration rows, then the retraction of
