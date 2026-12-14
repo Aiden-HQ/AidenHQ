@@ -96,6 +96,7 @@ const Row = z.object({
   assigned: z.boolean().nullable(),
   enabled: z.boolean().nullable(),
   live: z.boolean().nullable(),
+  bound: z.boolean(),
 });
 type Row = z.infer<typeof Row>;
 
@@ -148,7 +149,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.deadline_at, s.spec, s.envelope::text as envelope,
               s.wait, s.task_id, s.volume, s.provider,
               case when ${CLOSED_TASK("t")} then 'done' else wi.state end as item,
-              t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live
+              t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live,
+              coalesce((select p.kind <> 'background' from core.attempts a join core.request_policies p on p.workspace_id = a.workspace_id and p.id = a.policy_id
+                        where a.workspace_id = s.workspace_id and a.id = s.launched_by), false) as bound
        from core.sandboxes s
        left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
        left join core.tasks t on t.workspace_id = wi.workspace_id and t.id = wi.task_id
@@ -323,7 +326,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
     const launch: LaunchSpec = {
       kind: "session", image: d.image(), token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
-      ...(r.volume ? { volume: r.volume } : {}), ...(spec.plan || untrusted ? { ownCache: true as const } : {}),
+      ...(r.volume ? { volume: r.volume } : {}), ...(spec.plan || untrusted || r.bound ? { ownCache: true as const } : {}),
     };
     return launch_(r, gen, launch);
   }
