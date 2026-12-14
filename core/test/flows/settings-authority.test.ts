@@ -89,7 +89,7 @@ test("a rules self-change refuses compiler-appended sections and accepts a clean
   const { x } = await open();
   const mine = await x.agent("scout");
   const made = await x.agent("made");
-  const moduleHandbook = "MODULE HANDBOOK: ship carefully.";
+  const moduleHandbook = "MODULE HANDBOOK: ship carefully, cite evidence, and never act outside your grants. Keep every task scoped to the repository it names.";
   await x.q("update core.agents set module = 'engineering', handbook = $2 where id = $1", [mine, moduleHandbook]);
   await x.grantTools(mine, "core", ["self_change"]);
   await x.grantTools(made, "core", ["self_change"]);

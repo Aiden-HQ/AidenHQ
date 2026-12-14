@@ -246,6 +246,8 @@ const headingText = (heading: string) => normalize(heading.replace(/^#{1,6}[ \t]
 const skillLine = /^-\s+[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*:\s+\S/;
 const downLinePattern = /^-\s+\S.*:\s+(?:not connected|sign-in expired|failing its health check)\b/;
 const MEMORY_PREFIX = normalize(fence("", "memory").split("\n")[0] ?? "");
+// Short exact matches must be a whole line or paragraph, never a phrase inside ordinary rules.
+const EXACT_TEXT_MIN = 80;
 
 /** The headings outside Markdown fences and the text outside them, with offsets into `text`. */
 function scanText(text: string): { sections: ScannedSection[]; unfenced: string } {
@@ -325,7 +327,8 @@ export function compilerCatalog(prompts: readonly CompiledPrompt[], o: { moduleH
     { name: `"Connections down" block`, order: after + 90, match: (s) => s.heading === "connections down" && s.bodyLines.some((l) => downLinePattern.test(l.trim())) },
     { name: "wake block", order: after + 100, match: (s) => s.heading === "why you were woken" && Object.values(WAKES).some((w) => bodyText(s).includes(normalize(w))) },
   );
-  if (o.moduleHandbook?.trim()) exact.push({ name: "module handbook", text: normalize(o.moduleHandbook) });
+  const handbook = normalize(o.moduleHandbook ?? "");
+  if (handbook.length >= EXACT_TEXT_MIN) exact.push({ name: "module handbook", text: handbook });
   const labels = [
     { name: "module handbook", heading: headingText(COMPILER_SECTIONS.moduleHandbook) },
     { name: "stored rules", heading: headingText(COMPILER_SECTIONS.storedRules) },
@@ -353,7 +356,11 @@ export function findCompilerSection(text: string, catalog: CompilerCatalog): { n
     if (hit) return { name: hit.name };
   }
   const plain = normalize(scanned.unfenced);
-  for (const e of catalog.exact) if (e.text && plain.includes(e.text)) return { name: e.name };
+  const whole = new Set([...scanned.unfenced.split(/\n\s*\n/), ...scanned.unfenced.split("\n")].map(normalize).filter(Boolean));
+  for (const e of catalog.exact) {
+    if (!e.text) continue;
+    if (e.text.length >= EXACT_TEXT_MIN ? plain.includes(e.text) : whole.has(e.text)) return { name: e.name };
+  }
   return undefined;
 }
 
