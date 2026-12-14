@@ -44,7 +44,7 @@ settings:
     writers: [owner]
 migrations: true
 worker: { entry: src/main.ts }`,
-    main: `export default { tools: { github: {
+    main: `const github = {
   // The test writes the facts; the stand-in answers in the code host's pr_state shape, and remembers what it was asked.
   pr_state: async (a, ctx) => {
     await ctx.db.query("insert into asked (args) values ($1)", [JSON.stringify(a)]);
@@ -82,7 +82,16 @@ worker: { entry: src/main.ts }`,
   pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },
   github_issue_comment: () => ({}), pr_close: () => ({}), pr_update_branch: () => ({}), pr_rerun: () => ({}),
   branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}), pr_request_review: () => ({}),
-}, github_approve: { pr_approve: () => ({}) } } };`,
+};
+// sweepFailRepos: a repository GitHub refuses; sweepRateLimitedUntil: the budget is used up (a RetryAt, by name).
+const sweep = github.branch_sweep;
+github.branch_sweep = async (a, ctx) => {
+  const f = (await ctx.db.query("select f from facts")).rows[0].f;
+  if (f.sweepRateLimitedUntil) throw Object.assign(new Error("rate_limited: branch_sweep; the GitHub rate limit resets at " + f.sweepRateLimitedUntil), { name: "RetryAt", at: Date.parse(f.sweepRateLimitedUntil) });
+  if (f.sweepFailRepos?.includes(a.repo)) throw new Error("not found: " + a.repo);
+  return sweep(a, ctx);
+};
+export default { tools: { github, github_approve: { pr_approve: () => ({}) } } };`,
     // The stand-in's own state is in its schema (a worker may be sandboxed away from the host's files): the facts the test sets and the pr_state reads it was asked.
     migration: "create table facts (f jsonb not null);\ncreate table asked (args jsonb not null, at timestamptz not null default clock_timestamp());\ncreate table resolves (args jsonb not null);\n",
   },
@@ -100,7 +109,7 @@ worker: { entry: src/main.ts }`,
 /** The facts a test sets: the reduced shape the stand-in turns into pr_state. `failingNames` names the red checks. */
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
-  task: string | null; published?: boolean; authorBot?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; readDelayMs?: number; sweepDelayMs?: number; checksCut?: boolean; missing?: string[]; running?: boolean; baseSha?: string; readFails?: number; rateLimitedUntil?: string; slowFor?: number; slowMs?: number;
+  task: string | null; published?: boolean; authorBot?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; readDelayMs?: number; sweepDelayMs?: number; sweepFailRepos?: string[]; sweepRateLimitedUntil?: string; checksCut?: boolean; missing?: string[]; running?: boolean; baseSha?: string; readFails?: number; rateLimitedUntil?: string; slowFor?: number; slowMs?: number;
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; appMayApprove?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed"; mergesOnly?: boolean;
   changes?: { base: string; files: { path: string; status: string }[]; base_changed?: string[] };
 };

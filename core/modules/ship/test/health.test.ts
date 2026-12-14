@@ -88,3 +88,22 @@ test("paused, Ship works and observes nothing, so it tells nothing; a PR closed 
   await pass(h);
   expect(await health(h)).toBeUndefined();
 }, 60_000);
+
+test("a module-health recovery the owner has to settle first does not stop the stuck-PR incidents: an overdue PR is raised and a closed one resolved on the same pass", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  const sql = (q: string, a: unknown[] = []) => h.db.owner.pool.query(q, a);
+  await sql("insert into mod_ship.adoptions (repo, number, state, via, head, wait_code, wait_why, wait_since) values ($1, 960, 'active', 'label', 'h1', 'checks_running', 'running', now() - interval '3 hours')", [REPO]);
+  await sql("insert into mod_ship.due (repo, number, next_at, tries, err) values ($1, 960, now() + interval '1 hour', 6, 'pr_state failed')", [REPO]);
+  await pass(h);
+  expect(await health(h)).toEqual(expect.stringContaining("acme/api#960"));
+  const open = async () => (await h.q("select substr(m.marker, length('incident:ship|') + 1) as cause from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker like 'incident:ship|%' and t.status <> 'done' order by 1")).map((r) => String(r.cause));
+  expect(await open()).toEqual(["health", `pr:${REPO}/960:checks_running`]);
+  // The health incident now waits on a delivery the owner settles; the PR's round recovers, so Ship says ok, and the kernel refuses.
+  await sql("update core.tasks t set status = 'waiting_owner', waiting_on = '{\"kind\":\"delivery\",\"run\":\"r\",\"wait\":\"w\",\"write\":\"w\"}' from core.task_markers m where m.task_id = t.id and m.marker = 'incident:ship|health'");
+  await sql("update mod_ship.due set tries = 0, err = null where number = 960");
+  await sql("update mod_ship.adoptions set state = 'closed' where number = 960");
+  await sql("insert into mod_ship.adoptions (repo, number, state, via, head, wait_code, wait_why, wait_since) values ($1, 961, 'active', 'label', 'h1', 'checks_running', 'running', now() - interval '3 hours')", [REPO]);
+  await pass(h);
+  expect(await open()).toEqual(["health", `pr:${REPO}/961:checks_running`]);
+}, 60_000);

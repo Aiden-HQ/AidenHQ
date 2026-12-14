@@ -196,9 +196,16 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
         page = await sweepPage(ctx, repo, after);
       } catch (err) {
         // The page did not come back inside the pass: the cursor stays before it, so the next pass reads it whole.
-        if (!isPassCut(err)) throw err;
-        resume = { repo, page: before };
-        stopped = true;
+        const at = retryAtOf(err);
+        if (isPassCut(err) || at !== undefined) {
+          // GitHub's budget used up until a reset refuses every repository: the rest of the tick waits for it.
+          if (at !== undefined) halt.at = at;
+          resume = { repo, page: before };
+          stopped = true;
+          break;
+        }
+        // One repository GitHub refuses (gone, no access) is skipped, never the sweep or the tick's other effects; the next daily sweep tries it again.
+        console.error(`ship: the branch sweep skipped ${repo}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
         break;
       }
       const fit = Math.min(page.branches.length, left);

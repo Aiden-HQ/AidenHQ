@@ -166,3 +166,32 @@ test("ship-repair: a small text conflict is resolved by one model call per file;
   assert.deepEqual((await run(many, both)).result, { leftovers: files.slice().sort(), why: "4 files conflict, more than the 3 Ship resolves itself" });
   assert.equal(prompts.length, asked, "no model call past the limits");
 });
+
+test("ship-repair: a resolution may not restore a line a side deleted; a JSON answer whose text holds Markdown fences is read whole", { timeout: 120_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ship-resolve-"));
+  const origin = join(root, "origin");
+  const git = (...a: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).trim();
+  const put = (p: string, text: string) => { mkdirSync(dirname(join(origin, p)), { recursive: true }); writeFileSync(join(origin, p), text); };
+  execFileSync("git", ["init", "-q", "-b", "main", origin]);
+  put("docs/a.md", "# Title\nThe old sentence.\n");
+  git("add", "-A"); git("commit", "-qm", "init");
+  const mb = git("rev-parse", "HEAD");
+  git("checkout", "-qb", "pr"); put("docs/a.md", "# Title from the PR\n"); git("commit", "-qam", "pr");
+  const head = git("rev-parse", "HEAD");
+  git("checkout", "-q", "main"); put("docs/a.md", "# Title from main\nThe old sentence.\n"); git("commit", "-qam", "main");
+  const base = git("rev-parse", "HEAD");
+  const snap = (sha: string, dir: string) => { mkdirSync(dir, { recursive: true }); execFileSync("sh", ["-c", `git -C "${origin}" archive ${sha} | tar -x -C "${dir}"`]); return dir; };
+  const run = (answer: string) => {
+    const out = mkdtempSync(join(root, "out-"));
+    snap(base, join(out, "base")); snap(mb, join(out, "merge_base"));
+    return repair(snap(head, mkdtempSync(join(root, "ws-"))), out, { base, merge_base: mb, base_ref: "main", plan: "{}", model: "role:default", intent: "" }, async () => answer);
+  };
+  const answer = (text: string) => JSON.stringify({ hunks: [{ n: 1, text }] });
+  const restored = await run(answer("# Title from the PR\n# Title from main\nThe old sentence.\n"));
+  assert.deepEqual(restored.result, { leftovers: ["docs/a.md"], why: "`docs/a.md`: its resolution of conflict 1 restored a line a side deleted" });
+  const fenced = "# Title from the PR\n# Title from main\n```sh\nnpm test\n```\n";
+  const ok = await run(answer(fenced));
+  assert.deepEqual(ok.result, { changed: 1, conflicts: 1 });
+  assert.equal(Buffer.from(ok.keep!.entries.find((x) => x.path === "docs/a.md")!.content!, "base64").toString(), fenced);
+  assert.deepEqual((await run("```json\n" + answer(fenced) + "\n```")).result, { leftovers: ["docs/a.md"], why: "`docs/a.md`: its answer isn't JSON" });
+});

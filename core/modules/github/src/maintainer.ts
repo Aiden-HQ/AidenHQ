@@ -211,7 +211,7 @@ export const maintainerReads: Record<string, Read> = {
     },
   ),
   github_label_events: read(
-    "One maintained repo issue's timeline reduced to label events: label, action, actor login, the actor's app_id/app_slug, created_at and `trusted`. No issue text. A label is trusted only when the fleet's own App added it on an issue, or a collaborator with one of the repo's trusted roles added it. A timeline too long to read to its end answers `unreadable` (why) with no events: no label on it is trusted.",
+    "One maintained repo issue's timeline reduced to label events (with the issue's `state` now): label, action, actor login, the actor's app_id/app_slug, created_at and `trusted`. No issue text. A label is trusted only when the fleet's own App added it on an issue, or a collaborator with one of the repo's trusted roles added it. A timeline too long to read to its end answers `unreadable` (why) with no events: no label on it is trusted.",
     z.object({ repo, number: issueNo, label: z.string().min(1).max(100).optional() }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
@@ -219,9 +219,9 @@ export const maintainerReads: Record<string, Read> = {
       const issue = await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
       const pull_request = Boolean(issue.pull_request);
       try {
-        return { repo: r.repo, number: a.number, pull_request, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => pull_request }) };
+        return { repo: r.repo, number: a.number, state: issue.state, pull_request, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => pull_request }) };
       } catch (err) {
-        if (err instanceof Unreadable) return { repo: r.repo, number: a.number, pull_request, events: [], unreadable: err.message };
+        if (err instanceof Unreadable) return { repo: r.repo, number: a.number, state: issue.state, pull_request, events: [], unreadable: err.message };
         throw err;
       }
     },
@@ -272,11 +272,11 @@ export const maintainerReads: Record<string, Read> = {
     },
   ),
   github_pr_fixes: read(
-    "A maintained repo's closed pull request as the Maintainer's code reads it: whether it merged into the default branch, its merge commit, and the issues its body names as its fix (`refs`: a bundle's `Refs`, which leaves the issue open) with each one's state now.",
+    "A maintained repo's pull request as the Maintainer's code reads it: its state, whether it merged into the default branch, its merge commit, and the issues its body names as its fix (`refs`: a bundle's `Refs`, which leaves the issue open) with each one's state now.",
     z.object({ repo, number: issueNo }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
-      const pr = z.looseObject({ merged: z.boolean().optional(), merge_commit_sha: z.string().nullable().optional(), body: z.string().nullable().optional(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }) }) }).parse(await gh.get(`/repos/${r.owner}/${r.name}/pulls/${a.number}`));
+      const pr = z.looseObject({ state: z.string(), merged: z.boolean().optional(), merge_commit_sha: z.string().nullable().optional(), body: z.string().nullable().optional(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }) }) }).parse(await gh.get(`/repos/${r.owner}/${r.name}/pulls/${a.number}`));
       const fixes = [];
       const named = fixRefs(String(pr.body ?? ""), r.repo);
       for (const n of [...new Set([...named.closes, ...named.refs])].slice(0, 20)) {
@@ -287,7 +287,7 @@ export const maintainerReads: Record<string, Read> = {
           if (!(err instanceof HttpError && err.status === 404)) throw err;
         }
       }
-      return { repo: r.repo, number: a.number, merged: pr.merged === true, merge_sha: pr.merge_commit_sha ?? null, into_default: pr.base.ref === pr.base.repo.default_branch, fixes };
+      return { repo: r.repo, number: a.number, state: pr.state, merged: pr.merged === true, merge_sha: pr.merge_commit_sha ?? null, into_default: pr.base.ref === pr.base.repo.default_branch, fixes };
     },
   ),
   github_repo_tree: read(

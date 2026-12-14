@@ -14,6 +14,8 @@ const DAY = 86_400_000;
 // The handlers read these from the github module's `maintainer_repos` setting (the world saves it), the config tool from the stand-in.
 const REPOS = [{ repo: "acme/api", fixes: true, triage: "new+backlog", features: true, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: 3, inactive_issue_days: null, protected_labels: ["wip"] }, { repo: "acme/web", fixes: false, triage: "new", features: false, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: null, inactive_issue_days: null, protected_labels: [] }];
 const GITHUB = `const repos = ${JSON.stringify(REPOS)};
+// 61 and 63 are closed issues.
+const st = (n) => (n === 61 || n === 63 ? "closed" : "open");
 // One clock for the stand-in's life: an issue's updated_at must not move between two sweeps.
 const t0 = Date.now();
 const ago = (d) => new Date(t0 - d * ${DAY}).toISOString().replace(/\\.\\d{3}Z$/, "Z");
@@ -22,21 +24,21 @@ export default {
     github_maintained_repos: () => ({ set: repos, repos, defaults: {} }),
     github_label_events: (a) => {
       if (a.number === 15) throw new Error("GitHub 502");
-      if (a.number === 17) return { repo: a.repo, number: a.number, pull_request: true, events: [] };
-      if (a.number === 13) return { repo: a.repo, number: a.number, events: [], unreadable: "#13's timeline is longer than 1000 events" };
+      if (a.number === 17) return { repo: a.repo, number: a.number, state: st(a.number), pull_request: true, events: [] };
+      if (a.number === 13) return { repo: a.repo, number: a.number, state: st(a.number), events: [], unreadable: "#13's timeline is longer than 1000 events" };
       // needs-decision history is per issue: 25, 27 and 31 carry it trusted, 26 (even) carries it from an untrusted account, 44 carried
       // it and lost it, and 9's label test files the row.
       const decision = { 9: "labeled", 25: "labeled", 26: "labeled", 27: "labeled", 31: "labeled", 44: "unlabeled" };
-      if (a.label === "needs-decision" && decision[a.number] === undefined) return { repo: a.repo, number: a.number, events: [] };
+      if (a.label === "needs-decision" && decision[a.number] === undefined) return { repo: a.repo, number: a.number, state: st(a.number), events: [] };
       const labels = a.label ? [a.label] : ["agent-fix", "agent-build", "needs-decision"];
-      return { repo: a.repo, number: a.number, events: labels.map((label) => ({ label, action: label === "needs-decision" && decision[a.number] ? decision[a.number] : "labeled", trusted: a.number % 2 === 1, created_at: "2000-01-01T00:00:00Z", actor: a.number === 25 ? "fleet[bot]" : "owen", app_id: a.number === 25 ? 9 : null })) };
+      return { repo: a.repo, number: a.number, state: st(a.number), events: labels.map((label) => ({ label, action: label === "needs-decision" && decision[a.number] ? decision[a.number] : "labeled", trusted: a.number % 2 === 1, created_at: "2000-01-01T00:00:00Z", actor: a.number === 25 ? "fleet[bot]" : "owen", app_id: a.number === 25 ? 9 : null })) };
     },
     github_decision_comment: (a) => ({ trusted: a.comment % 2 === 0 }),
     // 41 carries needs-decision again after a removal the feed has not delivered: its old removal must not close the new ask.
-    github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: "open", author: "ty", member: false, labels: a.repo === "acme/web" || a.number === 44 || a.number === 46 ? [] : a.number === 41 ? ["agent-fix", "needs-decision"] : ["agent-fix"], updated_at: a.number >= 1000 || a.number === 40 || a.number === 46 ? "2026-11-01T00:00:00Z" : ago(1), last: a.number >= 1000 ? { ours: true, marker: "ask", at: "2026-10-30T00:00:00Z" } : a.number === 40 ? { ours: true, marker: "ask", at: "2026-10-30T00:00:00Z" } : a.number === 46 ? { ours: false, marker: null, at: "2026-11-01T00:00:00Z" } : a.number === 31 || a.number === 34 ? { ours: true, marker: a.number === 34 ? "ask" : "real", at: ago(1) } : a.number === 33 ? { ours: false, marker: null, at: ago(1) } : null, ours_last: a.number === 33 || a.number === 34 ? { marker: "ask", at: ago(2) } : null, ...(a.prs ? { open_prs: a.number >= 100 ? [500] : [] } : {}) }),
+    github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: st(a.number), author: "ty", member: false, labels: a.repo === "acme/web" || a.number === 44 || a.number === 46 ? [] : a.number === 41 ? ["agent-fix", "needs-decision"] : ["agent-fix"], updated_at: a.number >= 1000 || a.number === 40 || a.number === 46 ? "2026-11-01T00:00:00Z" : ago(1), last: a.number >= 1000 ? { ours: true, marker: "ask", at: "2026-10-30T00:00:00Z" } : a.number === 40 ? { ours: true, marker: "ask", at: "2026-10-30T00:00:00Z" } : a.number === 46 ? { ours: false, marker: null, at: "2026-11-01T00:00:00Z" } : a.number === 31 || a.number === 34 ? { ours: true, marker: a.number === 34 ? "ask" : "real", at: ago(1) } : a.number === 33 ? { ours: false, marker: null, at: ago(1) } : null, ours_last: a.number === 33 || a.number === 34 ? { marker: "ask", at: ago(2) } : null, ...(a.prs ? { open_prs: a.number >= 100 ? [500] : [] } : {}) }),
     github_pr_fixes: (a) => {
       const merged = a.number < 2000 || a.number >= 3000;
-      return { repo: a.repo, number: a.number, merged, merge_sha: merged ? "c".repeat(40) : null, into_default: true, fixes: a.number > 1000 ? [{ number: a.number % 1000, state: a.number < 2000 ? "closed" : "open", refs: a.number >= 3000 }] : [] };
+      return { repo: a.repo, number: a.number, state: a.number >= 1000 || a.number === 41 ? "closed" : "open", merged, merge_sha: merged ? "c".repeat(40) : null, into_default: true, fixes: a.number > 1000 ? [{ number: a.number % 1000, state: a.number < 2000 ? "closed" : "open", refs: a.number >= 3000 }] : [] };
     },
     github_maintained_issues: (a) => a.repo === "acme/web" ? { repo: a.repo, issues: [
       { number: 33, author: "gi", member: false, labels: [], created_at: ago(9), updated_at: ago(1) },
