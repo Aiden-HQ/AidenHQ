@@ -1,4 +1,4 @@
-import type { Actor, AgentId, Authority, Input, TaskId, UserId, WriteId } from "../kinds/index.ts";
+import type { Actor, AgentId, AnswerVerdict, Authority, Input, TaskId, UserId, WriteId } from "../kinds/index.ts";
 import { backoff } from "../../sdk/src/backoff.ts";
 
 // The task and pending-work rows of the transition table, as pure reducers. The shells in index.ts load a row under
@@ -270,4 +270,51 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       return never;
     }
   }
+}
+
+// One reply per ask (`work/asks.ts`): who holds an ask's reply, as the reservation reads it under the ask's row lock.
+// `holder`: the state of the write whose effect key holds the reservation (null when no such write is recorded); `mine`: the
+// state of this effect key's own write, if one is recorded (its own replay); `holderLive`: the holder's attempt still runs (or the
+// holder is no attempt's write).
+type ReplyFacts = { state: "open" | "reserved" | "sent" | "unknown" | "dropped"; holds: string | null; reservedAt: Date | null; holder: string | null; holderLive: boolean; mine: string | null };
+/** Writes that ended with nothing delivered: their reservation is free again. */
+export const NO_EFFECT: readonly string[] = ["failed", "refused", "cancelled"];
+const ENDED: readonly string[] = ["delivered", "unknown", ...NO_EFFECT];
+/**
+ * Whether `effect` may hold the ask's one reply: `take` moves it to this key, `owned` keeps it as it is, `lost` refuses. Its own
+ * key holds it in any state; a replay of its own write that already ended changes nothing; an open ask is taken; a reservation
+ * whose write ended with no effect is taken over, and after `leaseMs` so is one that recorded no write or whose write never left
+ * `intent` while its attempt ended. A write sending or unknown is never taken over. Anything else is another sender's.
+ */
+export function replyReservation(f: ReplyFacts, effect: string, now: Date, leaseMs: number): "take" | "owned" | "lost" {
+  if (f.holds === effect) return "owned";
+  if (f.mine !== null && ENDED.includes(f.mine)) return "owned";
+  if (f.state === "open") return "take";
+  if (f.state !== "reserved") return "lost";
+  if (f.holder !== null && NO_EFFECT.includes(f.holder)) return "take";
+  const lapsed = f.reservedAt !== null && now.getTime() - f.reservedAt.getTime() >= leaseMs;
+  const stranded = f.holder === null || ((f.holder === "intent" || f.holder === "awaiting_decision") && !f.holderLive);
+  return lapsed && stranded ? "take" : "lost";
+}
+
+// The usefulness gate (`gate: useful`): what code checks before it posts a representative's words.
+// `refs`: the evidence refs the host found as this policy's (`rel:` a release of it, `msg:` an admitted line of it); `own`: the
+// ask's own message ref, which shows what was asked, never what answers it; `thread`: whether a person other than the asker
+// posted in the conversation since the ask (`unknown`: the thread could not be read again: held back, the ask stays open).
+type GateFacts = { verdict: AnswerVerdict; refs: ReadonlySet<string>; own: string; thread: "quiet" | "answered" | "unknown" };
+export type GateField = "kind" | "confidence" | "new" | "evidence" | "text" | "thread" | "unread";
+/** Every field passes, or the first that fails and why (for the task note and the owner's digest line). */
+export function gateVerdict(f: GateFacts): { pass: true } | { pass: false; field: GateField; why: string } {
+  const v = f.verdict;
+  if (v.kind !== "answer" && v.kind !== "progress") return { pass: false, field: "kind", why: "it had no answer to give" };
+  if (v.confidence !== "high") return { pass: false, field: "confidence", why: `its confidence was ${v.confidence}` };
+  if (!v.new) return { pass: false, field: "new", why: "it would say nothing new to them" };
+  if (!v.text.trim()) return { pass: false, field: "text", why: "the reply was empty" };
+  const unknown = v.evidence.filter((r) => !f.refs.has(r));
+  // Counted, never quoted: the refs are the run's own words, and the reason reaches the owner's digest.
+  if (unknown.length) return { pass: false, field: "evidence", why: `it cited ${unknown.length === 1 ? "a source" : `${unknown.length} sources`} it was not given` };
+  if (!v.evidence.some((r) => r !== f.own)) return { pass: false, field: "evidence", why: "it cited nothing beyond the question itself" };
+  if (f.thread === "answered") return { pass: false, field: "thread", why: "someone else answered in the conversation first" };
+  if (f.thread === "unknown") return { pass: false, field: "unread", why: "the conversation could not be read again" };
+  return { pass: true };
 }
