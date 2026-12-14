@@ -295,8 +295,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // Any other agent's run on work just given to it that wrote a message without a single tool call goes back once, then
         // says it stopped. A wake (a child's answer, a comment) may be answered from what it brought.
         const given = a.inputs.length > 0 && a.inputs.every((n) => InputKind.safeParse(n.body).data?.kind === "assigned");
-        // A bound run's words are its reply to the person who asked: it may answer from its brief and their message alone.
-        if (!chat && !bound && !held.length && given && madeNoCall({ ...end, steps }, state)) {
+        // An ungated bound run's words are its reply to the person who asked: it may answer from its brief and their message
+        // alone. A gated one answers only through `core.answer`.
+        if (!chat && (!bound || bound.gate === "useful") && !held.length && given && madeNoCall({ ...end, steps }, state)) {
           if (nudged++ < NO_CALL_RETRIES) {
             carried = carryOf(state, steps);
             continueWith(NO_WORK_CONTINUE);

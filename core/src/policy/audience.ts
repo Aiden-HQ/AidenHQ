@@ -12,6 +12,8 @@ export type Member = { principal: Principal; agent: boolean };
 
 /** How long a members snapshot stands for the conversation: an older one is looked up again at the next admission. */
 export const AUDIENCE_FRESH_MS = 30 * 60_000;
+/** How long the identity source's verification of a person stands for a one-to-one: older, they are unverified until looked up again. */
+const IDENTITY_FRESH_MS = 24 * 3_600_000;
 
 // Stand-ins for the identity source's rule (`isTeam`, `teamIdentity` in ./principal.ts, from the identity lane): nobody is team yet.
 const teamIdentity = async (_tx: Tx, _ws: WorkspaceId): Promise<{ issuer: string; org: string } | null> => null;
@@ -31,7 +33,8 @@ const SnapRow = Facts.extend({ ask_id: z.uuid(), issuer: z.string(), subject: z.
 /** A person as the identity source says now: verified only with its facts, team only by its rule; with none, an unverified `anyone`. */
 const personOf = (issuer: string, subject: string, f: z.infer<typeof Facts>, identity: { issuer: string; org: string } | null, now: Date): Principal => {
   const team = f.member !== null && f.guest !== null && f.verified_at !== null && isTeam({ issuer, member: f.member, guest: f.guest, org: f.org, verified_at: f.verified_at }, identity, now);
-  return { ...anyone(issuer, subject, { verifiedAt: f.verified_at?.toISOString() ?? null, org: f.org, email: f.email }), team };
+  const current = f.verified_at !== null && now.getTime() - f.verified_at.getTime() <= IDENTITY_FRESH_MS;
+  return { ...anyone(issuer, subject, { verifiedAt: current ? (f.verified_at?.toISOString() ?? null) : null, org: f.org, email: f.email }), team };
 };
 const FACTS = "select member, guest, org, email, verified_at from core.principal_facts where workspace_id = $1 and issuer = $2 and subject = $3";
 type Snapshot = { ask: string; at: Date; members: Member[] };
@@ -92,11 +95,9 @@ const oneToOneWith = (members: Member[], principal: Principal): boolean => {
   return people.length === 1 && people[0] !== undefined && recipientKey(people[0].principal) === recipientKey(principal) && people[0].principal.verifiedAt !== null;
 };
 
-const policyAsks = { sql: "k.policy_id in (select id from core.request_policies where workspace_id = $1 and root_id = $2)" };
 /** The conversation's audience as a bound call is decided on: its lowest tier, and whether it is a verified one-to-one with the principal. */
 export async function audienceFacts(tx: Tx, ws: WorkspaceId, policy: RequestPolicy, now = new Date()): Promise<{ floor: Tier; oneToOne: boolean }> {
-  const snap = await snapshot(tx, ws, { ...policyAsks, args: [policy.root] }, now);
-  const members = fresh(snap, now) ? snap.members : policy.conversation === null ? [] : await provenBy(tx, ws, policy.conversation, now);
+  const members = policy.conversation === null ? [] : await audienceOf(tx, ws, policy.conversation, now);
   return { floor: floorOf(members), oneToOne: oneToOneWith(members, policy.principal) };
 }
 

@@ -53,15 +53,16 @@ const ask = async (o: { text: string; conversation?: string; principal?: Princip
   });
 };
 /** A line logged in the conversation that nobody's ask is (someone else's words in the thread). */
-const line = (text: string, author: string) =>
+const line = (text: string, author: string, object?: string) =>
   world().tx(async (x) => {
     const id = `m${++n}`;
-    const at = await append(x.tx, x.ws, { source: "slack", sourceId: id, kind: "message", actor: { kind: "connector", connection: "slack", externalId: author, attestedOwner: false }, body: { id, text, author } });
+    const at = await append(x.tx, x.ws, { source: "slack", sourceId: id, kind: "message", actor: { kind: "connector", connection: "slack", externalId: author, attestedOwner: false }, body: { id, text, author, ...(object ? { object } : {}) } });
     if (!("position" in at)) throw new Error("duplicate event");
     return at.position;
   });
 /** The identity source's facts on a person (L4 writes them): verified now. */
-const verified = (id: string) => world().q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, verified_at) values ($1, $2, $3, true, false, now())", [world().ws, ISSUER, id]);
+const verified = (id: string, at = new Date()) =>
+  world().q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, verified_at) values ($1, $2, $3, true, false, $4) on conflict (workspace_id, issuer, subject) do update set verified_at = excluded.verified_at", [world().ws, ISSUER, id, at]);
 /** The members snapshot the settle run records for an ask (L4 writes it at each admission). */
 const members = (p: RequestPolicy, askId: string, people: string[], o: { at?: Date } = {}) =>
   world().q(`insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject, is_agent, fetched_at) select $1::uuid, $2::uuid, $3::uuid, $4, s, false, $6::timestamptz from unnest($5::text[]) s
@@ -136,10 +137,14 @@ test("a bound run's lines are its own policy's, up to the ask it answers: asker 
   // Someone else's words in the thread, held on this policy's claim.
   const held = await line("some context from a colleague", "U-colleague");
   await x.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, state, events, policy_id, principal) values ($1, 'slack', 'slack|T1|C1|1.0', 'm', $2, 'filed', $3, $4, 'slack:T1:U-asker')", [x.ws, agent, [held.toString()], mine.id]);
-  // Another principal's admitted ask, in the same conversation, under its own policy.
-  await ask({ text: "their question", principal: who("U-other"), policy: theirs.id });
+  const claimHolds = (p: bigint) => x.q("update core.summon_claims set events = events || $2::bigint where policy_id = $1", [mine.id, p.toString()]);
+  // Another principal's admitted ask, in the same conversation, under its own policy, and its edit held on this claim.
+  const foreign = await ask({ text: "their question", principal: who("U-other"), policy: theirs.id });
+  const message = String((await x.q("select message from core.asks where id = $1", [foreign.id]))[0]?.message);
+  const edit = await line("their edited question", "U-other", message);
   // A line nobody admitted.
   await ask({ text: "an unadmitted line" });
+  await claimHolds(edit);
   const later = await ask({ text: "my later question", policy: mine.id });
   const lines = (p: RequestPolicy, at: string | null) => x.tx(async (y) => (await loadOutsiderContext(y.tx, y.ws, p, { now: new Date(), ask: at })).lines.map((l) => l.text).join("\n"));
   const asker = await lines(mine, later.id);
@@ -150,6 +155,7 @@ test("a bound run's lines are its own policy's, up to the ask it answers: asker 
   expect(all).toContain("some context from a colleague");
   for (const t of [asker, all]) {
     expect(t).not.toContain("their question");
+    expect(t).not.toContain("their edited question");
     expect(t).not.toContain("an unadmitted line");
   }
   // Every line is fenced as data.
@@ -186,6 +192,10 @@ test("a requester_only capability is refused in a group and offered in a verifie
   expect(await tools(dm)).toEqual(["svc.slots", "svchttp.lookup", "core.task_close", "core.task_create", "core.task_block"]);
   expect(await x.tx((y) => audienceFacts(y.tx, y.ws, group))).toEqual({ floor: "anyone", oneToOne: false });
   expect(await x.tx((y) => audienceFacts(y.tx, y.ws, dm))).toEqual({ floor: "anyone", oneToOne: true });
+  // A verification long past is no verification: the one-to-one lapses until the identity source looks again.
+  await verified("U-asker", new Date(Date.now() - 365 * 86_400_000));
+  expect(await x.tx((y) => audienceFacts(y.tx, y.ws, dm))).toEqual({ floor: "anyone", oneToOne: false });
+  await verified("U-asker");
   // An unverified asker (mail) is never a one-to-one.
   const mail = await policy(agent, { uses, conversation: "mail|D2", principal: who("a@x.com", false), budget: { sender: "mail:a@x.com", conversation: "mail|D2" } });
   await ask({ text: "by mail", conversation: "mail|D2", principal: who("a@x.com", false), policy: mail.id, direct: true });
