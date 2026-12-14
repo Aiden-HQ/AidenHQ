@@ -263,6 +263,8 @@ export function createApi(d: ApiDeps) {
     try {
       lastConfig = await d.config(body.data);
       await d.lastConfig?.write(lastConfig);
+      // Automatic updates turned off end the night's chain: turned on again, the next release waits for its night.
+      if (!(await d.settings()).auto_update && (await d.chain?.read())?.by === "night") await d.chain?.write(null);
     } finally {
       release();
     }
@@ -299,8 +301,12 @@ export function createApi(d: ApiDeps) {
       try {
         if (req.method === "GET" && pathname === "/status") return json(await status(incidents));
         if (req.method === "POST" && pathname === "/check") {
-          // Nothing waiting: the chain reached the newest, and a release promoted later waits for its own night or Update now.
-          if (!(await d.check())) await d.chain?.write(null);
+          // Nothing waiting after a settled run: the chain reached the newest, and a release promoted later waits for its own night
+          // or Update now. A check while a hop still runs reads that hop as running, so it ends nothing.
+          if (!(await d.check())) {
+            const cur = await d.store.read();
+            if (!cur || settled(cur)) await d.chain?.write(null);
+          }
           return json(await status(incidents));
         }
         if (req.method === "POST" && pathname === "/update") return await update(req);

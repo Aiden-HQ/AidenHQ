@@ -593,6 +593,21 @@ test("a chain ends at a failed hop, a refused hop, automatic updates turned off,
   await o.l.tick();
   expect([offHop.sent.length, o.reviewed.length]).toEqual([0, 0]);
   expect((await offHop.client.state()).night).toMatchObject({ due: false, why: "automatic updates are off" });
+  // The owner's push that turned them off ends the chain: turned on again soon after, the next release waits for its night.
+  offHop.host.auto = false;
+  await offHop.api.fetch(new Request("http://updater/config", { method: "PUT", body: JSON.stringify({ revision: "r-off", auto_update: "off", timezone: "Asia/Dubai", exposure: "tailnet", foreign_enabled: [] }) }));
+  offHop.host.auto = true;
+  expect((await offHop.client.state()).night).toMatchObject({ due: false, why: "waiting for the night window" });
+
+  // A check while a hop still runs reads that hop as running and finds nothing newer: the hop's chain is not ended by it.
+  const busy = pair({ hops: [H0], now: DUBAI("04:50") });
+  await loop(busy, { now: DUBAI("04:50") }).l.tick();
+  await busy.api.idle();
+  await busy.client.check();
+  const busyHop = pair({ fs: busy.fs, hops: [H0, H1], now: DUBAI("05:10") });
+  await busyHop.settle();
+  await busyHop.client.check();
+  expect((await busyHop.client.state()).night).toMatchObject({ due: true, why: "continuing the night's updates to the newest release" });
 
   // A request whose run never started (its updater replacement failed) leaves its record over the run before: that run's
   // success does not carry the request's chain on.
