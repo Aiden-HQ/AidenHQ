@@ -2,10 +2,10 @@
 // the state a real host would (units enabled and running, the freeze marker, the warehouse's read-only default, the vault),
 // so each test checks where the host ends, not only which calls ran.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, carryExposure, cutoverPaths, LEGACY_UNITS, Refused, afterGood, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, hasWarehouse, isWarehouse, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type Exposure, type LegacyContainer, type LegacyHost, type LegacyUnit, type Switch } from "../../src/updater/index.ts";
+import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, carryExposure, cutoverPaths, LEGACY_UNITS, Refused, afterGood, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, hasWarehouse, isWarehouse, legacyHost, prepareCutoverStateDir, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type Exposure, type LegacyContainer, type LegacyHost, type LegacyUnit, type Switch } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, manifest, memFs } from "./world.ts";
@@ -893,4 +893,23 @@ describe("legacy host commands", () => {
     expect(calls.find((c) => c.includes("stop"))).toEqual(expect.arrayContaining(["stop", "aidenhq-ci-runner@1.service", "aidenhq-ci-runner@Aiden-HQ-2.service"]));
   });
 
+});
+
+describe("the cutover's data root", () => {
+  const mode = (path: string) => statSync(path).mode & 0o777;
+
+  test("a data root a previous attempt left root-only becomes traversable; updater stays root-only", () => {
+    const data = join(mkdtempSync(join(tmpdir(), "ahq-cutover-state-")), "data");
+    mkdirSync(data, { mode: 0o700 });
+    prepareCutoverStateDir(data, join(data, "updater"));
+    expect(mode(data)).toBe(0o755);
+    expect(mode(join(data, "updater"))).toBe(0o700);
+  });
+
+  test("a missing data root becomes traversable; updater stays root-only", () => {
+    const data = join(mkdtempSync(join(tmpdir(), "ahq-cutover-state-")), "data");
+    prepareCutoverStateDir(data, join(data, "updater"));
+    expect(mode(data)).toBe(0o755);
+    expect(mode(join(data, "updater"))).toBe(0o700);
+  });
 });

@@ -1,7 +1,7 @@
 // `aidenhq-updater cutover` (plan p8 Task 9): moves a legacy install onto the new core as a resumable state machine with one commit
 // point, the same rule as an upgrade. Before `reopening` every failure restarts legacy as it was; from `reopening` on it only
 // recovers forward. Every phase is written to cutover.json before its step runs. The caller holds the updater lock.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths, masterKeyFile } from "./compose.ts";
@@ -424,6 +424,16 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
 }
 
 /**
+ * The data root is created traversable (0755) and chmodded again: the instance user copies into a checkout below it, so a
+ * previous attempt's 0700 or the umask must not decide it. The updater's own folder stays root-only.
+ */
+export function prepareCutoverStateDir(data: string, stateDir: string): void {
+  mkdirSync(data, { recursive: true, mode: 0o755 });
+  chmodSync(data, 0o755);
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+}
+
+/**
  * The root verb. The release is named and verified like any explicit update. The importer derives each legacy event
  * connection's source and account from the release's manifests;
  * `--connections <file>` overrides an entry.
@@ -492,7 +502,7 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
     });
     const store = cutoverStore(STATE_DIR);
     if (o.dryRun) return (await cutoverDryRun({ legacy, core, store, say }, root, (await verified()).manifest)).length ? 1 : 0;
-    mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+    prepareCutoverStateDir(Paths.data, STATE_DIR);
     const end = await withLock(STATE_DIR, async () => {
       // A resume or a rollback runs on the release it recorded, without GitHub: legacy may be frozen and the network away.
       const cur = await store.read();
