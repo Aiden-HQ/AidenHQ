@@ -157,8 +157,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const ctx = await store.tx((tx) => readContext(tx, a));
     // A run answering someone other than the owner (a bound policy) starts from its outsider context alone: no skills, repos,
     // bundle or token, and a thread of its own policy only.
-    const policy = await store.tx((tx) => attemptPolicy(tx, a));
-    const bound = isBound(policy) ? policy : null;
+    const asked = await store.tx((tx) => attemptPolicy(tx, a));
+    const bound = isBound(asked.policy) ? asked.policy : null;
     // The provider is read with the pick it resolves on: a launch never sends one provider's model to another.
     const provider = models.provider();
     // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for: only the
@@ -170,7 +170,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         store.tx(async (tx) => {
           if (bound) {
             const name = z.string().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent])).rows[0]?.name);
-            const { prompt } = renderOutsider(await loadOutsiderContext(tx, a.ws, bound, { now: ctx.at }), { agentName: name });
+            const { prompt } = renderOutsider(await loadOutsiderContext(tx, a.ws, bound, { now: ctx.at, ask: asked.ask }), { agentName: name, ask: asked.ask });
             return { prompt, fullPrompt: prompt, name };
           }
           const { context } = await loadContext(tx, a, d, ctx.at);
@@ -295,7 +295,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // Any other agent's run on work just given to it that wrote a message without a single tool call goes back once, then
         // says it stopped. A wake (a child's answer, a comment) may be answered from what it brought.
         const given = a.inputs.length > 0 && a.inputs.every((n) => InputKind.safeParse(n.body).data?.kind === "assigned");
-        if (!chat && !held.length && given && madeNoCall({ ...end, steps }, state)) {
+        // A bound run's words are its reply to the person who asked: it may answer from its brief and their message alone.
+        if (!chat && !bound && !held.length && given && madeNoCall({ ...end, steps }, state)) {
           if (nudged++ < NO_CALL_RETRIES) {
             carried = carryOf(state, steps);
             continueWith(NO_WORK_CONTINUE);
@@ -415,7 +416,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const served = codexTools(live, false);
     // A thread resumes only under the tool set it began with: a bound run's set names its policy, so no session started under
     // another policy (or none) is ever resumed by it.
-    const policy = await store.tx((tx) => attemptPolicy(tx, a));
+    const { policy } = await store.tx((tx) => attemptPolicy(tx, a));
     const launchedAsk: AgentRunAsk = { ...ask, tools: [...threadTools(served), ...(isBound(policy) ? [{ name: `policy:${policy.id}`, core: true }] : [])], catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web: searchesWeb(live) };
     // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
     // step, so a run already launched is collected whatever the provider is now.
@@ -423,7 +424,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     for (let held = 0; ; held++) {
       launched = Launched.parse(
         await a.step(held ? `${name}:launch:${held}` : `${name}:launch`, () =>
-          agentProvider(ask.provider) ? d.runs.launch(a, launchedAsk, name) : Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`)),
+          !agentProvider(ask.provider)
+            ? Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`))
+            : // The Claude plan's login is mounted into the computer: never for a run answering someone other than the owner.
+              isBound(policy) && ask.provider === "claude"
+              ? Promise.resolve(refuse("provider", "a run answering someone other than the owner never runs on the owner's Claude plan login"))
+              : d.runs.launch(a, launchedAsk, name),
         ),
       );
       if (!("kind" in launched) || launched.code !== "spend_held" || o.once) break;

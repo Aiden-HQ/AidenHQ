@@ -52,6 +52,16 @@ const ask = async (o: { text: string; conversation?: string; principal?: Princip
     return recordAsk(x.tx, x.ws, { key: `slack|${id}`, position: at.position, principal, conversation: o.conversation ?? "slack|T1|C1|1.0", message: id, at: new Date(), ...(o.policy ? { policy: o.policy } : {}) });
   });
 };
+/** A line logged in the conversation that nobody's ask is (someone else's words in the thread). */
+const line = (text: string, author: string) =>
+  world().tx(async (x) => {
+    const id = `m${++n}`;
+    const at = await append(x.tx, x.ws, { source: "slack", sourceId: id, kind: "message", actor: { kind: "connector", connection: "slack", externalId: author, attestedOwner: false }, body: { id, text, author } });
+    if (!("position" in at)) throw new Error("duplicate event");
+    return at.position;
+  });
+/** The identity source's facts on a person (L4 writes them): verified now. */
+const verified = (id: string) => world().q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, verified_at) values ($1, $2, $3, true, false, now())", [world().ws, ISSUER, id]);
 /** The members snapshot the settle run records for an ask (L4 writes it at each admission). */
 const members = (p: RequestPolicy, askId: string, people: string[], o: { at?: Date } = {}) =>
   world().q(`insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject, is_agent, fetched_at) select $1::uuid, $2::uuid, $3::uuid, $4, s, false, $6::timestamptz from unnest($5::text[]) s
@@ -81,6 +91,9 @@ test("a bound run's computer gets no skills, repos or token, and its context hol
   expect(seen).toContain("can we meet on Tuesday?");
   for (const secret of ["SECRET-HANDBOOK", "SECRET-MEMORY", "SECRET-PROFILE", "SECRET-PARENT", "SECRET-TASK-BODY", "secret-skill"]) expect(seen).not.toContain(secret);
   expect(spec).toMatchObject({ skills: [], repos: [], notes: [] });
+  // It answered in words alone, with no tool call: that is its reply, not a run sent back for doing nothing.
+  expect(spec.prompt).toContain(`[msg:${a.id}]`);
+  expect((await x.q("select state, why from core.attempts where task_id = $1", [task])).map((r) => r.why ?? "")).not.toContainEqual(expect.stringContaining("tool call"));
   // The context is written once for the item, and is the outsider context's.
   const ctx = await x.q("select p.instructions from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev join core.attempts at on at.work_item = c.work_item where at.task_id = $1", [task]);
   expect(ctx).toHaveLength(1);
@@ -106,26 +119,38 @@ test("a bound run's thread is its policy's own: its tool set names the policy, s
   expect(set(bound)).not.toBe(set(mine));
 }, 60_000);
 
-test("context asker holds only the principal's own lines; context conversation holds every admitted line", async () => {
+test("a bound run's lines are its own policy's, up to the ask it answers: asker holds its asks, conversation also the lines its claim holds", async () => {
   const x = await start();
   const agent = await x.agent("helper");
   await offer(agent);
   const mine = await policy(agent, { context: "asker" });
   const theirs = await policy(agent, { principal: who("U-other"), budget: { sender: `${ISSUER}:U-other`, conversation: "slack|T1|C1|1.0" } });
-  await ask({ text: "my question", policy: mine.id });
+  const first = await ask({ text: "my question", policy: mine.id });
+  // Someone else's words in the thread, held on this policy's claim.
+  const held = await line("some context from a colleague", "U-colleague");
+  await x.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, state, events, policy_id, principal) values ($1, 'slack', 'slack|T1|C1|1.0', 'm', $2, 'filed', $3, $4, 'slack:T1:U-asker')", [x.ws, agent, [held.toString()], mine.id]);
+  // Another principal's admitted ask, in the same conversation, under its own policy.
   await ask({ text: "their question", principal: who("U-other"), policy: theirs.id });
-  // A line nobody admitted is never context.
+  // A line nobody admitted.
   await ask({ text: "an unadmitted line" });
-  const lines = (p: RequestPolicy) => x.tx(async (y) => (await loadOutsiderContext(y.tx, y.ws, p, { now: new Date() })).lines.map((l) => l.text).join("\n"));
-  const asker = await lines(mine);
+  const later = await ask({ text: "my later question", policy: mine.id });
+  const lines = (p: RequestPolicy, at: string | null) => x.tx(async (y) => (await loadOutsiderContext(y.tx, y.ws, p, { now: new Date(), ask: at })).lines.map((l) => l.text).join("\n"));
+  const asker = await lines(mine, later.id);
   expect(asker).toContain("my question");
-  expect(asker).not.toContain("their question");
-  const all = await lines({ ...mine, context: "conversation" });
-  expect(all).toContain("my question");
-  expect(all).toContain("their question");
-  expect(all).not.toContain("an unadmitted line");
+  expect(asker).toContain("my later question");
+  expect(asker).not.toContain("some context from a colleague");
+  const all = await lines({ ...mine, context: "conversation" }, later.id);
+  expect(all).toContain("some context from a colleague");
+  for (const t of [asker, all]) {
+    expect(t).not.toContain("their question");
+    expect(t).not.toContain("an unadmitted line");
+  }
   // Every line is fenced as data.
   expect(all).toMatch(/MESSAGE/);
+  // As of the ask it answers: a later one of the same policy is not yet there.
+  const asOfFirst = await lines(mine, first.id);
+  expect(asOfFirst).toContain("my question");
+  expect(asOfFirst).not.toContain("my later question");
 }, 60_000);
 
 test("an offer the agent no longer declares at the policy's version stops the bound run's context", async () => {
@@ -144,6 +169,8 @@ test("a requester_only capability is refused in a group and offered in a verifie
   const group = await policy(agent, { uses, conversation: "slack|T1|G1|1.0" });
   const ga = await ask({ text: "in a group", conversation: "slack|T1|G1|1.0", policy: group.id });
   const dm = await policy(agent, { uses, conversation: "slack|T1|D1|1.0" });
+  // The identity source verified the asker: only then is a direct message a one-to-one with them.
+  await verified("U-asker");
   await ask({ text: "in a DM", conversation: "slack|T1|D1|1.0", policy: dm.id, direct: true });
   const tools = (p: RequestPolicy) => x.tx(async (y) => (await loadOutsiderContext(y.tx, y.ws, p, { now: new Date() })).tools);
   expect(await tools(group)).toEqual(["svc.slots", "core.task_close", "core.task_create", "core.task_block"]);
@@ -199,9 +226,9 @@ test("a recipient outside a release's named recipients refuses the reply, and a 
   // Someone joined the conversation before the reply was claimed: the snapshot taken then names them.
   const later = await ask({ text: "and mine?", policy: p.id });
   await members(p, later.id, ["U-asker", "U-guest"]);
-  expect(await deliver(p, reply({ ask: later.id }))).toMatchObject({ ok: false, why: expect.stringContaining("U-guest") });
-  // With no ask named, the policy's newest snapshot holds.
-  expect((await deliver(p, reply())).ok).toBe(false);
+  // The reply to the first ask, still fresh on its own snapshot, is checked against the conversation as it is now.
+  expect(await deliver(p, reply({ ask: a.id }))).toMatchObject({ ok: false, why: expect.stringContaining("U-guest") });
+  expect((await deliver(p, reply({ ask: later.id }))).ok).toBe(false);
 }, 60_000);
 
 test("a mail reply's prepared recipients beyond the ask's are refused", async () => {
