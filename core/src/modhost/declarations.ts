@@ -595,7 +595,8 @@ async function toolsOn({ tx, ws, all }: Load, connection: string): Promise<ToolR
     const tools = toolsOf(decl);
     return tools.length ? tools.map((t) => ({ tool: t.tool, access: t.access, named: t.named })) : undefined;
   }
-  const { rows } = await tx.query("select tool, access from core.tools where workspace_id = $1 and connection = $2", [ws, connection]);
+  // A row of a module in this load that no longer declares the connection is one its revision drops once it runs.
+  const { rows } = await tx.query("select t.tool, t.access from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2 and not coalesce(c.module = any($3), false)", [ws, connection, [...all.keys()]]);
   if (!rows.length) return undefined;
   return rows.map((r) => ({ ...z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]) }).parse(r), named: false }));
 }
@@ -662,8 +663,9 @@ async function ceilingFor(tx: Tx, ws: WorkspaceId, r: AgentOwner | undefined, to
   );
   for (const x of access.rows) {
     const connection = String(x.connection);
-    // A connection a loaded module declares is the manifest's to describe, never the previous revision's rows.
-    if (declared.has(connection)) continue;
+    // A connection a loaded module declares is the manifest's to describe, never the previous revision's rows; one a module of
+    // the load no longer declares is dropped.
+    if (declared.has(connection) || (x.module !== null && all?.has(String(x.module)))) continue;
     of.set(`${connection}.${String(x.tool)}`, { access: String(x.access), module: x.module === null ? null : String(x.module) });
   }
   return tools.filter((t) => !NEVER_UNTRUSTED.has(t) && (of.get(t)?.access === "read" || of.get(t)?.module === r.module));

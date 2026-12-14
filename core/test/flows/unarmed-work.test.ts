@@ -510,8 +510,8 @@ test("a digest appended while the settler's run is active files the next generat
 test("a module that said it holds no waits does not hold up a report while its worker can't answer", async () => {
   const root = mkdtempSync(join(tmpdir(), "ahq-waitless-"));
   mkdirSync(join(root, "idle", "src"), { recursive: true });
-  writeFileSync(join(root, "idle", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: idle\ntitle: Idle\ndescription: A module that holds no waits.\nworker: { entry: src/main.ts }\nconnections:\n  idle:\n    transport: { kind: worker }\n    tools: { read: [hello] }\n");
-  writeFileSync(join(root, "idle", "src", "main.ts"), 'export default { tools: { idle: { hello: () => "hi" } } };\n');
+  writeFileSync(join(root, "idle", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: idle\ntitle: Idle\ndescription: A module that holds no waits.\nworker: { entry: src/main.ts }\nconnections:\n  idle:\n    transport: { kind: worker }\n    tools: { read: [spin] }\n");
+  writeFileSync(join(root, "idle", "src", "main.ts"), "export default { tools: { idle: { spin: () => { for (;;); } } } };\n");
   const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-waitless-vault-")));
   await vault.put("agent_token_key", "k".repeat(48));
   w = await world({ modules: { dirs: { official: root }, runDir: mkdtempSync(join(tmpdir(), "ahq-waitless-run-")), vault, livenessMs: 60_000, credentials: { headers: async () => undefined } } });
@@ -521,13 +521,8 @@ test("a module that said it holds no waits does not hold up a report while its w
   const child = async () => w.settled(await w.tx((x) => createTask(x, { title: "kid", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner" })));
   await child();
   await until("the requester is told", async () => (await told(f.parent, f.ptask)).length === 1);
-  const pid = host.workers.pid(host.workers.workerOf("idle") ?? "");
-  if (!pid) throw new Error("idle has no worker");
-  process.kill(pid, "SIGSTOP");
-  try {
-    await child();
-    await until("the requester is told again", async () => (await told(f.parent, f.ptask)).length === 2, 5_000);
-  } finally {
-    process.kill(pid, "SIGCONT");
-  }
+  // Its worker's event loop held by a tool that never returns: it answers nothing until the host stops it.
+  void host.workers.invoke("idle", "tool:idle.spin", {}, 60_000);
+  await child();
+  await until("the requester is told again", async () => (await told(f.parent, f.ptask)).length === 2, 5_000);
 }, 30_000);

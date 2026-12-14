@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { CoreManifest, Refused, RestartUnknown, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
 import { BASELINE_MIGRATION, readyState, until, errText } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import { probeReady } from "../lifecycle/index.ts";
 import { apply, type KubeClient, type Obj } from "./client.ts";
 import { WANT_ANNOTATION, COMPONENT_LABEL, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
@@ -427,14 +428,13 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       await apply(k, "deployments", annotated(now, { "aidenhq.ai/restarted": at }));
       // The replacement this restart asked for: a later restart's own template counts too, an earlier one's never does.
       const replaced = (d: Obj) => (d.spec?.template?.metadata?.annotations?.["aidenhq.ai/restarted"] ?? "") >= at && rolledOut(d);
-      // Inside the kernel's own 60 s call to this API (lifecycle httpCall), so it hears the answer.
-      const within = Math.min(wait, 45_000);
-      await waitFor(`${service} to roll out`, within, async () => {
+      // Inside the kernel's own 60 s call to this API (lifecycle httpCall), so it hears the answer; a stalled read never holds the lock past it.
+      const budget = Math.min(wait, 45_000);
+      const rolled = waitFor(`${service} to roll out`, budget, async () => {
         const d = await k.get("deployments", service);
         return d !== null && replaced(d);
-      }).catch(() => {
-        throw new RestartUnknown(`restarting ${service} took over ${Math.round(within / 1000)} s to roll out: it may have restarted, or its new pod may not start`);
-      });
+      }).then(() => true, () => false);
+      if (!(await within(rolled, budget + poll, () => false))) throw new RestartUnknown(`restarting ${service} took over ${Math.round(budget / 1000)} s to roll out: it may have restarted, or its new pod may not start`);
     },
     async bootstrap(release) {
       await applyRelease(release, { only: ["postgres"] });

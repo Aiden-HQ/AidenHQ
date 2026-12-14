@@ -16,9 +16,11 @@ export function moduleWaits(host: Pick<ModuleHost, "registry" | "workers">, log:
   return async (task) => {
     const said = await Promise.all(
       [...host.registry.modules.values()]
-        .filter((m) => m.bundle && hookless.get(m.name) !== m.digest)
+        .filter((m) => m.bundle)
         .map(async (m) => {
+          // The revision the worker routes to, which a publish moves only once its code runs.
           const running = host.workers.digestOf(m.name);
+          if (running !== undefined && hookless.get(m.name) === running) return false;
           const r = await host.workers.invoke(m.name, "hook:waits", { task }, WAITS_MS);
           if (!("ok" in r)) {
             if (r.error === "no_handler") {

@@ -289,27 +289,34 @@ test("a worker started again for part of a pass is checked for each admitted mod
   const dir = mkdtempSync(join(tmpdir(), "ahq-partial-"));
   const write = (name: string, code: string) => (writeFileSync(join(dir, name), code), join(dir, name));
   // Loads only beside its peer: staged together both answer, started again alone it fails at import.
-  const lonely = { ...m, digest: "lonely", bundle: write("lonely.js", 'for (let i = 0; i < 200 && !globalThis.peerHere; i++) await new Promise((r) => setTimeout(r, 10)); // sleep: waits on the peer import in the worker\nif (!globalThis.peerHere) throw new Error("second load failed");\nexport default { tools: { probe: { peek: () => ({ revision: "lonely" }) } } };\n') };
-  const peer = { ...m, name: "peer", digest: "peer", manifest: { ...m.manifest, name: "peer", pages: {} }, bundle: write("peer.js", "globalThis.peerHere = true;\nexport default { tools: {} };\n") };
+  const lonely = { ...m, digest: "lonely", bundle: write("lonely.js", 'if (!JSON.parse(process.env.AIDENHQ_MODULES ?? "[]").some((x) => x.name === "peer")) throw new Error("second load failed");\nexport default { tools: { probe: { peek: () => ({ revision: "lonely" }) } } };\n') };
+  const peer = { ...m, name: "peer", digest: "peer", manifest: { ...m.manifest, name: "peer", pages: {} }, bundle: write("peer.js", "export default { tools: {} };\n") };
   const code = await h.host.workers.stage([lonely, peer]);
   expect([...code.refused]).toEqual([]);
   await expect(code.commit(new Set(["probe"]))).rejects.toThrow("second load failed");
   expect(await peek()).toEqual(before);
 }, 60_000);
 
-test("a revision refused at its migration leaves the running one's connections, accounts and tools as they were", async () => {
+test("a revision refused at its migration leaves the running one's connections, accounts, tools and agents as they were", async () => {
   const h = await world();
   const m = h.host.registry.modules.get("probe");
   if (!m) throw new Error("probe did not load");
   await h.q("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'probe-vendor', 'work', true) on conflict do nothing", [h.ws]);
   const state = () => h.q("select c.name, c.status, a.account from core.connections c left join core.connection_accounts a on a.workspace_id = c.workspace_id and a.connection = c.name where c.module = 'probe' order by c.name, a.account");
   const tools = () => h.q("select connection, tool from core.tools where connection like 'probe%' order by 1, 2");
-  const before = { state: await state(), tools: await tools() };
+  // An agent only the refused revision declared keeps its key, stopped.
+  const agents = () => h.q("select key from core.agents where module = 'probe' and enabled order by key");
+  const before = { state: await state(), tools: await tools(), agents: await agents() };
   const { "probe-vendor": _dropped, ...kept } = m.manifest.connections ?? {};
-  // Drops a connection and a tool, then its schema step refuses it.
-  const candidate = { ...m, digest: "drops-and-fails", manifest: { ...m.manifest, connections: { ...kept, probe: { ...kept.probe!, tools: { ...kept.probe!.tools, read: ["run", "peek", "guarded"] } } }, worklist: [{ table: "nope", due: "at", grace_min: 5 }] } };
+  // Drops a connection and a tool, adds a connection, a tool and an agent, then its schema step refuses it.
+  const dir = mkdtempSync(join(tmpdir(), "ahq-probe-rev-"));
+  cpSync(m.dir, dir, { recursive: true });
+  mkdirSync(join(dir, "agents", "extra"), { recursive: true });
+  writeFileSync(join(dir, "agents", "extra", "AGENTS.md"), "An agent only the refused revision declares.\n");
+  const connections = { ...kept, probe: { ...kept.probe!, tools: { ...kept.probe!.tools, read: ["run", "peek", "guarded", "added"] } }, "probe-extra": { ...kept.probe!, tools: { ...kept.probe!.tools, read: ["run"], write: [] }, sends: {} } };
+  const candidate = { ...m, dir, digest: "drops-adds-and-fails", manifest: { ...m.manifest, connections, agents: { ...m.manifest.agents, extra: { name: "Extra", description: "Only in the refused revision." } }, worklist: [{ table: "nope", due: "at", grace_min: 5 }] } };
   expect(await h.host.publish(candidate)).toEqual({ refused: expect.stringContaining("worklist nope.at") });
-  expect({ state: await state(), tools: await tools() }).toEqual(before);
+  expect({ state: await state(), tools: await tools(), agents: await agents() }).toEqual(before);
   expect(before.state).toContainEqual(expect.objectContaining({ name: "probe-vendor", account: "work" }));
 }, 60_000);
 

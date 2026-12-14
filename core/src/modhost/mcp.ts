@@ -310,6 +310,9 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       let used: Entry | undefined;
       const session = async (): Promise<Session | Unopened> => {
         if (ended()) return { why: "the call ended before a session was opened" };
+        // A call that began before its connection's server moved never touches the moved one's session.
+        const now = d.target(connection);
+        if (!now || targetOf(now) !== targetOf(target)) return { why: `${connection}'s server changed while the call started: try again` };
         let e = sessions.get(key);
         if (e && e.target !== targetOf(target)) retire(key, e, true);
         e = sessions.get(key);

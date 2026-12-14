@@ -339,6 +339,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     if (before) {
       const back = await publishModule(store, o.ws, before, { ...opts, rivals: registry.modules });
       if ("refused" in back) log("error", "modhost", `module ${m.name}'s running revision could not be restored: ${back.refused}`);
+      // What only the refused revision declared goes with it.
+      else await dropUndeclared(store, o.ws, before);
       return;
     }
     await refuseModule(store, o.ws, m.name, m.tier, why, m.digest);
@@ -395,7 +397,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         return out;
       }
       if (!admitted.size) return out;
-      // Only now, with its migration and its worker both through, does a revision drop what it no longer declares (`finish` again).
+      // Only now, with its migration and its worker both through, does a revision drop what it no longer declares (`finish` and
+      // the start's finishing run it again).
       for (const name of admitted) await dropUndeclared(store, o.ws, pass(name)).catch((err: unknown) => log("error", "modhost", `module ${name} still holds what its revision dropped`, err));
       skills = skillIndex();
       for (const name of admitted) unfinished.add(name);
@@ -791,11 +794,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     // The start finishes its revisions together: each one's apps, then every app's grants, the bindings and (below) the tools.
     for (const name of [...unfinished]) {
       try {
+        const m = registry.modules.get(name);
+        if (m) await dropUndeclared(store, o.ws, m);
         await apps.provision(name);
         unfinished.delete(name);
       } catch (err) {
         retry.add(name);
-        log("error", "modhost", `module ${name}'s apps are not provisioned; it is tried again`, err);
+        log("error", "modhost", `module ${name}'s dropped declarations or apps are not settled; it is tried again`, err);
       }
     }
     await apps.reconcile();
