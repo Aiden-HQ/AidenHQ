@@ -113,9 +113,9 @@ export async function openAskThread(db: Pick<Tx, "query">, ws: WorkspaceId, a: {
   const { rowCount } = await db.query(
     `select 1 from core.asks
       where workspace_id = $1 and reply_state in ('open', 'reserved') and conversation like $2 || '%'
-        and (conversation = $3 or conversation like $3 || '|%' or regexp_replace(message, '^.*:', '') = $4)
+        and (conversation = $3 or conversation like $5 || '|%' or regexp_replace(message, '^.*:', '') = $4)
       limit 1`,
-    [ws, like(base), base + a.thread, a.thread],
+    [ws, like(base), base + a.thread, a.thread, like(base + a.thread)],
   );
   return (rowCount ?? 0) > 0;
 }

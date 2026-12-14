@@ -322,6 +322,9 @@ test("a source asks whether a thread holds an open ask, so it keeps that thread'
   const inThread = await post({ resource: "C5", thread: "t9" });
   await l.tx((w) => recordAsk(w.tx, w.ws, { key: `chat|${inThread.id}`, position: inThread.position, principal: asker, conversation: "chat|acct|C5|t9", message: `C5:${inThread.id}`, at: new Date() }));
   expect(await open("C5", "t9")).toBe(true);
+  // A thread id is matched literally: `_` and `%` are not wildcards.
+  expect(await open("C5", "t_")).toBe(false);
+  expect(await open("C_", line.id)).toBe(false);
   // An ask that has its reply, or was dropped, no longer holds the thread.
   await l.q("update core.asks set reply_state = 'dropped' where id = $1", [id]);
   expect(await open("C5", line.id)).toBe(false);
