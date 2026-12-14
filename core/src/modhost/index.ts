@@ -920,12 +920,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(
-        "select t.review from core.writes w join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool where w.workspace_id = $1 and w.id = $2",
+        "select t.review, t.visibility from core.writes w join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool where w.workspace_id = $1 and w.id = $2",
         [o.ws, r.write.id],
       );
       const review = (rows[0] ? liveReview(r.write.connection, r.write.tool) : undefined) ?? z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
       if (review === "owner") return { decision: "escalate", reason: "this tool always goes to the owner" };
-      if (review === "none") return { decision: "approve", reason: "this tool is declared to need no review" };
+      // A write someone other than the owner caused (its stored request policy) and seen beyond the workspace is read by the reviewer whatever the tool declares.
+      if (review === "none" && (r.write.policy === null || rows[0]?.visibility === "workspace")) return { decision: "approve", reason: "this tool is declared to need no review" };
       return inner(r);
     },
     registerHostFn(name, args, run, declared, db) {

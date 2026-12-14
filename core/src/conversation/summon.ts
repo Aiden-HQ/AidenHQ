@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, read, type Logged } from "../events/index.ts";
-import { AgentId, TaskId, WorkspaceId, type Actor, OPEN_TASK } from "../kinds/index.ts";
+import { Actor, AgentId, TaskId, WorkspaceId, type Principal, type Provenance, OPEN_TASK } from "../kinds/index.ts";
+import { admitClaim, admitLine, askKeyOf, freshAsk, isOutsiderMessage, policyFor, recordAsk, type AdmitDecision, type ClaimRef } from "../policy/index.ts";
 import type { LoadedSource, SourceCalls, Summon } from "../sources/index.ts";
 import { workspaces, type Store, type Tx, lockSummon } from "../store/index.ts";
 import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
-import { matchSummons, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
+import { matchSummons, ownerAddressed, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import { backoff } from "@aidenhq/core-sdk";
 
 // The router: one system subscription per workspace that reads the log in position order and, in one transaction per
@@ -28,6 +29,9 @@ type RouterDeps = WorkDeps & {
 };
 type SettleDeps = RouterDeps & {
   calls: Pick<SourceCalls, "summonCheck">;
+  // Admission of a claim (no `ask`) or of a follow-up line on it (`ask`), after the exclusion check and before any reaction or
+  // filing. Absent: the request policy's own `admitClaim` and `admitLine`.
+  admission?(ws: WorkspaceId, claim: ClaimRef, ask?: string): Promise<AdmitDecision>;
   systemWrite(ws: WorkspaceId, w: { connection: string; tool: string; args: unknown; run: string; name: string }): Promise<ToolResult>;
 };
 
@@ -60,8 +64,32 @@ const Fields = z.looseObject({
   // A revision of a message logged earlier: `deleted` is its removal, `object` the message it names when the event's own id differs (Slack).
   deleted: z.boolean().optional(),
   object: z.string().optional(),
+  revision: z.string().optional(),
+  // The connection's routing facts (who the message is addressed to); case 1 reads the conversation's kind and the owner's mention.
+  addressing: z.looseObject({ conversation: z.enum(["direct", "group", "channel"]).nullable().optional(), mentions_owner: z.boolean().nullable().optional() }).optional(),
 });
 type Fields = z.infer<typeof Fields>;
+
+// Whose a claim is: a person other than the owner, by the subject the attesting connection logged ({ issuer, id } as JSON text,
+// the claim's `principal`); null for the owner's own claims and every claim opened before claims named their person.
+const Subject = z.object({ issuer: z.string(), id: z.string() });
+// A sender the connection did not name is a person of that one message only: it reaches no one else's claim.
+const subjectOf = (connection: string, ns: string, actor: Actor, message: string | undefined): z.infer<typeof Subject> | undefined =>
+  actor.kind === "connector" && (actor.externalId || message) ? { issuer: `${connection}:${ns}`, id: actor.externalId || `unnamed:${message}` } : undefined;
+// Whether a claim's first line was the owner's own (an owner-opened summons), and whether two logged senders are one person.
+const ownerOpened = (a: Actor) => a.kind === "connector" && a.attestedOwner;
+const sameSender = (a: Actor, b: Actor) => a.kind === "connector" && b.kind === "connector" && a.externalId !== "" && a.connection === b.connection && a.externalId === b.externalId;
+// Whether an ask's first event was a fresh copy of its message (a second fresh one is another door's); a revision or day-0 history
+// that came first gives the ask to this fresh delivery, which routes as itself.
+async function freshFirst(tx: Tx, ws: WorkspaceId, ask: string, fresh: { position: bigint; principal: Principal; conversation: string; message: string }): Promise<boolean> {
+  const { rows } = await tx.query("select l.body from core.asks a left join events.log l on l.workspace_id = a.workspace_id and l.position = a.first_position where a.workspace_id = $1 and a.id = $2", [ws, ask]);
+  const first = Fields.safeParse(rows[0]?.body);
+  if (!first.success || rows[0]?.body === null || rows[0]?.body === undefined || freshAsk(first.data)) return true;
+  await tx.query("update core.asks set first_position = $3, principal = $4, conversation = $5, message = $6 where workspace_id = $1 and id = $2", [ws, ask, fresh.position.toString(), JSON.stringify(fresh.principal), fresh.conversation, fresh.message]);
+  return false;
+}
+// The router's principal: the logged sender alone, nothing looked up (admission refreshes it).
+const principalOfSubject = (subject: z.infer<typeof Subject>): Principal => ({ subject, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null });
 
 
 // Where a summoned task's answer goes: its agent's newest filed claim on the task, and the reply tool its source names for the
@@ -147,6 +175,30 @@ export const spawnSettle = (engine: Engine, tx: Tx, ws: WorkspaceId, claim: stri
 const spawnAck = (engine: Engine, tx: Tx, ws: WorkspaceId, ack: z.infer<typeof AckInput>) =>
   engine.spawn(tx, { kind: "summon", key: `summon-ack:${ack.connection}:${ack.account}:${ack.message}`, input: { ws, ack }, contract: 1 });
 
+// A follow-up line on a filed claim, admitted by the claim's settle run before it becomes an input.
+const LineInput = z.object({ claim: z.uuid(), line: z.string().regex(/^\d+$/), ask: z.uuid() });
+const spawnLine = (engine: Engine, tx: Tx, ws: WorkspaceId, line: z.infer<typeof LineInput>) =>
+  engine.spawn(tx, { kind: "summon", key: `summon-line:${line.claim}:${line.line}`, input: { ws, line }, contract: 1 });
+
+// The owner's representative (the one agent whose offer answers when the owner is addressed) gets a claim of its own on a case-1
+// message: keyed by the person, holding no line (triage has it), its settle run admits it or closes it. No representative, no claim.
+async function openRepresent(d: RouterDeps, w: W, c: { connection: string; conversation: string; message: string; account: string; principal: string }): Promise<void> {
+  const { tx, ws } = w;
+  const rep = await tx.query(
+    `select o.agent_id from core.offers o join core.agents a on a.workspace_id = o.workspace_id and a.id = o.agent_id
+     where o.workspace_id = $1 and o.when_ = 'owner_addressed' and a.enabled order by o.agent_id limit 1`,
+    [ws],
+  );
+  const agent = AgentId.optional().parse(rep.rows[0]?.agent_id);
+  if (!agent) return;
+  const { rows } = await tx.query(
+    `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at, kind, principal) values ($1, $2, $3, $4, $5, $6, 'pending', '{}', $7, 'represent', $8)
+     on conflict (workspace_id, connection, conversation, agent_id, (coalesce(principal, ''))) where state in ('pending', 'filed') do nothing returning id`,
+    [ws, c.connection, c.conversation, c.message, agent, c.account, d.now(), c.principal],
+  );
+  if (rows[0]) await spawnSettle(d.engine, tx, ws, z.uuid().parse(rows[0].id));
+}
+
 async function eventDisposition(tx: Tx, ws: WorkspaceId, e: Logged, outcome: string, why: string, detail: Record<string, unknown> = {}) {
   await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, position, source_id, outcome, why, detail) values ($1, 'event', $2, $3, $4, $5, $6, $7)", [
     ws, e.source, e.position.toString(), e.sourceId, outcome, why, JSON.stringify(detail),
@@ -227,8 +279,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // Day 0 history (read back from before the account was connected) is context for Intake, never a summons.
   const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined && f.day0 !== true;
   const echo = message && (await echoed(d, tx, ws, connection, f, owner, roster));
-  type ClaimWithLines = OpenClaim & { conversation: string; task: string | null; lines: string[] };
+  type ClaimWithLines = OpenClaim & { conversation: string; task: string | null; lines: string[]; principal: string | null; opener: Actor | null };
   let claims: ClaimWithLines[] = [];
+  let asData: ClaimWithLines[] = [];
   let conversation = "";
   // An entry point counts only from a connection that attests, like the other owner fields.
   const entry = attests && typeof f.entry === "string" ? f.entry : undefined;
@@ -237,6 +290,27 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // A claim this message opens is the message's own conversation (its thread), never the timeline claim whose context a reply
   // under it inherits: a later top-level DM message must not land on a thread summons stored under the timeline's key.
   const own = conversationKey(connection, ns, f.resource ?? "", f.thread, entry);
+  // A person's message other than the owner's is an ask, recorded by its canonical key before anything else: the same message
+  // through another door (the owner-account copy of an app's message, a second mail alias) is held as that ask, before any claim.
+  let subject = isOutsiderMessage({ kind: e.kind, actor: e.actor, attests, body: f }) && !echo ? subjectOf(connection, ns, e.actor, f.id) : undefined;
+  const key = subject ? askKeyOf(f) : undefined;
+  // A revision that names no sender (a chat app's edit) is its message's: it takes the sender its ask recorded.
+  if (subject && key && e.actor.kind === "connector" && !e.actor.externalId && !freshAsk(f)) {
+    const { rows } = await tx.query("select principal->'subject' as subject from core.asks where workspace_id = $1 and key = $2", [ws, key]);
+    subject = Subject.optional().parse(rows[0]?.subject ?? undefined) ?? subject;
+  }
+  let ask: string | undefined;
+  if (subject && key && f.id !== undefined) {
+    const a = await recordAsk(tx, ws, { key, position: e.position, principal: principalOfSubject(subject), conversation: own, message: f.id, at: e.at });
+    // A revision or day-0 history names its message's ask (recorded here if it came first); only a fresh copy is another door's.
+    if (!a.first && freshAsk(f) && (await freshFirst(tx, ws, a.id, { position: e.position, principal: principalOfSubject(subject), conversation: own, message: f.id }))) {
+      await setRoute(tx, ws, e.position, "held");
+      await eventDisposition(tx, ws, e, "held", "held: same ask (this message already came in by another door)", { ask: a.id });
+      return;
+    }
+    ask = a.id;
+  }
+  const whose = subject ? JSON.stringify(subject) : null;
   if (summonable && !echo) {
     const flat = conversationKey(connection, ns, f.resource ?? "", undefined, entry);
     const threaded = conversationKey(connection, ns, f.resource ?? "", f.thread, entry);
@@ -248,11 +322,17 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     const loose = f.thread !== undefined && entry === undefined ? [`${conversationBase(connection, ns, f.resource ?? "", f.thread)}|%`] : [];
     const rows = await openClaims(tx, ws, connection, [flat, threaded], loose);
     conversation = claimConversation(f, ns, connection, entry, rows);
-    claims = rows.filter((c) => c.conversation === conversation);
+    // A person's line reaches only their own claims and the owner's (and any claim opened before claims named their person); the
+    // owner's reaches every summons. A representative's claim holds no line.
+    const here = rows.filter((c) => c.conversation === conversation && c.kind === "summon");
+    claims = here.filter((c) => owner || (whose !== null && c.principal === whose) || (c.principal === null && c.opener !== null && !ownerOpened(c.opener) && sameSender(c.opener, e.actor)));
+    // Someone else's line in a conversation the owner summoned an agent into is data on that summons: it wakes nothing there.
+    if (!owner) asData = here.filter((c) => c.principal === null && c.opener !== null && ownerOpened(c.opener));
   }
   // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
   const reached = attests ? (f.data?.agent_address ?? []) : [];
-  const r: Route = route({ released: false, attests, owner, summonable, on: await d.summonsOn(tx, ws), echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
+  const on = await d.summonsOn(tx, ws);
+  const r: Route = route({ released: false, attests, owner, summonable, on, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
   if (r.route === "released") return;
   if (r.strip) await eventDisposition(tx, ws, e, "refused", "unattested: owner fields from a connection that does not attest were dropped", { connection });
   if (r.route === "echo") {
@@ -267,10 +347,29 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     return;
   }
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
+  // The owner's summons in this conversation hold the line as data: on a filed one's task as context, on a pending one until it files.
+  const held = asData.filter((c) => !r.close.includes(c.id) && (c.state === "pending" || c.taskOpen));
+  // Every task a line may land on is locked together, in id order, before the first comment takes the event head.
+  const lands = [...held, ...claims].flatMap((c) => (c.state === "filed" && c.task ? [c.task] : []));
+  if (lands.length) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [ws, [...new Set(lands)]]);
+  for (const c of held) {
+    await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, c.id, e.position.toString()]);
+    if (c.state === "filed" && c.task && !blank(f)) await comment(w, TaskId.parse(c.task), { body: lineOf(f, false), by: e.actor, effect: { key: `summon:${c.id}:${e.position}`, item: `summon:${c.id}` }, attach: true });
+    await eventDisposition(tx, ws, e, "held", `held: ${c.task ?? c.id} (as data on the owner's summons)`, { claim: c.id });
+  }
+  if (held.length && r.route === "deliver") {
+    await setRoute(tx, ws, e.position, held[0]?.task ? "held" : "pending", held[0]?.task ?? undefined);
+    return;
+  }
   // Summons are off and this message would have opened a claim: it opens none, and says so (what happens to the line itself
   // follows from the claims already open: a held or pending line stays with them, any other goes to triage).
   if ("declined" in r && r.declined) await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message opened no summons", { connection });
-  if (r.route === "deliver") return;
+  if (r.route === "deliver") {
+    // Case 1: the owner is addressed and no agent is. The line still goes to triage; the owner's representative gets a claim of its
+    // own that holds no line, which its settle run admits or closes.
+    if (subject && whose !== null && summonable && on && f.id !== undefined && ownerAddressed(f.addressing, entry)) await openRepresent(d, w, { connection, conversation: own, message: f.id, account, principal: whose });
+    return;
+  }
   // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced. The
   // owner's own reply in a thread under a claim opened on its timeline (a DM's top-level message) is that thread's chat, so
   // it lands there and its answer goes back in the thread rather than onto the timeline the claim was opened on.
@@ -304,6 +403,16 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   }
   for (const { id, t, aside } of targets) {
     const effect = { key: `summon:${id}:${e.position}`, item: `summon:${id}` };
+    // A person's follow-up on their own claim is admitted before it becomes an input: it is held with the claim, and the claim's
+    // settle run decides it (today's comment, as theirs, while admission is not yet real).
+    const theirs = whose !== null && claims.find((c) => c.id === id)?.principal === whose;
+    if (theirs && ask && !blank(f)) {
+      await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);
+      await eventDisposition(tx, ws, e, "held", `held: ${t} (admitting a follow-up)`, { task: t });
+      await spawnLine(d.engine, tx, ws, { claim: id, line: e.position.toString(), ask });
+      tasks.push(t);
+      continue;
+    }
     // A removal or a wordless revision is held with the claim (its reply target follows it) but says nothing on the task and wakes no one.
     if (!blank(f)) await comment(w, t, aside ? { body: asideOf(f), by: { kind: "system" }, effect, attach: true } : { body: lineOf(f, owner), by: e.actor, effect });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
@@ -321,9 +430,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     let opened = 0;
     for (const t of r.open) {
       const { rows } = await tx.query(
-        `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
+        `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at, principal) values ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9)
          on conflict (workspace_id, connection, conversation, agent_id, (coalesce(principal, ''))) where state in ('pending', 'filed') do nothing returning id`,
-        [ws, connection, own, f.id, t.id, account, [e.position.toString()], d.now()],
+        [ws, connection, own, f.id, t.id, account, [e.position.toString()], d.now(), whose],
       );
       if (rows[0]) {
         await spawnSettle(d.engine, tx, ws, z.uuid().parse(rows[0].id));
@@ -376,7 +485,8 @@ async function echoed(d: RouterDeps, tx: Tx, ws: WorkspaceId, connection: string
 // `slack:app:<id>`). The line ids attached to each claim let a thread root match a later top-level message.
 async function openClaims(tx: Tx, ws: WorkspaceId, connection: string, keys: string[], loose: string[]) {
   const { rows } = await tx.query(
-    `select c.id, c.agent_id, c.state, c.message, c.conversation, c.task_id,
+    `select c.id, c.agent_id, c.state, c.message, c.conversation, c.task_id, c.kind, c.principal,
+            (select l.actor from events.log l where l.workspace_id = c.workspace_id and l.position = c.events[1]) as opener,
             coalesce(${OPEN_TASK("t")} and t.assignee_agent_id = c.agent_id, false) as task_open,
             coalesce((select array_agg(e.body->>'id') filter (where e.body->>'id' is not null)
                       from events.log e where e.workspace_id = c.workspace_id and e.position = any(c.events)), '{}') as lines
@@ -387,8 +497,8 @@ async function openClaims(tx: Tx, ws: WorkspaceId, connection: string, keys: str
     [ws, connection, keys, loose],
   );
   return rows.map((r) => {
-    const x = z.object({ id: z.uuid(), agent_id: z.uuid(), state: z.enum(["pending", "filed"]), message: z.string(), conversation: z.string(), task_id: z.uuid().nullable(), task_open: z.boolean(), lines: z.array(z.string()) }).parse(r);
-    return { id: x.id, agent: x.agent_id, state: x.state, message: x.message, conversation: x.conversation, task: x.task_id, taskOpen: x.task_open, lines: x.lines };
+    const x = z.object({ id: z.uuid(), agent_id: z.uuid(), state: z.enum(["pending", "filed"]), message: z.string(), conversation: z.string(), task_id: z.uuid().nullable(), task_open: z.boolean(), lines: z.array(z.string()), kind: z.enum(["summon", "represent"]), principal: z.string().nullable(), opener: Actor.nullable() }).parse(r);
+    return { id: x.id, agent: x.agent_id, state: x.state, message: x.message, conversation: x.conversation, task: x.task_id, taskOpen: x.task_open, lines: x.lines, kind: x.kind, principal: x.principal, opener: x.opener };
   });
 }
 
@@ -464,20 +574,47 @@ const ClaimRow = z.object({
   state: z.enum(["pending", "filed", "released", "closed", "denied"]),
   events: z.array(z.coerce.bigint()),
   opened_at: z.date(),
+  kind: z.enum(["summon", "represent"]),
+  principal: z.string().nullable(),
+  policy_id: z.uuid().nullable(),
+  task_id: z.uuid().nullable(),
 });
 type Claim = z.infer<typeof ClaimRow>;
-// A pending claim to settle, or (`ack`) a summoning message whose teammates already hold the conversation: it only takes its 👀.
+// A pending claim to settle, (`ack`) a summoning message whose teammates already hold the conversation: it only takes its 👀, or
+// (`line`) a person's follow-up on their own filed claim, to admit.
 const AckInput = z.object({ connection: z.string(), conversation: z.string(), message: z.string(), account: z.string(), at: z.iso.datetime({ offset: true }) });
-const SettleInput = z.union([z.object({ ws: WorkspaceId, claim: z.uuid() }), z.object({ ws: WorkspaceId, ack: AckInput })]);
+const SettleInput = z.union([z.object({ ws: WorkspaceId, claim: z.uuid() }), z.object({ ws: WorkspaceId, ack: AckInput }), z.object({ ws: WorkspaceId, line: LineInput })]);
 const Check = z.object({ answer: z.enum(["ok", "excluded"]) }).or(z.object({ timeout: z.literal(true) })).or(z.object({ retryAt: z.string() }));
+// What admission decided, as the settle run journals it.
+const Admitted = z.object({ kind: z.enum(["legacy", "close", "admit", "route", "deny"]) });
 
 async function loadClaim(tx: Tx, ws: WorkspaceId, id: string, lock: boolean): Promise<Claim | undefined> {
-  const { rows } = await tx.query(`select connection, conversation, message, agent_id, account, state, events, opened_at from core.summon_claims where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
+  const { rows } = await tx.query(`select connection, conversation, message, agent_id, account, state, events, opened_at, kind, principal, policy_id, task_id from core.summon_claims where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
   return rows[0] ? ClaimRow.parse(rows[0]) : undefined;
 }
 
-// The settle run of one pending claim: the source says whether the chat is excluded (when it `check`s), the kernel reacts 👀 as a
-// system write, and only then is the task filed. Excluded, unanswered or unreacted: the held lines go back to triage, once.
+// A claim as admission reads it: its person (the subject its principal names), and the policy it already holds.
+async function claimRef(tx: Tx, ws: WorkspaceId, id: string, c: Claim): Promise<ClaimRef | undefined> {
+  if (c.principal === null) return undefined;
+  const policy = await policyFor(tx, { ws, policy: c.policy_id });
+  return { id, kind: c.kind, connection: c.connection, conversation: c.conversation, message: c.message, agent: c.agent_id, sender: Subject.parse(JSON.parse(c.principal)), policy };
+}
+// Admission of a claim (or, with `ask`, of a follow-up on it): the injected admission, else the request policy's own. A claim with
+// no person (the owner's own, or one opened before claims named theirs) is filed as today.
+async function admitted(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, c: Claim, ask?: string): Promise<z.infer<typeof Admitted>> {
+  return Admitted.parse(
+    await ctx.step(ask ? `admit:${ask}` : "admit", async () => {
+      const ref = await d.store.tx((tx) => claimRef(tx, ws, id, c));
+      if (!ref) return { kind: "legacy" };
+      const dec = d.admission ? await d.admission(ws, ref, ask) : await d.store.tx((tx) => (ask ? admitLine(tx, ws, ref, ask) : admitClaim(tx, ws, ref)));
+      return { kind: dec.kind };
+    }),
+  );
+}
+
+// The settle run of one pending claim: the source says whether the chat is excluded (when it `check`s), admission decides, the
+// kernel reacts 👀 as a system write, and only then is the task filed. Excluded, unanswered or unreacted: the held lines go back to
+// triage, once. Denied: the claim ends and keeps its lines (terminal). A representative's claim takes no reaction and holds no line.
 export function settleSummon(d: SettleDeps) {
   return handler({
     contract: 1,
@@ -490,18 +627,31 @@ export function settleSummon(d: SettleDeps) {
         const out = await acknowledge(d, ctx, ws, sum, { ...input.ack, opened_at: new Date(input.ack.at) });
         return { acked: out.kind === "reacted" ? (out.ok ? "delivered" : (out.result ?? "unknown")) : out.kind };
       }
+      if ("line" in input) return followUp(d, ctx, ws, input.line);
       const id = input.claim;
       const loaded = await d.store.tx((tx) => loadClaim(tx, ws, id, false));
       if (!loaded || loaded.state !== "pending") return { settled: loaded?.state ?? "missing" };
       const c = loaded;
       const sum = d.summonOf(c.connection);
-      if (!sum) return settle(d, ctx, ws, id, { release: "no summon is declared for this connection" });
-      const out = await acknowledge(d, ctx, ws, sum, c);
+      if (!sum) return settle(d, ctx, ws, id, c.kind === "represent" ? { close: "no summon is declared for this connection" } : { release: "no summon is declared for this connection" });
+      const checked = await exclusion(d, ctx, ws, sum, c);
+      if (c.kind === "represent") {
+        if (checked.kind === "excluded" || checked.kind === "timeout") return settle(d, ctx, ws, id, { close: checked.kind });
+        const dec = await admitted(d, ctx, ws, id, c);
+        if (dec.kind === "deny") return settle(d, ctx, ws, id, { deny: true });
+        // Until a representative is admitted (an offer of its own), its claim ends quietly.
+        if (dec.kind !== "admit") return settle(d, ctx, ws, id, { close: "not admitted" });
+        return settle(d, ctx, ws, id, { file: true, reacted: false });
+      }
+      if (checked.kind === "excluded") return settle(d, ctx, ws, id, { release: "excluded" });
+      if (checked.kind === "timeout") return settle(d, ctx, ws, id, { release: "no answer" });
+      const dec = await admitted(d, ctx, ws, id, c);
+      if (dec.kind === "deny") return settle(d, ctx, ws, id, { deny: true });
+      if (dec.kind === "close" || dec.kind === "route") return settle(d, ctx, ws, id, { close: "not admitted" });
       // A source with no reaction to give (mail) has nothing to ask or to send: the claim is filed at once, under the same
       // identity and attestation the router already applied, once per claim (a replayed event never reaches the router twice).
-      if (out.kind === "none") return settle(d, ctx, ws, id, { file: true, reacted: false });
-      if (out.kind === "excluded") return settle(d, ctx, ws, id, { release: "excluded" });
-      if (out.kind === "timeout") return settle(d, ctx, ws, id, { release: "no answer" });
+      if (checked.kind === "none") return settle(d, ctx, ws, id, { file: true, reacted: false });
+      const out = await reactOnce(d, ctx, ws, c, checked.react, checked.checks);
       // The vendor definitively refusing the acknowledgement (a sign-in without the scope to react) is no reason to drop a
       // summons it let the kernel read: it is filed, unreacted. A reaction that was never sent or whose outcome is unknown
       // (not connected, a plan that failed, no answer) still sends the lines back to triage.
@@ -512,12 +662,46 @@ export function settleSummon(d: SettleDeps) {
   });
 }
 
+// A person's follow-up on their own filed claim: admitted against the claim before it becomes an input on its task; denied, it stays
+// held and never reaches the task.
+async function followUp(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, l: z.infer<typeof LineInput>) {
+  const loaded = await d.store.tx((tx) => loadClaim(tx, ws, l.claim, false));
+  if (!loaded || loaded.state !== "filed") return { line: loaded?.state ?? "missing" };
+  const dec = await admitted(d, ctx, ws, l.claim, loaded, l.ask);
+  return ctx.step("line", () =>
+    d.store.tx(async (tx) => {
+      await lockSummon(tx, ws, loaded.connection, loaded.conversation);
+      const c = await loadClaim(tx, ws, l.claim, true);
+      if (!c || c.state !== "filed" || c.task_id === null) return { line: c?.state ?? "missing" };
+      // Admission recorded its own decision; the line stays held with the claim and never reaches the task.
+      if (dec.kind === "deny" || dec.kind === "close" || dec.kind === "route") return { line: "refused" };
+      const [e] = await eventsAt(tx, ws, [BigInt(l.line)]);
+      if (!e) return { line: "gone" };
+      const f = Fields.safeParse(e.body).data ?? {};
+      const w: W = { ...d, tx, ws };
+      await comment(w, TaskId.parse(c.task_id), { body: lineOf(f, false), by: e.actor, effect: { key: `summon:${l.claim}:${e.position}`, item: `summon:${l.claim}` }, provenance: { policy: c.policy_id, ask: l.ask } });
+      await setRoute(tx, ws, e.position, "held", c.task_id);
+      return { line: "admitted" };
+    }),
+  );
+}
+
 type Acked = Pick<Claim, "connection" | "conversation" | "message" | "account" | "opened_at">;
-type AckOut = { kind: "none" } | { kind: "excluded" } | { kind: "timeout" } | { kind: "reacted"; ok: boolean; result: string | null; failed?: boolean; checks: boolean };
+type Checked = { kind: "none" } | { kind: "excluded" } | { kind: "timeout" } | { kind: "ok"; react: string; checks: boolean };
+type Reacted = { kind: "reacted"; ok: boolean; result: string | null; failed?: boolean; checks: boolean };
+type AckOut = { kind: "none" } | { kind: "excluded" } | { kind: "timeout" } | Reacted;
 
 // A summoning message's acknowledgement: the source says whether the chat is excluded (when it `check`s), then the kernel reacts 👀
 // as a system write keyed by the message, so every claim and ack of one message shares one reaction.
 async function acknowledge(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, sum: NonNullable<ReturnType<SettleDeps["summonOf"]>>, c: Acked): Promise<AckOut> {
+  const checked = await exclusion(d, ctx, ws, sum, c);
+  if (checked.kind !== "ok") return checked;
+  return reactOnce(d, ctx, ws, c, checked.react, checked.checks);
+}
+
+// Whether the source lets the conversation be answered: nothing to ask where it gives no reaction (mail), at once where it stores no
+// excluded chat (`check: false`), else its answer.
+async function exclusion(d: SettleDeps, ctx: StepCtx, _ws: WorkspaceId, sum: NonNullable<ReturnType<SettleDeps["summonOf"]>>, c: Acked): Promise<Checked> {
   // The conversation key ends in the entry point the message came through, when it has one.
   const react = sum.src.summon ? reactFor(sum.src.summon, c.conversation.split("|")[4]) : sum.react;
   if (react === undefined) return { kind: "none" };
@@ -530,7 +714,10 @@ async function acknowledge(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, sum: No
     else if ("timeout" in out) answer = "timeout";
     else await ctx.sleepUntil(`check:${k}`, new Date(out.retryAt));
   }
-  if (answer !== "ok") return { kind: answer };
+  return answer === "ok" ? { kind: "ok", react, checks } : { kind: answer };
+}
+
+async function reactOnce(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, c: Acked, react: string, checks: boolean): Promise<Reacted> {
   // Claims of one message share the reaction's key: while another run is sending it, wait for its result.
   let reacted: { ok: boolean; result: string | null; inFlight?: boolean; failed?: boolean } = { ok: false, result: null, inFlight: true };
   for (let k = 0; reacted.inFlight; k++) {
@@ -561,7 +748,8 @@ async function check(d: SettleDeps, ctx: StepCtx, src: LoadedSource, c: Acked, k
   return { retryAt: new Date(Date.now() + delay).toISOString() };
 }
 
-function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: { file: true; reacted?: boolean } | { release: string }) {
+type How = { file: true; reacted?: boolean } | { release: string } | { close: string } | { deny: true };
+function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: How) {
   return ctx.step("settle", () =>
     d.store.tx(async (tx) => {
       const peek = await loadClaim(tx, ws, id, false);
@@ -572,9 +760,26 @@ function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: {
       if (!c || c.state !== "pending") return { settled: c?.state ?? "missing" };
       const w: W = { ...d, tx, ws };
       if ("file" in how) return file(d, w, id, c, how.reacted !== false);
+      if ("close" in how) {
+        await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
+        return { settled: "closed" };
+      }
+      if ("deny" in how) {
+        // Terminal: the claim keeps its lines (never triage, never another claim); admission recorded why.
+        await tx.query("update core.summon_claims set state = 'denied' where workspace_id = $1 and id = $2", [ws, id]);
+        return { settled: "denied" };
+      }
       return release(w, id, c, how.release);
     }),
   );
+}
+
+// The ask a logged message is (by its canonical key), if it is one.
+async function askOf(tx: Tx, ws: WorkspaceId, e: Logged | undefined): Promise<string | null> {
+  const key = e ? askKeyOf(Fields.safeParse(e.body).data ?? {}) : undefined;
+  if (!key) return null;
+  const { rows } = await tx.query("select id from core.asks where workspace_id = $1 and key = $2", [ws, key]);
+  return z.uuid().nullable().parse(rows[0]?.id ?? null);
 }
 
 async function eventsAt(tx: Tx, ws: WorkspaceId, positions: bigint[]): Promise<Logged[]> {
@@ -611,8 +816,8 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   const reuse = await tx.query(
     `select t.id from core.summon_claims p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
      where p.workspace_id = $1 and p.connection = $2 and p.conversation = $3 and p.agent_id = $4 and p.id <> $5
-       and t.assignee_agent_id = $4 and ${OPEN_TASK("t")} order by p.opened_at desc limit 1`,
-    [ws, c.connection, c.conversation, c.agent_id, id],
+       and t.assignee_agent_id = $4 and ${OPEN_TASK("t")} and t.policy_id is not distinct from $6 and p.principal is not distinct from $7 order by p.opened_at desc limit 1`,
+    [ws, c.connection, c.conversation, c.agent_id, id, c.policy_id, c.principal],
   );
   // Every line's input is due together, after the debounce, so the assignee's first attempt holds them all.
   const due = new Date(d.now().getTime() + DEBOUNCE_MS);
@@ -633,6 +838,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
         authority: await authorityFor(w, by),
         due,
         input: summon,
+        provenance: { policy: c.policy_id, ask: await askOf(tx, ws, first) },
       }));
   // Each line's destination, before grouping: a reply the owner threads under the DM's own message is that thread's chat,
   // while the claim's own conversation stays the DM's. A claim opened in a thread (a colleague's, or the owner's mention) keeps
@@ -653,10 +859,19 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     return events.slice(0, events.indexOf(e)).some((p) => JSON.stringify(p.actor) !== JSON.stringify(first?.actor)) && to === undefined && attests && e.actor.kind === "connector" && e.actor.attestedOwner === true && (c.conversation.split("|")[4] ?? "") === "" && !addressesAgent(c.agent_id, f.success ? (f.data.text ?? "") : "", reach, roster);
   };
   const groups: { to: Conversation | undefined; aside: boolean; lines: Logged[] }[] = [];
+  // A person's later asks on their own claim are admitted one by one once it is filed (as a follow-up after filing is), never
+  // filed with the opener unadmitted.
+  const later: z.infer<typeof LineInput>[] = [];
   for (const e of events) {
     // A removal or a wordless revision is held with the claim and says nothing on the task.
     if (blank(Fields.safeParse(e.body).data ?? {})) {
       await setRoute(tx, ws, e.position, "held", task);
+      continue;
+    }
+    const lineAsk = c.principal !== null && e !== first && !(e.actor.kind === "connector" && e.actor.attestedOwner) ? await askOf(tx, ws, e) : null;
+    if (lineAsk && lineAsk !== (await askOf(tx, ws, first))) {
+      await setRoute(tx, ws, e.position, "held", task);
+      later.push({ claim: id, line: e.position.toString(), ask: lineAsk });
       continue;
     }
     const to = destOf(e);
@@ -678,10 +893,15 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     const f = Fields.safeParse(head.body);
     const line = { ...(f.success ? f.data : {}), text };
     const effect = { key: `summon:${id}:${head.position}`, item: `summon:${id}` };
-    await comment(w, onto, aside ? { body: asideOf(line), by: { kind: "system" }, effect, attach: true } : { body: lineOf(line, owner), by: head.actor, effect, due });
+    // A person's lines on their own claim answer their ask (the newest of the group); the owner's carry no ask.
+    const provenance: Provenance = { policy: c.policy_id, ask: c.principal !== null && !owner ? await askOf(tx, ws, g.lines.at(-1)) : null };
+    // On a summons the owner opened, anyone else's lines are data: on the task, waking nothing.
+    const data = !owner && first !== undefined && ownerOpened(first.actor);
+    await comment(w, onto, aside ? { body: asideOf(line), by: { kind: "system" }, effect, attach: true } : data ? { body: lineOf(line, owner), by: head.actor, effect, attach: true } : { body: lineOf(line, owner), by: head.actor, effect, due, provenance });
     for (const e of g.lines) await setRoute(tx, ws, e.position, "held", onto);
   }
   await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = coalesce($4, reacted_at), react_result = coalesce($5::jsonb, react_result) where workspace_id = $1 and id = $2", [ws, id, task, reacted ? d.now() : null, reacted ? '"delivered"' : null]);
+  for (const l of later) await spawnLine(d.engine, tx, ws, l);
   return { settled: "filed", task };
 }
 

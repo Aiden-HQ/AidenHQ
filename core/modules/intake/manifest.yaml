@@ -15,9 +15,9 @@ connections:
       read: [intake_items, intake_rules, intake_decisions_recent]
       write: [intake_decide, intake_rule_add, intake_rule_undo]
     sends:
-      intake_decide: { none: "records the agent's outcome in Intake's own store; nothing leaves the workspace" }
-      intake_rule_add: { none: "the owner's own rule in Intake's store; nothing leaves the workspace" }
-      intake_rule_undo: { none: "removes a rule from Intake's store; nothing leaves the workspace" }
+      intake_decide: { none: "records the agent's outcome in Intake's own store; nothing leaves the workspace", visibility: workspace }
+      intake_rule_add: { none: "the owner's own rule in Intake's store; nothing leaves the workspace", visibility: workspace }
+      intake_rule_undo: { none: "removes a rule from Intake's store; nothing leaves the workspace", visibility: workspace }
 # Its subscriber clears `Aiden` from a Gmail thread whose owner task closed, so the label marks open work only.
 calls:
   as: inbox-agent

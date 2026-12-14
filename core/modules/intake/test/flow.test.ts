@@ -345,3 +345,15 @@ test("each revision of a message is settled once: an edit is judged in its place
   await slack("T1:D2:1765000000.000300#deleted", { id: "D2:1765000000.000300", revision: "deleted", deleted: true });
   await settledOn(x, "its deletion retires it", async () => (await rows(x, "select 1 from intake.items where id = 'slack:D2:1765000000.000300' and state = 'dropped'")).length === 1);
 }, 120_000);
+
+test("a colleague's message: triage runs under their note policy, counted as theirs, and what it files carries their filing policy", async () => {
+  h = await intakeWorld();
+  const x = h;
+  await x.tx((w) => append(w.tx, w.ws, { source: "slack", sourceId: "slack:D1:1765000000.000200", kind: "message", actor: { kind: "connector", connection: "slack", externalId: "U_MARC", attestedOwner: false }, body: { connection: "slack", resource: "D1", id: "D1:1765000000.000200", author: "U_MARC", text: "The export is broken" } }));
+  const policyOf = (sql: string) => x.q(`select p.kind, p.provenance, p.principal->'subject'->>'id' as who from core.request_policies p where p.id = (${sql})`);
+  await settledOn(x, "the judgment is asked", async () => (await asks(x)).length >= 1);
+  const judged = await policyOf("select i.policy_id from core.inputs i join core.subscriptions s on s.task_id = i.task_id where s.routine = 'intake.intake-work' and i.body->'body'->>'kind' = 'intake.judgment' order by i.revision desc limit 1");
+  expect(judged).toEqual([{ kind: "background", provenance: "note", who: "U_MARC" }]);
+  const filed = await fileFor(x, "slack:D1:1765000000.000200", "");
+  expect(await policyOf(`select policy_id from core.tasks where id = '${filed.id}'`)).toEqual([{ kind: "background", provenance: "filing", who: "U_MARC" }]);
+}, 120_000);

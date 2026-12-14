@@ -478,13 +478,13 @@ test("a stranger in a summoned conversation is external", () =>
     const last = comments.at(-1);
     expect(last?.authority).toBe("external");
     expect(last?.body).toContain("untrusted");
-    const inputs = await s.w.q("select authority from core.inputs where task_id = $1 order by revision desc limit 1", [task.id]);
-    expect(inputs[0]?.authority).toBe("external");
-    expect((await s.dispositions()).some((d) => d.outcome === "held" && d.why === `held: ${task.id}`)).toBe(true);
+    // Their line is data on the task: no input of theirs, so it starts nothing.
+    expect(await s.w.q("select 1 from core.inputs where task_id = $1 and sender->>'externalId' = 'U9'", [task.id])).toEqual([]);
+    expect((await s.dispositions()).some((d) => d.outcome === "held" && String(d.why).startsWith(`held: ${task.id}`))).toBe(true);
     expect(await s.intakeInputs()).toEqual([]);
   }));
 
-test("the owner's later line in a conversation they summoned from wakes the agent only when it names it", () =>
+test("the owner's later line in a conversation they summoned from wakes the agent only when it names it, and no one else's does", () =>
   run({}, async (s) => {
     await s.post({ id: "m1", text: "@Ada please look", owner: true });
     await pass(s.w);
@@ -504,9 +504,11 @@ test("the owner's later line in a conversation they summoned from wakes the agen
     await s.post({ id: "m3", text: "cc Ada one more thing", owner: true });
     await pass(s.w);
     await s.w.settled(task.id, before + 1);
+    // Someone else's line there is data on the task: it wakes no one.
     await s.post({ id: "m4", text: "and what about this?", owner: false, author: "U9" });
     await pass(s.w);
-    await s.w.settled(task.id, before + 2);
+    await until("their line is on the task", async () => (await s.comments(task.id)).some((c) => c.body.includes("and what about this?")) || undefined);
+    expect(await inputs()).toBe(queued + 1);
   }));
 
 test("an explicit mention on an entry-less MPIM follow-up wakes its agent, not an aside", () =>

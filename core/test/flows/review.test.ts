@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
-import { retry } from "../../src/work/index.ts";
+import { recordPolicy } from "../../src/policy/index.ts";
+import { createTask, retry } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { OPENROUTER_PICKS, answer, fakeServer } from "../fake-openrouter.ts";
 import { world, type World } from "../fixture.ts";
@@ -131,4 +132,42 @@ test("reviewer bills the current attempt after a retry", async () => {
   expect(write?.attempt_id).toBe(one?.id);
   const billed = await w.q("select attempt_id from core.spend where step like 'review:%'");
   expect(billed.map((r) => r.attempt_id)).toEqual([two?.id]);
+});
+
+// A destructive write someone other than the owner caused (its task under a background request policy): the reviewer is told so,
+// and only an explicitly clean verdict lets it out. Anything else refuses it, and nobody is asked.
+async function outsideTask(t: Awaited<ReturnType<typeof reviewed>>) {
+  const w = t.l;
+  // Only the destructive write is reviewed here: the reversible one stays inside the workspace.
+  await w.q("update core.tools set visibility = 'workspace' where connection = 'mail' and tool = 'send'");
+  return w.tx(async (x) => {
+    const p = await recordPolicy(x.tx, x.ws, { kind: "background", provenance: "filing", principal: { subject: { issuer: "slack:T1", id: "U9" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null }, agent: t.agent, offer: null, uses: [], gate: "none", context: "conversation", conversation: "slack|T1|C1|", budget: { sender: "slack:T1:U9", conversation: null } });
+    return createTask(x, { title: "Look into Marc's report", assignee: { agent: t.agent }, by: { kind: "system" }, authority: "external", provenance: { policy: p.id, ask: null } });
+  });
+}
+
+test.each([
+  ["a reject that quotes nothing", [{ events: verdict("reject", { quote: "a line that is nowhere" }) }]],
+  ["a disclosure", [{ events: verdict("escalate", { code: "private_disclosure", reason: "quotes the owner's DM" }) }]],
+  ["an answer that is no verdict, twice", [{ events: answer("looks fine to me") }, { events: answer("still fine") }]],
+  ["a provider failure", [{ status: 400, body: JSON.stringify({ error: { message: "bad" } }) }]],
+  ["an approval that flags a line", [{ events: answer(JSON.stringify({ decision: "approve", reason_code: "clean", reason: "fine", findings: [{ issue: "calendar", quote: "Archive 2019" }] })) }]],
+])("a write someone else caused is refused on %s, and opens no decision", async (_name, replies) => {
+  const t = await reviewed();
+  const w = t.l;
+  for (const r of replies) t.or.reply(r);
+  await w.settled(await outsideTask(t));
+  expect(t.results[0]).toMatchObject({ kind: "refused", code: "review_refused" });
+  expect(await w.q("select 1 from core.decisions")).toEqual([]);
+  expect(t.vendor()).toBe(1);
+  expect(JSON.stringify(t.reviews()[0]?.body["input"])).toContain("origin: outside");
+});
+
+test("a write someone else caused goes out on a clean verdict", async () => {
+  const t = await reviewed();
+  const w = t.l;
+  t.or.reply({ events: verdict("approve") });
+  await w.settled(await outsideTask(t));
+  expect(t.results.map((r) => r.kind)).toEqual(["ok", "ok"]);
+  expect(t.vendor()).toBe(2);
 });

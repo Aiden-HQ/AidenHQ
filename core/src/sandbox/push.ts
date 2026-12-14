@@ -32,7 +32,9 @@ const BoxPublishArgs = z.object({ repo: z.string().min(1).max(200), branch: z.st
 // `bases`: what the change was measured against (the default branch's merge base, null for the empty tree, and the
 // branch's tip), bound so a moved base re-decides rather than sends what nobody reviewed.
 // `owner`: the repo is one the owner listed (`OWNER_REPOS_SETTING`), so the push is one commit GitHub makes as his sign-in.
-const Prepared = z.object({ session: SandboxId, repo: z.string(), branch: z.string(), head: z.string(), remoteBefore: z.string().nullable(), bases: z.array(z.string().nullable()), workflows: z.boolean(), reviewed: z.boolean(), diff: z.string().optional(), owner: z.literal(true).optional() }).strict();
+const Prepared = z.object({ session: SandboxId, repo: z.string(), branch: z.string(), head: z.string(), remoteBefore: z.string().nullable(), bases: z.array(z.string().nullable()), workflows: z.boolean(), reviewed: z.boolean(), diff: z.string().optional(), owner: z.literal(true).optional(), outside: z.literal(true).optional() }).strict();
+// Whether a push's rules still call for the review it was prepared with: a tier-1 part, or a push someone else's message caused.
+const needsReview = (parts: { tier: number }[], p: { outside?: true | undefined }) => parts.some((x) => x.tier === 1) || p.outside === true;
 const WriteRow = z.object({ task_id: z.string().nullable(), agent_id: z.string().nullable(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), rendered: z.unknown().nullable(), digest: z.string() });
 const Row = z.object({ task_id: z.string().nullable(), agent_id: z.string().nullable(), untrusted: z.boolean(), spec: z.unknown(), number: z.coerce.number() });
 const WORKFLOWS = /(^|\/)\.github\/workflows\//;
@@ -260,7 +262,9 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if ("kind" in p) return p;
     const refused = p.parts.find((x) => x.reject);
     if (refused) return refuse(refused.rule, refused.reason);
-    const tier1 = p.parts.filter((x) => x.tier === 1);
+    // A push someone other than the owner caused (its run's request policy) is read by the reviewer on its diff, like any tier-1 push.
+    const outside = (await store.pool.query("select 1 from core.attempts where workspace_id = $1 and id = $2 and policy_id is not null", [c.ws, ref.attempt])).rowCount === 1;
+    const tier1 = [...p.parts.filter((x) => x.tier === 1), ...(outside ? [{ reason: "someone other than the owner caused this work, so the reviewer reads what it publishes" }] : [])];
     const reviewed = tier1.length > 0;
     const plain = c.tool.replace(/_reviewed$/, "");
     if (reviewed && c.tool === plain) return refuse("needs_review", `this push needs review (${tier1.map((x) => x.reason).join("; ")}): call code.${plain}_reviewed`);
@@ -273,7 +277,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (no) return no;
     }
     const workflows = p.files.some((f) => WORKFLOWS.test(f));
-    return { args: Prepared.parse({ session: id, repo, branch, head, remoteBefore: p.remoteBefore, bases: p.bases, workflows, reviewed, ...(reviewed ? { diff: p.diff } : {}), ...(p.owner ? { owner: true } : {}) }) };
+    return { args: Prepared.parse({ session: id, repo, branch, head, remoteBefore: p.remoteBefore, bases: p.bases, workflows, reviewed, ...(reviewed ? { diff: p.diff } : {}), ...(p.owner ? { owner: true } : {}), ...(outside ? { outside: true } : {}) }) };
   };
 
   // Only the remote branch at the pushed head proves delivery: a tip still where it was cannot show the push never
@@ -299,7 +303,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         if ("kind" in again) return { outcome: "failed", error: again.why };
         const refused = again.parts.find((x) => x.reject);
         if (refused) return { outcome: "failed", error: `the push is no longer allowed: ${refused.reason}` };
-        if (again.parts.some((x) => x.tier === 1) !== prepared.reviewed) return { outcome: "failed", error: "the push's review tier changed since it was prepared: push again" };
+        if (needsReview(again.parts, prepared) !== prepared.reviewed) return { outcome: "failed", error: "the push's review tier changed since it was prepared: push again" };
         if (again.remoteBefore !== remoteBefore) return { outcome: "failed", error: `branch moved: ${branch} is at ${again.remoteBefore ?? "nothing"}, not ${remoteBefore ?? "nothing"}: merge the remote branch in and publish again` };
         if (JSON.stringify(again.bases) !== JSON.stringify(prepared.bases)) return { outcome: "failed", error: "what the push changes moved since it was prepared (the default branch moved): push again" };
         if (again.owner !== Boolean(prepared.owner)) return { outcome: "failed", error: `whether ${repo} is published as the owner's sign-in (${OWNER_REPOS_SETTING}) changed since this push was prepared: publish again` };
@@ -329,7 +333,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         const parts = ready.rules(fresh);
         const refused = parts.find((x) => x.reject);
         if (refused) return `the push is no longer allowed: ${refused.reason}`;
-        return parts.some((x) => x.tier === 1) !== ready.p.reviewed ? "the push's review tier changed since it was prepared: push again" : undefined;
+        return needsReview(parts, ready.p) !== ready.p.reviewed ? "the push's review tier changed since it was prepared: push again" : undefined;
       };
       if (ready.p.owner && ready.from) return ownerSend(w, ready.p, ready.task, ready.from, notAfter, gate);
       const out = await git.push(repo, head, branch, ready.token, remoteBefore, notAfter, gate);

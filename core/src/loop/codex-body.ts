@@ -412,8 +412,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // the attempt began with.
     const live = (await store.tx((tx) => readContext(tx, a))).tools;
     const served = codexTools(live, false);
-    const { policy } = await store.tx((tx) => attemptPolicy(tx, a));
-    const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web: searchesWeb(live) };
+    // The box's own web search follows the request step: off for work someone else's message caused, unless their service uses it.
+    const { policy: own } = await store.tx((tx) => attemptPolicy(tx, a));
+    const web = searchesWeb(live) && (own === null || (isBound(own) && own.uses.some((u) => u.name === "web.search")));
+    const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web };
     // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
     // step, so a run already launched is collected whatever the provider is now.
     let launched: z.infer<typeof Launched>;
@@ -423,7 +425,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           !agentProvider(ask.provider)
             ? Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`))
             : // The Claude plan's login is mounted into the computer: never for a run answering someone other than the owner.
-              isBound(policy) && ask.provider === "claude"
+              isBound(own) && ask.provider === "claude"
               ? Promise.resolve(refuse("provider", "a run answering someone other than the owner never runs on the owner's Claude plan login"))
               : d.runs.launch(a, launchedAsk, name),
         ),

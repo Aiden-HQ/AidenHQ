@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { append } from "../../src/events/index.ts";
 import { SandboxId, type AgentId, type Capability, type PolicyCall, type Principal, type RequestPolicy, type TaskId } from "../../src/kinds/index.ts";
 import { loadOutsiderContext } from "../../src/loop/index.ts";
@@ -103,7 +104,7 @@ test("a bound run's computer gets no skills, repos or token, and its context hol
   expect(ctx[0]?.instructions).not.toContain("SECRET-HANDBOOK");
 }, 60_000);
 
-test("a bound run's computer volume is its policy's own: the owner's follow-up on the same task runs on another", async () => {
+test("a bound run's computer volume is its policy's own, never the task's owner-context volume", async () => {
   const x = await start();
   const agent = await x.agent("helper");
   await offer(agent);
@@ -122,10 +123,11 @@ test("a bound run's computer volume is its policy's own: the owner's follow-up o
   await x.tx((y) => comment(y, task, { body: "and Friday?", by: { kind: "connector", connection: "slack", externalId: "U-asker", attestedOwner: false }, provenance: { policy: p.id, ask: b.id } }));
   await x.settled(task, 3);
   const runs = await x.q("select s.volume, a.policy_id from core.sandboxes s join core.attempts a on a.id = s.launched_by where s.task_id = $1 and s.spec->>'mode' = 'agent' order by s.created_at", [task]);
-  expect(runs.map((r) => r.policy_id)).toEqual([p.id, null, p.id]);
-  const [first, owner, again] = runs.map((r) => String(r.volume));
-  expect(owner).not.toBe(first);
-  expect(again).toBe(first);
+  // Every run on the task answers under the policy, on its one volume, never the task's owner-context volume.
+  expect(runs.map((r) => r.policy_id)).toEqual([p.id, p.id, p.id]);
+  expect(new Set(runs.map((r) => String(r.volume))).size).toBe(1);
+  const ownerVolume = `ws-${createHash("sha256").update(`${x.ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
+  expect(String(runs[0]?.volume)).not.toBe(ownerVolume);
 }, 60_000);
 
 test("a bound run's lines are its own policy's, up to the ask it answers: asker holds its asks, conversation also the lines its claim holds", async () => {
@@ -283,13 +285,12 @@ test("a mail reply's prepared recipients beyond the ask's are refused", async ()
   expect((await deliver(p, mail({ text: "hi" }))).ok).toBe(false);
 }, 60_000);
 
-test("a bound run is handed mid-run only inputs of its own policy's root: another root's, or one with no policy, waits", async () => {
+test("a bound run is handed mid-run only inputs of its own policy's root: one with no policy waits", async () => {
   // The world's stub launcher leaves the box launching, its attempt waiting on it.
   const x = await start({ manualBoxes: true });
   const agent = await x.agent("helper");
   await offer(agent);
   const p = await policy(agent);
-  const other = await policy(agent, { principal: who("U-other"), budget: { sender: `${ISSUER}:U-other`, conversation: "slack|T1|C1|1.0" } });
   const a = await ask({ text: "q", policy: p.id });
   const task = await x.tx((y) => createTask(y, { title: "A request", assignee: { agent }, by: { kind: "system" }, authority: "external", provenance: { policy: p.id, ask: a.id } }));
   const row = await until("the box waits", async () => (await x.q("select s.id, s.gen from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
@@ -302,7 +303,8 @@ test("a bound run is handed mid-run only inputs of its own policy's root: anothe
   if (!inbox) throw new Error("the core serves no agent inbox");
   const by = (id: string) => ({ kind: "connector" as const, connection: "slack", externalId: id, attestedOwner: false });
   const own = await x.tx((y) => comment(y, task, { body: "a follow-up", by: by("U-asker"), provenance: { policy: p.id, ask: null } }));
-  await x.tx((y) => comment(y, task, { body: "someone else's words", by: by("U-other"), provenance: { policy: other.id, ask: null } }));
+  // The owner's words carry no policy: they wait for the next run.
+  await x.tx((y) => comment(y, task, { body: "the owner's words", by: x.owner }));
   await x.tx((y) => comment(y, task, { body: "a second follow-up", by: by("U-asker"), provenance: { policy: p.id, ask: null } }));
   const got = await inbox.next(await caller());
   expect(got?.map((c) => c.id)).toEqual([own]);
