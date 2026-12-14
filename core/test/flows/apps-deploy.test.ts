@@ -294,6 +294,40 @@ test("the owner turns a running app's module off: the app stops at once, not at 
   }
 }, 60_000);
 
+test("turning a module off stops a degraded app's services that still run, and leaves a stopped one alone", async () => {
+  const a = await runWorld();
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: true, app: "dash", gen: 1 });
+  const subject = { kind: "module" as const, module: "dash" };
+  const save = async (on: boolean) => {
+    const cur = (await a.core.settings.read(a.ws, [subject]))[0];
+    const r = await a.core.settings.ownerSave(a.ws, a.ownerId, [{ subject, value: { on }, base: cur?.rev ?? 0 }], "board");
+    if ("code" in r) throw new Error(`${r.code}: ${r.why}`);
+  };
+  const svc = (name: string, state: "running" | "exited") => ({ name, state, restarts: 0, exitCode: state === "exited" ? 1 : null, oom: false });
+  const as = (services: ReturnType<typeof svc>[]) => {
+    const s = a.fake.now.get("dash");
+    if (!s) throw new Error("dash is not running");
+    a.fake.now.set("dash", { ...s, state: "exited", healthy: false, services });
+  };
+  const unrouted = async () => (await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws]))[0]?.address === null;
+  try {
+    // Every service already stopped: the route goes, and nothing is stopped again.
+    as([svc("web", "exited"), svc("cache", "exited")]);
+    await save(false);
+    await until("the stopped app leaves the gate", unrouted, 10_000);
+    expect(a.fake.stops).toEqual([]);
+    await save(true);
+    // A failed sidecar makes the generation read as exited while its web and worker still run: they are stopped.
+    as([svc("web", "running"), svc("cache", "exited"), svc("writer", "running")]);
+    await save(false);
+    await until("the degraded app's running services stop", async () => a.fake.stops.length > 0, 10_000);
+    expect(a.fake.stops).toEqual([{ name: "dash", gen: 1, remove: false }]);
+  } finally {
+    await save(true);
+    await until("the module runs again", async () => a.host.registry.modules.has("dash"));
+  }
+}, 60_000);
+
 test("an agent reads every app, acts only on the apps it owns, and an app only on itself", async () => {
   const a = await runWorld();
   const dashBot = { module: "dash", agent: "dash-bot" };

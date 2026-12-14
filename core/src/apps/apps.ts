@@ -876,7 +876,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
 }
 
 /** Stops every running app whose module was switched off or that its module no longer declares (its data is kept),
- * whichever generation the launcher runs, routed or still proving itself. */
+ * whichever generation the launcher runs, routed or still proving itself, and a degraded one whose other services still run (a
+ * failed sidecar reads the whole generation as exited). */
 export async function retireApps(d: Pick<AppsHost, "ws" | "store" | "port">): Promise<void> {
   const { rows } = await d.store.pool.query(
     `select a.name from core.apps a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
@@ -886,7 +887,7 @@ export async function retireApps(d: Pick<AppsHost, "ws" | "store" | "port">): Pr
   for (const r of rows) {
     const name = String(r.name);
     const s = await d.port.status(name);
-    if (s?.state === "running") {
+    if (s && (s.state === "running" || s.services?.some((x) => x.state === "running"))) {
       await d.port.stop(name, s.gen);
       // The stopped generation leaves the gate, never a newer one a re-enabled app deployed meanwhile.
       await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen <= $3", [d.ws, name, s.gen]);
