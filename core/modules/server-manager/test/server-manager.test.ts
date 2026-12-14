@@ -145,7 +145,8 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     // Seen three hours ago, its current slot is due: checked once, offered with the hash and host key the check showed, and recorded.
     await rows(w, "update sm.machines set seen_at = now() - interval '3 hours'");
     const second = (await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] };
-    const items = second.result.due;
+    // The stand-in host also has a reboot pending, which its own flow offers beside the patch.
+    const items = second.result.due.filter((i) => i.run.action === "patch");
     expect(items).toHaveLength(1);
     const slotKey = String(items[0]?.run.slot);
     expect(items[0]?.run).toMatchObject({ machine: "vm-one", action: "patch", mode: "security", hash: expect.stringMatching(/^[0-9a-f]{64}$/), fingerprint: expect.stringMatching(/^SHA256:/), slot: expect.stringMatching(/^security\|/) });
@@ -173,7 +174,7 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     await call(w, agent, "server_manager_due", {});
     await rows(w, "update sm.machines set seen_at = now() - interval '3 hours'");
     const offered = (await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] };
-    expect(offered.result.due.map((i) => i.run.machine).sort()).toEqual(six.map((m) => m.name));
+    expect(offered.result.due.filter((i) => i.run.action === "patch").map((i) => i.run.machine).sort()).toEqual(six.map((m) => m.name));
     // Dropped from the settings, a machine's row (its readout, first-seen time and pending reboot) goes with it, so added again it is first seen anew and its quiet start applies.
     await rows(w, "update sm.machines set pending = 'p', pending_fingerprint = $1, noted_at = now() where machine = 'vm-a'", [PIN]);
     x.setMachines([six[1] as Record<string, unknown>]);
@@ -234,12 +235,13 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     const page = await fetch();
     const row = page.find((i) => i.row)?.row as { id: string; due: { run: Record<string, unknown> }[]; notes: string[] };
     expect(page).toContainEqual(expect.objectContaining({ table: "pass" }));
-    expect(row.due).toHaveLength(1);
-    expect(row.due[0]?.run).toMatchObject({ machine: "vm-one", action: "patch", mode: "security" });
+    const patches = row.due.filter((i) => i.run.action === "patch");
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.run).toMatchObject({ machine: "vm-one", action: "patch", mode: "security" });
     // Its announcement files one task for the Server Manager naming that run; a batch delivered again files nothing new.
     const event = { position: "77", source: "server-manager", connection: "server_manager", kind: "server_manager.due", actor: { kind: "connector", connection: "server_manager", externalId: "", attestedOwner: false }, body: { resource: row.id, kind: "server_manager.due", data: row } };
     const first = (await op("subscriber:server-manager.on_due", { events: [event] }, false)) as Record<string, unknown>[];
-    expect(first).toEqual([expect.objectContaining({ kind: "create_task", agent: "server-manager", markers: [`due:${row.id}`], body: expect.stringContaining(JSON.stringify(row.due[0]?.run)) })]);
+    expect(first).toEqual([expect.objectContaining({ kind: "create_task", agent: "server-manager", markers: [`due:${row.id}`], body: expect.stringContaining(JSON.stringify(patches[0]?.run)) })]);
     expect(await op("subscriber:server-manager.on_due", { events: [event] }, false)).toEqual(first);
   });
 
@@ -277,6 +279,24 @@ test("run records and reboot guards: a submitted run is read as cut off only whe
     expect(run.result).toMatchObject({ kind: "ok", result: { refused: "deferred" } });
     expect(await rows(w, "select pending, pending_fingerprint as fingerprint, offered_at from sm.machines where pending is not null")).toEqual([{ pending, fingerprint: PIN, offered_at: null }]);
     expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "done" }]);
+  });
+
+  await step("a reboot a check finds already pending enters the machine's flow once: offered in the window, or told once on a machine that asks", async () => {
+    const { w, agent } = await setup([{ ...VM, name: "vm-auto" }, { ...VM, name: "vm-ask", reboot_policy: "ask" }]);
+    const pending = pendingId(REBOOT_STATE);
+    await call(w, agent, "server_manager_check", {});
+    expect(await rows(w, "select machine, pending, pending_fingerprint as fingerprint from sm.machines where pending is not null order by machine")).toEqual([
+      { machine: "vm-ask", pending, fingerprint: PIN },
+      { machine: "vm-auto", pending, fingerprint: PIN },
+    ]);
+    await call(w, agent, "server_manager_check", {});
+    expect(await rows(w, "select count(*)::int as n from sm.machines where pending is not null and offered_at is null")).toEqual([{ n: 2 }]);
+    const due = (await call(w, agent, "server_manager_due", {})).result as { result: { due: { run: Record<string, unknown> }[]; notes: string[] } };
+    expect(due.result.due.map((i) => i.run)).toEqual([{ machine: "vm-auto", action: "reboot", pending_id: pending, fingerprint: PIN }]);
+    expect(due.result.notes.filter((n) => n.startsWith("vm-ask: a reboot is pending"))).toHaveLength(1);
+    const again = (await call(w, agent, "server_manager_due", {})).result as { result: { due: unknown[]; notes: string[] } };
+    expect(again.result.due).toEqual([]);
+    expect(again.result.notes.filter((n) => n.includes("a reboot is pending"))).toEqual([]);
   });
 
   await step("a machine that asks before it reboots reboots only from the owner's own press", async () => {

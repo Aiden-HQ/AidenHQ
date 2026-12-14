@@ -24,6 +24,9 @@ export async function checkOne(ctx: HostApi, m: Machine, refresh: boolean): Prom
   const r = ok(await svc(ctx, "POST", "/check", { name: m.name, refresh }), `checking ${m.name}`);
   const row = isMap(r.row) ? r.row : { name: m.name, state: "failed" };
   await db.putStatus(ctx.db.query, { machine: m.name, row, fingerprint: str(r.fingerprint) ?? null });
+  // A reboot the host already needs enters the machine's reboot flow; an id already noted keeps its clock and offered mark.
+  const pending = isMap(r.reboot) ? str(r.reboot.pending_id) : undefined;
+  if (r.ok === true && pending) await db.notePending(ctx.db.query, m.name, pending, { fingerprint: str(r.fingerprint) ?? null });
   return r;
 }
 

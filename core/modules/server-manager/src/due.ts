@@ -35,7 +35,7 @@ export function afterCheck(m: Machine, slot: Slot, r: Row, inWin: boolean, prior
   const count = typeof plan.count === "number" ? plan.count : 0;
   const why = !count ? "nothing to install" : readout.unattended_upgrades === true ? "unattended-upgrades patches this host" : "";
   if (why) return { end: { end: "finish", ok: true, detail: `checked: ${why}` } };
-  if (slot.kind === "security" && !inWin) return { end: { end: "wait" } };
+  if (!inWin) return { end: { end: "wait" } };
   if (typeof r.fingerprint !== "string") return { end: { end: "finish", ok: false, detail: "checked: the host presented no key to bind a run to" } };
   return { end: { end: "offer", item: { action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "patch", mode: slot.kind, hash: plan.hash, fingerprint: r.fingerprint, slot: `${slot.kind}|${slot.slot}` }, count } } };
 }
@@ -66,7 +66,7 @@ export const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
     const seenAt = await db.markSeen(q, m.name);
     const slot = dueFor(m, now, f.timeZone, await db.slotsOf(q, m.name, seenAt));
     const inWin = inWindow(m.quiet_start, m.quiet_end, now, f.timeZone);
-    // A security slot already checked while the window was shut stays due, and is not checked again until the window opens.
+    // A slot already checked while the window was shut stays due, and is not checked again until the window opens.
     const waiting = slot ? await db.slotWaiting(q, slot) : false;
     const claimed = slot && !(waiting && !inWin) && fitsRefresh(ctx) ? await (waiting ? db.resumeSlot(q, slot) : db.startSlot(q, slot)) : false;
     let known = held.get(m.name)?.fingerprint ?? null;
