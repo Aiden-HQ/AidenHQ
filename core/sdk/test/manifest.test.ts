@@ -344,6 +344,10 @@ describe("dotted tool references", () => {
     ["audience bot.react", summon({ audience: "bot.react" }), "sources.demo.summon.audience: bot.react is not a read tool of a connection of this module"],
     ["identity bot.react", refs({ attests: true, identity: "bot.react" }), "connections.demo.identity: identity bot.react must be a read tool of one of this module's connections"],
     ["identity not attesting", refs({ identity: "bot.peek" }), "connections.demo.identity: identity bot.peek must be a read tool of an attesting connection"],
+    // A tool name may hold dots: an exact read tool of the declaring connection is matched before any sibling.
+    ["identity a dotted local read", refs({ attests: true, identity: "users.info", tools: { read: ["list", "users.info"], write: ["post"], destructive: [] } }), null],
+    ["identity a dotted name no connection holds", refs({ attests: true, identity: "users.info" }), "connections.demo.identity: identity users.info must be a read tool of one of this module's connections"],
+    ["audience a dotted local read", refs({ tools: { read: ["list", "users.info"], write: ["post"], destructive: [] } }, { sources: { demo: { connection: "demo", summon: { audience: "users.info" } } } }), null],
     ["react bare, unchecked", summon({ react: "nope" }), null],
     ["react bot.react", summon({ react: "bot.react" }), null],
     ["react a read", summon({ react: "bot.peek" }), "sources.demo.summon.react: bot.peek is not a write tool of a connection of this module"],
