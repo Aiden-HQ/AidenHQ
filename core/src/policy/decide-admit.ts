@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { EligibleOffer, Principal, RequestCode, RequestPolicy, Tier } from "../kinds/index.ts";
 
 /** What admission decides on: the claim, who asks, the conversation's audience, the limits and the eligible offers. */
@@ -51,7 +52,7 @@ export function admitFollowUp(f: { policy: RequestPolicy | null; principal: Prin
   return offer ? { kind: "admit", offer } : { kind: "deny", code: "not_offered", why: "this service is no longer offered to this person here" };
 }
 
-export const sameSubject = (a: Principal, b: Principal): boolean => a.subject.issuer === b.subject.issuer && a.subject.id === b.subject.id;
+const sameSubject = (a: Principal, b: Principal): boolean => a.subject.issuer === b.subject.issuer && a.subject.id === b.subject.id;
 
 /**
  * The service a message names: an offer name standing as a word after the agent's mention (anywhere when the mention is not
@@ -72,14 +73,14 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The routing step's answer: one offer it names among those it was shown, or none (abstaining is quiet). */
 export function routedOffer(answer: string, offers: readonly EligibleOffer[]): EligibleOffer | null {
+  let v: unknown;
   try {
-    const v: unknown = JSON.parse(answer);
-    if (typeof v !== "object" || v === null || Array.isArray(v) || Object.keys(v).join() !== "offer") return null;
-    const name = (v as { offer: unknown }).offer;
-    return typeof name === "string" ? (offers.find((o) => o.name === name) ?? null) : null;
+    v = JSON.parse(answer);
   } catch {
     return null;
   }
+  const r = z.strictObject({ offer: z.string().nullable() }).safeParse(v);
+  return r.success && r.data.offer !== null ? (offers.find((o) => o.name === r.data.offer) ?? null) : null;
 }
 
 const RANK = { team: 1, anyone: 2 } as const;

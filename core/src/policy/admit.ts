@@ -13,7 +13,7 @@ import { policyFor, recordDecision, recordPolicy } from "./request.ts";
 /** A summons claim as admission reads it (`core.summon_claims`). */
 export type ClaimRef = { id: string; kind: "summon" | "represent"; connection: string; conversation: string; message: string; agent: AgentId; sender: { issuer: string; id: string }; policy: RequestPolicy | null };
 
-// Admission (spec §5): the settle run of a pending claim, after its exclusion check, decides whether the person asking gets a
+// Admission: the settle run of a pending claim, after its exclusion check, decides whether the person asking gets a
 // service and which. Authenticate, audience, limits, offers, pick one, record. The owner's own summons is not an outsider's
 // request: it files as it always has.
 
@@ -67,7 +67,7 @@ export async function admitClaim(tx: Tx, ws: WorkspaceId, claim: ClaimRef): Prom
     offers,
     named: namedOffer(first.text, offers.map((o) => o.name)),
   });
-  return land(tx, ws, claim, principal, decision, ask);
+  return land(tx, ws, claim, { principal, decision, ask });
 }
 
 /** A follow-up line on a claim: the same principal's, under the claim's own policy, or nothing. */
@@ -82,7 +82,7 @@ export async function admitLine(tx: Tx, ws: WorkspaceId, claim: ClaimRef, ask: s
     offers: policy ? await eligibleOffers(tx, ws, claim.agent, principal, await audienceOf(tx, ws, claim.conversation)) : [],
   });
   if (decision.kind === "legacy") return decision;
-  return land(tx, ws, claim, principal, decision, ask);
+  return land(tx, ws, claim, { principal, decision, ask });
 }
 
 /**
@@ -90,7 +90,7 @@ export async function admitLine(tx: Tx, ws: WorkspaceId, claim: ClaimRef, ask: s
  * strict `{ offer }`. Billed under its own key (the claim and message), so a retry never pays twice; abstaining, a lost or
  * malformed answer, or a refused reservation denies quietly. The admitted policy takes the call's spend.
  */
-export async function routeOffer(d: AdmissionDeps, ws: WorkspaceId, claim: ClaimRef, offers: EligibleOffer[]): Promise<AdmitDecision> {
+async function routeOffer(d: AdmissionDeps, ws: WorkspaceId, claim: ClaimRef, offers: EligibleOffer[]): Promise<AdmitDecision> {
   const first = await d.store.tx((tx) => openingOf(tx, ws, claim.id));
   const key = `route:${createHash("sha256").update(`${claim.id}:${first.position}`).digest("hex")}`;
   const listed = offers.map((o) => `- ${o.name}: ${o.brief.split("\n").find((l) => l.trim() !== "")?.trim().slice(0, 300) ?? o.name}`).join("\n");
@@ -103,7 +103,7 @@ export async function routeOffer(d: AdmissionDeps, ws: WorkspaceId, claim: Claim
   return d.store.tx(async (tx) => {
     const principal = await principalOf(tx, ws, claim.sender);
     const decision: AdmitDecision = chosen ? { kind: "admit", offer: chosen } : { kind: "deny", code: "not_offered", why: "the message asks for none of this agent's services" };
-    const landed = await land(tx, ws, claim, principal, decision, await askOfClaim(tx, ws, claim.id));
+    const landed = await land(tx, ws, claim, { principal, decision, ask: await askOfClaim(tx, ws, claim.id) });
     // The routing call is outsider work: once a policy exists it carries the call's spend toward the outsider share.
     const policy = await claimPolicy(tx, ws, claim.id);
     if (policy) await tx.query("update core.spend set policy_id = $3 where workspace_id = $1 and effect_key = $2 and attempt_id is null and policy_id is null", [ws, key, policy.id]);
@@ -113,7 +113,8 @@ export async function routeOffer(d: AdmissionDeps, ws: WorkspaceId, claim: Claim
 
 // Records the decision: an admission records the policy (the claim's own when it has one), binds the ask and names the
 // policy on the claim; every refusal leaves one decision row.
-async function land(tx: Tx, ws: WorkspaceId, claim: ClaimRef, principal: Principal, d: AdmitDecision, ask: string | null): Promise<AdmitDecision> {
+async function land(tx: Tx, ws: WorkspaceId, claim: ClaimRef, o: { principal: Principal; decision: AdmitDecision; ask: string | null }): Promise<AdmitDecision> {
+  const { principal, decision: d, ask } = o;
   if (d.kind === "admit") {
     const policy =
       claim.policy ??
@@ -143,7 +144,7 @@ async function land(tx: Tx, ws: WorkspaceId, claim: ClaimRef, principal: Princip
 const lineWho = (p: Principal, claim: ClaimRef, ask: string) => ({ sender: subjectKey(p), conversation: claim.conversation, key: ask });
 
 /** How a principal's budget and release recipients name them: `<issuer>:<id>`. */
-export const subjectKey = (p: Principal): string => `${p.subject.issuer}:${p.subject.id}`;
+const subjectKey = (p: Principal): string => `${p.subject.issuer}:${p.subject.id}`;
 
 const ClaimEvents = z.object({ events: z.array(z.coerce.bigint()) });
 const Opening = z.looseObject({ text: z.string().optional() });
@@ -173,11 +174,11 @@ async function claimPolicy(tx: Tx, ws: WorkspaceId, claim: string): Promise<Requ
 }
 
 /**
- * The cutover to real admission (spec §2): a claim filed for someone other than the owner before admission existed carries no
+ * The cutover to real admission: a claim filed for someone other than the owner before admission existed carries no
  * policy. Each is closed and its task's running attempt superseded; the task keeps its history, and the person's next line is
  * admitted afresh. Idempotent: after admission every filed outsider claim carries a policy, so later starts find none.
  */
-export async function cutoverLegacyClaims(store: Store, stopTask: (tx: Tx, ws: WorkspaceId, task: TaskId) => Promise<unknown>): Promise<number> {
+export async function cutoverUnboundClaims(store: Store, stopTask: (tx: Tx, ws: WorkspaceId, task: TaskId) => Promise<unknown>): Promise<number> {
   let closed = 0;
   for (const ws of await workspaces(store)) {
     const { rows } = await store.pool.query("select id, task_id from core.summon_claims where workspace_id = $1 and state = 'filed' and policy_id is null", [ws]);

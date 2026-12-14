@@ -29,7 +29,7 @@ function outsideOf(c: Ctx): Outside {
 }
 // The asker's email, as the identity source verified it: never an argument.
 function emailOf(o: Outside): string {
-  const email = z.email().safeParse((o.principal as { email?: unknown }).email);
+  const email = z.email().safeParse(o.principal.email);
   if (!email.success) throw new Refused("no_verified_email: this person's email isn't verified by the workspace's identity source, so no invitation can be sent to them. Offer them times instead");
   return email.data;
 }
@@ -39,13 +39,13 @@ const duration = z.number().int().refine((m) => DURATIONS.some((d) => d === m), 
 const instant = z.iso.datetime({ offset: true }).describe("ISO-8601 date-time with offset, as calendar_available_slots answered it");
 
 /** The owner's open slots of `minutes` in `[from, to]`, each at most one per day, within the bookable hours. */
-async function openSlots(c: Ctx, minutes: number, from: number, to: number, now: number): Promise<{ timezone: string; slots: { start: string; end: string }[] }> {
+async function openSlots(c: Ctx, minutes: number, { from, to, now }: { from: number; to: number; now: number }): Promise<{ timezone: string; slots: { start: string; end: string }[] }> {
   const { events, timeZone } = await rawEvents(c.g, new Date(from - DAY_MS).toISOString(), new Date(to + DAY_MS).toISOString());
   const args: FindTimesArgs = { duration_min: minutes, window_start: new Date(from).toISOString(), window_end: new Date(to).toISOString(), required: [], working_hours: weekdays, owner_hours: "strict", min_notice_hours: NOTICE_HOURS, timezone: timeZone };
   return { timezone: timeZone, slots: findTimes(args, events, [], now, timeZone).map((s) => ({ start: s.start, end: s.end })) };
 }
 // A time the asker may book: one the slots for its exact span would offer, inside the horizon.
-async function assertBookable(c: Ctx, start: string, end: string, except: string | undefined, now: number): Promise<void> {
+async function assertBookable(c: Ctx, { start, end }: { start: string; end: string }, { except, now }: { except?: string; now: number }): Promise<void> {
   const [s, e] = [Date.parse(start), Date.parse(end)];
   const minutes = (e - s) / 60_000;
   if (!DURATIONS.some((d) => d === minutes)) throw new Refused(`a booking lasts one of ${DURATIONS.join(", ")} minutes`);
@@ -82,7 +82,7 @@ export const outsideReads: Record<string, Read> = {
     async (a, c) => {
       outsideOf(c);
       const now = Date.now();
-      const { timezone, slots } = await openSlots(c, a.duration_min, now, now + (a.days ?? 7) * DAY_MS, now);
+      const { timezone, slots } = await openSlots(c, a.duration_min, { from: now, to: now + (a.days ?? 7) * DAY_MS, now });
       // One per day, earliest first: what a person picks from.
       const days = new Set<string>();
       const out = slots.sort((x, y) => Date.parse(x.start) - Date.parse(y.start)).filter((s) => !days.has(s.start.slice(0, 10)) && Boolean(days.add(s.start.slice(0, 10)))).slice(0, MAX_SLOTS);
@@ -105,7 +105,7 @@ export const outsideWrites: Record<string, Write> = {
       const id = eventIdFor("primary", `outside:${o.ask ?? o.policy}`);
       const made = await c.g.get(GEvent, eventsUrl(c.g, id)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
       if (made) throw new Refused(`this booking was already made (event ${id})`);
-      await assertBookable(c, a.start, a.end, undefined, now);
+      await assertBookable(c, a, { now });
       const owner = await c.owner();
       const body = {
         id,
@@ -131,7 +131,7 @@ export const outsideWrites: Record<string, Write> = {
       const start = held.start?.dateTime;
       if (!start || Date.parse(start) <= now) throw new Refused("that meeting has already started or passed");
       if (a.transition === "cancel") return { requests: [request("DELETE", eventsUrl(c.g, a.id), { query: { sendUpdates: "all" } })] };
-      await assertBookable(c, a.start, a.end, held.id, now);
+      await assertBookable(c, a, { except: held.id, now });
       return { requests: [request("PATCH", eventsUrl(c.g, a.id), { query: { sendUpdates: "all" }, body: { start: { dateTime: a.start }, end: { dateTime: a.end } }, ...(held.etag ? { headers: { "if-match": held.etag } } : {}) })] };
     },
   ),

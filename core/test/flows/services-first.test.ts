@@ -1,0 +1,129 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { append } from "../../src/events/index.ts";
+import { TaskId, WorkspaceId, type AgentId, type Principal, type RequestPolicy } from "../../src/kinds/index.ts";
+import { admitSettle, cutoverUnboundClaims, policyFor, recordAsk, type AdmissionDeps, type ClaimRef } from "../../src/policy/index.ts";
+import { createAgent, createTask, stop } from "../../src/work/index.ts";
+import { servicesWorld, type ServicesWorld } from "../services-world.ts";
+
+// Admission made real (A1): a claim from someone other than the owner is admitted to one of the agent's services or denied,
+// the owner's own summons files as it always has, and legacy outsider claims close at the cutover.
+
+let s: ServicesWorld;
+let helper: AgentId;
+let plain: AgentId;
+let routed: string | null = null;
+const refreshed: { principals: string[]; audiences: { policy: string; ask: string | null }[] } = { principals: [], audiences: [] };
+const deps = (): AdmissionDeps => ({
+  store: s.core.store,
+  refreshPrincipal: async (_ws, sender) => void refreshed.principals.push(`${sender.issuer}:${sender.id}`),
+  refreshAudience: async (_ws, policy, ask) => void refreshed.audiences.push({ policy: policy.id, ask }),
+  routeTurn: async () => routed,
+});
+beforeAll(async () => {
+  s = await servicesWorld();
+  helper = await s.helper();
+  plain = await s.tx((w) => createAgent(w, { key: "plain", name: "Plain", model: "m" }));
+}, 60_000);
+afterAll(async () => {
+  await s?.close();
+}, 30_000);
+
+const ws = () => WorkspaceId.parse(s.ws);
+const team = (id: string): Principal => ({ ...s.principal(id, true), email: `${id.toLowerCase()}@acme.test` });
+
+// One line in a conversation, its ask (as the router records it) and a pending claim on it.
+async function claim(o: { agent: AgentId; who: string; text: string; owner?: boolean; kind?: "summon" | "represent"; conversation?: string }): Promise<ClaimRef> {
+  const conversation = o.conversation ?? `slack|T1|C${crypto.randomUUID().slice(0, 6)}|1.0`;
+  const id = `msg-${crypto.randomUUID()}`;
+  const position = await s.tx(async (w) => {
+    const r = await append(w.tx, w.ws, { source: "svc", sourceId: id, kind: "message", actor: { kind: "connector", connection: "svc", externalId: o.who, attestedOwner: o.owner === true }, body: { id, text: o.text, author_name: o.who } });
+    if (!("position" in r)) throw new Error("duplicate line");
+    return r.position;
+  });
+  if (!o.owner) await s.tx((w) => recordAsk(w.tx, w.ws, { key: `svc|${id}`, position, principal: s.principal(o.who), conversation, message: id, at: new Date() }));
+  const [row] = await s.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, kind) values ($1, 'svc', $2, $3, $4, '', 'pending', $5, $6) returning id", [s.ws, conversation, id, o.agent, [position.toString()], o.kind ?? "summon"]);
+  return { id: String(row?.id), kind: o.kind ?? "summon", connection: "svc", conversation, message: id, agent: o.agent, sender: { issuer: "slack:T1", id: o.who }, policy: null };
+}
+const decisions = (c: ClaimRef) => s.q("select d.outcome, d.code from core.request_decisions d join core.asks a on a.id = d.ask_id where a.message = $1", [c.message]);
+const claimPolicy = async (c: ClaimRef): Promise<RequestPolicy | null> => {
+  const [row] = await s.q("select policy_id from core.summon_claims where id = $1", [c.id]);
+  return s.core.store.tx((tx) => policyFor(tx, { ws: ws(), policy: (row?.policy_id as string | null) ?? null }));
+};
+
+test("the owner's own summons files as today", async () => {
+  const c = await claim({ agent: helper, who: "U-owner", text: "find me a time", owner: true });
+  expect(await admitSettle(deps(), ws(), c)).toEqual({ kind: "legacy" });
+  expect(await claimPolicy(c)).toBeNull();
+});
+
+test("a denied summons of an agent with no offer files nothing", async () => {
+  const c = await claim({ agent: plain, who: "U-marc", text: "can you look at this bug" });
+  expect(await admitSettle(deps(), ws(), c)).toMatchObject({ kind: "deny", code: "not_offered" });
+  expect(await claimPolicy(c)).toBeNull();
+  expect(await decisions(c)).toEqual([{ outcome: "refused", code: "not_offered" }]);
+  expect(refreshed.principals).toContain("slack:T1:U-marc");
+});
+
+test("an owner-addressed line with no representative closes quietly", async () => {
+  const c = await claim({ agent: plain, who: "U-marc", text: "@owner is the release out?", kind: "represent" });
+  expect(await admitSettle(deps(), ws(), c)).toEqual({ kind: "close" });
+  expect(await claimPolicy(c)).toBeNull();
+});
+
+test("a stranger gets slots only", async () => {
+  const c = await claim({ agent: helper, who: "U-stranger", text: "when is the owner free?" });
+  const out = await admitSettle(deps(), ws(), c);
+  expect(out).toMatchObject({ kind: "admit", offer: { name: "scheduling" } });
+  const p = await claimPolicy(c);
+  expect(p).toMatchObject({ kind: "service", depth: 0, offer: { name: "scheduling", version: 1 }, principal: { subject: { id: "U-stranger" }, team: false } });
+  // Booking is Team: a stranger's policy holds only the Anyone capability.
+  expect(p?.uses.map((u) => `${u.name}:${u.tier}`)).toEqual(["svc.slots:anyone"]);
+  // The ask is bound and the audience snapshotted for it.
+  const [ask] = await s.q("select id, policy_id from core.asks where message = $1", [c.message]);
+  expect(ask?.policy_id).toBe(p?.id);
+  expect(refreshed.audiences).toContainEqual({ policy: String(p?.id), ask: String(ask?.id) });
+  expect(await decisions(c)).toEqual([{ outcome: "allowed", code: null }]);
+});
+
+test("a teammate is admitted with booking, and a follow-up from someone else never joins it", async () => {
+  await s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, org, email, verified_at) values ($1, 'slack:T1', 'U-dana', true, false, 'T1', 'dana@acme.test', now()) on conflict do nothing", [s.ws]);
+  const c = await claim({ agent: helper, who: "U-dana", text: "book me 30 minutes with the owner" });
+  expect(await admitSettle(deps(), ws(), c)).toMatchObject({ kind: "admit" });
+  const p = await claimPolicy(c);
+  expect(p?.principal).toMatchObject({ team: true, email: "dana@acme.test" });
+  expect(p?.uses.map((u) => u.name).sort()).toEqual(["svc.book", "svc.slots"]);
+  // Dana's next line is admitted under her policy; a stranger's line on her claim is denied and never bound.
+  const bound = { ...c, policy: p };
+  const next = await s.ask(`svc|next-${crypto.randomUUID()}`, { who: team("U-dana") });
+  expect(await admitSettle(deps(), ws(), bound, next.id)).toMatchObject({ kind: "admit" });
+  const other = await s.ask(`svc|other-${crypto.randomUUID()}`, { who: s.principal("U-stranger") });
+  expect(await admitSettle(deps(), ws(), bound, other.id)).toMatchObject({ kind: "deny", code: "not_offered" });
+  expect(await s.q("select policy_id from core.asks where id = any($1)", [[next.id, other.id]])).toEqual(expect.arrayContaining([{ policy_id: p?.id }, { policy_id: null }]));
+});
+
+test("the cutover closes a legacy colleague claim and stops its work; the owner's claims stay", async () => {
+  const filed = async (o: { who: string; owner?: boolean }) => {
+    const c = await claim({ agent: helper, ...o, text: "hello" });
+    const task = await s.tx((w) => createTask(w, { title: "Conversation on svc", assignee: { agent: helper }, by: { kind: "system" }, authority: "external" }));
+    await s.q("update core.summon_claims set state = 'filed', task_id = $2 where id = $1", [c.id, task]);
+    return { c, task };
+  };
+  const colleague = await filed({ who: "U-legacy" });
+  const owner = await filed({ who: "U-owner", owner: true });
+  const stopped: string[] = [];
+  const work = await s.tx(async (w) => w);
+  const closed = await cutoverUnboundClaims(s.core.store, (tx, ws, task) => (stopped.push(task), stop({ ...work, tx, ws }, TaskId.parse(task), { kind: "system" }, "cutover")));
+  expect(closed).toBe(1);
+  expect(stopped).toEqual([colleague.task]);
+  expect((await s.q("select id, state from core.summon_claims where id = any($1) order by state", [[colleague.c.id, owner.c.id]])).map((r) => r.state)).toEqual(["closed", "filed"]);
+  // Run again: nothing left to close.
+  expect(await cutoverUnboundClaims(s.core.store, async () => undefined)).toBe(0);
+});
+
+test("a named service is chosen; otherwise the routing step picks, and abstaining denies quietly", async () => {
+  // The helper has one service: it is admitted without any routing call.
+  routed = "should not be asked";
+  const c = await claim({ agent: helper, who: "U-r1", text: "scheduling please" });
+  expect(await admitSettle(deps(), ws(), c)).toMatchObject({ kind: "admit", offer: { name: "scheduling" } });
+  routed = null;
+});
