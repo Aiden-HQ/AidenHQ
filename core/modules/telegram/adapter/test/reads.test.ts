@@ -111,3 +111,61 @@ test("chat_info returns the other party's bio and, only when asked, profile phot
   expect(fake.calls.find((c) => c._ === "downloadFile")).toMatchObject({ file_id: 910 });
   expect(fake.calls.filter((c) => READ_STATE_METHODS.has(c._))).toEqual([]);
 });
+
+test("numeric ids returned by a tool are accepted back as number inputs", async () => {
+  const fake = new FakeTd()
+    .on("getChats", { chat_ids: [chat.id] })
+    .on("getChat", chat)
+    .on("getChatHistory", { messages: [msg(2), msg(1)] })
+    .on("searchChatMessages", { messages: [msg(1)] })
+    .on("getMessage", msg(2))
+    .on("getRepliedMessage", msg(1))
+    .on("getSupergroupFullInfo", { description: "desc", member_count: 5 })
+    .on("getScopeNotificationSettings", { mute_for: 0 });
+  const client = await readClient(fake);
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+    expect(!!r.isError, `${name}: ${r.content[0]!.text}`).toBe(false);
+    return r.content[0]!.text;
+  };
+
+  // The ids the tools return are numbers; pass them straight back as numbers.
+  const chats = (JSON.parse(await call("telegram_list_chats", {})) as { chats: { id: number }[] }).chats;
+  const chat_id = chats[0]!.id;
+  expect(typeof chat_id).toBe("number");
+  const page = (JSON.parse(await call("telegram_read_chat", { chat_id })) as { messages: { id: number; chat_id: number }[] }).messages;
+  expect(page).toHaveLength(2);
+  expect(page[0]!.chat_id).toBe(chat_id);
+  const message_id = page[0]!.id;
+  expect(typeof message_id).toBe("number");
+
+  const older = (JSON.parse(await call("telegram_read_chat", { chat_id, before_message_id: message_id })) as { messages: { id: number }[] }).messages;
+  expect(older.map((m) => m.id)).toEqual([1]);
+  expect(fake.calls.filter((c) => c._ === "getChatHistory").at(-1)).toMatchObject({ chat_id: chat.id, from_message_id: message_id });
+
+  const found = (JSON.parse(await call("telegram_search", { query: "hello", chat_id })) as { messages: { id: number }[] }).messages;
+  expect(found).toHaveLength(1);
+  expect(fake.calls.filter((c) => c._ === "searchChatMessages").at(-1)).toMatchObject({ chat_id: chat.id });
+
+  const got = (JSON.parse(await call("telegram_get_message", { chat_id, message_id })) as { message: { id: number; chat_id: number } }).message;
+  expect(got).toMatchObject({ id: message_id, chat_id });
+  expect(fake.calls.filter((c) => c._ === "getMessage").at(-1)).toMatchObject({ chat_id: chat.id, message_id });
+
+  const info = JSON.parse(await call("telegram_chat_info", { chat_id })) as { id: number };
+  expect(info.id).toBe(chat.id);
+  expect(fake.calls.filter((c) => c._ === "getChat").at(-1)).toMatchObject({ chat_id: chat.id });
+
+  // The same ids as strings still work and reach TDLib as the same numbers.
+  await call("telegram_read_chat", { chat_id: String(chat_id), before_message_id: String(message_id) });
+  expect(fake.calls.filter((c) => c._ === "getChatHistory").at(-1)).toMatchObject({ chat_id: chat.id, from_message_id: message_id });
+
+  // Strict at the boundary: floats, negative message ids and non-digit strings are refused.
+  const refused = async (args: Record<string, unknown>) => {
+    const r = (await client.callTool({ name: "telegram_get_message", arguments: args })) as { isError?: boolean; content: { text: string }[] };
+    expect(r.isError).toBe(true);
+    expect(r.content[0]!.text).toContain("Input validation error");
+  };
+  await refused({ chat_id, message_id: -1 });
+  await refused({ chat_id, message_id: 1.5 });
+  await refused({ chat_id: "-100123x", message_id });
+});

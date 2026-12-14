@@ -15,8 +15,8 @@ type Chat = Td.chat;
 
 export const NOT_CONNECTED = "Telegram isn't connected: pair it from its setup page";
 
-export const chatId = z.string().regex(/^-?[0-9]{1,20}$/);
-export const msgId = z.string().regex(/^[0-9]{1,20}$/);
+export const chatId = z.union([z.string().regex(/^-?[0-9]{1,20}$/), z.number().int()]);
+export const msgId = z.union([z.string().regex(/^[0-9]{1,20}$/), z.number().int().min(0)]);
 // The kernel appends the agent signature after the agent writes; Telegram itself refuses a message over 4096 rendered characters (a definite, loud failure).
 export const messageText = z.string().min(1).max(8192);
 
