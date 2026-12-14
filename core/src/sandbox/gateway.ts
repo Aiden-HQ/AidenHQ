@@ -266,13 +266,26 @@ async function recordLostArguments(store: Store, ws: WorkspaceId, lost: { affini
 
 const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
+// A tool's name wherever its route puts it: top-level (Responses, Anthropic), nested under `function` (Chat Completions).
+function toolName(t: unknown): string | undefined {
+  if (!isMap(t)) return undefined;
+  if (typeof t["name"] === "string") return t["name"];
+  const fn = t["function"];
+  return isMap(fn) && typeof fn["name"] === "string" ? fn["name"] : undefined;
+}
+
 // Every name a surviving tool answers to, including a namespace's members.
 function keptToolNames(kept: unknown[]): Set<string> {
   const names = new Set<string>();
   for (const t of kept) {
-    if (!isMap(t)) continue;
-    if (typeof t["name"] === "string") names.add(t["name"]);
-    if (Array.isArray(t["tools"])) for (const m of t["tools"]) if (isMap(m) && typeof m["name"] === "string") names.add(m["name"]);
+    const name = toolName(t);
+    if (name !== undefined) names.add(name);
+    if (isMap(t) && Array.isArray(t["tools"])) {
+      for (const m of t["tools"]) {
+        const member = toolName(m);
+        if (member !== undefined) names.add(member);
+      }
+    }
   }
   return names;
 }
@@ -291,7 +304,7 @@ function reconcileToolChoice(body: Record<string, unknown>, kept: unknown[]): Re
     if ((type === "required" || type === "any") && kept.length === 0) return error(400, "bad_request", "tool_choice requires a tool, but this harness runs none of the request's tools");
     return;
   }
-  const name = isMap(choice) && typeof choice["name"] === "string" ? choice["name"] : undefined;
+  const name = toolName(choice);
   const exists = name !== undefined ? keptToolNames(kept).has(name) : kept.some((t) => isMap(t) && t["type"] === type);
   if (!exists) return error(400, "bad_request", `tool_choice names ${(name ?? type).slice(0, 80)}, a tool this harness does not run`);
 }

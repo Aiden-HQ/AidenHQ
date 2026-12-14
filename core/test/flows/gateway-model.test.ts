@@ -480,6 +480,16 @@ test("dropped tools: the choice follows the surviving tools and the warnings sta
   expect(w.or.requests.at(-1)?.body["tool_choice"]).toBe("required");
   expect(w.or.requests.at(-1)?.body["tools"]).toEqual([{ type: "function", name: "f" }]);
 
+  // Chat Completions nests a tool's name under `function`: a choice naming an absent or dropped function is refused,
+  // never satisfied by any other surviving function.
+  const absent = { model: MODEL, messages: [], tools: [{ type: "function", function: { name: "keep" } }, { type: "web_search" }], tool_choice: { type: "function", function: { name: "gone" } } };
+  expect((await w.post("/api/v1/chat/completions", absent)).status).toBe(400);
+  // A choice naming the function that survives is left as written.
+  reply();
+  await (await w.post("/api/v1/chat/completions", { ...absent, tool_choice: { type: "function", function: { name: "keep" } } })).text();
+  expect(w.or.requests.at(-1)?.body["tools"]).toEqual([{ type: "function", function: { name: "keep" } }]);
+  expect(w.or.requests.at(-1)?.body["tool_choice"]).toEqual({ type: "function", function: { name: "keep" } });
+
   // A large array of dropped entries writes a bounded number of warnings and one aggregate line.
   const said: string[] = [];
   const record = (...args: unknown[]) => void said.push(args.map(String).join(" "));
