@@ -114,6 +114,18 @@ test("a stale membership is looked up again", async () => {
   expect((await principal("UANN")).team).toBe(false);
 });
 
+test("a membership revoked after admission makes the bound policy's principal anyone, with no email", async () => {
+  people.UANN = member();
+  await refreshPrincipal(deps(), s.ws, who("UANN"));
+  const p = await s.policy(agent, { conversation: "principal|revoked", principal: await principal("UANN") });
+  expect(p.principal).toMatchObject({ team: true, email: "ann@acme.test" });
+  // The source now says they left: the next decision on the admitted policy reads them as anyone.
+  clock = new Date(clock.getTime() + LOOKUP_AFTER_MS + 1);
+  people.UANN = member({ member: false, email: null });
+  await refreshPrincipal(deps(), s.ws, who("UANN"));
+  expect(await s.tx((w) => currentPrincipal(w.tx, w.ws, p, clock))).toMatchObject({ subject: who("UANN"), team: false, email: null, org: null, verifiedAt: null });
+});
+
 test("team holds for exactly TEAM_FRESH after the lookup", () => {
   const facts = { issuer: T1, member: true, guest: false, org: "T1", verified_at: new Date(0) };
   const id = { issuer: T1, org: "T1" };
