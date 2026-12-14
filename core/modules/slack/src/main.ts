@@ -315,7 +315,7 @@ const TOOLS = {
   slack_user: {
     conversation_audience: {
       description: "The kernel's own: everyone in a summoned Slack conversation of the instance bot's workspace, each with the facts slack_live.user_identity gives, `agent` for this instance's own bots, and `complete` false when the conversation is larger than it lists. The owner's own DM is asked of Slack with the owner's sign-in.",
-      input_schema: { type: "object", required: ["conversation"], additionalProperties: false, properties: { conversation: { type: "string", description: "the summoned conversation (the kernel's key)" }, message: { type: "string", description: "the asking message's id" } } },
+      input_schema: { type: "object", required: ["conversation"], additionalProperties: false, properties: { conversation: { type: "string", description: "the summoned conversation (the kernel's key)" }, message: { type: "string", description: "the asking message's id" }, account: { type: "string", description: "the Slack sign-in the summons came through" } } },
     },
     add_reaction: {
       description: "React on a Slack message as the owner's own sign-in (the kernel's acknowledgement 👀 of a summons in the owner's own chat). `message` is the message id, <channel>:<ts>.",

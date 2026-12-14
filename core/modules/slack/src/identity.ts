@@ -107,8 +107,9 @@ export async function conversationAudience(input: unknown, ctx: Host, account = 
 async function ownerDm(ctx: Host, account: string, home: Home, channel: string): Promise<string[]> {
   const owner = (await ownerOf(ctx)).user;
   const api = envFor(ctx, account).api;
-  const me = await api("auth.test");
-  if (!owner || str(me.team_id) !== home.team || str(me.user_id) !== owner) throw new Refused("the owner's Slack sign-in here is not the paired owner in the bot's workspace");
+  // Both asked now, not from a cache: the bot's workspace (where the owner is paired) and who this sign-in is.
+  const [bot, me] = await Promise.all([botCall(ctx, "auth.test"), api("auth.test")]);
+  if (!owner || str(bot.team_id) !== home.team || str(me.team_id) !== home.team || str(me.user_id) !== owner) throw new Refused("the owner's Slack sign-in here is not the paired owner in the bot's workspace");
   const info = (await api("conversations.info", { channel })).channel;
   const peer = isObj(info) ? str(info.user) : undefined;
   if (!isObj(info) || info.id !== channel || info.is_im !== true || !peer || !USER.test(peer) || peer === owner) throw new Refused("that conversation is not a direct message between the owner and one other person");

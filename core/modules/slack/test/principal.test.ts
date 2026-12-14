@@ -43,7 +43,7 @@ test("a deleted user, a bot or nobody is no member", () => {
 });
 
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: JSON.stringify(v) });
-function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { malformed?: boolean; me?: Record<string, unknown>; dm?: Record<string, unknown> } = {}) {
+function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { malformed?: boolean; me?: Record<string, unknown>; dm?: Record<string, unknown>; botTeam?: string } = {}) {
   const calls: string[] = [];
   const tokens: string[] = [];
   const ctx: Host = {
@@ -59,7 +59,7 @@ function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { m
           if (method === "conversations.info") return reply({ ok: true, channel: { id: u.searchParams.get("channel"), is_im: true, user: "UCOLL", ...o.dm } });
           return reply({ ok: false, error: "unknown_method" });
         }
-        if (method === "auth.test") return reply({ ok: true, team_id: "T1", user_id: "UBOT" });
+        if (method === "auth.test") return reply({ ok: true, team_id: o.botTeam ?? "T1", user_id: "UBOT" });
         if (method === "users.info") {
           const user = users[u.searchParams.get("user") ?? ""];
           return reply(user === undefined ? { ok: false, error: "user_not_found" } : user === "down" ? { ok: false, error: "internal_error" } : { ok: true, user });
@@ -163,6 +163,8 @@ test("an owner DM Slack can't vouch for has no audience", async () => {
   // The sign-in is someone else, or in another workspace.
   await expect(dm({ me: { user_id: "UOTHER" } })).rejects.toThrow("not the paired owner");
   await expect(dm({ me: { team_id: "T2" } })).rejects.toThrow("not the paired owner");
+  // The bot has moved to another workspace since its home (T1, cached above) was read: the pairing is not this workspace's.
+  await expect(dm({ botTeam: "T2" })).rejects.toThrow("not the paired owner");
   // Not a one-to-one DM, another conversation, no other side, the owner on both sides, or an id that is no user.
   await expect(dm({ dm: { is_im: false } })).rejects.toThrow("not a direct message");
   await expect(dm({ dm: { id: "D7" } })).rejects.toThrow("not a direct message");

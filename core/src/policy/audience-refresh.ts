@@ -32,7 +32,10 @@ export async function refreshAudience(d: AudienceDeps, ws: WorkspaceId, policy: 
   const tool = connection ? d.audienceOf(connection) : undefined;
   if (!tool) return drop();
   // ignore: an audience that can't be read is left missing, and the delivery check refuses on that (fail closed)
-  const got = AudienceAnswer.safeParse(await d.read(tool, { conversation, message: String(row.message) }).catch(() => undefined));
+  // The account the conversation came in through (its newest summons): an audience read as another account's sign-in sees another workspace.
+  const claimed = await d.store.tx(async (tx) => (await tx.query("select account from core.summon_claims where workspace_id = $1 and conversation = $2 order by opened_at desc limit 1", [ws, conversation])).rows[0]?.account);
+  const account = typeof claimed === "string" && claimed ? { account: claimed } : {};
+  const got = AudienceAnswer.safeParse(await d.read(tool, { conversation, message: String(row.message), ...account }).catch(() => undefined));
   if (!got.success) return drop();
   // Only the identity source states who is a member; anyone else's answer only lists who is there.
   const attests = d.identityOf(connection) !== undefined;
