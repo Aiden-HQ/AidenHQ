@@ -2,9 +2,6 @@
 // what to write and why; `record.ts` writes it in one transaction. Nothing here reads a clock or a database.
 import type { Finding, ScanResult } from "./result.ts";
 
-/** A row the module already holds for the grype tool: present, or settled out of scope (a fresh clean scan can revive it). */
-export type Known = { target: string; package: string; version: string; vuln_id: string; present: boolean; outOfScope: boolean };
-
 type Retire = { target: string; replacement: string | null; reason: string; carried: string[] };
 export type Plan = {
   /** Targets scanned clean: their findings are present, and every other known row of the target is resolved gone. */
@@ -36,7 +33,7 @@ export function imageRepository(target: string): string | null {
   return ref || null;
 }
 
-export function settle(result: ScanResult, known: Known[], nowMs: number): Plan {
+export function settle(result: ScanResult, present: readonly string[], nowMs: number): Plan {
   const plan: Plan = { sync: [], retire: [], unverified: [], skipped: [], stale: null, failure: null };
   const fresh = result.finishedAt !== null && nowMs - Date.parse(result.finishedAt) < STALE_MS;
   if (!fresh) plan.stale = result.finishedAt ? `the inventory is from ${result.finishedAt}: is the SBOM step running?` : "no inventory yet";
@@ -59,7 +56,7 @@ export function settle(result: ScanResult, known: Known[], nowMs: number): Plan 
   }
 
   if (fresh) {
-    const presentTargets = [...new Set(known.filter((k) => k.present).map((k) => k.target))].sort();
+    const presentTargets = [...new Set(present)].sort();
     const failedImage = result.targets.some((t) => t.target.startsWith("image:") && !t.outOfScope && !clean.has(t.target));
     for (const target of presentTargets) {
       if (listed.has(target)) continue;

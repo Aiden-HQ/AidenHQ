@@ -335,6 +335,266 @@ test("a pass settles a target holding more findings than one page, creating, upd
   s.release();
 });
 
+test("a 20,000-finding pass settles in bounded statements and preserves every finding transition", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+
+  let statements = 0;
+  const q = (sql: string, params: unknown[] = []) => {
+    statements += 1;
+    return s.query(sql, params);
+  };
+  const db: HostApi["db"] = {
+    query: q,
+    tx: (fn) => s.db.tx(async ({ query }) => fn({ query: (sql, params) => { statements += 1; return query(sql, params); } })),
+  };
+  const txRecord = (pass: Parameters<typeof record>[1], at: Date) => s.db.tx(({ query }) => record((sql, params) => { statements += 1; return query(sql, params); }, pass, at));
+
+  const bigInitial = (i: number, over: Row = {}) => finding("image:big", { target_kind: "image", finding_id: `big-${i}`, package: `pkg-${String(i).padStart(5, "0")}`, version: "1.0.0", vuln_id: `CVE-2026-${String(i).padStart(5, "0")}`, severity: "high", fixed_version: "1.0.1", fix_state: "fixed", epss: i >= 20 && i < 30 ? 0.2 : 0.05, epss_percentile: 0.5, ...over });
+  const bigNext = (i: number) => {
+    if (i < 10) return bigInitial(i, { severity: "critical", fixed_version: "1.0.2", epss: 0.2, epss_percentile: 0.9 });
+    if (i < 20) return bigInitial(i, { epss: 0.2, epss_percentile: 0.9 });
+    if (i < 30) return bigInitial(i, { epss: 0.05, epss_percentile: 0.2 });
+    return bigInitial(i);
+  };
+  const bigNew = Array.from({ length: 10 }, (_, i) => finding("image:big", { target_kind: "image", finding_id: `big-new-${i}`, package: `newpkg-${i}`, version: "1.0.0", vuln_id: `CVE-NEW-${i}`, severity: "medium", fixed_version: null, fix_state: null, epss: 0.01, epss_percentile: 0.1 }));
+  const bigInitialList = Array.from({ length: 20_000 }, (_, i) => bigInitial(i));
+  const bigNextList = [
+    ...Array.from({ length: 20_000 }, (_, i) => i).filter((i) => i < 40 || i >= 50).map(bigNext),
+    ...bigNew,
+  ];
+
+  const retiredTarget = "image:aidenhq/retired";
+  const oldTarget = "image:aidenhq/app:old";
+  const newTarget = "image:aidenhq/app:new";
+  const scopedTarget = "image:aidenhq/scoped";
+  const stalePresentTarget = "image:aidenhq/stale-present";
+  const staleScopedTarget = "image:aidenhq/stale-scoped";
+  const shared = { package: "shared-pkg", version: "1.0.0", vuln_id: "CVE-SHARED" };
+  const retiredInitial = Array.from({ length: 3 }, (_, i) => finding(retiredTarget, { target_kind: "image", finding_id: `retired-${i}`, package: `retpkg-${i}`, version: "1.0.0", vuln_id: `CVE-RET-${i}` }));
+  const oldInitial = [
+    finding(oldTarget, { target_kind: "image", finding_id: "old-shared", ...shared }),
+    finding(oldTarget, { target_kind: "image", finding_id: "old-only", package: "old-only", version: "1.0.0", vuln_id: "CVE-OLD" }),
+  ];
+  const newInitial = [finding(newTarget, { target_kind: "image", finding_id: "new-shared", ...shared })];
+  const scopedInitial = Array.from({ length: 2 }, (_, i) => finding(scopedTarget, { target_kind: "image", finding_id: `scoped-${i}`, package: `scopedpkg-${i}`, version: "1.0.0", vuln_id: `CVE-SCOPED-${i}` }));
+  const stalePresentInitial = [finding(stalePresentTarget, { target_kind: "image", finding_id: "stale-present-0", package: "stale-present-pkg", version: "1.0.0", vuln_id: "CVE-STALE-P" })];
+  const staleScopedInitial = [finding(staleScopedTarget, { target_kind: "image", finding_id: "stale-scoped-0", package: "stale-scoped-pkg", version: "1.0.0", vuln_id: "CVE-STALE-S" })];
+
+  const wire = (guid: string, title: string, cve: string) => ({ guid, title, url: `https://radar.test/${guid}`, published: "2026-12-01T10:00:00.000Z", summary: title, cves: [cve], exploitation: "Exploitation observed." });
+  const initialWires = [wire("w1", "CVE-1 briefing", "CVE-1"), wire("w2", "CVE-2 briefing", "CVE-2"), wire("w3", "CVE-3 briefing", "CVE-3")];
+  const nextWires = [wire("w1", "CVE-1 briefing", "CVE-1"), wire("w2", "CVE-2 briefing updated", "CVE-2"), wire("w3", "CVE-3 briefing", "CVE-3"), wire("w4", "CVE-4 briefing", "CVE-4")];
+
+  const initialRaw = {
+    finishedAt: FRESH,
+    imagesComplete: true,
+    targets: [
+      { target: "image:big", findings: bigInitialList },
+      { target: retiredTarget, findings: retiredInitial },
+      { target: oldTarget, findings: oldInitial },
+      { target: newTarget, findings: newInitial },
+      { target: scopedTarget, findings: scopedInitial },
+      { target: stalePresentTarget, findings: stalePresentInitial },
+      { target: staleScopedTarget, findings: staleScopedInitial },
+    ],
+    zerowire: initialWires,
+  };
+  const initialFindings = 20_000 + 3 + 2 + 1 + 2 + 1 + 1;
+  const packed = packResult(initialRaw as never);
+  const roundId = Number((await s.query("insert into rounds default values returning id")).rows[0]?.id);
+  await s.query("insert into scans (round, target, repo, sha, anchor, status, check_id, check_hash) values ($1, 'image:big', 'fleet/prod', 'sha', true, 'done', 'check-big', 'hash-big')", [roundId]);
+
+  const appended = new Set<string>();
+  const append = async (e: unknown) => {
+    const sourceId = isMap(e) && typeof e.sourceId === "string" ? e.sourceId : "";
+    if (appended.has(sourceId)) return { duplicate: true as const };
+    appended.add(sourceId);
+    return { position: String(appended.size) };
+  };
+  const ctx = {
+    db,
+    host: async (fn: string) => {
+      if (fn === "checks.result") return { state: "exited", result: { result: JSON.stringify(packed.result) }, receipt: { verdict: "pass", summary: "scripted" } };
+      if (fn === "checks.verify") return { ok: true };
+      if (fn === "checks.kept") return { kept: packed.keep };
+      throw new Error(`unscripted ${fn}`);
+    },
+    events: { append },
+  } as unknown as HostApi;
+
+  statements = 0;
+  expect(await recordRound(ctx, roundId)).toMatchObject({ round: roundId, written: initialFindings + initialWires.length, failure: null, notes: 0 });
+  expect(statements).toBeGreaterThan(0);
+  expect(statements).toBeLessThan(100);
+  statements = 0;
+  expect(await recordRound(ctx, roundId)).toEqual({ round: roundId, already: true });
+  expect(statements).toBeLessThan(10);
+  expect((await s.query("select count(*)::int as n from passes")).rows).toEqual([{ n: 1 }]);
+
+  // Settle two targets out of scope, then prove a stale pass resolves only the present row while a fresh pass resolves the scoped one.
+  const outOfScope = parseResult({
+    finishedAt: FRESH,
+    imagesComplete: false,
+    targets: [
+      { target: scopedTarget, outOfScope: "product: fixes arrive by upgrading" },
+      { target: staleScopedTarget, outOfScope: "product: fixes arrive by upgrading" },
+    ],
+    zerowire: [],
+  });
+  expect((await txRecord(outOfScope, new Date())).written).toBe(3);
+
+  const stale = parseResult({
+    finishedAt: new Date(Date.now() - 5 * 86_400_000).toISOString(),
+    imagesComplete: false,
+    targets: [
+      { target: stalePresentTarget, findings: [] },
+      { target: staleScopedTarget, findings: [] },
+    ],
+    zerowire: [],
+  });
+  expect((await txRecord(stale, new Date())).written).toBe(1);
+  const afterStale = await s.query("select finding_id, present, resolved_at, out_of_scope_reason from findings where finding_id = any($1::text[]) order by finding_id", [["stale-present-0", "stale-scoped-0"]]);
+  const stalePresentRow = afterStale.rows.find((r) => r.finding_id === "stale-present-0");
+  const staleScopedRow = afterStale.rows.find((r) => r.finding_id === "stale-scoped-0");
+  expect(stalePresentRow).toMatchObject({ present: false, resolved_at: expect.any(String), out_of_scope_reason: null });
+  expect(staleScopedRow).toMatchObject({ present: false, out_of_scope_reason: "product: fixes arrive by upgrading" });
+
+  const freshScoped = parseResult({ finishedAt: FRESH, imagesComplete: false, targets: [{ target: staleScopedTarget, findings: [] }], zerowire: [] });
+  expect((await txRecord(freshScoped, new Date())).written).toBe(1);
+  expect((await s.query("select present, resolved_at, resolved_reason, out_of_scope_reason from findings where finding_id = 'stale-scoped-0'")).rows[0]).toMatchObject({ present: false, resolved_at: expect.any(String), resolved_reason: null, out_of_scope_reason: null });
+
+  const watch = ["big-0", "big-10", "big-20", "big-30", "big-40", "big-new-0", "new-shared", "retired-0", "old-shared", "scoped-0"];
+  const seqs = async (ids: string[]) => new Map((await s.query("select finding_id, seq::text as seq from findings where finding_id = any($1::text[])", [ids])).rows.map((r) => [String(r.finding_id), String(r.seq)]));
+  const wires = async () => new Map((await s.query("select guid, seq::text as seq, title from zerowire")).rows.map((r) => [String(r.guid), { seq: String(r.seq), title: String(r.title) }]));
+  const before = await seqs(watch);
+  const changedBefore = new Map((await s.query("select finding_id, changed_at from findings where finding_id = any($1::text[])", [["big-0", "big-10", "big-20", "big-30"]])).rows.map((r) => [String(r.finding_id), Date.parse(String(r.changed_at))]));
+  const wiresBefore = await wires();
+
+  const pass2 = parseResult({
+    finishedAt: FRESH,
+    imagesComplete: true,
+    targets: [
+      { target: "image:big", findings: bigNextList },
+      { target: newTarget, findings: newInitial },
+      { target: scopedTarget, findings: [] },
+    ],
+    zerowire: nextWires,
+  });
+  const now = new Date();
+  statements = 0;
+  const second = await txRecord(pass2, now);
+  expect(second.written).toBe(39);
+  expect(second.failure).toBeNull();
+  expect(second.plan.retire.map((r) => r.target).sort()).toEqual([oldTarget, retiredTarget].sort());
+  expect(statements).toBeGreaterThan(0);
+  expect(statements).toBeLessThan(100);
+  expect((await s.query("select written, failure from passes order by id desc limit 1")).rows).toEqual([{ written: 39, failure: null }]);
+
+  const after = await seqs(watch);
+  for (const id of ["big-0", "big-10", "big-20", "big-40"]) expect(BigInt(String(after.get(id))) > BigInt(String(before.get(id)))).toBe(true);
+  expect(BigInt(String(after.get("big-new-0"))) > 0n).toBe(true);
+  expect(after.get("big-30")).toBe(before.get("big-30"));
+  expect(after.get("new-shared")).toBe(before.get("new-shared"));
+
+  const row = async (id: string) => (await s.query("select present, severity, epss, epss_percentile, resolved_at, resolved_reason, out_of_scope_reason, evidence_only, first_seen_at, last_seen, changed_at, seq::text as seq from findings where finding_id = $1", [id])).rows[0] ?? {};
+  const changed = await row("big-0");
+  expect(changed).toMatchObject({ present: true, severity: "critical", epss: 0.2, epss_percentile: 0.9, resolved_at: null, resolved_reason: null, out_of_scope_reason: null, evidence_only: false });
+  expect(Date.parse(String(changed.last_seen))).toBe(now.getTime());
+  expect(Date.parse(String(changed.changed_at)) > (changedBefore.get("big-0") ?? 0)).toBe(true);
+  const crossedUp = await row("big-10");
+  expect(crossedUp).toMatchObject({ present: true, severity: "high", epss: 0.2 });
+  expect(Date.parse(String(crossedUp.changed_at)) > (changedBefore.get("big-10") ?? 0)).toBe(true);
+  const crossedDown = await row("big-20");
+  expect(crossedDown).toMatchObject({ present: true, severity: "high", epss: 0.05 });
+  expect(Date.parse(String(crossedDown.changed_at)) > (changedBefore.get("big-20") ?? 0)).toBe(true);
+  const sighted = await row("big-30");
+  expect(sighted).toMatchObject({ present: true, severity: "high", epss: 0.05, seq: before.get("big-30") });
+  expect(Date.parse(String(sighted.last_seen))).toBe(now.getTime());
+  expect(Date.parse(String(sighted.changed_at))).toBe(changedBefore.get("big-30") ?? 0);
+  const resolved = await row("big-40");
+  expect(resolved).toMatchObject({ present: false, resolved_reason: null, out_of_scope_reason: null, evidence_only: false });
+  expect(Date.parse(String(resolved.resolved_at))).toBe(now.getTime());
+  const inserted = await row("big-new-0");
+  expect(inserted).toMatchObject({ present: true, severity: "medium", epss: 0.01, resolved_reason: null, out_of_scope_reason: null });
+  expect(Date.parse(String(inserted.first_seen_at))).toBe(now.getTime());
+  expect(Date.parse(String(inserted.last_seen))).toBe(now.getTime());
+
+  expect(await row("retired-0")).toMatchObject({ present: false, resolved_reason: expect.stringContaining("retired: no container runs this image"), out_of_scope_reason: expect.stringContaining("retired: no container runs this image") });
+  expect(await row("old-shared")).toMatchObject({ present: false, resolved_reason: expect.stringContaining(`covered by replacement ${newTarget}`), out_of_scope_reason: expect.stringContaining(`covered by replacement ${newTarget}`) });
+  expect(await row("old-only")).toMatchObject({ present: false, resolved_reason: expect.stringContaining(`gone: replacement ${newTarget}`), out_of_scope_reason: expect.stringContaining(`gone: replacement ${newTarget}`) });
+  expect(await row("scoped-0")).toMatchObject({ present: false, resolved_reason: null, out_of_scope_reason: null });
+  expect((await s.query("select count(*)::int as n from findings")).rows).toEqual([{ n: 20_020 }]);
+  expect((await s.query("select count(*)::int as n from findings where present")).rows).toEqual([{ n: 20_001 }]);
+
+  const wiresAfter = await wires();
+  expect(wiresAfter.get("w1")).toEqual(wiresBefore.get("w1"));
+  expect(wiresAfter.get("w3")).toEqual(wiresBefore.get("w3"));
+  expect(BigInt(String(wiresAfter.get("w2")?.seq)) > BigInt(String(wiresBefore.get("w2")?.seq))).toBe(true);
+  expect(wiresAfter.get("w2")?.title).toBe("CVE-2 briefing updated");
+  expect(wiresAfter.has("w4")).toBe(true);
+
+  // Recording the same large pass again writes nothing and moves no sequence.
+  const beforeRepeat = await seqs(watch);
+  statements = 0;
+  expect((await txRecord(pass2, new Date(now.getTime() + 60_000))).written).toBe(0);
+  expect(statements).toBeGreaterThan(0);
+  expect(statements).toBeLessThan(100);
+  const afterRepeat = await seqs(watch);
+  for (const id of watch) expect(afterRepeat.get(id)).toBe(beforeRepeat.get(id));
+  expect(await wires()).toEqual(wiresAfter);
+  s.release();
+});
+
+test("settling pages more than the database's 10,000-row limit of distinct present targets", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  await s.query("insert into findings (target, package, version, vuln_id, finding_id, target_kind, severity, present) select 'repo:r' || g, 'pkg', '1', 'CVE-1', 'f-' || g, 'repo', 'low', true from generate_series(1, 10001) g");
+  const pass = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "host", findings: [] }], zerowire: [] });
+  const recorded = await s.db.tx(({ query }) => record((sql, params) => query(sql, params).then((r) => ({ rows: r.rows.slice(0, 10_000), rowCount: r.rowCount })), pass, new Date()));
+  expect(recorded.plan.unverified).toHaveLength(10_001);
+  expect(recorded.plan.unverified.some((u) => u.target === "repo:r10001")).toBe(true);
+  expect(recorded.written).toBe(0);
+  s.release();
+});
+
+test("write batches split by encoded size as well as row count", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  const one = (i: number) => finding("image:huge", { target_kind: "image", finding_id: `huge-${i}`, package: `pkg-${i}`, version: "1.0.0", vuln_id: `CVE-HUGE-${i}`, locations: Array.from({ length: 20 }, (_, j) => `${i}-${j}-${"x".repeat(49_990)}`) });
+  const pass = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:huge", findings: Array.from({ length: 5 }, (_, i) => one(i)) }], zerowire: [] });
+  let inserts = 0;
+  const recorded = await s.db.tx(({ query }) => record((sql, params) => {
+    if (sql.startsWith("insert into findings")) inserts += 1;
+    return query(sql, params);
+  }, pass, new Date()));
+  expect(recorded.written).toBe(5);
+  expect(inserts).toBeGreaterThan(1);
+  s.release();
+});
+
+test("a record too large for the worker frame is refused before the write", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  const huge = finding("image:oversize", { target_kind: "image", finding_id: "huge-1", package: "pkg", version: "1", vuln_id: "CVE-HUGE", locations: ['"'.repeat(3_500_000)] });
+  const pass = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:oversize", findings: [huge] }], zerowire: [] });
+  let inserts = 0;
+  await expect(s.db.tx(({ query }) => record((sql, params) => {
+    if (sql.startsWith("insert into findings")) inserts += 1;
+    return query(sql, params);
+  }, pass, new Date()))).rejects.toThrow("12 MiB");
+  expect(inserts).toBe(0);
+  expect((await s.query("select count(*)::int as n from findings")).rows).toEqual([{ n: 0 }]);
+  s.release();
+});
+
 // The kernel refuses an event handler every host function but the database; a handler that calls one fails here too.
 const dbOnly = (x: { db: HostApi["db"] }): HostApi => ({ db: x.db, host: async (fn: string) => { throw new Error(`event handler called ${fn}`); }, events: { append: async () => { throw new Error("event handler appended"); } } }) as unknown as HostApi;
 
