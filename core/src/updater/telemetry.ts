@@ -14,7 +14,7 @@ type Env = Record<string, string | undefined>;
 type HostEnv = z.infer<typeof TelemetryHost.shape.env>;
 type Outcome = Extract<TelemetryEvent, { kind: "update.outcome" }>;
 
-const Identity = z.object({ install_id: z.uuid(), machine: z.string(), created_at: z.string(), env_off: z.boolean(), host_kind: z.enum(["server", "mac-vm"]) });
+const Identity = z.object({ install_id: z.uuid(), machine: z.string(), created_at: z.string(), env_off: z.boolean(), host_kind: z.enum(["server", "mac-vm", "test"]) });
 type Identity = z.infer<typeof Identity>;
 
 const Journal = z.object({
@@ -256,7 +256,7 @@ export function productTelemetry(d: TelemetryDeps) {
       save(jPath, j);
     }
     const kind = d.env.AIDENHQ_HOST_KIND?.trim();
-    if (kind) id = { ...id, host_kind: kind === "mac-vm" ? "mac-vm" : "server" };
+    if (kind) id = { ...id, host_kind: kind === "mac-vm" || kind === "test" ? kind : "server" };
     if (JSON.stringify(id) !== JSON.stringify(was)) save(idPath, id);
     return id;
   }

@@ -23,11 +23,11 @@ producer (the updater or the kernel).
   updater's `telemetry` says on and the `telemetry` setting is not `off`; an install with no updater sends nothing.
 - **Runs, model calls, tool calls and setup** (`core/src/lifecycle/telemetry-runs.ts`, on the page with the daily counts): per
   closed UTC hour (sent two hours after it closes, so model calls are settled and priced; the last 48 hours at most),
-  `run.hourly` by agent role, harness, provider, model and end code; `model.hourly`, the spend ledger's one rollup (calls, tokens, cached tokens, cost) by agent role, provider, model,
+  `run.hourly` by agent role, harness, provider, model, end code and failure `cause` (`runCause`: from the end code and the model gateway's last call for the attempt, never from text: `model_auth`, `model_credit`, `model_rate`, `model_error`, `spend_limit`, `box_start`, `tools_unreachable`, `stalled`, `timeout`, `harness_exit`, `other`; null for a run that finished); `model.hourly`, the spend ledger's one rollup (calls, tokens, cached tokens, cost) by agent role, provider, model,
   outcome and HTTP status; `tool.hourly` by connection and access with failures by class. Latencies, durations and steps are
   counts in fixed buckets (`MS_BUCKETS`, `S_BUCKETS`, `STEP_BUCKETS`), so the receiver merges any hours and installs. A run's end
   code and a tool call's failure class are literals recorded where they happened (`core.attempts.outcome.code`,
-  `core.tool_calls.failure`). A model goes as the gateway used it (an id the vendor billed a generation for, or a catalog lists), an alias without its `~`; anything else, or an id of other than plain id characters, is `other`; an agent only by the key an
+  `core.tool_calls.failure`). An `error.fingerprint` also carries the HTTP `status` the error or its cause had, when it had one (a number, never its text). The updater's `host_kind` is `server`, `mac-vm`, or `test` (a release-graduation install: the harness sets `AIDENHQ_HOST_KIND=test`; the receiver keeps those out of user counts). A model goes as the gateway used it (an id the vendor billed a generation for, or a catalog lists), an alias without its `~`; anything else, or an id of other than plain id characters, is `other`; an agent only by the key an
   official module ships (else `custom`). `setup.milestone` goes once per milestone (onboarded, first model call, first
   connection, first finished run) with the seconds from the install's first start; an install already past one when it updated
   never sends it. A consent boundary skips the whole hour it fell in, and a run that began before it. A model call records the

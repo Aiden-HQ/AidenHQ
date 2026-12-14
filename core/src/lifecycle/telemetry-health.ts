@@ -38,7 +38,7 @@ const STATEMENT_MS = 10_000;
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const SHIPPED = /^(src|bin|modules|launcher|sdk)\//;
 
-type ErrorRow = { origin: "server" | "board"; component: z.infer<typeof Component>; name: z.infer<typeof ErrorName>; code: string | null; frames: string[]; fingerprint: string; count: number };
+type ErrorRow = { origin: "server" | "board"; component: z.infer<typeof Component>; name: z.infer<typeof ErrorName>; code: string | null; status: number | null; frames: string[]; fingerprint: string; count: number };
 type Db = Pick<Tx, "query">;
 type Counted = { hour: number; errors: Map<string, ErrorRow>; steps: { count: number; overran: number; max: number; buckets: number[] }; lag: { max: number; buckets: number[] }; wake: number | null };
 
@@ -115,7 +115,18 @@ function codeOf(e: unknown, depth = 2): string | null {
   return codeOf(e.cause, depth - 1);
 }
 
-const fingerprintOf = (b: Omit<ErrorRow, "fingerprint" | "count">) => createHash("sha256").update([b.origin, b.component, b.name, b.code ?? "", ...b.frames].join("\n")).digest("hex").slice(0, 16);
+/** The HTTP status the error (or a cause under it) carries as a number in the valid range; never any text from it. */
+function statusOf(e: unknown, depth = 2): number | null {
+  if (!(e instanceof Error) || depth < 0) return null;
+  for (const k of ["status", "statusCode"] as const) {
+    const v = (e as unknown as Record<string, unknown>)[k];
+    if (typeof v === "number" && Number.isInteger(v) && v >= 100 && v <= 599) return v;
+  }
+  return statusOf(e.cause, depth - 1);
+}
+
+// A status joins the hash only when there is one, so every fingerprint an install already sent stays the same.
+const fingerprintOf = (b: Omit<ErrorRow, "fingerprint" | "count">) => createHash("sha256").update([b.origin, b.component, b.name, b.code ?? "", ...(b.status === null ? [] : [`http ${b.status}`]), ...b.frames].join("\n")).digest("hex").slice(0, 16);
 
 /** The built web's script files (`assets/<file>.js`), read once: a Board frame naming any other file is not this release's. */
 function builtAssets(webDir: string): Set<string> {
@@ -132,7 +143,7 @@ export function errorRow(r: ErrorReport, o: { root?: string; files: Set<string>;
     const name = ErrorName.safeParse(r.name);
     // Each frame's file must be one this release built; its line and column are only numbers.
     const frames = r.frames.filter((f) => Frame.safeParse(f).success && o.assets.has(f.slice(0, f.indexOf(":")))).slice(0, MAX_FRAMES);
-    const b = { origin: "board" as const, component: "board" as const, name: name.success && name.data !== "none" ? name.data : ("other" as const), code: null, frames };
+    const b = { origin: "board" as const, component: "board" as const, name: name.success && name.data !== "none" ? name.data : ("other" as const), code: null, status: null, frames };
     return { ...b, fingerprint: fingerprintOf(b) };
   }
   const root = o.root ?? ROOT;
@@ -141,7 +152,7 @@ export function errorRow(r: ErrorReport, o: { root?: string; files: Set<string>;
   const site = framesOf(r.site.stack, root, o.files).find((f) => !f.startsWith("core/src/kinds/log.ts:"));
   const frames = [...new Set([...framesOf(e?.stack, root, o.files).slice(0, MAX_FRAMES - 1), ...(site ? [site] : [])])].slice(0, MAX_FRAMES);
   const c = Component.safeParse(r.component);
-  const b = { origin: "server" as const, component: c.success ? c.data : ("other" as const), name: nameOf(e), code: codeOf(e), frames };
+  const b = { origin: "server" as const, component: c.success ? c.data : ("other" as const), name: nameOf(e), code: codeOf(e), status: statusOf(e), frames };
   return { ...b, fingerprint: fingerprintOf(b) };
 }
 
@@ -233,7 +244,7 @@ export function startHealthTelemetry(d: Deps) {
     let b = errorRow(r, { ...(d.root ? { root: d.root } : {}), files, assets });
     if (r.origin === "board" && !b.frames.length) return;
     if (!c0.errors.has(b.fingerprint) && c0.errors.size >= MAX_FINGERPRINTS) {
-      const o = { origin: b.origin, component: "other" as const, name: "other" as const, code: null, frames: [] };
+      const o = { origin: b.origin, component: "other" as const, name: "other" as const, code: null, status: null, frames: [] };
       b = { ...o, fingerprint: fingerprintOf(o) };
     }
     const c = c0.errors.get(b.fingerprint);

@@ -292,8 +292,8 @@ test("the receiver's receipt decides: refused events are lost and said in a gap,
   expect(t.w.api.telemetry?.host()).toMatchObject({ off: false });
 });
 
-test("a Mac VM install says so in every batch; an absent, empty or unknown kind is a server", async () => {
-  for (const [kind, want] of [["mac-vm", "mac-vm"], [" mac-vm ", "mac-vm"], ["", "server"], [undefined, "server"], ["lima", "server"]] as const) {
+test("a Mac VM or graduation install says so in every batch; an absent, empty or unknown kind is a server", async () => {
+  for (const [kind, want] of [["mac-vm", "mac-vm"], ["test", "test"], [" test ", "test"], [" mac-vm ", "mac-vm"], ["", "server"], [undefined, "server"], ["lima", "server"]] as const) {
     const t = world({ env: kind === undefined ? {} : { AIDENHQ_HOST_KIND: kind } });
     await settle(t.w, state("good", { settled: true, attempt: iso(0), at: iso(200_000), phases: PHASES }));
     await t.w.telemetry.drain();
