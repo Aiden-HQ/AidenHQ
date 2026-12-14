@@ -254,7 +254,9 @@ test("a colleague's DM to the owner has the owner and the colleague as its audie
   await s.q("update core.asks set conversation = 'slack|T1|D9|' where workspace_id = $1 and id = $2", [s.ws, a.id]);
   // The Slack module's answer for the owner's own DM: exactly the two people in it.
   // It came in on the owner's "acme" sign-in: the audience is read as that account.
-  await s.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, 'slack', 'slack|T1|D9|', 'D9:1.0', $2, 'acme', 'pending', '{}', now())", [s.ws, agent]);
+  await s.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, 'slack', 'slack|T1|D9|', 'D9:1.0', $2, 'acme', 'filed', '{1}', now() - interval '1 minute')", [s.ws, agent]);
+  // A newer summons in the same conversation through another sign-in holds other messages: it is not this ask's.
+  await s.q("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, 'slack', 'slack|T1|D9|', 'D9:2.0', $2, 'other', 'denied', '{99}', now())", [s.ws, agent]);
   const d = deps({ read: async (ref, args) => (ref === "slack_user.conversation_audience" && args.conversation === "slack|T1|D9|" && args.account === "acme" ? { complete: true, whole: true, members: [{ subject: "UCOLL", agent: false, ...member() }, { subject: "UOWNER", agent: false, ...member() }] } : undefined) });
   expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
   const rows = await s.q("select subject, is_agent, whole from core.ask_audiences where workspace_id = $1 and ask_id = $2 order by subject", [s.ws, a.id]);
