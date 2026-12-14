@@ -8,7 +8,7 @@ import { fromComputer, sandboxIdOf, grantOnly, thirdPartyAgent, type AgentRunAsk
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx, Unfinished } from "../work/index.ts";
 import { toPersonProblem } from "../text/index.ts";
-import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
+import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE, REPLY_HELD, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
 import { codexPrompt } from "./codex-prompt.ts";
 import { catalogTools, codexTools, RunState, threadTools } from "./codex-tools.ts";
@@ -320,23 +320,35 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // A summoned task's answer goes into its conversation; what the conversation refuses goes back, on the same thread, to fix.
         // Only the run's final words go out: never a report or a close note, and nothing for NO_REPLY.
         const words = end.final.trim();
-        if (end.exit === "done" && !out.failed && words && words !== NO_REPLY && !SILENT.test(words)) {
-          const r = await a.conversationReply(`${T(turn)}:reply`, words);
-          if (r?.answered) answered = true;
-          if (replyFixable(r) && replyTries < REPLY_TRIES) {
-            replyTries++;
-            carried = carryOf(state, steps);
-            continueWith(replyRefused(`${r.code}: ${r.why}`));
-            continue;
+        // The summoned reply waits on work the task handed out: the run's words stay on the task as a note.
+        let onHold = false;
+        const closing = { closing: out.close !== undefined };
+        if (end.exit === "done" && !out.failed && (!words || words === NO_REPLY || SILENT.test(words))) {
+          // A report alone is what finish relays to a chat's channel: it waits the same way.
+          if (out.reply) onHold = await a.replyHeld(`${T(turn)}:reply`, closing);
+        } else if (end.exit === "done" && !out.failed) {
+          const r = await a.conversationReply(`${T(turn)}:reply`, words, closing);
+          if (r === "held") onHold = true;
+          else {
+            if (r?.answered) answered = true;
+            if (replyFixable(r) && replyTries < REPLY_TRIES) {
+              replyTries++;
+              carried = carryOf(state, steps);
+              continueWith(replyRefused(`${r.code}: ${r.why}`));
+              continue;
+            }
+            const note = replyNotPosted(r);
+            if (note) await a.replyMissed(`${T(turn)}:reply`, note);
           }
-          const note = replyNotPosted(r);
-          if (note) await a.replyMissed(`${T(turn)}:reply`, note);
         }
         // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now,
         // unless the run already closed its task: the close stands with its record, and how its computer ended after is no news there.
         const note = out.notice && !out.failed ? out.notice : undefined;
         if (out.notice && !note && !out.close) await a.notice(`outcome:${T(turn)}`, out.notice);
-        return { ...(out.reply ? { reply: out.reply } : record ? { reply: record } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: { why: out.failed, code, cause: "failed" as const } } : {}), ...(answered ? { answered: true as const } : {}) };
+        const reply = out.reply ?? record;
+        // A held answer is a note: finish posts it on the task and relays it to no channel.
+        const said = onHold ? { note: [reply, note, REPLY_HELD].filter(Boolean).join("\n\n") } : { ...(reply ? { reply } : {}), ...(note ? { note } : {}) };
+        return { ...said, ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: { why: out.failed, code, cause: "failed" as const } } : {}), ...(answered ? { answered: true as const } : {}) };
       }
     } catch (e) {
       // Waiting on the box unwinds the body; the acknowledgement stays armed across that wait.
