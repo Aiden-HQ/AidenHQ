@@ -102,6 +102,10 @@ agents:
         - task_snooze
         - task_pass_on
         - notify_recent
+        # The services' kernel capabilities, used only under the offers below.
+        - answer
+        - leave_message
+        - request_status
       # The representative's shared facts for colleagues (offers below): a public channel of the workspace.
       slack_live?: [channel_read_public]
     # What Aiden does for people other than the owner (briefs in offers/). Represent: when a colleague addresses the owner,
