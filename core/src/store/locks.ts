@@ -14,8 +14,9 @@
 //     defers the delivery), then the filing (`lockNumbering`, then the head);
 //   - a module effect that enqueues to a routine's standing task: the task row, then `tryLockRoutine`, then the
 //     subscription row, then the filing: a task before its subscription, the order a module refresh takes them, so the
-//     two never deadlock; a routine's slot: `tryLockRoutine` (so a delivery or batch working the routine defers
-//     the slot, not the scheduler lane), then the filing of its run (`lockNumbering`, then the head);
+//     two never deadlock; one that enqueues to a plain standing subscription: its row, then the task row, the order
+//     delivery takes; a routine's slot: `tryLockRoutine` (so a delivery or batch working the routine defers the slot,
+//     not the scheduler lane), then the filing of its run (`lockNumbering`, then the head);
 //   - an incident: `lockIncident`, then the filing of its task (`lockNumbering`).
 // The others (`lockBlockers`, `lockAppsReconcile`, `lockVolume` ...) guard one check-then-write and are held across none of the above.
 import type { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";

@@ -59,21 +59,28 @@ export async function tryLockRoutineFor(tx: Tx, ws: WorkspaceId, scheduleId: str
   return row ? tryLockRoutine(tx, ws, z.string().nullable().parse(row.module) ?? "", z.string().nullable().parse(row.key) ?? "") : true;
 }
 
+/** The routine lock a routine's text names (`<module>.<key>`): for a subscription whose schedule row is gone. */
+export function tryLockRoutineText(tx: Tx, ws: WorkspaceId, routine: string): Promise<boolean> {
+  const dot = routine.indexOf(".");
+  return dot <= 0 ? Promise.resolve(true) : tryLockRoutine(tx, ws, routine.slice(0, dot), routine);
+}
+
 /**
- * The standing subscription an enqueue targets (`undefined`: not exactly one), read without its row's lock: the task it
- * stands on and the schedule that decides its slot. A caller locks that task before the subscription row, as a module
- * refresh does, and checks both again once it holds the row.
+ * The standing subscription an enqueue targets (`undefined`: not exactly one), read without its row's lock: the row, the
+ * task it stands on, the routine it runs and the schedule that decides its slot. A caller locks a routine's task before
+ * its subscription row, as a module refresh does, and a plain subscription's row before its task, as event delivery does;
+ * either way it checks the target again once it holds the row.
  */
-export async function standingTarget(w: W, agent: AgentId, routine: string | null): Promise<{ task: TaskId | null; schedule: string | null } | undefined> {
+export async function standingTarget(w: W, agent: AgentId, routine: string | null): Promise<{ id: string; task: TaskId | null; schedule: string | null; routine: string | null } | undefined> {
   const { rows } = await w.tx.query(
-    `select s.task_id, s.schedule_id from core.subscriptions s
+    `select s.id, s.task_id, s.schedule_id, s.routine from core.subscriptions s
      where s.workspace_id = $1 and s.agent_id = $2 and s.owner_kind = 'agent' and (s.task_id is not null or s.routine is not null)
        and ($3::text is null or s.routine = $3)`,
     [w.ws, agent, routine],
   );
   const row = rows[0];
   if (rows.length !== 1 || !row) return undefined;
-  return { task: TaskId.nullable().parse(row.task_id), schedule: z.string().nullable().parse(row.schedule_id) };
+  return { id: z.string().parse(row.id), task: TaskId.nullable().parse(row.task_id), schedule: z.string().nullable().parse(row.schedule_id), routine: z.string().nullable().parse(row.routine) };
 }
 
 const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });

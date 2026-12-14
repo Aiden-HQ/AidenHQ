@@ -10,7 +10,7 @@ import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFo
 import { claimEffect, recordEffect } from "../../engine/index.ts";
 import { unarmedSql } from "../unarmed-sql.ts";
 import { lowest } from "../../policy/index.ts";
-import { agentByKey, ROUTINE_COLS, RoutineRow, routineInput, routineTask, standingTarget, subscriptionDisposition, tryLockRoutineFor } from "./routines.ts";
+import { agentByKey, ROUTINE_COLS, RoutineRow, routineInput, routineTask, standingTarget, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText } from "./routines.ts";
 import { ownerId } from "../../identity/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -72,13 +72,16 @@ class Prelocked {
 /** A batch that met a routine a slot was filing: nothing is applied and it runs again on a later pass. */
 export class EffectDeferred extends Error {}
 
-// The standing task and schedule each enqueue to a routine targets, read before the task rows are locked.
-type Targets = Map<string, { task: TaskId | null; schedule: string | null }>;
+// The standing subscription each enqueue targets, read before its row or task is locked.
+type Targets = Map<string, { id: string; task: TaskId | null; schedule: string | null; routine: string | null }>;
 
 async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: ApplyCtx): Promise<{ locked: Prelocked; keyed: Map<string, TaskId[]>; targets: Targets }> {
   const ids = new Set<string>();
   const keyed = new Map<string, TaskId[]>();
   const targets: Targets = new Map();
+  // A plain standing subscription (no routine) has no routine lock to order this batch against delivery: its row is
+  // locked first, the order delivery takes. A routine's row is locked after its task, as a module refresh takes them.
+  const rows = new Set<string>();
   for (const { effect: e, n } of effects) {
     if (e.kind === "comment" || (e.kind === "enqueue" && e.task)) ids.add(e.task ?? "");
     if (e.kind === "create_task" && e.attach) for (const id of typeof e.attach === "string" ? await filingTasks(w, e.attach, false) : [e.attach.task]) ids.add(id);
@@ -97,17 +100,20 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
       if (target) {
         targets.set(`${e.position}:${n}`, target);
         if (target.task) ids.add(target.task);
+        if (target.routine === null) rows.add(target.id);
       }
     }
   }
   ids.delete("");
+  if (rows.size) await w.tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = any($2::uuid[]) order by id for update", [w.ws, [...rows].sort()]);
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [w.ws, [...ids].sort()]);
   // The routine lock comes after the task rows and before the numbering lock: a slot, delivery or other batch working
   // the routine defers this one (all try it), and a slot's filing never waits on numbering this batch holds.
   for (const { effect: e, n } of effects) {
     if (e.kind !== "enqueue" || e.task) continue;
     const target = targets.get(`${e.position}:${n}`);
-    if (target && !(await tryLockRoutineFor(w.tx, w.ws, target.schedule))) throw new EffectDeferred("a routine's slot is filing");
+    const held = target ? (target.schedule ? await tryLockRoutineFor(w.tx, w.ws, target.schedule) : target.routine ? await tryLockRoutineText(w.tx, w.ws, target.routine) : true) : true;
+    if (!held) throw new EffectDeferred("a routine's slot is filing");
   }
   // An adoption takes the numbering lock inside the batch: take it now, before any effect appends (a task, then the numbering, then the head).
   // A guarded close reads whether a child exists, which only the numbering lock orders against a child's creation.
