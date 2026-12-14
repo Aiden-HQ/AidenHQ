@@ -332,7 +332,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   const open = await snapshot(rs.pages, `/repos/${repo}/pulls?state=open`, { map: prOf, schema: Pr });
   const was = rs.prs;
   const now_: Record<string, Pr> = {};
-  const final: (() => void)[] = [];
+  const final = new Map<number, () => void>();
   const emitClosed = (p: Pr, g: unknown) => {
     const at = closeStamp(dig(g, "closed_at"), isoZ(t));
     // One close an issue event announced first (its list page was stale) is not announced again.
@@ -342,7 +342,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     if (seen) return;
     const gg = { merged_at: dig(g, "merged_at"), merge_commit_sha: dig(g, "merge_commit_sha"), closed_at: at };
     // Said after the issue events below, which may hold earlier closes of the same PR: the final close is the last word.
-    final.push(() => emit(closed(p, { ...(typeof g === "object" && g !== null ? g : {}), closed_at: at }, closedId(p.n, gg))));
+    final.set(p.n, () => emit(closed(p, { ...(typeof g === "object" && g !== null ? g : {}), closed_at: at }, closedId(p.n, gg))));
   };
   for (const p of open) {
     const before = was[String(p.n)];
@@ -516,6 +516,9 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
             p.author_kind = j.kind;
             p.kind_sure = j.sure;
           }
+          // A close the list showed earlier in this pass comes before a reopen the events show after it.
+          final.get(n)?.();
+          final.delete(n);
           emit({ ...pull(p), id: `${repo}#${n}:reopened:${at}`, kind: "pull_request.reopened", data: record(p) });
           rs.closed = rs.closed.filter((x) => x !== n);
           rs.prs[String(n)] = p;
@@ -528,7 +531,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     }
   }
 
-  for (const say of final) say();
+  for (const say of final.values()) say();
 
   // 4, 5. Comments: conversation and inline review comments (an edit emits nothing).
   const numberIn = (url: unknown) => Number(str(url).split("/").pop());

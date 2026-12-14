@@ -179,6 +179,24 @@ test("a pull request closed and reopened between polls says both, in order, and 
   expect(later.find((e) => e.id.includes(":closed:"))?.data).toMatchObject({ merged: false });
 });
 
+test("a close the open list showed and a reopen the events show after it are said in that order, and the PR ends open", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  const stamp = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const issue = { number: 1, pull_request: {}, html_url: "https://github.com/o/r/pull/1" };
+  // The list is read without the PR; the PR is open again by the time its events are read.
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  let reads = 0;
+  s.gh.serve(`/repos/${s.repo}/pulls/1`, () => ({ ...pr(1), state: ++reads === 1 ? "closed" : "open", merged_at: null, closed_at: stamp(s.clock.now - 20_000) }));
+  s.gh.set(`/repos/${s.repo}/issues/events`, [{ id: 42, event: "reopened", created_at: stamp(s.clock.now - 10_000), actor: { login: "dev" }, issue }]);
+  const said = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened").map((e) => e.kind);
+  expect(said).toEqual(["pull_request.closed", "pull_request.reopened"]);
+});
+
 test("the feed's events match the legacy feed's on three reads of one repo", async () => {
   const s = setup(REPO);
   const golden: { id: string }[][] = JSON.parse(readFileSync(new URL("./tapes/feed.legacy.json", import.meta.url), "utf8"));
