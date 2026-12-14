@@ -221,13 +221,13 @@ test("the daily sweep files only what changed since the last look, never sweeps 
   const tick = () => invoke(h, "on_own", [own("maintainer.tick", { name: "daily", slot: String(pos) })]);
   const first = await tick();
   // One resolved-check task for the day; triage for 21, 40, 42, 44 and 46 (no fix label yet, never looked at); the labelled-issue task
-  // for the trusted 23; a review of the decision issue 25 (someone wrote since); nothing for 26, whose needs-decision label an
-  // untrusted account applied; the bundle 27 gets both its fix and its review; nothing for 31 (its newest change is the Maintainer's
+  // for the trusted 23; a review of the decision issue 25 (someone wrote since); a triage for 26, whose needs-decision label an
+  // untrusted account applied (that is no decision wait, so the issue is triaged like an unlabelled one); the bundle 27 gets both its fix and its review; nothing for 31 (its newest change is the Maintainer's
   // own comment); a no-reply proposal for the quiet 40, whose newest comment is
   // the Maintainer's old ask, and none for 42 (protected), 44 (its history carries a removed needs-decision, which the verdict would
   // refuse) or 46 (quiet and unlabelled, but its newest comment is the reporter's, so the verdict would refuse it for good).
   // On acme/web (new issues only) the reply to the Maintainer's request on 33 is triaged again; 34 still waits on its reporter.
-  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-review:acme/api#25", "maintainer-issue:acme/api#27", "maintainer-review:acme/api#27", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42", "maintainer-triage:acme/api#44", "maintainer-triage:acme/api#46", "maintainer-triage:acme/web#33"]);
+  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-review:acme/api#25", "maintainer-triage:acme/api#26", "maintainer-issue:acme/api#27", "maintainer-review:acme/api#27", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42", "maintainer-triage:acme/api#44", "maintainer-triage:acme/api#46", "maintainer-triage:acme/web#33"]);
   expect(first.filter((e) => e.kind === "call").map((e) => e.args)).toEqual([{ repo: "acme/api", number: 40, verdict: "no_reply" }]);
   expect(first.some((e) => e.kind === "call" && e.args?.number === 44)).toBe(false);
   expect(first.some((e) => e.kind === "call" && e.args?.number === 46)).toBe(false);
@@ -250,6 +250,19 @@ test("a trusted needs-decision label is recorded even when the Maintainer's own 
   await h.db.owner.pool.query("insert into mod_maintainer.pending (position, kind, repo, number, data) values ('1', 'sweep_issue', 'acme/api', 31, $1)", [JSON.stringify({ fix: false, build: false, decision: true, untriaged: false })]);
   expect(await work(h)).toEqual([]);
   expect(await rows(h, "select number from mod_maintainer.decisions order by number")).toEqual([{ number: 31 }]);
+});
+
+test("a decision issue whose cached row is gone is reconciled on an unchanged sweep without refiling its review", async () => {
+  h = await fresh();
+  const tick = () => invoke(h, "on_own", [own("maintainer.tick", { name: "daily", slot: String(pos) })]);
+  await tick();
+  expect(await rows(h, "select number from mod_maintainer.decisions order by number")).toEqual([{ number: 25 }, { number: 27 }]);
+  // A stale unlabel event deleted 25's row while its trusted label still stands: the next sweep restores it even though the issue
+  // has not changed, and does not treat the reconciliation itself as new activity.
+  await rows(h, "delete from mod_maintainer.decisions where number = 25");
+  const again = await tick();
+  expect(await rows(h, "select number from mod_maintainer.decisions order by number")).toEqual([{ number: 25 }, { number: 27 }]);
+  expect(tasks(again).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`]);
 });
 
 test("a release that went good rechecks each open fleet-filed issue once per release, unless a task or a decision holds it", async () => {
