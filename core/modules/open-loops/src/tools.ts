@@ -77,7 +77,7 @@ async function due(input: unknown, ctx: HostApi): Promise<Dict> {
       `update obligations set unaddressable = $2, noted = (noted and unaddressable is not distinct from $2), read_failed = $3,
          next_at = case
            when $3::text is not null and closed_at is null and claim = $5 and rev = $6 then now() + $4::interval
-           when $3::text is null and read_failed is not null then now()
+           when $3::text is null and read_failed is not null and closed_at is null and claim = $5 and rev = $6 then now()
            else next_at
          end
        where task_id = $1`,
