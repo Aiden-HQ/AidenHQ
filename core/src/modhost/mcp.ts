@@ -308,11 +308,16 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       type Unopened = { why: string; status?: number; cred?: Sent };
       // The entry this call's latest attempt used, so a 401 or a lost request retires that one only.
       let used: Entry | undefined;
+      // Its connection's server moved after the call began: no server was asked, so the answer says nothing of the vendor's health.
+      let moved = false;
       const session = async (): Promise<Session | Unopened> => {
         if (ended()) return { why: "the call ended before a session was opened" };
         // A call that began before its connection's server moved never touches the moved one's session.
         const now = d.target(connection);
-        if (!now || targetOf(now) !== targetOf(target)) return { why: `${connection}'s server changed while the call started: try again` };
+        if (!now || targetOf(now) !== targetOf(target)) {
+          moved = true;
+          return { why: `${connection}'s server changed while the call started: try again` };
+        }
         let e = sessions.get(key);
         if (e && e.target !== targetOf(target)) retire(key, e, true);
         e = sessions.get(key);
@@ -378,6 +383,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         return h === "rejected" ? undefined : h;
       };
       const healthOfOutcome = (x: McpOutcome): Health | undefined => {
+        if (moved) return undefined;
         if (x.kind === "http") return byStatus(x.status);
         if (x.kind !== "lost" && x.kind !== "not_sent") return "ok";
         if (unopened?.status !== undefined) return byStatus(unopened.status);
