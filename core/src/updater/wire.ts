@@ -27,7 +27,7 @@ import { diskUsage, reclaim } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup, type Roots } from "./setup.ts";
-import { Busy, STATE_DIR, cutoverStore, fileStore, type StateStore } from "./state.ts";
+import { Busy, STATE_DIR, cutoverStore, fileStore, withLock, type StateStore } from "./state.ts";
 import { productTelemetry } from "./telemetry.ts";
 import { hostHealth } from "./telemetry-host.ts";
 import { legacyHost } from "./legacy-host.ts";
@@ -303,7 +303,9 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
   let listing: Promise<string[]> | undefined;
   const apiDeps: ApiDeps = {
     store,
-    verify: async (release, review) => (release ? verified(release, true, undefined, review?.manifest_sha256) : newest()),
+    // A named verification that replaces the updater runs under the lock, never while a run or another command holds it. `newest()`
+    // only reads and never replaces, so it needs none.
+    verify: async (release, review) => (release ? withLock(dir, () => verified(release, true, undefined, review?.manifest_sha256)) : newest()),
     lock: () =>
       new Promise((resolveLock) => {
         let free!: () => void;

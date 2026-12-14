@@ -157,6 +157,12 @@ export function createApi(d: ApiDeps) {
     const body = UpdateBody.safeParse(await req.json().catch(() => null));
     if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
     if (running) return refuse(409, "busy", { why: "an update is running" });
+    // A forced request re-runs only the running release: check before verification, which may replace the updater for a newer
+    // manifest format.
+    if (body.data.force === true && body.data.release) {
+      const cur = await d.store.read();
+      if (!cur || runningOf(cur)?.release !== body.data.release) return refuse(409, "refused", { why: "force re-runs only the running release" });
+    }
     let target: { manifest: CoreManifest; sha256: string };
     try {
       target = await d.verify(body.data.release, body.data.review);
