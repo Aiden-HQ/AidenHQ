@@ -49,7 +49,7 @@ connections:
       app_build_update: { none: "updates an app's build record on this server; it sends no message to anyone", visibility: workspace }
       source_ack: { none: "moves the caller's own cursor over a source; it sends no message to anyone", visibility: workspace }
       app_run_request: { none: "runs one npm script inside the app's own container on this server; it sends no message to anyone", visibility: workspace }
-      app_request_reply: { none: "records the one line a person reads back through the app; it sends no message outside this server" }
+      app_request_reply: { none: "records the one line a person reads back through the app; it sends no message outside this server", to_person: true }
       app_request_from_owner: { none: "files the owner's own message as an access request on this server for the app builder; it sends no message to anyone", visibility: workspace }
       app_role_set: { none: "sets a person's role on a shared app on this server; it sends no message to anyone", visibility: workspace }
       person_identity_decide: { none: "records the librarian's decision on a proposed identity link in the warehouse; it sends no message to anyone", visibility: workspace }

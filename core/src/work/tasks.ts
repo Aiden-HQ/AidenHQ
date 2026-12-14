@@ -117,9 +117,11 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
 // A work item answers under the request policy and ask of its newest input carrying either (an ask may come with no policy: a
 // summons before admission); with no such input, or one with an ask alone, under its task's policy, so work a filing caused
 // stays under it whoever wakes it next (a child's answer, an unblock, the owner): $1 workspace, $3 agent, $4 task, $5..$6 its range.
-const ITEM_POLICY = `select coalesce(n.policy_id, t.policy_id) as policy_id, n.ask_id from core.tasks t
-  left join lateral (select n.policy_id, n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $3 and n.task_id = $4
-    and n.revision > $5 and n.revision <= $6 and (n.policy_id is not null or n.ask_id is not null) order by n.revision desc limit 1) n on true
+const ITEM_POLICY = `select coalesce(n.policy_id, t.policy_id) as policy_id, k.ask_id from core.tasks t
+  left join lateral (select n.policy_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $3 and n.task_id = $4
+    and n.revision > $5 and n.revision <= $6 and n.policy_id is not null order by n.revision desc limit 1) n on true
+  left join lateral (select n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $3 and n.task_id = $4
+    and n.revision > $5 and n.revision <= $6 and n.ask_id is not null order by n.revision desc limit 1) k on true
   where t.workspace_id = $1 and t.id = $4`;
 export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, e: PendingEvent, o: { loaded?: PendingState; actor?: Actor } = {}): Promise<PendingState> {
   const { agent, task } = row;
@@ -135,14 +137,10 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       );
     } else if (fx.kind === "extend_item") {
       await w.tx.query(
-        `update core.work_items wi set to_rev = $3, exec_gen = $4, policy_id = coalesce(p.policy_id, wi.policy_id), ask_id = coalesce(p.ask_id, wi.ask_id)
-         from (values (1)) v left join lateral (select coalesce(n.policy_id, t.policy_id) as policy_id, n.ask_id from core.tasks t
-           left join lateral (select n.policy_id, n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $5 and n.task_id = $6
-             and n.revision > (select from_rev from core.work_items where workspace_id = $1 and id = $2) and n.revision <= $3
-             and (n.policy_id is not null or n.ask_id is not null) order by n.revision desc limit 1) n on true
-           where t.workspace_id = $1 and t.id = $6) p on true
+        `update core.work_items wi set to_rev = $6, exec_gen = $7, policy_id = coalesce(p.policy_id, wi.policy_id), ask_id = coalesce(p.ask_id, wi.ask_id)
+         from (values (1)) v left join lateral (${ITEM_POLICY}) p on true
          where wi.workspace_id = $1 and wi.id = $2`,
-        [w.ws, fx.item.id, fx.item.toRev.toString(), fx.item.gen, agent, task],
+        [w.ws, fx.item.id, agent, task, fx.item.fromRev.toString(), fx.item.toRev.toString(), fx.item.gen],
       );
       // A range that grew is rendered again (its tools narrowed by the input added); the same range replays the same bytes. A box an
       // earlier execution left running is stopped: it never acts for the new one.
@@ -182,7 +180,7 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 
 // Whether an input under `policy` may join `task`: work one outsider's conversation caused never mixes with another's or with the
 // owner's own (a bound input on an unbound task, or across roots); background work joins anything not bound to someone else.
-async function mismatched(w: W, task: TaskId, policy: string): Promise<string | undefined> {
+export async function mismatched(w: W, task: TaskId, policy: string): Promise<string | undefined> {
   const t = z.uuid().nullable().parse((await w.tx.query("select policy_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.policy_id ?? null);
   const input = await policyFor(w.tx, { ws: w.ws, policy });
   const held = await policyFor(w.tx, { ws: w.ws, policy: t });
@@ -707,8 +705,6 @@ export async function createTask(
   if (b.file) {
     const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer });
     if (prior) {
-      // A filing that lands on its key's task already there carries its own policy onto it (the most restrictive holds).
-      if (b.provenance?.policy) await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, prior.id, b.provenance.policy]);
       if (b.effect) await recordEffect(w, b.effect.key, prior.id);
       return prior.id;
     }

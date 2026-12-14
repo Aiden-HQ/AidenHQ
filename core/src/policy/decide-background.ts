@@ -28,14 +28,17 @@ export type MessageFacts = {
 };
 
 /**
- * Whether a logged event is a person's message from someone other than the owner: a message a connection that attests its
- * sender logged, by a human (not a bot), that is neither a revision, a removal nor day-0 history. Only such a message is an ask.
+ * Whether a logged event is a person's message other than the owner's: a message a connection that attests its sender logged,
+ * by a human (not a bot), with an id and a sender, that is not a removal. Its revisions and day-0 history count too: they name
+ * the same ask, and only a fresh message (`freshAsk`) can be a second door's copy of one.
  */
 export function isOutsiderMessage(e: MessageFacts): boolean {
   if (e.kind !== "message" || e.actor.kind !== "connector" || !e.attests || e.actor.attestedOwner === true) return false;
   const b = e.body;
-  return b.id !== undefined && b.bot !== true && b.revision === undefined && b.deleted !== true && b.day0 !== true;
+  return b.id !== undefined && b.bot !== true && b.deleted !== true;
 }
+/** Whether an outsider's message is new (not a revision, not day-0 history): only such a one is held as another door's copy. */
+export const freshAsk = (b: MessageFacts["body"]): boolean => b.revision === undefined && b.day0 !== true;
 
 /**
  * An ask's canonical key: the vendor namespace and the message it names (`object`, else its id), so the same message through

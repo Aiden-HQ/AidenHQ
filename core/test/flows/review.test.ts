@@ -151,12 +151,13 @@ test.each([
   ["a disclosure", [{ events: verdict("escalate", { code: "private_disclosure", reason: "quotes the owner's DM" }) }]],
   ["an answer that is no verdict, twice", [{ events: answer("looks fine to me") }, { events: answer("still fine") }]],
   ["a provider failure", [{ status: 400, body: JSON.stringify({ error: { message: "bad" } }) }]],
+  ["an approval that flags a line", [{ events: answer(JSON.stringify({ decision: "approve", reason_code: "clean", reason: "fine", findings: [{ issue: "calendar", quote: "Archive 2019" }] })) }]],
 ])("a write someone else caused is refused on %s, and opens no decision", async (_name, replies) => {
   const t = await reviewed();
   const w = t.l;
   for (const r of replies) t.or.reply(r);
   await w.settled(await outsideTask(t));
-  expect(t.results[0]).toMatchObject({ kind: "refused", code: "rejected" });
+  expect(t.results[0]).toMatchObject({ kind: "refused", code: "review_refused" });
   expect(await w.q("select 1 from core.decisions")).toEqual([]);
   expect(t.vendor()).toBe(1);
   expect(JSON.stringify(t.reviews()[0]?.body["input"])).toContain("origin: outside");

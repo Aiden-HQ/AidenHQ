@@ -1,6 +1,6 @@
 import type { Outside } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { Capability, isBound, isMap, Principal, RequestPolicy, ToolOutside, UNBOUND, Visibility, type Actor, type AgentId, type AttemptRef, type PolicyCall, type Provenance, type RequestCode, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, Capability, isBound, isMap, Principal, RequestPolicy, ToolOutside, UNBOUND, Visibility, type Actor, type AttemptRef, type PolicyCall, type Provenance, type RequestCode, type WorkspaceId } from "../kinds/index.ts";
 import { lockFiling, type Tx } from "../store/index.ts";
 import { askKeyOf } from "./decide-background.ts";
 import { requestRule } from "./decide.ts";
@@ -164,22 +164,26 @@ export async function policyOfActor(w: { tx: Tx; ws: WorkspaceId }, by: Actor): 
  */
 export async function policyOfFiling(w: { tx: Tx; ws: WorkspaceId }, src: { of: readonly string[] | undefined; event: string; agent: AgentId; note?: true }): Promise<Provenance> {
   const [a] = await asksAt(w.tx, w.ws, src.of?.length ? src.of : [src.event]);
-  if (!a) return UNBOUND;
-  const provenance = src.note ? "note" : "filing";
-  // One policy per person, conversation and provenance, whichever filing comes first.
-  await lockFiling(w.tx, `background:${w.ws}:${provenance}:${a.conversation}:${JSON.stringify(a.principal.subject)}`);
-  const found = await backgroundOf(w.tx, w.ws, a, provenance);
-  if (found) return { policy: found, ask: null };
-  const p = await recordPolicy(w.tx, w.ws, { kind: "background", provenance, principal: a.principal, agent: src.agent, offer: null, uses: [], gate: "none", context: "conversation", conversation: a.conversation, budget: { sender: `${a.principal.subject.issuer}:${a.principal.subject.id}`, conversation: a.conversation } });
-  return { policy: p.id, ask: null };
+  return a ? { policy: await background(w.tx, w.ws, a, src.note ? "note" : "filing", src.agent), ask: null } : UNBOUND;
 }
-/** The policy a module's own call carries, from the source positions it names (`of`): the background policy its asks' filings recorded. */
+/**
+ * The policy a module's own call carries, from the source positions it names (`of`): the background policy of their asks (a
+ * call made before anything was filed from them records the `note` one, so it never runs unbound).
+ */
 export async function policyOfPositions(tx: Tx, ws: WorkspaceId, of: readonly string[] | undefined): Promise<Provenance> {
-  for (const a of await asksAt(tx, ws, of ?? [])) {
-    const found = await backgroundOf(tx, ws, a);
-    if (found) return { policy: found, ask: null };
-  }
-  return UNBOUND;
+  const [a] = await asksAt(tx, ws, of ?? []);
+  if (!a) return UNBOUND;
+  return { policy: (await backgroundOf(tx, ws, a)) ?? (await background(tx, ws, a, "note")), ask: null };
+}
+// One background policy per person, conversation and provenance, whichever filing comes first; recorded for `agent` (else the
+// workspace's first agent: a background policy's agent is a label, it bounds nothing).
+async function background(tx: Tx, ws: WorkspaceId, a: z.infer<typeof Asked>, provenance: "filing" | "note", agent?: AgentId): Promise<string> {
+  await lockFiling(tx, `background:${ws}:${provenance}:${a.conversation}:${JSON.stringify(a.principal.subject)}`);
+  const found = await backgroundOf(tx, ws, a, provenance);
+  if (found) return found;
+  const by = agent ?? AgentId.parse((await tx.query("select id from core.agents where workspace_id = $1 order by key limit 1", [ws])).rows[0]?.id);
+  const p = await recordPolicy(tx, ws, { kind: "background", provenance, principal: a.principal, agent: by, offer: null, uses: [], gate: "none", context: "conversation", conversation: a.conversation, budget: { sender: `${a.principal.subject.issuer}:${a.principal.subject.id}`, conversation: a.conversation } });
+  return p.id;
 }
 
 /**

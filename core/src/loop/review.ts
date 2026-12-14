@@ -23,6 +23,8 @@ const THREAD_LINES = 20;
 const LINE_MAX = 2_000;
 // The host fact a write caused by someone other than the owner carries (its stored request policy, never the run's word).
 const ORIGIN_OUTSIDE = "origin: outside (someone other than the owner caused this work; the write is seen beyond the workspace)";
+// A string that is an encoded file (base64 and the like): long, with no spaces in it.
+const encoded = (v: unknown): boolean => (typeof v === "string" ? v.length >= 1_000 && /^[A-Za-z0-9+/=_-]+$/.test(v.replace(/\s+/g, "")) && !/\s/.test(v.slice(0, 1_000)) : typeof v === "object" && v !== null && Object.values(v).some(encoded));
 // A verdict is one short JSON object.
 const VERDICT_TOKENS = 2_000;
 
@@ -116,6 +118,8 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
       ).rows[0],
     );
     const payload = JSON.stringify({ args: write.args, ...(write.rendered === undefined ? {} : { rendered: write.rendered }) }, null, 1);
+    // What it publishes must be read whole: an encoded file (a long run with no spaces) is content the reviewer can't judge.
+    if (write.policy !== null && encoded(write.args)) return { decision: "escalate", reason: "unreviewable: the write carries encoded content the reviewer can't read, and someone other than the owner caused it" };
     if (payload.length > WRITE_MAX) return { decision: "reject", reason: `too_large: the write is ${payload.length} characters, too large to review whole: split it into smaller writes` };
     const action = `${write.connection}.${write.tool}${write.account ? ` on account ${write.account}` : ""}`;
     const listed = await listedFact(d.store, ref.ws, write);
@@ -158,7 +162,8 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
       const { decision, reason } = settle(v, quotable, { failClosed: outside });
       return { decision, reason };
     }
-    if (outside) return { decision: "reject", reason: `reviewer_failed: refused (this write must pass a clean review): ${failure}` };
+    // Under a request policy an escalation is refused in code (`review_refused`), never a card.
+    if (outside) return { decision: "escalate", reason: `reviewer_failed: refused (this write must pass a clean review): ${failure}` };
     return { decision: "approve", reason: `reviewer_failed: approved (fail open): ${failure}` };
   };
 }
