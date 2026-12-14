@@ -440,6 +440,12 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   if (o.history && o.baseline && !deleting && cur.x_baseline === false && !newer) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
+    // A news write that finds an existing baseline row promotes it: its news watermark moves even when no column changed,
+    // so source_new returns it after the caller's cursor.
+    if (!o.baseline && cur.x_baseline === true) {
+      const where = t.key.map((k, i) => `${ident(k)} = $${i + 2}::${t.cols[k]}`).join(" AND ");
+      await tx.query(`UPDATE ${s}.${name} SET baseline = false, ingested_at = now(), seq = nextval('src_meta.seq') WHERE workspace_id = $1 AND ${where}`, [ws, ...t.key.map((k) => toParam(t, k, row[k]))]);
+    }
     await scrub();
     return { up: "same", row };
   }
