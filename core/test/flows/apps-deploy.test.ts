@@ -475,6 +475,37 @@ test("a first deploy that failed three times starts over when the branch moves, 
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
 }, 120_000);
 
+test("a fix pushed while a stateless app's first build fails is its first deploy, though pushes after that deploy nothing", async () => {
+  // The first build of a fails the same way every try; b is pushed while it builds.
+  let pushB: (() => Promise<void>) | undefined;
+  const images = runImages(async (_app, sha) => {
+    if (sha === "a".repeat(40)) {
+      await pushB?.();
+      throw new BuildFailed("npm ci failed", true);
+    }
+    return { image: digest(1), sha: sha ?? branch.head };
+  });
+  const a = await runWorld({ images });
+  const push = async (position: number, sha: string) => {
+    branch.head = sha;
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: String(position), kind: "push", body: { resource: "Example-Org/Dash", data: { ref: "refs/heads/main", before: "0".repeat(40), after: sha } } }] }, 30_000);
+    if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
+  };
+  pushB = () => push(5001, "b".repeat(40));
+  const tick = await healthTicks(a);
+  await a.q(`update core.apps set decl = decl || '{"stateful": false, "auto_deploy": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const deploy = { tool: "app_deploy", args: { name: "dash", auto: "token" } };
+  expect(await tick()).toEqual([deploy]);
+  expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
+  // The next pass deploys the fix as the app's first deploy, not the failure's incident.
+  expect(await tick()).toEqual([deploy]);
+  expect(await mod(a, "select sha, state from <m>.deploys order by gen")).toEqual([{ sha: "b".repeat(40), state: "healthy" }]);
+  // Deployed once, it deploys only when asked: a push files nothing.
+  await push(5002, "c".repeat(40));
+  expect(await tick()).toEqual([]);
+  expect(a.fake.starts).toHaveLength(1);
+}, 120_000);
+
 test("an auto-deploy whose build a newer push overtook never goes live, and its waiting ask holds nothing up", async () => {
   const a = await runWorld();
   await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
