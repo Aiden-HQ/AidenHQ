@@ -78,3 +78,13 @@ export function route(i: RouteInput): Route {
   if (filed.length) return { route: "held", strip, filed, close, ...declined, ...ack };
   return { route: "deliver", strip, close, ...declined };
 }
+
+// Who answers a person's message other than the owner's (spec: the three cases), from host facts only. Case 3 (an agent is
+// addressed) is `route`'s; this is case 1: the owner is addressed, by a mention in a group or channel, or as the other side of a
+// direct message to the owner's own account (no entry point: not an agent's app or address).
+export type Addressed = { conversation?: "direct" | "group" | "channel" | null | undefined; mentions_owner?: boolean | null | undefined };
+export function ownerAddressed(a: Addressed | undefined, entry: string | undefined): boolean {
+  if (!a) return false;
+  if (a.conversation === "direct") return entry === undefined;
+  return (a.conversation === "group" || a.conversation === "channel") && a.mentions_owner === true;
+}

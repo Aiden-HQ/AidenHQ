@@ -120,6 +120,12 @@ export function parseAddresses(raw: unknown): Address[] {
   return out;
 }
 
+/** Where `address` first appears in the message's To, then Cc, then Delivered-To headers (the order its alias events go in). */
+export const addressOrder = (m: GmailMessage, address: string) => {
+  const all = ["To", "Cc", "Delivered-To"].flatMap((h) => mailboxesIn(header(m, h)));
+  const at = all.indexOf(address);
+  return at < 0 ? all.length : at;
+};
 /** Whether an address header names `address` (To, Cc or Delivered-To: a group or alias delivery). */
 export const addressedTo = (m: GmailMessage, address: string) => ["To", "Cc", "Delivered-To"].some((h) => mailboxesIn(header(m, h)).includes(address));
 
@@ -148,7 +154,8 @@ export function reachEvent(m: GmailMessage, account: string, a: Address, link: (
   const mine = fromOwner(m);
   const text = mine ? words : `Subject: ${subject}\n\n${words}`;
   return {
-    resource: `${account}:${a.address}`, id: reachId(account, m.id, a.address), kind: "message", author: who.address, ...(who.name ? { author_name: who.name } : {}),
+    // `object`: the one message every address's event names, so the kernel takes it as one ask, owned by the first address.
+    resource: `${account}:${a.address}`, id: reachId(account, m.id, a.address), object: `${account}:${m.id}`, kind: "message", author: who.address, ...(who.name ? { author_name: who.name } : {}),
     text: text.slice(0, EVENT_TEXT), ...(text.length > EVENT_TEXT ? { truncated: true } : {}), bot: false, url: link(m.threadId, account), thread: m.threadId,
     from_owner: mine, data: { subject }, to_agent: a.agent, entry: `gmail:${account}:${a.address}`,
   };

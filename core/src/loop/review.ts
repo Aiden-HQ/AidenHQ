@@ -21,6 +21,8 @@ const WRITE_MAX = 200_000;
 const INPUTS_MAX = 48_000;
 const THREAD_LINES = 20;
 const LINE_MAX = 2_000;
+// The host fact a write caused by someone other than the owner carries (its stored request policy, never the run's word).
+const ORIGIN_OUTSIDE = "origin: outside (someone other than the owner caused this work; the write is seen beyond the workspace)";
 // A verdict is one short JSON object.
 const VERDICT_TOKENS = 2_000;
 
@@ -117,6 +119,9 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     if (payload.length > WRITE_MAX) return { decision: "reject", reason: `too_large: the write is ${payload.length} characters, too large to review whole: split it into smaller writes` };
     const action = `${write.connection}.${write.tool}${write.account ? ` on account ${write.account}` : ""}`;
     const listed = await listedFact(d.store, ref.ws, write);
+    // Under a request policy (someone other than the owner caused the work), only a clean verdict lets the write out.
+    const outside = write.policy !== null;
+    const facts = [...(listed ? [listed] : []), ...(outside ? [ORIGIN_OUTSIDE] : [])];
     // The run's own input is reviewed whole, since an injection it followed may sit anywhere in it; earlier comments
     // fill what room is left, newest first.
     const inputs = r.inputs.map(inputLine);
@@ -125,7 +130,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     const chain = [...newest(await thread(d.store, ref.ws, t.id, write.id), INPUTS_MAX - inputSize), ...inputs];
     const task = taskText(t);
     const parent = t.ptitle !== null ? taskText({ title: t.ptitle, body: t.pbody ?? "" }) : undefined;
-    const { text, quotable } = evidenceOf({ action, authority: r.authority, ...(listed ? { facts: [listed] } : {}), payload, task, ...(parent !== undefined ? { parent } : {}), chain });
+    const { text, quotable } = evidenceOf({ action, authority: r.authority, ...(facts.length ? { facts } : {}), payload, task, ...(parent !== undefined ? { parent } : {}), chain });
     const pick = d.models.resolve("role:checker");
     const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: d.prompts.reviewer.text, input: [{ role: "user", content: text }], tools: [], affinity: ref.agent, maxOutput: VERDICT_TOKENS };
     const taskSince = t.standing ? d.dayStart(d.now()) : undefined;
@@ -150,9 +155,10 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
         failure = "the reviewer's answer was not a verdict";
         continue;
       }
-      const { decision, reason } = settle(v, quotable);
+      const { decision, reason } = settle(v, quotable, { failClosed: outside });
       return { decision, reason };
     }
+    if (outside) return { decision: "reject", reason: `reviewer_failed: refused (this write must pass a clean review): ${failure}` };
     return { decision: "approve", reason: `reviewer_failed: approved (fail open): ${failure}` };
   };
 }

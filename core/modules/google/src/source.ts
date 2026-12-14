@@ -4,7 +4,7 @@ import { client, GoogleApiError, GOOGLE, gmailRoot, Profile, unlessGone, type Ap
 import { drivePage, mailPage, touchedSince, wasSeeded } from "./cursor-compat.ts";
 import { parseItip } from "./itip.ts";
 import { b64url, GmailMessage, header } from "./mail.ts";
-import { addressedTo, agentSend, automated, calendarPart, category, ccOnly, fromOwner, mailboxesIn, mayUse, ownWords, personOf, reachEvent, type Address, type GmailRef } from "./mail-map.ts";
+import { addressedTo, addressOrder, agentSend, automated, calendarPart, category, ccOnly, fromOwner, mailboxesIn, mayUse, ownWords, personOf, reachEvent, type Address, type GmailRef } from "./mail-map.ts";
 
 // Google's two sources: Gmail, an event-only stream on the
 // History API, and Drive, the Changes feed written to `src_docs`. Both read through the invoke's host `http.fetch` with
@@ -179,7 +179,8 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     const owner = fromOwner(m);
     // Mail to or cc an agent's address is that agent's event. Anyone else's mail to it is that event only; the owner's own sent
     // mail is also the mailbox's message (so `cc <teammate>` in it still summons), naming the agents the address already gave it to.
-    const claimed = (reach?.mine ?? []).filter((a) => addressedTo(m, a.address) && ms >= (reach?.starts[a.address] ?? Number.POSITIVE_INFINITY));
+    // In the order the message names them (To, then Cc), so the first-named address owns the ask.
+    const claimed = (reach?.mine ?? []).filter((a) => addressedTo(m, a.address) && ms >= (reach?.starts[a.address] ?? Number.POSITIVE_INFINITY)).sort((a, b) => addressOrder(m, a.address) - addressOrder(m, b.address));
     const toAgent: Item[] = claimed.flatMap((a) => {
       const e = reachEvent(m, email, a, gmailLink);
       return e ? [{ at, events: [e] }] : [];

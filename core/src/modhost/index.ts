@@ -923,7 +923,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       );
       const review = (rows[0] ? liveReview(r.write.connection, r.write.tool) : undefined) ?? z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
       if (review === "owner") return { decision: "escalate", reason: "this tool always goes to the owner" };
-      if (review === "none") return { decision: "approve", reason: "this tool is declared to need no review" };
+      // A write someone other than the owner caused (its stored request policy) is read by the reviewer whatever the tool declares.
+      if (review === "none" && r.write.policy === null) return { decision: "approve", reason: "this tool is declared to need no review" };
       return inner(r);
     },
     registerHostFn(name, args, run, declared, db) {

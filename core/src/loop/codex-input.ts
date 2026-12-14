@@ -22,7 +22,7 @@ export const NOTICE_MAX = 6000;
 const BATCH = 20;
 const RUN_MAX = 200;
 
-const Owed = z.object({ revision: z.coerce.bigint(), to_rev: z.coerce.bigint(), sender: Actor, authority: Authority, tools: z.array(z.string()).nullable(), comment_id: z.string().nullable(), body: z.string().nullable(), operator: z.boolean().nullable() });
+const Owed = z.object({ revision: z.coerce.bigint(), to_rev: z.coerce.bigint(), sender: Actor, authority: Authority, tools: z.array(z.string()).nullable(), comment_id: z.string().nullable(), body: z.string().nullable(), operator: z.boolean().nullable(), policy_id: z.string().nullable(), run_policy: z.string().nullable() });
 type Owed = z.infer<typeof Owed>;
 type Held = { ws: WorkspaceId; item: string | null; sandbox: string; ref: Pick<AttemptRef, "agent" | "task" | "attempt" | "authority"> };
 
@@ -30,7 +30,8 @@ type Held = { ws: WorkspaceId; item: string | null; sandbox: string; ref: Pick<A
 async function owed(tx: Tx, c: Held): Promise<Owed[]> {
   if (!c.item) return [];
   const { rows } = await tx.query(
-    `select n.revision, wi.to_rev, n.sender, n.authority, n.tools, n.comment_id, c.body, c.operator
+    `select n.revision, wi.to_rev, n.sender, n.authority, n.tools, n.comment_id, c.body, c.operator, n.policy_id,
+            (select a.policy_id from core.attempts a where a.workspace_id = p.workspace_id and a.id = $5) as run_policy
      from core.pending p
      join core.work_items wi on wi.workspace_id = p.workspace_id and wi.id = p.item and wi.state = 'open'
      join core.inputs n on n.workspace_id = p.workspace_id and n.agent_id = p.agent_id and n.task_id = p.task_id and n.revision > wi.to_rev
@@ -47,7 +48,9 @@ async function owed(tx: Tx, c: Held): Promise<Owed[]> {
     // A gap, another kind of input, words with nothing to say, a recipe scope (it would narrow a run already under way) or less
     // authority than the run holds ends the run: that one and what follows wait.
     const lowers = o.authority === "external" && c.ref.authority === "owner";
-    if (o.revision !== want || o.tools !== null || lowers || o.comment_id === null || o.body === null || !stripHidden(o.body).trim()) break;
+    // Words someone other than the owner caused (a request policy) never reach a run that holds none: the next run takes them under it.
+    const held = o.policy_id !== null && o.run_policy === null;
+    if (o.revision !== want || o.tools !== null || lowers || held || o.comment_id === null || o.body === null || !stripHidden(o.body).trim()) break;
     out.push(o);
     want++;
   }

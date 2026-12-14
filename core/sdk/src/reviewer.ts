@@ -81,12 +81,22 @@ export function evidenceOf(e: Evidence): { text: string; quotable: string[] } {
   return { text, quotable: [e.action, e.payload, ...decoded(e.payload), e.task, e.parent ?? "", ...e.chain.map((b) => b.text)].map(squash) };
 }
 
-/** What a verdict comes to: the decision, its code and the reason as the agent reads it. A reject stands only on a line it can quote; else it is approved (fail open). */
-export function settle(v: Verdict, quotable: string[]): { decision: "approve" | "reject" | "escalate"; code: string; reason: string } {
+/**
+ * What a verdict comes to: the decision, its code and the reason as the agent reads it. A reject stands only on a line it can
+ * quote; else it is approved (fail open). With `failClosed` (a write someone other than the owner caused, seen beyond the
+ * workspace) only an explicitly clean verdict passes: a disclosure, an unquoted reject and anything else refuse, never a card.
+ */
+export function settle(v: Verdict, quotable: string[], o: { failClosed?: boolean } = {}): { decision: "approve" | "reject" | "escalate"; code: string; reason: string } {
   if (v.decision === "approve") return { decision: "approve", code: "clean", reason: `clean: ${v.reason}` };
-  // An escalation only adds the owner's look, so it needs no quote.
-  if (v.decision === "escalate") return { decision: "escalate", code: "private_disclosure", reason: `private_disclosure: ${v.reason.slice(0, 1_000)}` };
+  if (v.decision === "escalate") {
+    const reason = `private_disclosure: ${v.reason.slice(0, 1_000)}`;
+    // An escalation only adds the owner's look, so it needs no quote; failing closed, it refuses.
+    return o.failClosed ? { decision: "reject", code: "private_disclosure", reason } : { decision: "escalate", code: "private_disclosure", reason };
+  }
   const quoted = v.findings.filter((f) => squash(f.quote) && quotable.some((q) => q.includes(squash(f.quote))));
-  if (!quoted.length) return { decision: "approve", code: "unquoted", reason: `unquoted: the reviewer named no line it was shown (${v.reason.slice(0, 300)}); approved (fail open)` };
+  if (!quoted.length) {
+    if (o.failClosed) return { decision: "reject", code: "unquoted", reason: `unquoted: the reviewer named no line it was shown (${v.reason.slice(0, 300)}); refused (this write must pass a clean review)` };
+    return { decision: "approve", code: "unquoted", reason: `unquoted: the reviewer named no line it was shown (${v.reason.slice(0, 300)}); approved (fail open)` };
+  }
   return { decision: "reject", code: v.reason_code, reason: `${v.reason_code}: ${v.reason.slice(0, 1_000)} (quote: ${squash(quoted[0]?.quote ?? "").slice(0, 300)})` };
 }
