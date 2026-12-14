@@ -201,7 +201,10 @@ async function filingPolicy(w: W, module: string, src: { of: string[] | undefine
 // A filing that joins a task already there (an adoption, a second origin) carries its item's policy onto it, so work on it is
 // held to the most restrictive of what caused it. Only a task this batch prelocked: no row lock is taken after the numbering lock.
 async function carryPolicy(w: W, task: TaskId, p: Provenance): Promise<void> {
-  if (p.policy) await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, task, p.policy]);
+  if (!p.policy) return;
+  await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, task, p.policy]);
+  // Work already queued there starts under it too (a run already under way is held off its new input, `codex-input.ts`).
+  await w.tx.query("update core.work_items set policy_id = $3 where workspace_id = $1 and task_id = $2 and state = 'open' and policy_id is null and not exists (select 1 from core.attempts a where a.workspace_id = $1 and a.work_item = core.work_items.id)", [w.ws, task, p.policy]);
 }
 
 async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], ctx: ApplyCtx, standing: Targets, targets: Map<string, { agent: AgentId; task: TaskId }>, locked: Prelocked, keyed: Map<string, TaskId[]>) {

@@ -81,11 +81,11 @@ const ownerOpened = (a: Actor) => a.kind === "connector" && a.attestedOwner;
 const sameSender = (a: Actor, b: Actor) => a.kind === "connector" && b.kind === "connector" && a.externalId !== "" && a.connection === b.connection && a.externalId === b.externalId;
 // Whether an ask's first event was a fresh copy of its message (a second fresh one is another door's); a revision or day-0 history
 // that came first gives the ask to this fresh delivery, which routes as itself.
-async function freshFirst(tx: Tx, ws: WorkspaceId, ask: string, position: bigint): Promise<boolean> {
+async function freshFirst(tx: Tx, ws: WorkspaceId, ask: string, fresh: { position: bigint; principal: Principal; conversation: string; message: string }): Promise<boolean> {
   const { rows } = await tx.query("select l.body from core.asks a left join events.log l on l.workspace_id = a.workspace_id and l.position = a.first_position where a.workspace_id = $1 and a.id = $2", [ws, ask]);
   const first = Fields.safeParse(rows[0]?.body);
   if (!first.success || rows[0]?.body === null || rows[0]?.body === undefined || freshAsk(first.data)) return true;
-  await tx.query("update core.asks set first_position = $3 where workspace_id = $1 and id = $2", [ws, ask, position.toString()]);
+  await tx.query("update core.asks set first_position = $3, principal = $4, conversation = $5, message = $6 where workspace_id = $1 and id = $2", [ws, ask, fresh.position.toString(), JSON.stringify(fresh.principal), fresh.conversation, fresh.message]);
   return false;
 }
 // The router's principal: the logged sender alone, nothing looked up (admission refreshes it).
@@ -298,7 +298,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   if (subject && key && f.id !== undefined) {
     const a = await recordAsk(tx, ws, { key, position: e.position, principal: principalOfSubject(subject), conversation: own, message: f.id, at: e.at });
     // A revision or day-0 history names its message's ask (recorded here if it came first); only a fresh copy is another door's.
-    if (!a.first && freshAsk(f) && (await freshFirst(tx, ws, a.id, e.position))) {
+    if (!a.first && freshAsk(f) && (await freshFirst(tx, ws, a.id, { position: e.position, principal: principalOfSubject(subject), conversation: own, message: f.id }))) {
       await setRoute(tx, ws, e.position, "held");
       await eventDisposition(tx, ws, e, "held", "held: same ask (this message already came in by another door)", { ask: a.id });
       return;
@@ -344,6 +344,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
   // The owner's summons in this conversation hold the line as data: on a filed one's task as context, on a pending one until it files.
   const held = asData.filter((c) => !r.close.includes(c.id) && (c.state === "pending" || c.taskOpen));
+  // Every task a line may land on is locked together, in id order, before the first comment takes the event head.
+  const lands = [...held, ...claims].flatMap((c) => (c.state === "filed" && c.task ? [c.task] : []));
+  if (lands.length) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [ws, [...new Set(lands)]]);
   for (const c of held) {
     await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, c.id, e.position.toString()]);
     if (c.state === "filed" && c.task && !blank(f)) await comment(w, TaskId.parse(c.task), { body: lineOf(f, false), by: e.actor, effect: { key: `summon:${c.id}:${e.position}`, item: `summon:${c.id}` }, attach: true });

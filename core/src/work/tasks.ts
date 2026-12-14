@@ -709,7 +709,10 @@ export async function createTask(
   if (b.file) {
     const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer });
     if (prior) {
-      if (carry?.id === prior.id && b.provenance?.policy) await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, prior.id, b.provenance.policy]);
+      if (carry?.id === prior.id && b.provenance?.policy) {
+        await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, prior.id, b.provenance.policy]);
+        await w.tx.query("update core.work_items set policy_id = $3 where workspace_id = $1 and task_id = $2 and state = 'open' and policy_id is null and not exists (select 1 from core.attempts a where a.workspace_id = $1 and a.work_item = core.work_items.id)", [w.ws, prior.id, b.provenance.policy]);
+      }
       if (b.effect) await recordEffect(w, b.effect.key, prior.id);
       return prior.id;
     }
