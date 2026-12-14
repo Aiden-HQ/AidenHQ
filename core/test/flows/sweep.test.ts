@@ -103,6 +103,16 @@ test("a named account, or a read not declared a sweep, runs once as one account"
   expect(v.seen).toHaveLength(2);
 }, 30_000);
 
+test("a sole connected account also answers to its mailbox address", async () => {
+  const { v, call } = await setup();
+  expect(await call("search", { account: "owner@example.com" })).toMatchObject({ kind: "refused", code: "unknown_account" });
+  expect(v.seen).toHaveLength(0);
+  await w.host.credentials.remove("mail", "home");
+  expect(await call("search", { account: "owner@example.com" })).toEqual({ kind: "ok", result: { seen: { mailbox: "work" }, bound: "work" } });
+  expect(v.seen).toHaveLength(1);
+  await w.host.credentials.put("mail", "home", { access_token: "token-home" });
+}, 30_000);
+
 test("a merged sweep too long for the model keeps every account's label and says how to read each alone", async () => {
   const { v, call } = await setup();
   v.state.answer = () => ({ status: 200, body: { mailbox: "x".repeat(12_000) } });

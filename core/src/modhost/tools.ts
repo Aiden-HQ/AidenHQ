@@ -230,15 +230,19 @@ export function createToolHost(d: Deps): ToolHost {
     if (o.c.accounts === "many" && selects && isMap(args) && args.account !== undefined && typeof args.account !== "string") return refuse("bad_args", "account: name the connected account as text");
     if (o.c.accounts === "many" && !mapped && (c.account !== undefined || (selects && isMap(args) && typeof args.account === "string"))) {
       const named = c.account ?? String(isMap(args) ? args.account : "");
-      account = named;
+      const held = await d.creds.accounts(c.connection).catch(() => []);
+      // An address cannot be an account name, so a sole connected account answers to its mailbox address; several still refuse it.
+      const sole = held.length === 1 ? held[0] : undefined;
+      const target = c.account === undefined && sole !== undefined && named.includes("@") ? sole.account : named;
+      account = target;
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
       // A named account must be one the kernel holds a credential for; it is never sent through another. One the kernel
       // bound is looked up by its exact name: the name "default" is never the current default.
-      if (credentialed && c.account !== undefined && !(await d.creds.accounts(c.connection).catch(() => [])).some((a) => a.account === named)) return refuse("unknown_account", `${c.connection} has no account ${named}`);
+      if (credentialed && c.account !== undefined && !held.some((a) => a.account === target)) return refuse("unknown_account", `${c.connection} has no account ${target}`);
       if (credentialed) {
-        const h = await credentialFor(d.credentials, { connection: c.connection, account: named });
+        const h = await credentialFor(d.credentials, { connection: c.connection, account: target });
         if ("outage" in h) return refuse("unavailable", h.outage);
-        if ("missing" in h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+        if ("missing" in h) return refuse("unknown_account", `${c.connection} has no account ${target}`);
       }
     }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
