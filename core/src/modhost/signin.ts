@@ -400,7 +400,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         const problem = `${c.health?.tool ?? "its probe"} failed: ${why.slice(0, 300)}`;
         // Refused here (a drifted tool, its own arguments, no reader wired) says nothing of the vendor: nothing is written.
         // An unanswered probe that was counted as the vendor not answering is `reportHealth`'s, after a second one in a row; a local failure (nothing counted) is written here.
-        if (probed.kind === "failed" && !probed.answered && hasUnavailableBlip(d.ws, connection)) return { ok: false, problem, fix: "it is checked again by itself" };
+        if (probed.kind === "failed" && !probed.answered && hasUnavailableBlip(d.ws, connection, probeAt)) return { ok: false, problem, fix: "it is checked again by itself" };
         if (probed.kind !== "refused") await setProblem(connection, problem, probeAt);
         return { ok: false, problem, fix: "it is checked again by itself" };
       }

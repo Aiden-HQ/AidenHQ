@@ -45,8 +45,8 @@ const newestObservedAt = new Map<string, number>();
 const newestFailedAt = new Map<string, number>();
 // Consecutive no-answer exchanges per connection with no answer between. In memory only: a restart forgetting it is fine.
 const unavailableStreak = new Map<string, { n: number; at: number }>();
-/** Whether a no-answer exchange was just counted for the connection and no answer has followed: a blip waiting for its second. */
-export const hasUnavailableBlip = (ws: WorkspaceId, connection: string): boolean => unavailableStreak.has(`${ws}/${connection}`);
+/** Whether a no-answer exchange that began at or after `since` was counted for the connection, with no answer or status report since: a blip waiting for its second. */
+export const hasUnavailableBlip = (ws: WorkspaceId, connection: string, since: number): boolean => (unavailableStreak.get(`${ws}/${connection}`)?.at ?? -1) >= since;
 /** How many exchanges in a row must find the vendor not answering before the connection reads as an outage. One failed call among answered ones is a blip, not an outage. */
 const OUTAGE_AFTER_FAILURES = 2;
 
