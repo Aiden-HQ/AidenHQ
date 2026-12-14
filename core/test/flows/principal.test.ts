@@ -25,7 +25,7 @@ const deps = (o: Partial<AudienceDeps> = {}): AudienceDeps => ({
   store: s.core.store,
   now: () => clock,
   identityOf: (c) => (c === "slack" ? "slack_live.user_identity" : undefined),
-  audienceOf: (c) => (c === "slack" ? "slack_live.conversation_audience" : undefined),
+  audienceOf: (c) => (c === "slack" ? "slack_user.conversation_audience" : undefined),
   async read(ref, args) {
     if (ref !== "slack_live.user_identity") throw new Error(`unexpected read ${ref}`);
     const user = String(args.user);
@@ -205,7 +205,7 @@ test("audience lists members with their facts", async () => {
       { subject: "UBOT", agent: true, member: false, guest: false, org: null, email: null, ns: "T1" },
     ],
   };
-  const d = deps({ read: async (ref) => (ref === "slack_live.conversation_audience" ? answer : undefined) });
+  const d = deps({ read: async (ref) => (ref === "slack_user.conversation_audience" ? answer : undefined) });
   expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
   const rows = await s.q(
     `select a.subject, a.is_agent, f.member, f.guest from core.ask_audiences a left join core.principal_facts f on f.workspace_id = a.workspace_id and f.issuer = a.issuer and f.subject = a.subject
@@ -253,7 +253,7 @@ test("a colleague's DM to the owner has the owner and the colleague as its audie
   const a = await s.ask(`slack|T1:D9:${Date.now()}`, { policy: p.id });
   await s.q("update core.asks set conversation = 'slack|T1|D9|' where workspace_id = $1 and id = $2", [s.ws, a.id]);
   // The Slack module's answer for the owner's own DM: exactly the two people in it.
-  const d = deps({ read: async (ref, args) => (ref === "slack_live.conversation_audience" && args.conversation === "slack|T1|D9|" ? { complete: true, members: [{ subject: "UCOLL", agent: false, ...member() }, { subject: "UOWNER", agent: false, ...member() }] } : undefined) });
+  const d = deps({ read: async (ref, args) => (ref === "slack_user.conversation_audience" && args.conversation === "slack|T1|D9|" ? { complete: true, members: [{ subject: "UCOLL", agent: false, ...member() }, { subject: "UOWNER", agent: false, ...member() }] } : undefined) });
   expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
   const rows = await s.q("select subject, is_agent from core.ask_audiences where workspace_id = $1 and ask_id = $2 order by subject", [s.ws, a.id]);
   expect(rows).toEqual([{ subject: "UCOLL", is_agent: false }, { subject: "UOWNER", is_agent: false }]);

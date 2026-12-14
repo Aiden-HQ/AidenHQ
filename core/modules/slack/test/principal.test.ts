@@ -1,9 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hostWorld } from "../../../test/modhost-world.ts";
 import { forgetAll } from "../src/cache.ts";
 import { conversationAudience, factsOf, FACTS_TTL_MS, userIdentity } from "../src/identity.ts";
 import type { Host } from "../src/live.ts";
 import { slackPost } from "../src/main.ts";
-import { conversationOf, SlackError } from "../src/source.ts";
 
 // Who a Slack person is, as Slack says: a non-guest member of the instance bot's organisation is a member; a guest, a person of
 // another organisation (Slack Connect), a deleted user or a bot is not. The kernel decides `team` from these.
@@ -40,7 +43,7 @@ test("a deleted user, a bot or nobody is no member", () => {
 });
 
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: JSON.stringify(v) });
-function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { malformed?: boolean } = {}) {
+function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { malformed?: boolean; me?: Record<string, unknown>; dm?: Record<string, unknown> } = {}) {
   const calls: string[] = [];
   const tokens: string[] = [];
   const ctx: Host = {
@@ -50,6 +53,12 @@ function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { m
         const method = u.pathname.split("/").pop() ?? "";
         calls.push(`${method}${u.searchParams.get("user") ? `:${u.searchParams.get("user")}` : ""}`);
         tokens.push("secret_key" in r && r.secret_key ? String(r.secret_key) : "bot");
+        // The owner's own sign-in (the call's credential) is the paired owner in the bot's workspace unless a test says otherwise.
+        if ("credential" in r && r.credential) {
+          if (method === "auth.test") return reply({ ok: true, team_id: "T1", user_id: "UOWNER", ...o.me });
+          if (method === "conversations.info") return reply({ ok: true, channel: { id: u.searchParams.get("channel"), is_im: true, user: "UCOLL", ...o.dm } });
+          return reply({ ok: false, error: "unknown_method" });
+        }
         if (method === "auth.test") return reply({ ok: true, team_id: "T1", user_id: "UBOT" });
         if (method === "users.info") {
           const user = users[u.searchParams.get("user") ?? ""];
@@ -141,20 +150,40 @@ test("a reply with preview false unfurls nothing", () => {
 
 test("the owner's own direct message is the owner and the one person Slack names as its other side", async () => {
   const s = slack({ UCOLL: person({ id: "UCOLL" }), UOWNER: person({ id: "UOWNER" }) });
-  // Nothing learned of the DM yet: no answer, so the kernel keeps no audience and the reply is refused.
-  await expect(conversationAudience({ conversation: "slack|T1|D9|1.0" }, s.ctx)).rejects.toThrow("not known yet");
-  // The source learns it before the message is delivered, asking Slack as the owner (the bot is not in it).
-  const ask = async (reader: string, method: string) => {
-    if (reader !== "user") throw new SlackError(method, "channel_not_found");
-    return { ok: true, channel: { id: "D9", is_im: true, user: "UCOLL" } };
-  };
-  await conversationOf("im", ask, { user: "UOWNER", bot: "UBOT" }, "D9", Date.now());
-  const got = await conversationAudience({ conversation: "slack|T1|D9|1.0" }, s.ctx);
+  const got = await conversationAudience({ conversation: "slack|T1|D9|1.0" }, s.ctx, "acme");
   expect(got.complete).toBe(true);
-  expect(got.members.map((m) => [m.subject, m.agent, m.member])).toEqual([["UCOLL", false, true], ["UOWNER", false, true]]);
-  // Never read as the bot: the bot is not in the owner's DM.
+  expect(got.members.map((m) => [m.subject, m.agent, m.member])).toEqual([["UOWNER", false, true], ["UCOLL", false, true]]);
+  // Asked as the owner (the bot is not in it), never read from the bot's member list.
+  expect(s.calls).toContain("conversations.info");
   expect(s.calls).not.toContain("conversations.members");
-  // A DM with one of our bots (it has an entry of its own) is no owner's DM.
-  await conversationOf("im", async () => ({ ok: true, channel: { id: "D8", is_im: true, user: "UBOT" } }), { user: "UOWNER", bot: "UBOT" }, "D8", Date.now());
-  await expect(conversationAudience({ conversation: "slack|T1|D8|1.0" }, s.ctx)).rejects.toThrow("not known yet");
+});
+
+test("an owner DM Slack can't vouch for has no audience", async () => {
+  const dm = (o: Parameters<typeof slack>[2]) => conversationAudience({ conversation: "slack|T1|D9|1.0" }, slack({ UCOLL: person({ id: "UCOLL" }) }, [], o).ctx);
+  // The sign-in is someone else, or in another workspace.
+  await expect(dm({ me: { user_id: "UOTHER" } })).rejects.toThrow("not the paired owner");
+  await expect(dm({ me: { team_id: "T2" } })).rejects.toThrow("not the paired owner");
+  // Not a one-to-one DM, another conversation, no other side, the owner on both sides, or an id that is no user.
+  await expect(dm({ dm: { is_im: false } })).rejects.toThrow("not a direct message");
+  await expect(dm({ dm: { id: "D7" } })).rejects.toThrow("not a direct message");
+  await expect(dm({ dm: { user: undefined } })).rejects.toThrow("not a direct message");
+  await expect(dm({ dm: { user: "UOWNER" } })).rejects.toThrow("not a direct message");
+  await expect(dm({ dm: { user: "B-odd" } })).rejects.toThrow("not a direct message");
+});
+
+test("the kernel's audience read reaches the module's answer on the owner's sign-in connection", async () => {
+  const official = mkdtempSync(join(tmpdir(), "ahq-slack-aud-"));
+  cpSync(new URL("..", import.meta.url).pathname, join(official, "slack"), { recursive: true, filter: (from) => !from.includes("/slack/test") });
+  const h = await hostWorld({ dirs: { official } });
+  try {
+    expect((await h.q("select state, why from core.modules where name = 'slack'"))[0]).toMatchObject({ state: "loaded" });
+    await h.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_user'", [h.ws]);
+    await h.host.refresh();
+    expect(await h.q("select tool from core.tools where workspace_id = $1 and connection = 'slack_user' and tool = 'conversation_audience'", [h.ws])).toEqual([{ tool: "conversation_audience" }]);
+    // The module answers (here: a key that names no Slack conversation is refused in its own words), Slack is never asked.
+    const r = await h.host.readOwner({ connection: "slack_user", tool: "conversation_audience", args: { conversation: "nope" } });
+    expect(JSON.stringify(r)).toContain("summoned Slack conversation's key");
+  } finally {
+    await h.close();
+  }
 });

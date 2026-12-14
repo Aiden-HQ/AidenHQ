@@ -4,9 +4,9 @@
 // may do what. Every answer is cached for a short while, so a busy conversation costs one lookup per person.
 import { Refused } from "./args.ts";
 import { recall, remember } from "./cache.ts";
-import { appApi, botCall, ownerOf, type Host } from "./live.ts";
+import { appApi, botCall, envFor, ownerOf, type Host } from "./live.ts";
 import { APP_ENTRY, isObj, str, type Obj } from "./map.ts";
-import { learnedDm, SlackError } from "./source.ts";
+import { SlackError } from "./source.ts";
 
 /** How long one person's facts are reused: on top of the kernel's own freshness, so a change at Slack shows within both. */
 export const FACTS_TTL_MS = 10 * 60_000;
@@ -72,11 +72,11 @@ export async function userIdentity(input: unknown, ctx: Host): Promise<Facts> {
 type AudienceMember = Facts & { subject: string; agent: boolean };
 
 /**
- * `slack_live.conversation_audience`: everyone in a summoned conversation (the kernel's key, `slack|<team>|<channel>|…`), each with
+ * `slack_user.conversation_audience`: everyone in a summoned conversation (the kernel's key, `slack|<team>|<channel>|…`), each with
  * their facts, and whether that is all of them. Our own bots are `agent`. Only the bot's own workspace is read: elsewhere it
  * refuses, and the kernel keeps no audience. The owner's own direct message is the owner and the one other person in it.
  */
-export async function conversationAudience(input: unknown, ctx: Host): Promise<{ members: AudienceMember[]; complete: boolean }> {
+export async function conversationAudience(input: unknown, ctx: Host, account = "default"): Promise<{ members: AudienceMember[]; complete: boolean }> {
   const parts = (isObj(input) ? (str(input.conversation) ?? "") : "").split("|");
   const team = parts[1] ?? "";
   const channel = (parts[2] ?? "").split(":").at(-1) ?? "";
@@ -84,7 +84,7 @@ export async function conversationAudience(input: unknown, ctx: Host): Promise<{
   const home = await homeOf(ctx);
   if (team !== home.team) throw new Refused("only the instance bot's own workspace can say who is in a conversation");
   const entry = parts[4] ?? "";
-  const { ids, complete: whole } = entry === "" && channel.startsWith("D") ? { ids: await ownerDm(ctx, channel), complete: true } : await memberIds(ctx, channel, entry);
+  const { ids, complete: whole } = entry === "" && channel.startsWith("D") ? { ids: await ownerDm(ctx, account, home, channel), complete: true } : await memberIds(ctx, channel, entry);
   let complete = whole;
   const ours = await ourBots(ctx);
   const listed: AudienceMember[] = [];
@@ -100,16 +100,19 @@ export async function conversationAudience(input: unknown, ctx: Host): Promise<{
 }
 
 /**
- * The owner's own direct message (no entry: it came in on the owner's sign-in, where no bot of ours is): exactly the paired owner
- * and the one person Slack names as the DM's other side, as `conversationOf` learned it asking as the owner before the message was
- * delivered. Nothing learned, or anything but those two, is no answer.
+ * The owner's own direct message (no entry: it came in on the owner's sign-in, where no bot of ours is), asked of Slack with that
+ * sign-in (this call is bound to it): the sign-in must be the paired owner in the bot's workspace, and the conversation a one-to-one
+ * DM; its members are then the owner and the one person Slack names as its other side. Anything else is no answer.
  */
-async function ownerDm(ctx: Host, channel: string): Promise<string[]> {
+async function ownerDm(ctx: Host, account: string, home: Home, channel: string): Promise<string[]> {
   const owner = (await ownerOf(ctx)).user;
-  const dm = learnedDm(channel);
-  const members = dm?.members ?? [];
-  if (!owner || dm?.target !== undefined || members.length !== 2 || new Set(members).size !== 2 || !members.includes(owner)) throw new Refused("who is in that direct message is not known yet");
-  return members;
+  const api = envFor(ctx, account).api;
+  const me = await api("auth.test");
+  if (!owner || str(me.team_id) !== home.team || str(me.user_id) !== owner) throw new Refused("the owner's Slack sign-in here is not the paired owner in the bot's workspace");
+  const info = (await api("conversations.info", { channel })).channel;
+  const peer = isObj(info) ? str(info.user) : undefined;
+  if (!isObj(info) || info.id !== channel || info.is_im !== true || !peer || !USER.test(peer) || peer === owner) throw new Refused("that conversation is not a direct message between the owner and one other person");
+  return [owner, peer];
 }
 
 // Everyone `conversations.members` lists, read as the instance's bot, or as the agent app a conversation came in through (it
