@@ -454,6 +454,50 @@ test("every call is bounded by what it reserved", async () => {
   expect(kids.slice(0, 3).map((k) => k.cost)).toEqual([0.001, 0.002, 0.003]);
 });
 
+test("dropped tools: the choice follows the surviving tools and the warnings stay bounded", async () => {
+  const w = await world();
+  const reply = () => w.or.reply({ status: 200, body: JSON.stringify({ id: `gen-${crypto.randomUUID()}`, object: "response", usage: { input_tokens: 2, output_tokens: 1, cost: 0.001 } }) });
+
+  // An explicit choice that filtering makes unsatisfiable is refused, never silently relaxed into a different call.
+  const required = await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }], tool_choice: "required" });
+  expect(required.status).toBe(400);
+  expect(await required.json()).toMatchObject({ error: { type: "bad_request" } });
+  const typed = await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }], tool_choice: { type: "web_search" } });
+  expect(typed.status).toBe(400);
+  const messages = await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 10, tools: [{ type: "web_search_20250305", name: "web_search" }], tool_choice: { type: "tool", name: "web_search" } });
+  expect(messages.status).toBe(400);
+  expect(w.or.requests).toHaveLength(0);
+
+  // A choice naming a tool that survives is left as the harness wrote it.
+  reply();
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }], tool_choice: { type: "function", name: "f" } })).text();
+  expect(w.or.requests.at(-1)?.body["tools"]).toEqual([{ type: "function", name: "f" }]);
+  expect(w.or.requests.at(-1)?.body["tool_choice"]).toEqual({ type: "function", name: "f" });
+
+  // So is `required` when a tool survives to call.
+  reply();
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }], tool_choice: "required" })).text();
+  expect(w.or.requests.at(-1)?.body["tool_choice"]).toBe("required");
+  expect(w.or.requests.at(-1)?.body["tools"]).toEqual([{ type: "function", name: "f" }]);
+
+  // A large array of dropped entries writes a bounded number of warnings and one aggregate line.
+  const said: string[] = [];
+  const record = (...args: unknown[]) => void said.push(args.map(String).join(" "));
+  const warn = spyOn(console, "warn").mockImplementation(record);
+  try {
+    reply();
+    const many = Array.from({ length: 40 }, (_, i) => ({ type: "web_search", name: `w${i}` }));
+    const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: many });
+    expect(r.status).toBe(200);
+    await r.text();
+    expect(w.or.requests.at(-1)?.body["tools"]).toEqual([]);
+  } finally {
+    warn.mockRestore();
+  }
+  expect(said.filter((line) => line.includes("dropping a tool the harness does not run"))).toHaveLength(5);
+  expect(said.filter((line) => line.includes("dropping 40 tools the harness does not run"))).toHaveLength(1);
+}, 30_000);
+
 test("an agent box searches the web as its agent may: its search goes up as legacy sent it, estimated in the reservation", async () => {
   const w = await world({ agent: {} });
   w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-w1", object: "response", usage: { input_tokens: 2, output_tokens: 1, cost: 0.01 } }), headers: { "content-type": "application/json" } });
