@@ -68,14 +68,6 @@ const SCHEMA = {
     subscription: { type: "string", minLength: 1, maxLength: 100 },
     reason: { type: "string", minLength: 1, maxLength: 500 },
   },
-  oneOf: [
-    { type: "object", properties: { op: { enum: ["stop_run"] } }, required: ["op", "target", "reason"] },
-    { type: "object", properties: { op: { enum: ["restart_service"] } }, required: ["op", "target", "reason"] },
-    { type: "object", properties: { op: { enum: ["pause_source"] } }, required: ["op", "source", "account", "expiry", "reason"] },
-    { type: "object", properties: { op: { enum: ["resume_source"] } }, required: ["op", "source", "account", "reason"] },
-    { type: "object", properties: { op: { enum: ["replay_events"] } }, required: ["op", "subscription", "reason"] },
-    { type: "object", properties: { op: { enum: ["resync_source"] } }, required: ["op", "source", "account", "scope", "reason"] },
-  ],
 };
 
 /** The tool's row for every workspace (written at each start), like the settings tools on connection `core`. */
