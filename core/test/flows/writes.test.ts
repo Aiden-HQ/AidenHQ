@@ -26,7 +26,7 @@ function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outc
   return { calls, executor, proof };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean; person?: boolean; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; signAs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean; person?: boolean; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
   const proof = o.proof;
   const v = vendor(o.execute);
   // A module that can prove its writes later answers "not yet" until it can; one with no way to prove them says so.
@@ -37,7 +37,7 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; revie
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
   w = await world({ executor: v.executor, review, ...(o.tools ? { tools: o.tools } : {}) });
   const agent = await w.agent("mailer");
-  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, sends) values ($1, 'chat', 'send', $2, $3, $4)", [w.ws, o.access, o.signs ?? null, o.readback ? JSON.stringify({ none: "reads back from its target", readback: true }) : o.person ? JSON.stringify({ signs: "text", to_person: true }) : null]);
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, sends) values ($1, 'chat', 'send', $2, $3, $4)", [w.ws, o.access, o.signs ?? null, o.readback ? JSON.stringify({ none: "reads back from its target", readback: true }) : o.signAs || o.person ? JSON.stringify({ signs: o.signs, ...(o.signAs ? { sign_as: o.signAs } : {}), ...(o.person ? { to_person: true } : {}) }) : null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
@@ -82,6 +82,16 @@ test("signature appended in code", async () => {
   expect(await writes(t2)).toEqual([]);
 });
 
+for (const [signAs, footer] of [["mrkdwn", "<https://aidenhq.ai|AidenHQ>"], ["plain", "AidenHQ (https://aidenhq.ai)"]] as const) {
+  test(`the signature is written in the tool's declared ${signAs} format`, async () => {
+    const { v, task } = await setup({ access: "write", signs: "text", signAs });
+    await done(task);
+    const [row] = await writes(task);
+    expect(z.object({ text: z.string() }).parse(row.args).text).toBe(`hello there\n\nSent by mailer from ${footer}`);
+    expect(row.signed).toEqual({ field: "text", signature: `Sent by mailer from ${footer}` });
+    expect(v.calls).toEqual([row.args]);
+  });
+}
 test("a message to a person never tells them to run a root or shell command, nor leaves a template blank; other signed text is not checked", async () => {
   const sends = [
     "Run `sudo AIDENHQ_USER=<host-user> bash ~/aidenhq/ops/vm/setup.sh` on the server",
@@ -274,6 +284,19 @@ test("a write the module proves at once returns its result and arms nothing", as
   expect(results).toEqual([{ kind: "failed", error: "not there" }]);
   expect((await writes(task))[0].state).toBe("failed");
   expect(await w.q("select 1 from core.fact_waits where workspace_id = $1", [w.ws])).toHaveLength(0);
+});
+
+test("a tool whose signing format changes while its request is prepared records nothing signed in the old one", async () => {
+  const tools: ToolPorts = {
+    prepare: async (_ref, c) => ({ args: c.args }),
+    // The module reloads with another format between signing and recording.
+    render: async () => (await w.q(`update core.tools set sends = '{"signs":"text","sign_as":"plain"}' where connection = 'chat' and tool = 'send'`), { rendered: null }),
+    read: async () => ({ kind: "ok", result: null }),
+  };
+  const { v, task } = await setup({ access: "write", signs: "text", signAs: "mrkdwn", tools });
+  await done(task);
+  expect(await writes(task)).toEqual([]);
+  expect(v.calls).toEqual([]);
 });
 
 test("the digest covers the rendered request", async () => {

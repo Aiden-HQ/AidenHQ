@@ -28,7 +28,8 @@ const fresh = (w: GoogleWorld) => {
   return w;
 };
 
-const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
+// A plain-text mail carries the footer without link markup.
+const SIGNATURE = "Sent by assistant from AidenHQ (https://aidenhq.ai)";
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): unknown => JSON.parse(r?.body.toString("utf8") || "null");
 const writes = (gw: GoogleWorld) => gw.vendor.seen.filter((r) => r.method !== "GET");

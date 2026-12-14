@@ -23,6 +23,8 @@ const fresh = () => {
 };
 
 const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
+// A plain-text mail carries the footer without link markup.
+const MAIL_SIGNATURE = "Sent by assistant from AidenHQ (https://aidenhq.ai)";
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): unknown => JSON.parse(r?.body.toString("utf8") || "null");
 const writes = (w: MicrosoftWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
@@ -76,7 +78,7 @@ test("a new mail goes out in one sendMail call, signed, to exactly the given rec
   expect(body.message.toRecipients).toEqual([{ emailAddress: { address: "ann@example.test" } }]);
   expect(body.message.ccRecipients).toEqual([]);
   expect(body.message.subject).toBe("Plan");
-  expect(body.message.body.content.trimEnd()).toBe(`See you at five.\n\n${SIGNATURE}`);
+  expect(body.message.body.content.trimEnd()).toBe(`See you at five.\n\n${MAIL_SIGNATURE}`);
   expect(body.saveToSentItems).toBe(true);
   // The mail source skips Sent Items entries carrying this header as the agent's own sends.
   expect((body.message as { internetMessageHeaders?: { name: string; value: string }[] }).internetMessageHeaders?.find((x) => x.name === "X-AidenHQ-Token")?.value).toMatch(/^[0-9a-f]{32}$/);

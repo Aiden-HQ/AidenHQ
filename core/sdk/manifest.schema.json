@@ -1077,6 +1077,14 @@
                     }
                   ]
                 },
+                "sign_as": {
+                  "type": "string",
+                  "enum": [
+                    "markdown",
+                    "mrkdwn",
+                    "plain"
+                  ]
+                },
                 "to_person": {
                   "type": "boolean",
                   "const": true
@@ -4247,5 +4255,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.3.0)"
+  "title": "AidenHQ module manifest (module API 3.4.0)"
 }

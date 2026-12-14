@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.3.0
+core: ^3.4.0
 name: slack
 title: Slack
 description: Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect. With your own Slack app they can also reply in Slack, message you there and take tasks from channels.
@@ -180,6 +180,7 @@ connections:
     sends:
       post:
         signs: text
+        sign_as: mrkdwn
         to_person: true
         route:
           first: slack_bot.slack_post
@@ -220,6 +221,7 @@ connections:
             body: [channel, timestamp, name]
       summon_reply:
         signs: text
+        sign_as: mrkdwn
         to_person: true
         verify:
           format: json
@@ -234,6 +236,7 @@ connections:
             body: [channel, text, unfurl_links, thread_ts]
       post:
         signs: text
+        sign_as: mrkdwn
         to_person: true
         listed:
           arg: channel
@@ -292,6 +295,7 @@ connections:
     sends:
       summon_reply:
         signs: text
+        sign_as: mrkdwn
         to_person: true
         recheck: true
         verify:
@@ -334,6 +338,7 @@ connections:
             body: [channel, text, blocks, unfurl_links, unfurl_media, thread_ts]
       post:
         signs: text
+        sign_as: mrkdwn
         to_person: true
         recheck: true
         listed:
@@ -398,6 +403,7 @@ connections:
     sends:
       summon_reply:
         signs: text
+        sign_as: mrkdwn
         to_person: true
         verify:
           format: json
@@ -412,6 +418,7 @@ connections:
             body: [channel, text, unfurl_links, thread_ts, username]
       slack_post:
         signs: text
+        sign_as: mrkdwn
         to_person: true
         listed:
           arg: channel

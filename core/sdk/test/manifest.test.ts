@@ -26,6 +26,21 @@ const errorsOf = (raw: unknown, tier: Tier = "official") => {
 };
 
 describe("manifest", () => {
+  test("sign_as is the format of a signed field, the same on both legs of a routed send", () => {
+    const sends = (post: Record<string, unknown>) => base({ connections: { demo: conn({ sends: { post } }) } });
+    expect(errorsOf(sends({ signs: "text", sign_as: "mrkdwn" }))).toEqual([]);
+    expect(errorsOf(sends({ signs: "text", sign_as: "html" })).join()).toContain("sign_as");
+    expect(errorsOf(sends({ none: "no text", sign_as: "plain" })).join()).toContain("sign_as");
+    const routed = (leg: Record<string, unknown>) =>
+      base({
+        connections: {
+          demo: conn({ tools: { read: ["list"], write: [], destructive: ["post"] }, sends: { post: { signs: "text", sign_as: "mrkdwn", route: { first: "leg.post", then: "leg.post" } } } }),
+          leg: conn({ tools: { read: ["list"], write: [], destructive: ["post"] }, sends: { post: { signs: "text", ...leg } } }),
+        },
+      });
+    expect(errorsOf(routed({ sign_as: "mrkdwn" }))).toEqual([]);
+    expect(errorsOf(routed({})).join()).toContain("must declare sign_as mrkdwn");
+  });
   test("allowed body values apply to body formats, and a sweep is a read on a many-account connection", () => {
     const withVerify = (verify: Record<string, unknown>) => base({ connections: { demo: conn({ sends: { post: { signs: "text", verify } } }) } });
     expect(errorsOf(withVerify({ format: "json", content: { arg: "text", at: "/text" }, allowed: { "/labels": ["UNREAD"] } }))).toEqual([]);
