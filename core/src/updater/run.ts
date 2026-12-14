@@ -105,6 +105,9 @@ export class Restart extends Error {}
 /** A newer-format release replaced the binary: the caller runs the same command again, by the new one. */
 export class SelfUpdated extends Error {}
 export const EXIT_RESTART = 75;
+/** The binary to run the command again with after it replaced itself: its installed path. Once a file is renamed over the running
+ * binary, Linux names the running one `<path> (deleted)` (what `process.execPath` reads), and the new binary is at `<path>`. */
+export const rerunPath = (execPath: string): string => execPath.replace(/ \(deleted\)$/, "");
 /** A step whose outcome could not be read, or that needs a database that is not up yet: the run stops at its recorded phase and the
  * next attempt (the resume loop's retry) decides. */
 export class Uncertain extends Error {}
