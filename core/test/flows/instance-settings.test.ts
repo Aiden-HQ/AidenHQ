@@ -42,6 +42,9 @@ function pair(o: { fail?: (c: Config) => boolean; applied?: Config[]; available?
       if (release === avail?.release) return { manifest: { ...TARGET, release }, sha256: avail.manifest_sha256 };
       throw new Refused("no such release");
     },
+    selfUpdate: async () => {
+      throw new Error("no updater binary to replace");
+    },
     lock: async () => () => undefined,
     upgrade: async (m) => (o.updateStarted?.push(m.release), state("good", { to: m, from: PREVIOUS, settled: true })),
     check: async () => avail,

@@ -13,6 +13,19 @@ const MAIN = `https://raw.githubusercontent.com/${DISTRO}/main/core`;
 const DOWNLOAD = `https://github.com/${DISTRO}/releases/download`;
 
 export class Refused extends Error {}
+/** A release is in a newer manifest format than this updater reads: the kernel path replaces the updater under the update lock once
+ *  the request's review and eligibility checks pass (api.ts /update), then the service restarts into it. */
+export class SelfUpdateRequired extends Error {
+  release: string;
+  sha256: string;
+  updater: string;
+  constructor(release: string, sha256: string, updater: string) {
+    super(`${release} is in a newer manifest format than this updater reads`);
+    this.release = release;
+    this.sha256 = sha256;
+    this.updater = updater;
+  }
+}
 /** GitHub refused the download for its rate limit: not a verdict on any release, so callers retry after `resetAt` (epoch ms). */
 export class RateLimited extends Error {
   resetAt: number;
@@ -160,6 +173,8 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<Cor
       // The updater service runs as root: it replaces itself from the manifest (a check, a dry run or an unreviewed request never
       // changes the host). On the kernel path the reviewed digest must name this very manifest first.
       if (reviewSha256 && reviewSha256 !== sha256) throw new Refused(`${release} needs a newer updater than this one reads, and the update review names another manifest: the update stays pending`);
+      // The kernel's /update replaces it under the lock once the request proves eligible; the CLI and installer replace it now.
+      if (reviewSha256) throw new SelfUpdateRequired(v.release, sha256, v.updater[d.arch]);
       if (!selfUpdate) throw new Refused(`${release} needs a newer updater than this one reads: the update stays pending`);
       return d.selfUpdate(v.release, v.updater[d.arch]);
     }

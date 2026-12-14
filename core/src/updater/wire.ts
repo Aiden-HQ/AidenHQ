@@ -27,7 +27,7 @@ import { diskUsage, reclaim } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup, type Roots } from "./setup.ts";
-import { Busy, STATE_DIR, cutoverStore, fileStore, withLock, type StateStore } from "./state.ts";
+import { Busy, STATE_DIR, cutoverStore, fileStore, type StateStore } from "./state.ts";
 import { productTelemetry } from "./telemetry.ts";
 import { hostHealth } from "./telemetry-host.ts";
 import { legacyHost } from "./legacy-host.ts";
@@ -270,16 +270,12 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     const s = await store.read();
     return s ? runningOf(s) : null;
   };
-  const { verified, choose, newest } = releaseChoice({
-    source,
-    running,
-    arch: archKey(),
-    // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
-    selfUpdate: async (release, sha256) => {
-      await replaceBinary({ source, release, sha256, bin, stateDir: dir, devBuilds: join(paths.data, "dev-builds") });
-      throw new SelfUpdated(`the updater replaced itself for ${release}`);
-    },
-  });
+  // Replaces the updater binary for a newer-format release; the caller restarts the service (or, on the socket, exits) into it.
+  const selfUpdate = async (release: string, sha256: string) => {
+    await replaceBinary({ source, release, sha256, bin, stateDir: dir, devBuilds: join(paths.data, "dev-builds") });
+    throw new SelfUpdated(`the updater replaced itself for ${release}`);
+  };
+  const { verified, choose, newest } = releaseChoice({ source, running, arch: archKey(), selfUpdate });
 
   /** A named release for a host on a dev build: it must contain the dev commit (dev-build.ts `forward`) and jump no stop the dev
    *  commit lacks, checked from the published manifest's kernel before verifying it may replace the updater. `reached` is what
@@ -303,9 +299,8 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
   let listing: Promise<string[]> | undefined;
   const apiDeps: ApiDeps = {
     store,
-    // A named verification that replaces the updater runs under the lock, never while a run or another command holds it. `newest()`
-    // only reads and never replaces, so it needs none.
-    verify: async (release, review) => (release ? withLock(dir, () => verified(release, true, undefined, review?.manifest_sha256)) : newest()),
+    verify: async (release, review) => (release ? verified(release, true, undefined, review?.manifest_sha256) : newest()),
+    selfUpdate,
     lock: () =>
       new Promise((resolveLock) => {
         let free!: () => void;
