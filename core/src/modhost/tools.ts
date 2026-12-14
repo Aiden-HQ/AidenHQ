@@ -673,12 +673,34 @@ export function createToolHost(d: Deps): ToolHost {
     serial(PASSES, async () => {
       if (!stopped) await pass(true, { module }, true);
     });
+  // Adapter lists can wait on a container that is not up; run them outside the serialized pass so they never delay
+  // module publication or other connections' lists.
+  const adapterRuns = (live: boolean, only: { module?: string; connection?: string }): Promise<void>[] => {
+    if (!live || only.module !== undefined) return [];
+    const runs: Promise<void>[] = [];
+    for (const m of d.registry.modules.values()) {
+      for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
+        if (c.transport.kind !== "adapter" || (only.connection !== undefined && name !== only.connection)) continue;
+        const r = d.registry.connection(name);
+        if (!r) continue;
+        runs.push(
+          lane(name, () => refreshOne(name, r, { live })).catch((err: unknown) => {
+            log("error", "modhost", `refreshing ${name}'s tools failed`, err);
+          }),
+        );
+      }
+    }
+    return runs;
+  };
   const refresh = (o: { live?: boolean; module?: string; connection?: string } = {}): Promise<void> => {
     const live = o.live ?? true;
-    if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(live, { connection: o.connection }).catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err));
-    return serial(PASSES, async () => {
-      if (!stopped) await pass(live, o.module === undefined ? {} : { module: o.module });
-    }).catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err));
+    if (stopped) return Promise.resolve();
+    const only = { ...(o.module === undefined ? {} : { module: o.module }), ...(o.connection === undefined ? {} : { connection: o.connection }) };
+    const adapters = adapterRuns(live, only);
+    const run = o.connection !== undefined ? pass(live, only) : serial(PASSES, async () => {
+      if (!stopped) await pass(live, only);
+    });
+    return Promise.all([run.catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err)), ...adapters]).then(() => undefined);
   };
   async function pass(live: boolean, only: { module?: string; connection?: string } = {}, strict = false): Promise<void> {
     // The startup pass waits on worker hooks before prepared: bound it, so a broken module's hook cannot hold the kernel
@@ -689,6 +711,7 @@ export function createToolHost(d: Deps): ToolHost {
       if (only.module !== undefined && m.name !== only.module) continue;
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
         if (only.connection !== undefined && name !== only.connection) continue;
+        if (live && c.transport.kind === "adapter") continue;
         // Only the connections whose tools the revision's worker lists; vendors' lists stay on the background refresh.
         if (only.module !== undefined && (c.transport.kind === "mcp" || c.transport.kind === "adapter")) continue;
         const r = d.registry.connection(name);
