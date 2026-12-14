@@ -75,10 +75,14 @@ export function mountOps(http: Http, d: OpsDeps): void {
     const work = d.work();
     if (!work) throw new Fail(503, "the engine is not up yet: try again");
     const { rows } = await d.store.pool.query("select task_id from core.pending where workspace_id = $1 and agent_id = $2 and live_run is not null", [d.ws, id]);
+    const running: string[] = [];
     for (const r of rows) {
       const task = TaskId.parse(r.task_id);
-      await d.store.tx((tx) => stop({ ...work, tx, ws: d.ws }, task, { kind: "system" }, HOLD_REASON));
+      const out = await d.store.tx((tx) => stop({ ...work, tx, ws: d.ws }, task, { kind: "system" }, HOLD_REASON));
+      if (typeof out === "object") running.push(`task ${task}: ${out.why}`);
     }
+    // The pause is saved either way: no new run starts, but these still run.
+    if (running.length) throw new Fail(409, `${key} is paused, but ${running.length === 1 ? "a run" : `${running.length} runs`} did not stop: ${running.join("; ")}`);
     return { ok: true };
   }
 
