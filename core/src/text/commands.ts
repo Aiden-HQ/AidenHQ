@@ -8,7 +8,7 @@ const COMMAND_LINE = /(?:^|`)[ \t]*(?:[-*>][ \t]+)?(?:[$#][ \t]+)?(?:(?:[A-Z_][A
 // Slack's tokens (`<@U1>`, `<#C1>`, `<!here>`, `<https://x|y>`, `<mailto:a@b>`) never start with a letter followed by only name characters.
 const PLACEHOLDER = /<(?:[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|your[ -][a-z -]{1,30}|insert [a-z -]{1,30})>/;
 // An instruction in prose: `run sudo reboot`, `execute bash ./x.sh`, `type aidenhq-updater update`.
-const INSTRUCTED = /(?<!\b(?:not|never|n't|avoid) )\b(?:run|execute|type|paste|enter)\b[^.\n]{0,40}\b(?:sudo|aidenhq-updater)[ \t]+[^\s`]/i;
+const INSTRUCTED = /(?<!\b(?:not|never|n't|avoid) )\b(?:run|execute|type|paste|enter)\b[^.\n]{0,40}\b(?:(?:sudo|aidenhq-updater)[ \t]+[^\s`]|(?:bash|sh)[ \t]+[~./]\S*)/i;
 
 /** Why `text` may not be said to a person, or null: it tells them to run a root/shell command (in a code fence too), or leaves a
  *  `<placeholder>` unfilled. */
