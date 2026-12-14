@@ -262,7 +262,7 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
     assert.doesNotMatch(seen, /append-system-prompt/);
   });
   // The low level's line format and an empty answer.
-  assert.deepEqual(skillFindings("a.js:2 — important — The loop reads past the end. Fix: use <.\n\nThe review covers one range.", (p) => p), [{ severity: "important", path: "a.js", line: 2, title: "The loop reads past the end.", why: "The loop reads past the end. Fix: use <." }]);
+  assert.deepEqual(skillFindings("a.js:2 — important — The loop reads past the end. Fix: use <.\n\nThe review covers one range.", (p) => p)?.findings, [{ severity: "important", path: "a.js", line: 2, title: "The loop reads past the end.", why: "The loop reads past the end. Fix: use <." }]);
   // The low level's write-up puts the severity on the located line and the explanation below it: a heading, a bullet or a numbered item.
   const multi = [
     "## Findings",
@@ -282,33 +282,50 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
     "",
     "This prose is not a finding.",
   ].join("\n");
-  assert.deepEqual(skillFindings(multi, (p) => p)?.map((f) => [f.severity, f.path, f.line, f.why]), [
+  assert.deepEqual(skillFindings(multi, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [
     ["important", "src/loop.ts", 2, "The loop reads past the end.\nFix: use `<`."],
     ["nit", "src/loop.ts", 9, "Rename this local."],
     ["pre_existing", "src/loop.ts", 14, "Already wrong on main."],
   ], "a heading, bullet or numbered item with the severity on the located line is a finding, its text below it");
+  // A deeper heading than the finding's own belongs to its explanation; a heading at its level starts the next section.
+  const nested = ["### `src/loop.ts:4` — important", "#### Failure scenario", "The loop reads past the end.", "#### Fix", "Use `<`."].join("\n");
+  assert.deepEqual(skillFindings(nested, (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["src/loop.ts", 4, "#### Failure scenario\nThe loop reads past the end.\n#### Fix\nUse `<`."]], "a subordinate heading stays in the finding's explanation");
+  const peer = ["### `src/loop.ts:4` — important", "First.", "### Notes", "Not a finding."].join("\n");
+  assert.deepEqual(skillFindings(peer, (p) => p)?.findings.map((f) => [f.line, f.why]), [[4, "First."]], "a heading at the finding's own level starts the next section");
   // A table row carrying the location, severity and text is a finding too.
   const table = ["| Where | Severity | Finding |", "| --- | --- | --- |", "| `src/table.ts:7` | important | The row names the place. |"].join("\n");
-  assert.deepEqual(skillFindings(table, (p) => p)?.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "src/table.ts", 7, "The row names the place."]]);
-  assert.deepEqual(skillFindings("| `src/table.ts:9` | nit | `a \\|\\| b` is always true. |", (p) => p)?.map((f) => [f.severity, f.path, f.line, f.why]), [["nit", "src/table.ts", 9, "`a || b` is always true."]], "an escaped pipe stays in the finding's text");
+  assert.deepEqual(skillFindings(table, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "src/table.ts", 7, "The row names the place."]]);
+  assert.deepEqual(skillFindings("| `src/table.ts:9` | nit | `a \\|\\| b` is always true. |", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["nit", "src/table.ts", 9, "`a || b` is always true."]], "an escaped pipe stays in the finding's text");
   // A code block in the explanation is its text: its contents never end it, and a finding-shaped line inside is no finding.
   const fenced = ["### `src/loop.ts:4` — important", "Reproduce with:", "```sh", "  # reproduce", "    run a.js:9", "```", "Fix: guard the loop."].join("\n");
-  assert.deepEqual(skillFindings(fenced, (p) => p)?.map((f) => [f.path, f.line, f.why]), [["src/loop.ts", 4, "Reproduce with:\n```sh\n  # reproduce\n    run a.js:9\n```\nFix: guard the loop."]], "fenced examples keep their indentation and never read as headings or findings");
+  assert.deepEqual(skillFindings(fenced, (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["src/loop.ts", 4, "Reproduce with:\n```sh\n  # reproduce\n    run a.js:9\n```\nFix: guard the loop."]], "fenced examples keep their indentation and never read as headings or findings");
+  // A wider fence closes only on a fence as wide: the three-backtick fences inside it are text.
+  const wide = ["### `src/loop.ts:6` — important", "Reproduce:", "````md", "```sh", "    a.js:9", "```", "````", "Fix it."].join("\n");
+  assert.deepEqual(skillFindings(wide, (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["src/loop.ts", 6, "Reproduce:\n````md\n```sh\n    a.js:9\n```\n````\nFix it."]], "a wider fence is not closed by a narrower one inside it");
+  const tilde = ["### `src/loop.ts:7` — nit", "~~~text", "```", "a.js:9", "```", "~~~"].join("\n");
+  assert.deepEqual(skillFindings(tilde, (p) => p)?.findings.map((f) => [f.path, f.line]), [["src/loop.ts", 7]], "a tilde fence holds backtick fences as text");
   // A fenced JSON example inside a finding is text, not the review's answer.
-  assert.deepEqual(skillFindings("### `src/loop.ts:5` — important\nSee:\n```json\n[]\n```\nFix it.", (p) => p)?.map((f) => [f.path, f.line, f.why]), [["src/loop.ts", 5, "See:\n```json\n[]\n```\nFix it."]]);
+  assert.deepEqual(skillFindings("### `src/loop.ts:5` — important\nSee:\n```json\n[]\n```\nFix it.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["src/loop.ts", 5, "See:\n```json\n[]\n```\nFix it."]]);
   assert.equal(skillFindings("The bug touches a.js:2 and b.js:4, but I found nothing worth reporting.", (p) => p), undefined, "a prose sentence that only mentions path:line is not invented into a finding");
   assert.equal(skillFindings("a.js:2 — this line names no severity, so it is not a finding", (p) => p), undefined, "an unreadable located line with no other finding is still no review");
   assert.equal(skillFindings("### a.js:2 — important", (p) => p), undefined, "a severity line with no text under it has no title, so it is not a finding");
-  assert.deepEqual(skillFindings("(none)", (p) => p), []);
-  assert.deepEqual(skillFindings("[]", (p) => p), []);
-  assert.deepEqual(skillFindings("(none)\n\nI read the non-test hunks in the 46df096..HEAD range (plus the uncommitted diff, which was empty). I found no runtime-correctness bugs visible from the hunks.", (p) => p), [], "an explicit (none) with prose after it is no findings");
-  assert.equal(skillFindings("(none)\n\n```json\n[{\"file\":\"a.js\",\"line\":2,\"summary\":\"Bad.\",\"severity\":\"important\"}]\n```", (p) => p)?.length, 1, "(none) before a JSON finding keeps it");
+  assert.deepEqual(skillFindings("(none)", (p) => p)?.findings, []);
+  assert.deepEqual(skillFindings("[]", (p) => p)?.findings, []);
+  assert.deepEqual(skillFindings("(none)\n\nI read the non-test hunks in the 46df096..HEAD range (plus the uncommitted diff, which was empty). I found no runtime-correctness bugs visible from the hunks.", (p) => p)?.findings, [], "an explicit (none) with prose after it is no findings");
+  assert.equal(skillFindings("(none)\n\n```json\n[{\"file\":\"a.js\",\"line\":2,\"summary\":\"Bad.\",\"severity\":\"important\"}]\n```", (p) => p)?.findings.length, 1, "(none) before a JSON finding keeps it");
   assert.equal(skillFindings("(none)\n[{\"file\":\"a.js\",\"line\":2,\"summary\":\"Bad.\",\"severity\":\"important\"}]", (p) => p), undefined, "(none) before unfenced JSON is unreadable, never clean");
-  assert.deepEqual(skillFindings("(none)\na.js:2 — important — Off by one.", (p) => p)?.map((f) => f.line), [2], "(none) beside a finding line keeps the finding, never drops it");
+  assert.deepEqual(skillFindings("(none)\na.js:2 — important — Off by one.", (p) => p)?.findings.map((f) => f.line), [2], "(none) beside a finding line keeps the finding, never drops it");
   assert.equal(skillFindings("(none yet, still reading)", (p) => p), undefined);
   assert.equal(skillFindings("I could not read the target.", (p) => p), undefined, "anything else is no review");
-  assert.deepEqual(skillFindings("a.js:2 — Important — Off by one.", (p) => p)?.map((f) => f.severity), ["important"], "its words in any case");
-  assert.deepEqual(skillFindings("a.js:2 — important — Off by one.\nb.js:4 - Important: a second one", (p) => p)?.map((f) => [f.path, f.line]), [["a.js", 2]], "a line it can't read is skipped, never discards the findings it can read");
+  assert.deepEqual(skillFindings("a.js:2 — Important — Off by one.", (p) => p)?.findings.map((f) => f.severity), ["important"], "its words in any case");
+  // A malformed located finding no longer discards the readable one, and the answer is marked incomplete.
+  const mixed = skillFindings("a.js:2 — important — Off by one.\nb.js:4 - Important: a second one", (p) => p);
+  assert.deepEqual(mixed?.findings.map((f) => [f.path, f.line]), [["a.js", 2]], "a line it can't read is kept beside the findings it can read");
+  assert.equal(mixed?.incomplete, "1 unreadable finding in Claude Code's answer", "the unreadable one is said, never a complete review");
+  assert.equal(skillFindings("b.js:4 - Important: a second one", (p) => p), undefined, "a malformed finding alone still fails the run, so it can be retried");
+  const prose = skillFindings("a.js:2 — important — Off by one.\nThe bug touches b.js:4 and c.js:6, but this is prose.", (p) => p);
+  assert.equal(prose?.incomplete, undefined, "prose that mentions a location is not an unreadable finding");
+  assert.equal(prose?.findings.length, 1);
   await withBin("claude", transcript("I could not read the target."), {}, async () => {
     assert.match(String((await runEngine("claude-code", input(r0))).cause), /gave no findings in its output format/);
   });
