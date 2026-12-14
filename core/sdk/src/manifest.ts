@@ -1146,7 +1146,7 @@ export const Manifest = z.strictObject({
         if (!ref || send.route[leg].startsWith(`${cn}.`)) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must name a tool of another connection of this module: <connection>.<tool>`);
         else if (!ref.connection?.tools.destructive.includes(ref.tool)) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} is not a destructive tool of a connection of this module`);
         else if (legSend?.signs !== send.signs) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must sign ${send.signs ?? "the same field"}, as the routed send does`);
-        else if (legSend?.sign_as !== send.sign_as) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must declare sign_as ${send.sign_as ?? "markdown (none)"}, as the routed send does`);
+        else if ((legSend?.sign_as ?? "markdown") !== (send.sign_as ?? "markdown")) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must declare sign_as ${send.sign_as ?? "markdown"}, as the routed send does`);
         else if (legSend?.route) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} is routed itself: a leg is a send of its own`);
       }
     }

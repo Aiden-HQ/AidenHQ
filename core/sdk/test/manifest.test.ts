@@ -39,7 +39,7 @@ describe("manifest", () => {
         },
       });
     expect(errorsOf(routed({ sign_as: "mrkdwn" }))).toEqual([]);
-    expect(errorsOf(routed({})).join()).toContain("must declare sign_as");
+    expect(errorsOf(routed({})).join()).toContain("must declare sign_as mrkdwn");
   });
   test("allowed body values apply to body formats, and a sweep is a read on a many-account connection", () => {
     const withVerify = (verify: Record<string, unknown>) => base({ connections: { demo: conn({ sends: { post: { signs: "text", verify } } }) } });

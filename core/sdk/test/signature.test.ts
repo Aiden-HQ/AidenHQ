@@ -38,7 +38,10 @@ describe("a signature in a channel's own text format", () => {
     for (const as of SIGN_AS) expect(signatureAs("Sent by Dara", as)).toBe("Sent by Dara");
     expect(signatureAs("via [https://a.b](https://a.b)", "plain")).toBe("via https://a.b");
   });
-  test("a label cannot break out of Slack's link", () => {
-    expect(signatureAs("[a|b>c](https://a.b)", "mrkdwn")).toBe("<https://a.b|abc>");
+  test("a label keeps its visible characters, escaped so it cannot break out of Slack's link", () => {
+    expect(signatureAs("[Support <EMEA> & co](https://a.b)", "mrkdwn")).toBe("<https://a.b|Support &lt;EMEA&gt; &amp; co>");
+  });
+  test("an address with balanced parentheses is one link", () => {
+    expect(signatureAs("[Docs](https://a.b/Guide_(SDK))", "mrkdwn")).toBe("<https://a.b/Guide_(SDK)|Docs>");
   });
 });

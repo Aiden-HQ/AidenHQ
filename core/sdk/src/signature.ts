@@ -24,13 +24,14 @@ export function endsSigned(signature: string, text: string): boolean {
  *  right in the channel without the module touching the signed text. */
 export const SIGN_AS = ["markdown", "mrkdwn", "plain"] as const;
 export type SignAs = (typeof SIGN_AS)[number];
-const MD_LINK = /\[([^\]\n]*)\]\((https?:\/\/[^\s()]+)\)/g;
+const MD_LINK = /\[([^\]\n]*)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/g;
+const slackText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** A signature (written with markdown links) in `as`'s link syntax. */
 export function signatureAs(signature: string, as: SignAs): string {
   if (as === "markdown") return signature;
   return signature.replace(MD_LINK, (_, label: string, url: string) =>
-    as === "mrkdwn" ? `<${url}|${label.replace(/[<>|]/g, "")}>` : label === url || !label ? url : `${label} (${url})`,
+    as === "mrkdwn" ? `<${slackText(url)}|${slackText(label)}>` : label === url || !label ? url : `${label} (${url})`,
   );
 }
 
