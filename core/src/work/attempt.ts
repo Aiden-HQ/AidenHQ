@@ -14,7 +14,7 @@ import { lockHead, recordNotice } from "../events/index.ts";
 import { spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { reportEpisode } from "./unarmed.ts";
-import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, closeOneRun, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, HANDED_OUT, ONE_RUN, ONE_RUN_IDLE, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, type W, type WorkDeps} from "./tasks.ts";
+import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, closeOneRun, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, HANDED, ONE_RUN, ONE_RUN_IDLE, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, type W, type WorkDeps} from "./tasks.ts";
 export { ONE_RUN } from "./tasks.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
 
@@ -443,14 +443,16 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
 // has not read. The close of the last of it wakes the task, and that run posts the one reply; the summons' 👀 is the acknowledgement
 // until then. A run that asked to close its task answers now, unless input it has not read keeps the task open (finish refuses the
 // close then). Undefined on a task no summons filed.
-async function replyHeld(w: W, o: { task: TaskId; agent: AgentId; attempt: string; summoned: boolean; closing: boolean }): Promise<boolean | undefined> {
+async function replyHeld(w: W, o: { task: TaskId; agent: AgentId; item: string; summoned: boolean; closing: boolean }): Promise<boolean | undefined> {
+  // Input past the work item's revision is what this run has not read (`finish` reads the same boundary).
   const unread = (kind: string) => `exists (select 1 from core.inputs n where n.workspace_id = t.workspace_id and n.task_id = t.id and n.agent_id::text = $3::text
-    and n.revision > coalesce((select a.handled from core.attempts a where a.workspace_id = t.workspace_id and a.id = $4::text), 0)${kind})`;
-  const done = ` and n.body->>'kind' = 'child.done' and not exists (select 1 from core.task_markers m where m.workspace_id = n.workspace_id and m.task_id::text = n.body->>'child' and m.marker like 'check:%')`;
+    and n.revision > (select wi.to_rev from core.work_items wi where wi.workspace_id = t.workspace_id and wi.id = $4::text)${kind})`;
+  const done = ` and n.body->>'kind' = 'child.done' and exists (select 1 from core.tasks c where c.id::text = n.body->>'child' and ${HANDED("$3::text")})`;
   const { rows } = await w.tx.query(
-    `select (${HANDED_OUT("$3::text")} or ${unread(done)}) and (not $6::boolean or ${unread("")}) as held from core.tasks t where t.workspace_id = $1 and t.id = $2
+    `select (exists (select 1 from core.tasks c where ${HANDED("$3::text")} and ${OPEN_TASK("c")}) or ${unread(done)}) and (not $6::boolean or ${unread("")}) as held
+     from core.tasks t where t.workspace_id = $1 and t.id = $2
        and ($5::boolean or exists (select 1 from core.summon_claims s where s.workspace_id = t.workspace_id and s.task_id = t.id and s.agent_id::text = $3::text and s.state = 'filed'))`,
-    [w.ws, o.task, o.agent, o.attempt, o.summoned, o.closing],
+    [w.ws, o.task, o.agent, o.item, o.summoned, o.closing],
   );
   return rows[0] ? z.boolean().parse(rows[0]["held"]) : undefined;
 }
@@ -466,7 +468,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   const key = (name: string) => ({ key: effectKey(i.item, name), item: i.item });
   // One reply, when done. Journaled on a summoned task only, so a replay after the work closed still holds what it held.
   const waitsOnWork = async (name: string, summoned: boolean, closing: boolean): Promise<boolean> => {
-    const h = await tx((w) => replyHeld(w, { task: i.task, agent: i.agent, attempt: ref.attempt, summoned, closing }));
+    const h = await tx((w) => replyHeld(w, { task: i.task, agent: i.agent, item: i.item, summoned, closing }));
     return h !== undefined && z.boolean().parse(await ctx.step(`${name}:held`, async () => h));
   };
   const local = <T>(name: string, fn: (w: W) => Promise<T>) =>
