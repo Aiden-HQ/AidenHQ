@@ -102,13 +102,13 @@ const VAGUE = new Set(["failed", "provider", "no_progress", "harness_failed", "f
 const NOT_A_FAILURE = new Set(["done", "superseded"]);
 
 /** A model call's cause: its recorded outcome and HTTP status (the gateway's literals, never the response text); null for a call that succeeded. */
-function modelCause(call: { outcome: unknown; status: unknown } | null): RunCause | null {
+function modelCause(call: { outcome: unknown; status: unknown; provider?: unknown } | null): RunCause | null {
   if (!call || call.outcome === null || call.outcome === undefined || call.outcome === "ok") return null;
   const status = Number(call.status);
   // The gateway's own reading of the call: a bare 403 it did not call `auth` is not proof of a refused key (a firewall, a plan without the model).
   if (call.outcome === "auth") return "model_auth";
-  // A quota is out of credit only where the provider said payment is due (402); any other (a 429, or a plan's usage limit inside a 200 stream) is a limit being hit.
-  if (call.outcome === "quota") return status === 402 ? "model_credit" : "model_rate";
+  // A quota on a paid key (OpenRouter) is out of credit unless the provider said 429; on a plan (ChatGPT, Claude) it is a usage limit being hit.
+  if (call.outcome === "quota") return status !== 429 && (status === 402 || call.provider === "openrouter") ? "model_credit" : "model_rate";
   if (status === 402) return "model_credit";
   if (status === 429) return "model_rate";
   return "model_error";
@@ -119,7 +119,7 @@ function modelCause(call: { outcome: unknown; status: unknown } | null): RunCaus
  * gateway settled for it. A code that names its cause keeps it; a vague stop takes the model call's failure when the last call failed
  * (a key refused, credit out, rate limited, a provider error), else its own class. Null for a run that finished.
  */
-export function runCause(code: string | null, state: string, lastCall: { outcome: unknown; status: unknown } | null): RunCause | null {
+export function runCause(code: string | null, state: string, lastCall: { outcome: unknown; status: unknown; provider?: unknown } | null): RunCause | null {
   if (state === "done" || state === "superseded") return null;
   const end = code ?? (state === "refused" ? "refused" : "failed");
   if (NOT_A_FAILURE.has(end)) return null;
@@ -148,9 +148,9 @@ async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awai
     `select date_trunc('hour', a.ended_at, 'UTC') as hour, a.agent_id, a.state, a.outcome->>'kind' as kind, a.outcome->>'code' as code,
             extract(epoch from a.ended_at - a.started_at)::float8 as dur,
             (select count(*) from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null) as steps,
-            b.harness, b.provider, b.model, lc.outcome as last_outcome, lc.http_status as last_status
+            b.harness, b.provider, b.model, lc.outcome as last_outcome, lc.http_status as last_status, lc.provider as last_provider
        from core.attempts a
-       left join lateral (select s.outcome, s.http_status from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null
+       left join lateral (select s.outcome, s.http_status, s.provider from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null
                            order by s.at desc limit 1) lc on true
        left join lateral (select x.spec->>'harness' as harness, x.provider, x.spec->>'model' as model from core.sandboxes x
                            where x.workspace_id = a.workspace_id and x.launched_by = a.id and x.kind = 'session' order by x.created_at desc limit 1) b on true
@@ -164,7 +164,7 @@ async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awai
     const end = r.state === "done" ? "done" : r.state === "superseded" ? "superseded" : RunEndCode.catch(r.state === "refused" ? "refused" : "failed").parse(r.state === "refused" ? r.code ?? r.kind : r.code);
     const harness = r.harness === "codex" || r.harness === "claude" ? r.harness : "none";
     const m = harness === "none" ? { provider: null, model: null } : model(r.provider === null ? null : String(r.provider), r.model === null ? null : String(r.model));
-    const cause = runCause(r.code === null ? null : String(r.code), String(r.state), { outcome: r.last_outcome, status: r.last_status });
+    const cause = runCause(r.code === null ? null : String(r.code), String(r.state), { outcome: r.last_outcome, status: r.last_status, provider: r.last_provider });
     const dims = { agent: role(r.agent_id), harness, provider: m.provider, model: m.model, end, cause };
     const k = JSON.stringify([hour.toISOString(), dims]);
     const fresh: G = { hour, dims, durs: [], steps: [] };

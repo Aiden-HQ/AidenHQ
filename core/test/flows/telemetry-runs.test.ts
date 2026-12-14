@@ -95,7 +95,7 @@ test("the contract's providers and model outcomes are the kernel's own", () => {
 });
 
 test("a failed run's cause comes from its end code and the gateway's last call, never from text", () => {
-  const call = (outcome: string, status: number) => ({ outcome, status });
+  const call = (outcome: string, status: number, provider = "openrouter") => ({ outcome, status, provider });
   // A run that finished has none.
   expect(runCause(null, "done", null)).toBeNull();
   expect(runCause(null, "superseded", call("auth", 401))).toBeNull();
@@ -107,7 +107,11 @@ test("a failed run's cause comes from its end code and the gateway's last call, 
   expect(runCause("provider", "failed", call("quota", 402))).toBe("model_credit");
   expect(runCause("provider", "failed", call("quota", 429))).toBe("model_rate");
   // A plan's usage limit inside a 200 stream is a limit, not exhausted credit.
-  expect(runCause("provider", "failed", call("quota", 200))).toBe("model_rate");
+  expect(runCause("provider", "failed", call("quota", 200, "chatgpt"))).toBe("model_rate");
+  expect(runCause("provider", "failed", call("quota", 0, "claude"))).toBe("model_rate");
+  // OpenRouter's exhausted credit, from a stream or an error body with no 402, is still credit.
+  expect(runCause("provider", "failed", call("quota", 0))).toBe("model_credit");
+  expect(runCause("provider", "failed", call("quota", 200))).toBe("model_credit");
   expect(runCause("failed", "failed", call("transient", 429))).toBe("model_rate");
   expect(runCause("provider", "failed", call("transient", 503))).toBe("model_error");
   expect(runCause("harness_failed", "failed", call("ambiguous", 0))).toBe("model_error");
@@ -138,10 +142,13 @@ test("run.hourly carries each failed run's cause; one that finished has none", a
   w.bodies.set(good, async () => ({ reply: "done" }));
   await seededRun(w, bad, { model: "m", calls: [{ model: "m", outcome: "ok", status: 200, ms: 100, usd: 0 }, { model: "m", outcome: "auth", status: 401, ms: 100, usd: 0 }] });
   await seededRun(w, good, { model: "m", calls: [{ model: "m", outcome: "ok", status: 200, ms: 100, usd: 0 }] });
+  const broke = await w.agent("cause-broke");
+  w.bodies.set(broke, async () => ({ unfinished: { why: "the model provider said no", code: "provider" as const, cause: "provider" as const } }));
+  await seededRun(w, broke, { model: "m", calls: [{ model: "m", outcome: "quota", status: 0, ms: 100, usd: 0 }] });
   const x = exporter(w);
   await x.pass();
   const runs = x.events("run.hourly").flatMap((e) => (e.kind === "run.hourly" ? [{ end: e.end, cause: e.cause }] : []));
-  expect(runs).toEqual(expect.arrayContaining([{ end: "provider", cause: "model_auth" }, { end: "done", cause: null }]));
+  expect(runs).toEqual(expect.arrayContaining([{ end: "provider", cause: "model_auth" }, { end: "provider", cause: "model_credit" }, { end: "done", cause: null }]));
   expect(x.bodies.join("")).not.toContain("refused its key");
 });
 
