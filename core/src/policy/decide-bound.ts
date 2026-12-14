@@ -1,21 +1,110 @@
-import type { RequestFacts, RequestRefusal, ToolOutside } from "../kinds/index.ts";
+import { z } from "zod";
+import type { Capability, RequestFacts, RequestRefusal, Tier, ToolOutside } from "../kinds/index.ts";
+
+/** Most tool calls a bound attempt makes: one `call` usage row per logical tool effect, this one included. TODO: import from limits.ts once L7 merges. */
+export const BOUND_CALLS = 25;
+
+// Tiers as audiences: `anyone` is the wider cell, `team` the more trusted asker.
+/** Whether `who` (a principal's or an audience's tier) may use a cell offered at `cell`. */
+export const admits = (cell: Tier, who: Tier): boolean => cell === "anyone" || who === "team";
+/** Whether a cell is no wider than the ceiling `max`. */
+export const within = (cell: Tier, max: Tier): boolean => cell === "team" || max === "anyone";
+
+const notOffered = (c: RequestFacts, why?: string): RequestRefusal => ({ code: "not_offered", why: why ?? `${c.call.connection}.${c.call.tool} is not part of the service this conversation is using` });
+const bounds = (why: string): RequestRefusal => ({ code: "outside_bounds", why });
 
 /**
- * The request step under a `service` or `represent` policy (a bound run answering an outsider): only the bound reply and the
- * offer's capabilities. Lane 0 stub: a revoked policy refuses, the bound reply passes, anything else is not offered.
+ * The request step under a `service` or `represent` policy (a bound run answering an outsider): only the root's own reply,
+ * the task moves that stay inside its own work, and the offer's capabilities at their tier. Anything else is not offered.
  */
 export function boundRule(c: RequestFacts): RequestRefusal | undefined {
-  if (c.policy?.revoked) return { code: "request_revoked", why: "this conversation's service was switched off or narrowed" };
-  if (c.call.boundReply) return undefined;
-  return { code: "not_offered", why: `${c.call.connection}.${c.call.tool} is not part of the service this conversation is using` };
+  const p = c.policy;
+  if (!p) return undefined;
+  if (p.revoked) return { code: "request_revoked", why: "this conversation's service was switched off or narrowed" };
+  if (c.callsReserved > BOUND_CALLS) return { code: "request_limit", why: `this run has made its ${BOUND_CALLS} tool calls` };
+  if (c.call.destination !== null && c.call.destination !== p.conversation) return bounds("this goes somewhere other than the conversation the service is for");
+  if (c.call.boundReply) {
+    if (p.depth !== 0) return notOffered(c, "only the agent the person asked answers them, never a task it delegated");
+    if (p.gate === "useful" && !c.call.gated) return notOffered(c, "this service answers only through core.answer");
+    if (!c.delivery.ok) return bounds(c.delivery.why);
+    return undefined;
+  }
+  if (c.call.connection === "core") {
+    switch (c.call.tool) {
+      case "answer":
+        return p.gate === "useful" && p.depth === 0 ? undefined : notOffered(c);
+      case "task_close":
+        return c.call.scope.ownTask ? undefined : notOffered(c, "only this task itself can be closed here");
+      case "task_create":
+        return c.call.scope.agentChild && p.depth === 0 ? undefined : notOffered(c, "only a task for an agent under this one can be made here");
+      case "task_block":
+        return c.call.scope.agentChild ? undefined : notOffered(c, "only this task's own children can be waited on here");
+    }
+  }
+  const use = p.uses.find((u) => u.name === `${c.call.connection}.${c.call.tool}`);
+  if (!use || !c.outside) return notOffered(c);
+  return capabilityRule(c, use, c.outside);
+}
+
+// One of the offer's capabilities: the version the policy holds is the tool's and the call's, its cell inside the tool's
+// ceiling, the asker and every member of the conversation at its tier, a personal result only in a verified one-to-one, and
+// the prepared arguments inside the capability's own.
+function capabilityRule(c: RequestFacts, use: Capability, o: ToolOutside): RequestRefusal | undefined {
+  if (use.version !== o.version || (c.call.capabilityVersion !== null && c.call.capabilityVersion !== o.version)) return bounds(`${use.name} changed since this conversation's service began`);
+  if (!within(use.tier, o.max)) return bounds(`${use.name} is not offered that widely any more`);
+  if (!admits(use.tier, c.policy?.principal.team ? "team" : "anyone")) return bounds(`${use.name} is only for the owner's team`);
+  if (!admits(use.tier, c.audience?.floor ?? "anyone")) return bounds(`${use.name} is only for the owner's team, and someone else can read this conversation`);
+  if ((use.release === "requester_only" || o.release === "requester_only") && !c.audience?.oneToOne) return bounds(`${use.name} answers only in a one-to-one conversation with the person asking`);
+  if ((use.consequential || o.consequential) && c.call.ask === null) return bounds(`${use.name} changes something, so it answers one request, and this run has none`);
+  if (!schemaOf(o.args)?.safeParse(c.call.args).success) return bounds(`the arguments are not ones ${use.name} accepts`);
+  return undefined;
+}
+
+// A capability's `args` or `result` as zod reads it; null when it is not a JSON Schema the core reads (nothing passes it).
+const SCHEMAS = new Map<string, z.ZodType | null>();
+export function schemaOf(schema: Record<string, unknown>): z.ZodType | null {
+  const key = JSON.stringify(schema);
+  let s = SCHEMAS.get(key);
+  if (s === undefined) {
+    try {
+      s = z.fromJSONSchema(schema);
+    } catch {
+      s = null;
+    }
+    if (SCHEMAS.size > 500) SCHEMAS.clear();
+    SCHEMAS.set(key, s);
+  }
+  return s;
 }
 
 /**
- * The resource and transition a consequential capability call acts on, from its prepared arguments as the connector declares
- * them; refused when they name none it allows. Lane 0 stub: the arguments as a whole, the first declared transition.
+ * A value as the schema names it: an object keeps only the properties the schema declares (all of them when it declares
+ * none), an array each item as `items` names it. What the action digest binds, and all a result releases.
+ */
+export function project(schema: unknown, v: unknown): unknown {
+  if (!isMap(schema)) return v;
+  if (Array.isArray(v)) return v.map((x) => project(schema.items, x));
+  if (!isMap(v)) return v;
+  const props = isMap(schema.properties) ? schema.properties : null;
+  if (props === null) return v;
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(props).sort()) if (Object.hasOwn(v, k) && v[k] !== undefined) out[k] = project(props[k], v[k]);
+  return out;
+}
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * The resource and transition a consequential capability call acts on, from its normalized arguments: the transition the
+ * arguments name (`transition`), else the capability's only one; refused when it is not one the capability declares. The
+ * resource is the rest of the arguments, so one ask's action names exactly what it changes.
  */
 export function actionOf(o: ToolOutside, args: unknown): { resource: string; transition: string } | { refused: string } {
-  return { resource: JSON.stringify(args ?? null), transition: o.transitions[0] ?? "" };
+  const n = normalizedArgs(o, args);
+  const named = isMap(n) ? n.transition : undefined;
+  const transition = named === undefined ? (o.transitions.length === 1 ? o.transitions[0] : undefined) : named;
+  if (typeof transition !== "string" || !o.transitions.includes(transition)) return { refused: "the call names no transition this capability declares" };
+  const rest = isMap(n) ? Object.fromEntries(Object.entries(n).filter(([k]) => k !== "transition")) : n;
+  return { resource: JSON.stringify(rest ?? null), transition };
 }
-/** The arguments a consequential call's action digest binds: normalized against the capability's `args` schema. Lane 0 stub: as given. */
-export const normalizedArgs = (_o: ToolOutside, args: unknown): unknown => args;
+/** The arguments a consequential call's action digest binds: projected onto the capability's `args` schema, keys in order. */
+export const normalizedArgs = (o: ToolOutside, args: unknown): unknown => project(o.args, args ?? null);
