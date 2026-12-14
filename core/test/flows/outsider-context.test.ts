@@ -101,22 +101,29 @@ test("a bound run's computer gets no skills, repos or token, and its context hol
   expect(ctx[0]?.instructions).not.toContain("SECRET-HANDBOOK");
 }, 60_000);
 
-test("a bound run's thread is its policy's own: its tool set names the policy, so no session of another policy resumes", async () => {
+test("a bound run's computer volume is its policy's own: the owner's follow-up on the same task runs on another", async () => {
   const x = await start();
   const agent = await x.agent("helper");
   await offer(agent);
   const p = await policy(agent, { conversation: "slack|T1|C2|1.0" });
   const a = await ask({ text: "hi", conversation: "slack|T1|C2|1.0", policy: p.id });
   x.replyAs(agent, { events: answer("Hello.") });
-  const bound = await x.tx((y) => createTask(y, { title: "A request", assignee: { agent }, by: { kind: "system" }, authority: "external", provenance: { policy: p.id, ask: a.id } }));
-  await x.settled(bound);
-  x.replyAs(agent, { events: answer("done") });
-  const mine = await x.task(agent);
-  await x.settled(mine);
-  const specs = await x.specs(agent);
-  const set = (t: TaskId) => (specs.find((s) => s.task === t) as Record<string, unknown> | undefined)?.toolSet;
-  expect(set(bound)).toBeString();
-  expect(set(bound)).not.toBe(set(mine));
+  const task = await x.tx((y) => createTask(y, { title: "A request", assignee: { agent }, by: { kind: "system" }, authority: "external", provenance: { policy: p.id, ask: a.id } }));
+  await x.settled(task);
+  // The owner follows up on the task from the Board: an owner-context run.
+  x.replyAs(agent, { events: answer("Noted.") });
+  await x.tx((y) => comment(y, task, { body: "what did they want?", by: x.owner }));
+  await x.settled(task, 2);
+  // The asker follows up: a bound run again.
+  const b = await ask({ text: "and Friday?", conversation: "slack|T1|C2|1.0", policy: p.id });
+  x.replyAs(agent, { events: answer("Friday works.") });
+  await x.tx((y) => comment(y, task, { body: "and Friday?", by: { kind: "connector", connection: "slack", externalId: "U-asker", attestedOwner: false }, provenance: { policy: p.id, ask: b.id } }));
+  await x.settled(task, 3);
+  const runs = await x.q("select s.volume, a.policy_id from core.sandboxes s join core.attempts a on a.id = s.launched_by where s.task_id = $1 and s.spec->>'mode' = 'agent' order by s.created_at", [task]);
+  expect(runs.map((r) => r.policy_id)).toEqual([p.id, null, p.id]);
+  const [first, owner, again] = runs.map((r) => String(r.volume));
+  expect(owner).not.toBe(first);
+  expect(again).toBe(first);
 }, 60_000);
 
 test("a bound run's lines are its own policy's, up to the ask it answers: asker holds its asks, conversation also the lines its claim holds", async () => {
@@ -151,6 +158,8 @@ test("a bound run's lines are its own policy's, up to the ask it answers: asker 
   const asOfFirst = await lines(mine, first.id);
   expect(asOfFirst).toContain("my question");
   expect(asOfFirst).not.toContain("my later question");
+  // With no ask to answer, as of the context's own time: nothing logged after it, held lines included.
+  expect((await x.tx((y) => loadOutsiderContext(y.tx, y.ws, { ...mine, context: "conversation" }, { now: new Date(0), ask: null }))).lines).toEqual([]);
 }, 60_000);
 
 test("an offer the agent no longer declares at the policy's version stops the bound run's context", async () => {

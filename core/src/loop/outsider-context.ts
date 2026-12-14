@@ -49,14 +49,17 @@ export async function loadOutsiderContext(tx: Tx, ws: WorkspaceId, policy: Reque
     await tx.query(
       `with mine as (select id from core.request_policies where workspace_id = $1 and root_id = $2),
             upto as (select coalesce((select first_position from core.asks where workspace_id = $1 and id = $3::uuid), 9223372036854775807) as p)
-       select * from (
+       select l.* from (
          select k.id::text as id, k.principal, k.first_position as position from core.asks k, upto
-         where k.workspace_id = $1 and k.policy_id in (select id from mine) and k.first_position <= upto.p and k.at <= $4::timestamptz
+         where k.workspace_id = $1 and k.policy_id in (select id from mine) and k.first_position <= upto.p
          union
          select 'pos:' || e as id, null as principal, e as position from core.summon_claims c, unnest(c.events) e, upto
          where $5::boolean and c.workspace_id = $1 and c.policy_id in (select id from mine) and e <= upto.p
            and not exists (select 1 from core.asks k where k.workspace_id = $1 and k.first_position = e)
-       ) l order by position desc limit $6`,
+       ) l
+       -- As logged by the context's own time, so a retry never sees a line that came after it.
+       join events.log g on g.workspace_id = $1 and g.position = l.position and g.at <= $4::timestamptz
+       order by l.position desc limit $6`,
       [ws, policy.root, o.ask ?? null, o.now, policy.context === "conversation", LINES],
     )
   ).rows

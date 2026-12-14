@@ -414,10 +414,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // the attempt began with.
     const live = (await store.tx((tx) => readContext(tx, a))).tools;
     const served = codexTools(live, false);
-    // A thread resumes only under the tool set it began with: a bound run's set names its policy, so no session started under
-    // another policy (or none) is ever resumed by it.
     const { policy } = await store.tx((tx) => attemptPolicy(tx, a));
-    const launchedAsk: AgentRunAsk = { ...ask, tools: [...threadTools(served), ...(isBound(policy) ? [{ name: `policy:${policy.id}`, core: true }] : [])], catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web: searchesWeb(live) };
+    const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web: searchesWeb(live) };
     // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
     // step, so a run already launched is collected whatever the provider is now.
     let launched: z.infer<typeof Launched>;
