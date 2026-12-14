@@ -60,7 +60,7 @@ const ROUTING_FIELDS = ["provider", "models", "route", "preset", "plugins", "tra
 // Each route's output bound, as its upstream reads it. Chat's two spellings collapse to `max_tokens`.
 const OUTPUT_FIELD: Record<ModelRoute, string> = { responses: "max_output_tokens", "chat/completions": "max_tokens", messages: "max_tokens" };
 // Tools the harness runs itself, per route; any other (a vendor's web search, code interpreter, MCP connector) is
-// billed per use outside the reservation, so it is refused.
+// billed per use outside the reservation, so it is dropped from the request.
 const CLIENT_TOOLS: Record<ModelRoute, Set<string>> = { responses: new Set(["function", "custom", "local_shell"]), "chat/completions": new Set(["function"]), messages: new Set(["custom"]) };
 const DEFAULT_TOOL: Record<ModelRoute, string | undefined> = { responses: undefined, "chat/completions": undefined, messages: "custom" };
 const HOLD_MS = 90_000;
@@ -279,10 +279,20 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   const search = (t: unknown) => web && route === "responses" && isMap(t) && t["type"] === "web_search";
   const allowed = (t: unknown) => client(t) || search(t) || (route === "responses" && isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) && t["tools"].every(client));
   const tools = body["tools"];
-  if (tools !== undefined && (!Array.isArray(tools) || !tools.every(allowed))) {
+  if (tools !== undefined && !Array.isArray(tools)) {
     return error(403, "not_allowed", "only tools the harness runs itself may be sent: a vendor's own tool is billed outside the call's reservation");
   }
-  const searches = Array.isArray(tools) && tools.some(search);
+  if (Array.isArray(tools)) {
+    // One entry the harness does not run is billed outside the reservation: drop it, never the whole call.
+    body["tools"] = tools.filter((t) => {
+      if (allowed(t)) return true;
+      const type = (isMap(t) && typeof t["type"] === "string" ? t["type"] : "none").slice(0, 80);
+      const name = isMap(t) && typeof t["name"] === "string" ? ` name ${t["name"].slice(0, 80)}` : "";
+      log("warn", "sandbox gateway", `dropping a tool the harness does not run: type ${type}${name}`);
+      return false;
+    });
+  }
+  const searches = Array.isArray(body["tools"]) && body["tools"].some(search);
   const field = OUTPUT_FIELD[route];
   const given = route === "chat/completions" ? (body["max_completion_tokens"] ?? body["max_tokens"]) : body[field];
   // A bound the harness set must be one the upstream accepts; absent, the model's listed ceiling is written.
