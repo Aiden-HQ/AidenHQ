@@ -50,6 +50,9 @@ const due = (h: ShipWorld, position: number, deadlineMs = 30_000) => h.host.work
 const dueAt = (x: ShipWorld, numbers: number[], at = "now()") => x.db.owner.pool.query(`insert into mod_ship.due (repo, number, next_at) select $1, n, ${at} from unnest($2::int[]) as n on conflict (repo, number) do update set next_at = excluded.next_at`, [REPO, numbers]);
 const dueRow = async (x: ShipWorld, n: number) => (await x.db.owner.pool.query("select tries, cuts, next_at <= now() as due from mod_ship.due where number = $1", [n])).rows[0];
 const emits = (v: unknown) => (Array.isArray(v) ? v : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit").length;
+/** The `ship.due` a pass asks for. */
+const dueAsked = (v: unknown) =>
+  (Array.isArray(v) ? v : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit" && "event" in e && e.event === "ship.due");
 /** The repos a pass swept, from its `branch_delete` calls. */
 const swept = (v: unknown) =>
   (Array.isArray(v) ? v : []).flatMap((e) => {
@@ -136,7 +139,15 @@ test("a pass with more quiet work than its call allows returns what it reached, 
   const short = await tick(74_002, 4_000);
   if (!("ok" in short)) throw new Error(short.why);
   expect(nudged(short.value)).toHaveLength(0);
-  expect(emits(short.value)).toBe(1);
+  expect(dueAsked(short.value)).toHaveLength(1);
+  // The cut pass leaves the duty deferred; the next tick with room continues it and nudges PRs the earlier ticks did not.
+  expect((await h.db.owner.pool.query("select wait_until is not null as deferred from mod_ship.duties where name = 'quiet'")).rows).toEqual([{ deferred: true }]);
+  await h.db.owner.pool.query("update mod_ship.duties set wait_until = now() - interval '1 second' where name = 'quiet'");
+  const after = await tick(74_003);
+  if (!("ok" in after)) throw new Error(after.why);
+  const already = new Set([...reached, ...next]);
+  expect(nudged(after.value).filter((n) => !already.has(n)).length).toBeGreaterThan(0);
+  expect(dueAsked(after.value)).toHaveLength(1);
 });
 
 test("a branch sweep a short call cuts short resumes at the repository it did not reach", async () => {

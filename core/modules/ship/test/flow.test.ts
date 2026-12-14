@@ -215,6 +215,19 @@ const tickNow = async (w: GithubWorld) => {
   await w.h.q("update core.module_ticks set cron = '0 0 1 1 *', next_at = now() - interval '1 second' where module = 'ship'");
 };
 
+// Waits for what a later Ship tick reaches: a daily duty a pass cut short asks for `ship.due` (which runs no daily duty), and the
+// next tick continues it as the kernel's minute tick does live. Each attempt re-arms the yearly cron at a due slot
+// (`tick:<name>:<slot>`); a second between attempts moves the slot on, so every tick is a fresh one.
+const tickUntil = <T>(w: GithubWorld, what: string, fn: () => Promise<T | undefined | false>, ms = 60_000) =>
+  until(what, async () => {
+    await w.h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '2 days'");
+    await w.h.q("update core.module_ticks set next_at = clock_timestamp() - interval '1 second' where module = 'ship'");
+    const v = await fn();
+    if (v !== undefined && v !== false) return v;
+    await Bun.sleep(1_000); // sleep: the next tick needs a later slot, and the kernel's scheduler posts due ticks on its own pass
+    return undefined;
+  }, ms);
+
 test("the tick nudges a quiet PR, then closes it through the gated pr_close with no agent run and no review; an author reply stops a close", async () => {
   // Both wait on their author (a red check).
   const w = await shipWorld(() => "FAILURE", { ship: { defaults: "cautious", repos: { "acme/api": { quiet_pr_days: 7 } } }, comments: { 13: [{ id: 50, user: { login: "zed" }, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), body: "still on it" }] } });
@@ -224,15 +237,15 @@ test("the tick nudges a quiet PR, then closes it through the gated pr_close with
   // reads a few seconds earlier, and the nudge counts whole days.
   await w.h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days 1 hour'");
   await tickNow(w);
-  const nudge = await until("the nudge", async () => sent(w, /\/issues\/12\/comments$/)[0], 60_000);
+  const nudge = await tickUntil(w, "the nudge", async () => sent(w, /\/issues\/12\/comments$/)[0], 60_000);
   expect(String(json(nudge).body)).toMatch(/^<!-- aidenhq-ship-quiet -->\nThis pull request has been quiet for 8 days/);
   // Quiet as long again after the nudge: #12 is closed; #13's author wrote since its quiet spell began, so it stays open.
-  await until("both nudges", async () => (w.posted[12]?.length && w.posted[13]?.length ? true : undefined), 60_000);
+  await tickUntil(w, "both nudges", async () => (w.posted[12]?.length && w.posted[13]?.length ? true : undefined), 60_000);
   await w.h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days', close_by = now() - interval '1 day'");
   const long = new Date(Date.now() - 8 * 86_400_000).toISOString();
   for (const c of [...(w.posted[12] ?? []), ...(w.posted[13] ?? [])]) Object.assign(c, { created_at: long, updated_at: long });
   await tickNow(w);
-  await until("the close", async () => (sent(w, /\/pulls\/12$/).length ? true : undefined), 60_000);
+  await tickUntil(w, "the close", async () => (sent(w, /\/pulls\/12$/).length ? true : undefined), 60_000);
   expect(json(sent(w, /\/pulls\/12$/)[0] as Seen)).toEqual({ state: "closed" });
   // The confirmed close brings the closing words.
   await until("the closing note", async () => (sent(w, /\/issues\/12\/comments$/).some((r) => String(json(r).body).startsWith("<!-- aidenhq-ship-closed -->")) ? true : undefined), 60_000);
