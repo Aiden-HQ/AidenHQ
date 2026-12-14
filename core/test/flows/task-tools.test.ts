@@ -201,6 +201,22 @@ test("task_handoff: an owner's task goes back to them, the agent's part waits fo
   expect((await l.q("select assignee_agent_id, status from core.tasks where id = $1", [delegated.task]))[0]).toEqual({ assignee_agent_id: rhea, status: "waiting_owner" });
 }, 30_000);
 
+test("ask refuses a whitespace-only question", async () => {
+  const l = (w = await fresh());
+  const rhea = await l.agent("rhea");
+  const { out } = await run(l, rhea, () => agentTask(l, rhea), ["ask", { question: "  \n\t " }]);
+  expect(out[0]).toStartWith("error: schema:");
+  expect(out[0]).toContain("question");
+}, 30_000);
+
+test("task_handoff refuses a whitespace-only comment", async () => {
+  const l = (w = await fresh());
+  const rhea = await l.agent("rhea");
+  const { out } = await run(l, rhea, () => agentTask(l, rhea), ["task_handoff", { comment: "  \n\t " }]);
+  expect(out[0]).toStartWith("error: schema:");
+  expect(out[0]).toContain("comment");
+}, 30_000);
+
 test("task_join makes the agent's part of an owner task once", async () => {
   const l = (w = await fresh());
   const loops = await l.agent("open-loops");
