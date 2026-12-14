@@ -259,7 +259,7 @@ const recordOf = (w: WriteRow): WriteRecord => ({
 });
 
 // The signature goes on the declared field before the digest, so a decision binds to exactly what is sent.
-function signed(args: unknown, field: string | null, template: string, agent: string, toPeople = false): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
+function signed(args: unknown, field: string | null, template: string, agent: string): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
   if (!field) return { kind: "signed", args, signed: null };
   if (args === null || typeof args !== "object" || Array.isArray(args)) return refuse("bad_args", `the tool signs ${field}: pass an object`);
   // A write that leaves the signed field out sends nothing in it, so there is nothing to sign; one that sets it signs it.
@@ -270,12 +270,19 @@ function signed(args: unknown, field: string | null, template: string, agent: st
   for (const at of found) {
     const text = fieldAt(args, at);
     if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${at} is empty: write the message`);
-    // What an agent says to people: never a root or shell command, never a template with a blank left in it.
-    const problem = toPeople ? toPersonProblem(text) : null;
-    if (problem) return refuse("bad_args", `${at} may not go out as written: ${problem}`);
     out = withField(out, at, signText(template, agent, text));
   }
   return { kind: "signed", args: out, signed: { field, signature: agentSignature(template, agent) } };
+}
+
+/** The refusal for a signed text an agent may not send to a person, or undefined when every text may go. */
+function unfit(args: unknown, field: string): Refusal | undefined {
+  for (const at of signedFieldsIn(args, field)) {
+    const text = fieldAt(args, at);
+    const problem = typeof text === "string" ? toPersonProblem(text) : null;
+    if (problem) return refuse("bad_args", `${at} may not go out as written: ${problem}`);
+  }
+  return undefined;
 }
 
 function actorOf(o: Owner): Actor {
@@ -343,7 +350,10 @@ export function createWrites(d: WriteDeps) {
   async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
     const prepared = await ports.prepare(ref, { ...call, ws });
     if ("kind" in prepared) return prepared;
-    let s = signed(prepared.args, signs, d.signature(ws), signer, ref !== undefined);
+    // What an agent says to people (its own step, before signing): never a root or shell command, never a template blank.
+    const said = ref && signs ? unfit(prepared.args, signs) : undefined;
+    if (said) return said;
+    let s = signed(prepared.args, signs, d.signature(ws), signer);
     if (s.kind === "refused") return s;
     const renderOf = (args: unknown) => (ports.render ? ports.render(ref, { connection: call.connection, tool: call.tool, args, ...(prepared.account ? { account: prepared.account } : {}) }) : Promise.resolve(undefined));
     let rendered = await renderOf(s.args);
