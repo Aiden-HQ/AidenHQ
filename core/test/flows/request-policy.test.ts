@@ -80,7 +80,7 @@ test("depth is 0 or 1", async () => {
   expect((await s.policy(agent, { conversation: "depth|1" })).id).toBe(root.id);
 });
 
-test("a claim's principal is part of its open-claim key, beside today's one claim per agent", async () => {
+test("a claim's principal is part of its open-claim key", async () => {
   const claim = (conversation: string, principal: string | null) =>
     s.q(
       `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, state, principal) values ($1, 'slack', $2, 'm', $3, 'pending', $4)
@@ -94,8 +94,8 @@ test("a claim's principal is part of its open-claim key, beside today's one clai
   expect(await claim("slack|T1|C8|1.0", "slack:T1:U1")).toHaveLength(0);
   await s.q("update core.summon_claims set state = 'denied' where workspace_id = $1 and conversation = 'slack|T1|C8|1.0'", [s.ws]);
   expect(await claim("slack|T1|C8|1.0", "slack:T1:U1")).toHaveLength(1);
-  // The one-per-agent index an older kernel infers stays until the release that admits two people's claims drops it.
-  await violates(claim("slack|T1|C8|1.0", "slack:T1:U2"), /summon_claims_open/);
+  // Two people's claims on one conversation and agent are both open.
+  expect(await claim("slack|T1|C8|1.0", "slack:T1:U2")).toHaveLength(1);
 });
 
 test("every new table is workspace-scoped", async () => {

@@ -276,7 +276,8 @@ test("a later line in the conversation wakes the task, and a run with nothing ne
   await s.post({ connection: "telegram_account", id: "-1001:80", resource: "-1001", text: "cc Ada book it", owner: true });
   const task = await s.filed();
   await s.lw.settled(task);
-  await s.post({ connection: "telegram_account", id: "-1001:81", resource: "-1001", text: "thanks!", owner: false, author: "U7" });
+  // The owner's later line names Ada (someone else's line on a summons the owner opened is data, and wakes no one).
+  await s.post({ connection: "telegram_account", id: "-1001:81", resource: "-1001", text: "cc Ada thanks!", owner: true });
   await until("the follow-up runs", async () => {
     await s.lw.core.pass();
     return (await s.lw.q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length >= 2 || undefined;

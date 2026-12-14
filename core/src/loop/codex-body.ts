@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
+import { isBound, refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
 import { AgentModels, PROVIDER_IDS, type ProviderId } from "../models/index.ts";
-import { PolicyRefused, scopeOf } from "../policy/index.ts";
+import { PolicyRefused, policyFor, scopeOf } from "../policy/index.ts";
 import { fromComputer, sandboxIdOf, grantOnly, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx, Unfinished } from "../work/index.ts";
@@ -403,7 +403,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // the attempt began with.
     const live = (await store.tx((tx) => readContext(tx, a))).tools;
     const served = codexTools(live, false);
-    const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web: searchesWeb(live) };
+    // The box's own web search follows the request step: off for work someone else's message caused, unless their service uses it.
+    const own = await store.tx(async (tx) => policyFor(tx, { ws: a.ws, policy: z.uuid().nullable().parse((await tx.query("select policy_id from core.attempts where workspace_id = $1 and id = $2", [a.ws, a.attempt])).rows[0]?.policy_id ?? null) }));
+    const web = searchesWeb(live) && (own === null || (isBound(own) && own.uses.some((u) => u.name === "web.search")));
+    const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web };
     // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
     // step, so a run already launched is collected whatever the provider is now.
     let launched: z.infer<typeof Launched>;
