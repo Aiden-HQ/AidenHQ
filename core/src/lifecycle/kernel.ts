@@ -424,7 +424,7 @@ export async function runKernel(env: Env): Promise<void> {
     const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
     void gate.whenOpen().then(async () => {
       // A real agent run per route the agents take (box-proof.ts); its carry-forward of old model incidents runs before the probe.
-      proofs = startBoxProof({ store: core.store, ws, models, release, configured: configured(core.store), run: core.incidents, log, ...(review ? { review } : {}) });
+      proofs = startBoxProof({ store: core.store, ws, models, release, configured: configured(core.store), run: core.incidents, log, now: core.work.now, ...(review ? { review } : {}) });
       await proofs.ready;
       canary = startCanary({
         log,

@@ -21,7 +21,7 @@ export const Cause = IncidentRaise.shape.cause;
 export const Episode = IncidentRaise.shape.episode;
 export const IncidentResolve = HostFns["incident.resolve"].args;
 export type IncidentResolve = z.infer<typeof IncidentResolve>;
-type OpenIncident = { cause: string; episode: string; since: string; facts: Record<string, string> };
+type OpenIncident = { cause: string; episode: string; since: string; facts: Record<string, string>; task: TaskId };
 /** Runs `fn` in one transaction with the work deps (bound by the runtime once its engine runs). */
 export type IncidentPort = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => Promise<T>;
 
@@ -157,7 +157,7 @@ export async function rekeyIncident(w: W, producer: string, from: string, to: st
 /** The producer's open incidents, for it to look for their recovery. */
 export async function openIncidents(w: Pick<W, "tx" | "ws">, producer: string): Promise<OpenIncident[]> {
   const { rows } = await w.tx.query(
-    `select fx.result, t.created_at from core.task_markers m
+    `select fx.result, t.created_at, t.id from core.task_markers m
      join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and ${OPEN_TASK("t")}
      join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
      where m.workspace_id = $1 and m.marker = $2 and fx.result->>'producer' = $3
@@ -166,6 +166,6 @@ export async function openIncidents(w: Pick<W, "tx" | "ws">, producer: string): 
   );
   return rows.map((row) => {
     const rec = Rec.parse(row.result);
-    return { cause: rec.cause, episode: rec.episode, since: z.date().parse(row.created_at).toISOString(), facts: rec.facts };
+    return { cause: rec.cause, episode: rec.episode, since: z.date().parse(row.created_at).toISOString(), facts: rec.facts, task: TaskId.parse(row.id) };
   });
 }
