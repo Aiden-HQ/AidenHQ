@@ -100,10 +100,10 @@ const OUTSIDE_SPEND = `select coalesce(sum(case when s.status = 'estimated' then
 const countedOnly = (p: RequestPolicy) => p.kind === "background" && p.provenance !== "filing" && p.provenance !== "derived";
 
 /**
- * The shared outsider spend share, under `lockOutsideSpend`, for a reservation of `usd` attributed to `policy`: work attributed to
+ * The shared outsider spend share, under `lockOutsideSpend`, for what a reservation attributed to `policy` adds to each window: work attributed to
  * outsiders together stays within `OUTSIDE_SHARE` of the day and month limits. Summed from `core.spend.policy_id`, never the meter.
  */
-export async function outsideBudget(tx: Tx, _ws: WorkspaceId, policy: RequestPolicy, usd: number): Promise<LimitVerdict> {
+export async function outsideBudget(tx: Tx, _ws: WorkspaceId, policy: RequestPolicy, delta: { day: number; month: number }): Promise<LimitVerdict> {
   // Taken first by triage too, so a refused reservation never misses the triage spend still being recorded.
   await lockOutsideSpend(tx);
   if (countedOnly(policy)) return OK;
@@ -115,8 +115,8 @@ export async function outsideBudget(tx: Tx, _ws: WorkspaceId, policy: RequestPol
   );
   const used = z.object({ day: z.coerce.number(), month: z.coerce.number() }).parse(rows[0]);
   const eps = 1e-9;
-  if (used.day + usd > l.day * OUTSIDE_SHARE + eps) return over(`work for other people has used its share of today's spend limit`);
-  if (used.month + usd > l.month * OUTSIDE_SHARE + eps) return over(`work for other people has used its share of this month's spend limit`);
+  if (used.day + delta.day > l.day * OUTSIDE_SHARE + eps) return over(`work for other people has used its share of today's spend limit`);
+  if (used.month + delta.month > l.month * OUTSIDE_SHARE + eps) return over(`work for other people has used its share of this month's spend limit`);
   return OK;
 }
 

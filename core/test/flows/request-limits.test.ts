@@ -44,7 +44,7 @@ const spend = (p: RequestPolicy, usd: number, o: { status?: string; at?: string 
     `insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, policy_id, at) values ($1, $2, 'x', 1, $3, $4, $4, $5, coalesce($6::timestamptz, now()))`,
     [s.ws, `k${n++}`, o.status ?? "settled", usd, p.id, o.at ?? null],
   );
-const budget = (p: RequestPolicy, usd: number) => s.tx((w) => outsideBudget(w.tx, w.ws, p, usd));
+const budget = (p: RequestPolicy, usd: number, month = usd) => s.tx((w) => outsideBudget(w.tx, w.ws, p, { day: usd, month }));
 
 test("the defaults match the spec and the settings catalog's spend limits", () => {
   expect([SENDER_ASKS.hour, SENDER_ASKS.day, CONVERSATION_TURNS_DAY, OUTSIDE_SHARE, BOUND_ATTEMPTS.install, BOUND_ATTEMPTS.principal, BOUND_CALLS]).toEqual([10, 30, 20, 0.2, 3, 1, 25]);
@@ -163,6 +163,14 @@ test("two conversations reserving at once never pass the share", async () => {
   const go = (p: RequestPolicy) => s.tx((w) => reserveKeyed(w.tx, w.ws, { key: `race-${fresh()}`, component: "t", estimateUsd: usd, policy: p.id }, LIMITS));
   const out = await Promise.all([go(a), go(b)]);
   expect(out.filter((r) => "id" in r).length).toBe(1);
+});
+
+test("a charge that adds nothing to a window is not refused by it", async () => {
+  const p = await policyOf();
+  await s.q("delete from core.spend where policy_id is not null");
+  await spend(p, SPEND_DEFAULTS.dayUsd * OUTSIDE_SHARE);
+  expect((await budget(p, 1)).ok).toBe(false);
+  expect((await budget(p, 0, 0)).ok).toBe(true);
 });
 
 test("triage of an outsider's item is attributed and counted but never refused by the share", async () => {
