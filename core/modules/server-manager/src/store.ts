@@ -71,7 +71,7 @@ export async function slotWaiting(q: Query, s: { machine: string; kind: string; 
 
 /** The slot's inventory check ran and its patch waits for the quiet window. */
 export async function waitSlot(q: Query, s: { machine: string; kind: string; slot: string }): Promise<void> {
-  await q("update slots set waiting = true, detail = 'checked: a security update waits for the quiet window' where machine = $1 and kind = $2 and slot = $3 and done_at is null", [s.machine, s.kind, s.slot]);
+  await q("update slots set waiting = true, detail = 'checked: an update waits for the quiet window' where machine = $1 and kind = $2 and slot = $3 and done_at is null", [s.machine, s.kind, s.slot]);
 }
 
 /** Takes a waiting slot back into play once its window is open; false when something else did. */

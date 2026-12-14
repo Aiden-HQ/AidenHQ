@@ -145,8 +145,8 @@ const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
     ...(str(arg(input, "hash")) ? { hash: str(arg(input, "hash")) } : {}),
     ...(str(arg(input, "fingerprint")) ? { fingerprint: str(arg(input, "fingerprint")) } : {}),
     ...(str(arg(input, "pending_id")) ? { pending_id: str(arg(input, "pending_id")) } : {}),
-    // An agent's security patch installs only inside the quiet window, whatever slot it names; the owner's own action (no attempt) is not held to it.
-    ...(ctx.call.ref && action === "patch" && mode === "security" ? { windowed: true } : {}),
+    // An agent's patch installs only inside the quiet window, whatever slot it names; the owner's own action (no attempt) is not held to it.
+    ...(ctx.call.ref && action === "patch" ? { windowed: true } : {}),
   };
   await db.putRun(q, { id, machine, action, mode: action === "patch" ? (mode ?? null) : null, slot });
   let r = ok(await svc(ctx, "POST", "/runs", body), `starting the ${action} on ${machine}`);

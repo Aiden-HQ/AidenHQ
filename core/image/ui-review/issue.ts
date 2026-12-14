@@ -49,7 +49,7 @@ function improvement(i: Improvement, n: number): string {
 
 function designBody(r: Report, o: IssueOptions): string {
   const cv = r.coverage, date = (r.frozenAt || new Date().toISOString()).slice(0, 10);
-  const head = [
+  let head = [
     `<!-- ${designMarker(o.app)} -->`,
     `## Design improvements: ${o.app}`,
     "",
@@ -59,6 +59,8 @@ function designBody(r: Report, o: IssueOptions): string {
     "This issue is refreshed in place by each pass: it always shows the latest ranked list.",
     "",
   ].join("\n");
+  const found = (title: string, list: string[] | undefined) => (list?.length ? [`**${title} (${list.length})**`, "", ...list.slice(0, 30).map((b) => `- ${quote(b, 300)}`), ...(list.length > 30 ? [`- … ${list.length - 30} more on ${where(o)}`] : []), ""] : []);
+  head += found("Blocking", r.blocking).concat(found("Already on this base, not this change's", r.preexisting)).join("\n");
   const items = r.improvements.length ? r.improvements.map((i, n) => improvement(i, n + 1)) : ["No improvements found on this pass."];
   let body = head;
   for (const [n, it] of items.entries()) {
