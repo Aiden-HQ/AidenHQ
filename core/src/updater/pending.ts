@@ -95,6 +95,7 @@ export async function resumePending(d: ResumePendingDeps): Promise<void> {
     await d.upgrade(target.manifest, { sha256: target.sha256, force: p.force, nightly: p.nightly });
     await d.pending.clear();
   } catch (e) {
+    // A failed step leaves the record for the next start; a run it recorded owns the request through state.json.
     if (e instanceof Refused) await d.pending.clear();
     throw e;
   }

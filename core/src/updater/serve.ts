@@ -30,8 +30,6 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
     const undone = await withLock(w.dir, () => recoverHost(w.hostDeps));
     if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `A settings change (exposure ${undone.undone}) was cut short and has been undone: the board is back on its previous settings.` : `A settings change (exposure ${undone.undone}) was cut short and could not be undone: run the installer again to repair access.`);
     await withLock(w.dir, () => resume(w.host, w.store));
-    // The approved self-update that replaced the updater: start its run once any earlier run has settled.
-    await withLock(w.dir, () => w.resumePending());
     if (!done) {
       // A boot rendered the public firewall afresh (a host moved from the old install keeps it): the published ports go back into it.
       await withLock(w.dir, () => syncFirewall(w.ops, w.expo.read())).catch((e: unknown) => {
@@ -40,6 +38,12 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
       });
     }
     done = true;
+    // The approved self-update that replaced the updater: start its run once any earlier run has settled. A failure is kept for
+    // the next start, never a boot that never finishes.
+    await withLock(w.dir, () => w.resumePending()).catch((e: unknown) => {
+      if (e instanceof SelfUpdated || e instanceof Restart) throw e;
+      console.error("updater: carrying on the approved self-update failed (tried again on the next start):", errText(e));
+    });
   };
   return async () => {
     if (running || (done && !(await unfinished(w.store)))) return;
