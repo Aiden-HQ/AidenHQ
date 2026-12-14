@@ -24,7 +24,7 @@ import { configuredModels, mountBusy, mountDrain } from "../../src/runtime/index
 import type { GatewayDeps } from "../../src/sandbox/index.ts";
 import type { Change } from "../../src/settings/index.ts";
 import { modelAttempt } from "../attempt-world.ts";
-import { OPENROUTER_PICKS, answer, fakeServer, listed, type Reply } from "../fake-openrouter.ts";
+import { OPENROUTER_PICKS, answer, fakeServer, listed, usage, type Reply } from "../fake-openrouter.ts";
 import { withDb } from "../harness.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { until } from "../until.ts";
@@ -267,7 +267,7 @@ const dbReq = (model: string) => req(model, { effort: "", instructions: "" });
 const dbPorts = (ws: WorkspaceId, store = db.store) => ({
   stamp: (id: string, gen: string) => store.tx((tx) => stampGeneration(tx, { ws, id }, gen)),
   release: (id: string, call?: Parameters<typeof releaseUnstarted>[2]) => store.tx((tx) => releaseUnstarted(tx, { ws, id }, call)),
-  note: (id: string, call: Parameters<typeof noteCall>[3]) => store.tx((tx) => noteCall(tx, ws, id, call)),
+  note: (id: string, call: Parameters<typeof noteCall>[3], spent?: Parameters<typeof noteCall>[4]) => store.tx((tx) => noteCall(tx, ws, id, call, spent)),
 });
 const spend = async (ws: string, store = db.store) =>
   (await store.tx((tx) => tx.query("select step, try, status, outcome, http_status, generation_id, cost_usd::float8 as cost from core.spend where workspace_id = $1 order by step, try", [ws]))).rows;
@@ -488,6 +488,28 @@ test("a stream that fails before any output costs nothing; one that fails after 
   expect((await w.spend()).map((r) => [r.step, r.status, r.cost, r.generation_id])).toEqual([
     ["advice", "settled", 0, "gen-rl"],
     ["other", "reserved", null, "gen-mid"],
+  ]);
+});
+
+test("a failure event that reports usage was billed: it settles at that and is never made again; one with none is free to retry", async () => {
+  const w = await spendWorld();
+  const failed = (spent?: Record<string, unknown>) => ({ type: "response.failed", response: { status: "failed", error: { code: 429, message: "rate-limited upstream" }, ...(spent ? { usage: spent } : {}) } });
+  w.or.reply(
+    { events: [failed(usage({ input: 100, output: 0, cost: 0.2 }))] },
+    { events: [failed({ input_tokens: 100, output_tokens: 0, cost: null })] },
+    { events: [failed()] },
+    { events: [failed({ input_tokens: 0, output_tokens: 0, cost: 0 })] },
+  );
+  expect(await w.run("billed", { estimateUsd: 1 })).toMatchObject({ kind: "ambiguous" });
+  expect(await w.run("billed-unpriced", { estimateUsd: 1 })).toMatchObject({ kind: "ambiguous" });
+  expect(await w.run("free", { estimateUsd: 1 })).toMatchObject({ kind: "transient" });
+  expect(await w.run("free-zeros", { estimateUsd: 1 })).toMatchObject({ kind: "transient" });
+  expect((await w.spend()).map((r) => [r.step, r.status, r.cost])).toEqual([
+    ["billed", "settled", 0.2],
+    // No cost reported: its tokens at the model's listed price.
+    ["billed-unpriced", "settled", expect.any(Number)],
+    ["free", "settled", 0],
+    ["free-zeros", "settled", 0],
   ]);
 });
 

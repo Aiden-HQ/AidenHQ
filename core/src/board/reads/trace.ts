@@ -28,7 +28,17 @@ export async function trace(tx: Tx, ws: WorkspaceId, id: string): Promise<RunTra
   );
   if (!rows[0]) return undefined;
   const a = Row.parse(rows[0]);
-  const outputs = await tx.query("select step, at, output from core.model_outputs where workspace_id = $1 and work_item = $2 order by at, step", [ws, a.work_item]);
+  // An attempt's own outputs: a step's output is the attempt's that paid for it last, since once an output is stored the
+  // step is never bought again (an earlier attempt's try that failed, or answered off-schema, is not it).
+  const outputs = await tx.query(
+    `select m.step, m.at, m.output from core.model_outputs m
+     where m.workspace_id = $1 and m.work_item = $2
+       and (select s.attempt_id from core.spend s join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id
+            where s.workspace_id = m.workspace_id and x.work_item = m.work_item and s.step = m.step and s.parent_id is null
+            order by s.at desc, s.try desc limit 1) = $3
+     order by m.at, m.step`,
+    [ws, a.work_item, id],
+  );
   const writes = await tx.query("select id, connection, tool, state from core.writes where workspace_id = $1 and attempt_id = $2 order by created_at", [ws, id]);
   const spend = await tx.query(
     `select s.at, s.step, s.model, s.status, coalesce((s.tokens->>'input')::numeric, 0) as input, coalesce((s.tokens->>'cached')::numeric, 0) as cached, coalesce((s.tokens->>'output')::numeric, 0) as output,

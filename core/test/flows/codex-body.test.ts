@@ -800,3 +800,48 @@ test("a chat turn sent back for only promising keeps what it already learned of 
   await l.settled(made.task);
   expect(await l.q("select state, why from core.attempts where task_id = $1", [made.task])).toEqual([{ state: "failed", why: `its tool calls looped: ${looped}` }]);
 }, 30_000);
+
+test("a chat's next execution gets its own promise verdict: the earlier one's never judges new words", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  l.replyAs(agent, { events: answer("DEFERRED") });
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "how did revenue do?"));
+  if ("code" in made) throw new Error(made.why);
+  await ends(l, await box(l, made.task, 1), { exit: "done", final: "On it, I will get back to you.", harnessSession: "thread-v" });
+  // Sent back once; the second turn fails, so the execution ends unanswered.
+  await ends(l, await box(l, made.task, 2), { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: "thread-v" });
+  await l.settled(made.task);
+  // The owner's next message runs the same item again; its answer only mentions a follow-up, which a fresh verdict lets through.
+  l.replyAs(agent, { events: answer("ANSWERED") });
+  await l.tx((x) => comment(x, made.task, { body: "and costs?", by: l.owner }));
+  await ends(l, await box(l, made.task, 3), { exit: "done", final: "Costs were flat; I will follow up when the quarter closes.", harnessSession: "thread-v" });
+  await l.settled(made.task, 2);
+  expect(l.bodies(agent)).toHaveLength(2);
+  expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [made.task]))[0]?.n).toBe(3);
+  expect((await l.comments(made.task)).map((c) => c.body)).toContain("Costs were flat; I will follow up when the quarter closes.");
+}, 30_000);
+
+test("a slow promise check keeps its run's lease: no other worker takes the run and buys the check again", async () => {
+  let answer_!: () => void;
+  const held = new Promise<void>((r) => (answer_ = r));
+  w = await loopWorld({ manualBoxes: true, beatMs: 100 });
+  const l = w;
+  const agent = await l.agent("aiden");
+  l.replyAs(agent, { events: answer("ANSWERED"), headersGate: held });
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "how did revenue do?"));
+  if ("code" in made) throw new Error(made.why);
+  await ends(l, await box(l, made.task, 1), { exit: "done", final: "Revenue was up; I will follow up with the detail.", harnessSession: "thread-l" });
+  await until("the check is asked", async () => l.bodies(agent).length === 1);
+  // The run's claim: one engine run, which a reclaim by another worker would replace.
+  const claim = async () => (await l.q("select r.run_id, r.claim_expires_at as at from absurd.r_runs r join core.attempts a on a.id = r.task_id::text where a.task_id = $1 and r.state = 'running'", [made.task]))[0];
+  const first = z.object({ run_id: z.string(), at: z.date() }).parse(await claim());
+  // The provider has not answered yet; the run renews its lease meanwhile, on the same claim.
+  await until("the run's lease is renewed while the check waits", async () => {
+    const now = await claim();
+    return now?.run_id === first.run_id && now.at > first.at;
+  });
+  answer_();
+  await l.settled(made.task);
+  expect(l.bodies(agent)).toHaveLength(1);
+  expect(await l.q("select a.state, count(s.id)::int as judged from core.attempts a left join core.spend s on s.attempt_id = a.id and s.step like 'judge%' where a.task_id = $1 group by a.state", [made.task])).toEqual([{ state: "done", judged: 1 }]);
+}, 30_000);

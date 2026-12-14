@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import type { AgentId } from "../../src/kinds/index.ts";
+import { createTask } from "../../src/work/index.ts";
 import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -41,4 +43,28 @@ test("a routine's own model runs its tasks", async () => {
   const task = await until("the routine's run", async () => (await w!.q("select id from core.tasks where title = 'sweep'"))[0]?.id);
   await w.settled(task);
   expect((await w.specs(agent)).at(-1)?.model).toBe(OPENROUTER_PICKS.checker.model);
+});
+
+test("a task's own model runs where its agent's pick is no longer listed; an effort alone still needs the agent's model", async () => {
+  w = await loopWorld();
+  const l = w;
+  const agent = await l.agent("stale");
+  await l.q("update core.agents set models = $2 where id = $1", [agent, JSON.stringify({ openrouter: { model: "gone/retired-model", effort: "high" } })]);
+  // A task the owner set a model or an effort on, from its first run.
+  const task = (title: string, executor: object) =>
+    l.tx(async (x) => {
+      const t = await createTask(x, { title, body: "Do the work.", assignee: { agent: agent as AgentId }, by: l.owner, authority: "owner" });
+      await x.tx.query("update core.tasks set executor = $2 where id = $1", [t, JSON.stringify(executor)]);
+      return t;
+    });
+  l.replyAs(agent, { events: answer("Done on the task's model.") });
+  const own = await task("its own model", { model: OPENROUTER_PICKS.checker.model, provider: "openrouter" });
+  await l.settled(own);
+  expect((await l.specs(agent)).at(-1)).toMatchObject({ model: OPENROUTER_PICKS.checker.model, effort: "high" });
+  const boxes = (await l.specs(agent)).length;
+
+  const effort = await task("only an effort", { effort: "low" });
+  await l.settled(effort);
+  expect(await l.attempts(effort)).toMatchObject([{ state: "failed", why: expect.stringContaining("gone/retired-model") }]);
+  expect(await l.specs(agent)).toHaveLength(boxes);
 });

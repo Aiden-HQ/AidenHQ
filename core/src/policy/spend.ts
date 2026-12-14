@@ -122,6 +122,8 @@ const checkUsd = (usd: number) => {
 // Whether `usd` more fits under the day and month limits, counting running reservations or (`spentOnly`) only what is spent.
 const fits = (t: Totals, usd: number, l: Limits, spentOnly = false) =>
   (spentOnly ? t.spentDay : t.day) + usd <= l.dayUsd + 1e-9 && (spentOnly ? t.spentMonth : t.month) + usd <= l.monthUsd + 1e-9;
+// The same, with what the charge adds to each window apart.
+const fitsEach = (t: Totals, add: { day: number; month: number }, l: Limits) => t.day + add.day <= l.dayUsd + 1e-9 && t.month + add.month <= l.monthUsd + 1e-9;
 
 // A reservation whose call never returned a receipt settles visibly: at the provider's cost when it can tell
 // (interrupted), else at the estimate. A lookup that throws stops the caller unless its `trueUp` catches.
@@ -243,7 +245,17 @@ async function bill<T>(d: BillingDeps, ref: AttemptRef, item: string, name: stri
   );
   await close(store, earlier.rows.map((r) => Reserved.parse(r)), d.trueUp);
   const { id, meter } = await reserve(store, ref, name, key, o, d.limits);
-  const out = await o.call(o.signal ?? new AbortController().signal, key, id);
+  let out: Awaited<ReturnType<typeof o.call>>;
+  try {
+    out = await o.call(o.signal ?? new AbortController().signal, key, id);
+  } catch (err) {
+    // A failure the vendor billed settled its row at what it reported (`noteCall`): the running total follows it.
+    if (meter) {
+      const { rows } = await store.tx((tx) => tx.query("select cost_usd from core.spend where workspace_id = $1 and id = $2 and status = 'settled'", [ws, id]));
+      if (rows[0]) meter.add(z.coerce.number().parse(rows[0].cost_usd) - o.estimateUsd);
+    }
+    throw err;
+  }
   const r = out.receipt;
   // An output that fails its schema still costs money: the receipt settles first, and only a valid output is kept.
   const valid = o.schema.safeParse(out.value);
@@ -311,8 +323,10 @@ export async function settle(tx: Tx, r: SpendRow, s: Settlement): Promise<void> 
   );
 }
 
-// Records how a try came to when nothing settles its row now (an ambiguous end): the row stays held for the true-up.
-export async function noteCall(tx: Tx, ws: WorkspaceId, reservationId: string, call: CallRecord): Promise<void> {
+// Records how a try came to when nothing settles its row now (an ambiguous end): the row stays held for the true-up. A
+// failure that reported what it used (`spent`) settles at that instead.
+export async function noteCall(tx: Tx, ws: WorkspaceId, reservationId: string, call: CallRecord, spent?: { tokens: object; costUsd?: number | undefined }): Promise<void> {
+  if (spent) return settle(tx, { ws, id: reservationId }, { ...spent, call });
   await tx.query(`update core.spend set ${recordSet(3)} where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated')`, [ws, reservationId, ...recordArgs(call)]);
 }
 
@@ -387,6 +401,8 @@ const Envelope = z.object({
   used: z.coerce.number(),
   task_id: z.string().nullable(),
   since: z.date().nullable(),
+  today: z.boolean(),
+  this_month: z.boolean(),
 });
 
 // Rolls a charge back when its result breaks a limit: the check runs on the state after the change, so a call only
@@ -453,10 +469,12 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
       const limits = typeof limitsOf === "function" ? await limitsOf(tx, env.ws) : limitsOf;
       const { rows } = await tx.query(
         `select e.attempt_id, e.effect_key, e.step, e.status, e.reserved_usd, e.since, a.task_id,
-                coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = e.workspace_id and c.parent_id = e.id), 0) as used
+                coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = e.workspace_id and c.parent_id = e.id), 0) as used,
+                (e.at at time zone $3)::date = (now() at time zone $3)::date as today,
+                date_trunc('month', e.at at time zone $3) = date_trunc('month', now() at time zone $3) as this_month
          from core.spend e left join core.attempts a on a.workspace_id = e.workspace_id and a.id = e.attempt_id
          where e.workspace_id = $1 and e.id = $2 and e.parent_id is null for update of e`,
-        [env.ws, env.id],
+        [env.ws, env.id, limits.timezone ?? "UTC"],
       );
       if (!rows[0]) return refuse("envelope_closed", "this session's spend envelope does not exist");
       const e = Envelope.parse(rows[0]);
@@ -467,9 +485,13 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
         await inZone(tx, limits);
         since = z.date().parse((await tx.query("select greatest($1::timestamptz, date_trunc('day', now())) as since", [e.since])).rows[0]?.since);
       }
+      // What the charge adds to a window: a child counts in today's, its envelope in the window it was reserved in. So in the
+      // envelope's own window the charge adds only the raise; in a later one (an envelope from before midnight) the whole call.
+      const adds = (raised: number) => ({ day: e.today ? raised : estimateUsd, month: e.this_month ? raised : estimateUsd });
       // Read before the child lands, so a meterless total never counts the raise that covers it twice; a total the least
       // raise this charge needs would pass is read again first.
-      const t = await totalsFor(tx, limits, Math.max(0, e.used + estimateUsd - e.reserved_usd));
+      const least = adds(Math.max(0, e.used + estimateUsd - e.reserved_usd));
+      const t = await totalsFor(tx, limits, Math.max(least.day, least.month));
       const { rows: child } = await tx.query(
         `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component)
          values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox') returning id`,
@@ -487,7 +509,7 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
         raised = to
           ? z.coerce.number().parse((await tx.query(`update core.spend set reserved_usd = ${to} where workspace_id = $1 and id = $2 returning reserved_usd`, to.includes("$3") ? [env.ws, env.id, envelopeStepUsd] : [env.ws, env.id])).rows[0]?.reserved_usd) - e.reserved_usd
           : 0;
-        refusal = fits(t, raised, limits)
+        refusal = fitsEach(t, adds(raised), limits)
           ? e.task_id
             ? await taskOver(tx, env.ws, e.task_id, 0, limits, since)
             : undefined
@@ -496,10 +518,12 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
         await tx.query("rollback to savepoint envelope_raise");
       }
       if (refusal) throw new OverLimit(refusal);
-      return { id: z.string().parse(child[0]?.id), raised, meter: limits.meter };
+      const added = adds(raised);
+      // The meter counts one amount toward both windows: the larger keeps neither short (an over-count only reads again first).
+      return { id: z.string().parse(child[0]?.id), added: Math.max(added.day, added.month), meter: limits.meter };
     });
     if ("kind" in out) return out;
-    out.meter?.add(out.raised);
+    out.meter?.add(out.added);
     return { id: out.id };
   } catch (err) {
     if (err instanceof OverLimit) return err.refusal;

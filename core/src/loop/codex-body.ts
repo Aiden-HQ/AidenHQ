@@ -56,6 +56,21 @@ const MARKUP_STOPPED = "**Stopped:** the agent wrote a tool call as text instead
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 // How long a launch whose room open reservations hold waits before it tries again, doubling to the cap.
 const HELD = { base: 30_000, max: 5 * 60_000 };
+// Well inside the engine's lease (runtime LEASE_SECONDS, 120 s).
+const BEAT_MS = 20_000;
+
+// A call the run waits on in its own step can outlast the lease (a first output may take 300 s): it heartbeats meanwhile, so
+// no other worker reclaims the run and buys the call again. A heartbeat the engine refuses (the run was cancelled or
+// fenced) stops the call; a lost worker stops beating, so its run is still reclaimed.
+async function keepingLease<T>(a: Pick<AttemptCtx, "heartbeat">, everyMs: number, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  const beat = setInterval(() => void a.heartbeat().catch((err: unknown) => stop.abort(err)), everyMs);
+  try {
+    return await fn(stop.signal);
+  } finally {
+    clearInterval(beat);
+  }
+}
 
 /**
  * The providers an agent's run goes to, each on its harness: a Codex turn on OpenRouter and on the ChatGPT plan
@@ -75,6 +90,8 @@ type CodexBodyDeps = ContextDeps &
     stream: StreamBus;
     // The first wait of a launch that open reservations crowd out (a test shortens it); it doubles to HELD.max.
     pauseMs?: number;
+    // How often a model call the run itself waits on renews its lease (a test with a short lease shortens it).
+    beatMs?: number;
   };
 
 /** How long a run waits out a provider pause that names no reset time. */
@@ -139,10 +156,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const ctx = await store.tx((tx) => readContext(tx, a));
     // The provider is read with the pick it resolves on: a launch never sends one provider's model to another.
     const provider = models.provider();
-    const own = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
-    // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for.
-    const ex = row.executor && (!row.executor.provider || row.executor.provider === provider) ? row.executor : undefined;
-    const pick = { model: ex?.model ?? own.model, effort: ex?.effort ?? own.effort };
+    // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for: only the
+    // model that runs is checked against the provider's list. A release proof's route is its own (below), never checked here.
+    const ex = row.executor && !row.executor.proof && (!row.executor.provider || row.executor.provider === provider) ? row.executor : undefined;
+    const pick = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default", ex);
     const p = Prompt.parse(
       await a.step("codex:prompt", () =>
         store.tx(async (tx) => {
@@ -255,7 +272,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
-          const verdict = await sideCall(env, `judge:${turn}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(end.final, "reply")}`);
+          // Named by the execution and turn, so a later execution's new words get their own verdict (the first execution's
+          // name is unchanged). The call is the run's own work, not a wait: its lease is kept while it (and its retries' backoff) runs.
+          const verdict = await keepingLease(a, d.beatMs ?? BEAT_MS, (signal) => sideCall(env, a.gen ? `judge@${a.gen}:${turn}` : `judge:${turn}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(end.final, "reply")}`, { signal }));
           if ("text" in verdict && deferred(verdict.text)) {
             carried = carryOf(state, steps);
             continueWith(CONTINUE);

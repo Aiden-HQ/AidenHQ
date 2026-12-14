@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { z } from "zod";
 import { SandboxId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { sandboxIdOf } from "../../src/sandbox/index.ts";
+import { sandboxIdOf, stopSandbox } from "../../src/sandbox/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -17,6 +17,9 @@ const stub = {
   // Whether a launch is taken: false, the launcher answers busy and the box stays launching. `held` boxes are always refused.
   accept: true,
   held: new Set<string>(),
+  // The boxes whose context upload arrived, and what an upload waits on before it answers.
+  contexts: [] as string[],
+  contextGate: undefined as Promise<void> | undefined,
 };
 let rig: { l: LoopWorld; stop(): void } | undefined;
 afterAll(async () => {
@@ -46,7 +49,11 @@ async function world() {
       if (!id) return new Response("{}", { status: 404 });
       if (u.pathname.endsWith("/progress")) return Response.json({ lines: [], next: Number(u.searchParams.get("after") ?? 0) });
       if (u.pathname.endsWith("/result")) return Response.json({ result: stub.results.get(id) ?? null, checkpoint: null });
-      if (u.pathname.endsWith("/context")) return Response.json({ ok: true });
+      if (u.pathname.endsWith("/context")) {
+        stub.contexts.push(id);
+        await stub.contextGate;
+        return Response.json({ ok: true });
+      }
       if (req.method === "DELETE") {
         // The container goes with a stop; the removal of a box that ended leaves the views alone.
         if (!u.search.includes("remove") && !u.search.includes("purge")) {
@@ -207,6 +214,22 @@ test("stop while launching never spawns afterwards", async () => {
   await b.l.core.sandbox?.pass();
   await b.l.core.sandbox?.pass();
   expect(b.putsOf().length).toBe(asked);
+});
+
+test("a stop that lands while the box's context uploads means no start", async () => {
+  let upload!: () => void;
+  stub.contextGate = new Promise<void>((r) => (upload = r));
+  try {
+    const b = await startBox();
+    await until("the context uploads", async () => (stub.contexts.includes(b.id) ? true : undefined));
+    expect(await b.l.tx((x) => stopSandbox(x.tx, x.ws, b.id, b.l.owner))).toBeUndefined();
+    upload();
+    expect(await exited(b)).toEqual({ exit: "stopped" });
+    expect(b.putsOf()).toEqual([]);
+  } finally {
+    upload();
+    stub.contextGate = undefined;
+  }
 });
 
 test("a finished session whose container Docker removed before it ever launched is collected, not launched", async () => {
