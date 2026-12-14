@@ -6,7 +6,7 @@ import { ModelError, type ProviderId } from "../../src/models/index.ts";
 import { closeEnvelope } from "../../src/policy/index.ts";
 import type { ReviewTarget } from "../../src/sandbox/index.ts";
 import { openIncidents, proofCause, raiseIncident, resumeWait, CANARY, type ProofSpec } from "../../src/work/index.ts";
-import type { TaskId } from "../../src/kinds/index.ts";
+import { TaskId } from "../../src/kinds/index.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -246,7 +246,7 @@ test("an open model incident of an agent route becomes its box incident whole; a
 const hourly = async (l: LoopWorld, episode = "1", everyMs = 20) => {
   const r = route();
   await l.tx((t) => raiseIncident(t, CANARY, { cause: proofCause(r), episode, title: "t", body: "b", facts: { harness: "codex", provider: "openrouter", model: r.model } }));
-  const p = startBoxProof({ ...deps(l), everyMs, now: () => new Date("2026-12-10T10:30:00Z") });
+  const p = startBoxProof({ ...deps(l), everyMs, now: () => new Date() });
   stops.push(p.stop);
   await p.ready;
   return p;
@@ -291,4 +291,233 @@ test("a routine naming a role no provider knows: its proof keeps its route and f
   if (!missing) throw new Error("no proof for the unknown role");
   await l.settled(missing.task);
   expect(await verdictOf(l, missing.task)).toMatchObject({ verdict: "failed", detail: "unavailable" });
+});
+
+type Clock = { at: Date; now(): Date; advance(ms: number): void };
+const clockAt = (iso: string): Clock => {
+  const clock: Clock = { at: new Date(iso), now: () => new Date(clock.at), advance: (ms) => void (clock.at = new Date(clock.at.getTime() + ms)) };
+  return clock;
+};
+const count = async (l: LoopWorld, sql: string, params: unknown[] = []) => Number((await l.q(sql, params))[0]?.n);
+const setCreated = (l: LoopWorld, task: TaskId, at: Date) => l.q("update core.tasks set created_at = $2 where id = $1", [task, at.toISOString()]);
+const raiseBoxIncident = async (l: LoopWorld, o: { at?: Date } = {}) => {
+  const r = route();
+  await l.tx((t) => raiseIncident(t, CANARY, { cause: proofCause(r), episode: "1", title: "t", body: "b", facts: { harness: "codex", provider: "openrouter", model: r.model } }));
+  const task = TaskId.parse((await l.q("select task_id from core.task_markers where workspace_id = $1 and marker = $2", [l.ws, `incident:${CANARY}|${proofCause(r)}`]))[0]?.task_id);
+  if (o.at) await setCreated(l, task, o.at);
+  return task;
+};
+// A finished release proof: its task is cancelled and its immutable created_at anchors the hourly schedule.
+const failedBaseline = async (l: LoopWorld, at: Date, status: "open" | "cancelled" = "cancelled") => {
+  const p = await proveOne(l, { kind: "reopen" });
+  await setCreated(l, p.task, at);
+  if (status === "cancelled") await l.q("update core.tasks set status = 'cancelled' where id = $1", [p.task]);
+  return p;
+};
+const blockProofAgent = (l: LoopWorld, blocked: boolean) =>
+  l.q("update core.agents set module = $2 where workspace_id = $1 and key = 'core-box-proof'", [l.ws, blocked ? "blocked" : null]);
+const launch = (l: LoopWorld, clock: Clock, logs: string[] = []) => {
+  const p = startBoxProof({ ...deps(l), now: () => clock.now(), log: (m, f) => void logs.push(`${m} ${JSON.stringify(f ?? {})}`) });
+  stops.push(p.stop);
+  return p;
+};
+const failureLogs = (logs: string[]) => logs.filter((line) => line.includes("the hourly recheck failed"));
+const commentsOn = (l: LoopWorld, task: TaskId) => l.q("select kind, author, body from core.comments where task_id = $1 order by at", [task]);
+const proofsOf = (l: LoopWorld) => l.tx((t) => proofResults(t.tx, t.ws, RELEASE));
+
+test("a restart before the due hour keeps the stored proof deadline", async () => {
+  const { l } = await world({ manualBoxes: true });
+  await raiseBoxIncident(l);
+  const base = await failedBaseline(l, new Date("2026-12-14T10:00:00Z"));
+  const clock = clockAt("2026-12-14T10:30:00Z");
+  const first = launch(l, clock);
+  await first.ready;
+  expect((await proofsOf(l)).map((p) => p.task)).toEqual([base.task]);
+  first.stop();
+  // A restart halfway through the hour keeps the 11:00 deadline, not an hour from the new process.
+  clock.at = new Date("2026-12-14T10:45:00Z");
+  const second = launch(l, clock);
+  await second.ready;
+  expect(await second.pass()).toBe(15 * 60_000);
+  clock.advance(14 * 60_000);
+  expect(await second.pass()).toBe(60_000);
+  expect(await proofsOf(l)).toHaveLength(1);
+  clock.advance(60_000);
+  await second.pass();
+  expect(await proofsOf(l)).toHaveLength(2);
+  expect(await markers(l)).toEqual(["hour:1:2026-12-14T11", "reopen"]);
+});
+
+test("an overdue open incident catches up once when the gate opens", async () => {
+  const { l } = await world({ manualBoxes: true });
+  await raiseBoxIncident(l);
+  const base = await failedBaseline(l, new Date("2026-12-14T08:00:00Z"));
+  const clock = clockAt("2026-12-14T10:00:00Z");
+  const p = launch(l, clock);
+  await p.ready;
+  const proofs = await proofsOf(l);
+  expect(proofs).toHaveLength(2);
+  expect(proofs.map((x) => x.task)).toContain(base.task);
+  expect(await markers(l)).toEqual(["hour:1:2026-12-14T10", "reopen"]);
+  await p.pass();
+  expect(await proofsOf(l)).toHaveLength(2);
+});
+
+test("repeated restarts shorter than the hour still file the hourly proof", async () => {
+  const { l } = await world({ manualBoxes: true });
+  await raiseBoxIncident(l);
+  await failedBaseline(l, new Date("2026-12-14T10:00:00Z"));
+  const clock = clockAt("2026-12-14T10:10:00Z");
+  let last: ReturnType<typeof startBoxProof> | undefined;
+  for (const minutes of [10, 20, 30, 40, 50]) {
+    clock.at = new Date(Date.parse("2026-12-14T10:00:00Z") + minutes * 60_000);
+    const p = launch(l, clock);
+    await p.ready;
+    expect(await proofsOf(l)).toHaveLength(1);
+    expect(await p.pass()).toBe((60 - minutes) * 60_000);
+    if (minutes < 50) p.stop();
+    else last = p;
+  }
+  if (!last) throw new Error("no surviving proof loop");
+  clock.advance(10 * 60_000);
+  await last.pass();
+  expect(await proofsOf(l)).toHaveLength(2);
+  expect(await markers(l)).toEqual(["hour:1:2026-12-14T11", "reopen"]);
+});
+
+test("joining an open proof advances the baseline instead of hot-looping", async () => {
+  const { l } = await world({ manualBoxes: true });
+  await raiseBoxIncident(l);
+  const open = await failedBaseline(l, new Date("2026-12-14T10:00:00Z"), "open");
+  const clock = clockAt("2026-12-14T11:00:00Z");
+  const p = launch(l, clock);
+  await p.ready;
+  expect(await proofsOf(l)).toHaveLength(1);
+  expect(await markers(l)).toEqual(["reopen"]);
+  expect(await p.pass()).toBe(60 * 60_000);
+  // The joined proof ends; a minute later the route is still not due because the join reset its baseline.
+  await l.q("update core.tasks set status = 'cancelled' where id = $1", [open.task]);
+  clock.advance(60_000);
+  expect(await p.pass()).toBe(59 * 60_000);
+  expect(await proofsOf(l)).toHaveLength(1);
+  clock.advance(59 * 60_000);
+  await p.pass();
+  expect(await proofsOf(l)).toHaveLength(2);
+  expect(await markers(l)).toEqual(["hour:1:2026-12-14T12", "reopen"]);
+});
+
+test("a pre-task recheck failure is one deduped system notice on the incident and wakes nobody", async () => {
+  const { l } = await world({ manualBoxes: true });
+  const incident = await raiseBoxIncident(l, { at: new Date("2026-12-14T09:00:00Z") });
+  const clock = clockAt("2026-12-14T10:00:00Z");
+  const logs: string[] = [];
+  await blockProofAgent(l, true);
+  const incidentEvents = await count(l, "select count(*)::int as n from events.log where workspace_id = $1 and task_id = $2", [l.ws, incident]);
+  const incidentPending = await count(l, "select count(*)::int as n from core.pending where workspace_id = $1 and task_id = $2", [l.ws, incident]);
+  const p = launch(l, clock, logs);
+  await p.ready;
+  expect(failureLogs(logs)).toHaveLength(1);
+  expect(await p.pass()).toBe(60_000);
+  expect(await count(l, "select count(*)::int as n from core.tasks where workspace_id = $1", [l.ws])).toBe(1);
+  const notices = await commentsOn(l, incident);
+  expect(notices).toHaveLength(1);
+  expect(notices[0]).toMatchObject({ kind: "notice", author: { kind: "system" } });
+  expect(String(notices[0]?.body)).toContain("failed");
+  expect(await count(l, "select count(*)::int as n from events.log where workspace_id = $1 and task_id = $2", [l.ws, incident])).toBe(incidentEvents);
+  expect(await count(l, "select count(*)::int as n from core.pending where workspace_id = $1 and task_id = $2", [l.ws, incident])).toBe(incidentPending);
+  clock.advance(60_000);
+  expect(await p.pass()).toBe(5 * 60_000);
+  expect(failureLogs(logs)).toHaveLength(2);
+  expect(await commentsOn(l, incident)).toHaveLength(1);
+  p.stop();
+  clock.advance(60_000);
+  const again = launch(l, clock, logs);
+  await again.ready;
+  expect(failureLogs(logs)).toHaveLength(3);
+  expect(await again.pass()).toBe(60_000);
+  expect(await commentsOn(l, incident)).toHaveLength(1);
+  expect(await count(l, "select count(*)::int as n from core.tasks where workspace_id = $1", [l.ws])).toBe(1);
+  expect(await count(l, "select count(*)::int as n from core.effects where workspace_id = $1 and effect_key = $2", [l.ws, `box-proof-recheck:${proofCause(route())}|1`])).toBe(1);
+});
+
+test("a pre-task failure retries after its backoff and a later success files the proof", async () => {
+  const { l } = await world({ manualBoxes: true });
+  const incident = await raiseBoxIncident(l, { at: new Date("2026-12-14T09:00:00Z") });
+  const clock = clockAt("2026-12-14T10:00:00Z");
+  const logs: string[] = [];
+  await blockProofAgent(l, true);
+  const p = launch(l, clock, logs);
+  await p.ready;
+  expect(failureLogs(logs)).toHaveLength(1);
+  expect(await p.pass()).toBe(60_000);
+  expect(await commentsOn(l, incident)).toHaveLength(1);
+  // Before the one-minute backoff expires nothing is attempted.
+  clock.advance(30_000);
+  expect(await p.pass()).toBe(30_000);
+  expect(failureLogs(logs)).toHaveLength(1);
+  // One minute after the failure the route works again and the retry files its proof.
+  clock.advance(30_000);
+  await blockProofAgent(l, false);
+  await p.pass();
+  expect(failureLogs(logs)).toHaveLength(1);
+  expect(await proofsOf(l)).toHaveLength(1);
+  expect(await markers(l)).toEqual(["hour:1:2026-12-14T10"]);
+  expect(await commentsOn(l, incident)).toHaveLength(1);
+});
+
+test("exhausted pre-task failures return to the hourly schedule", async () => {
+  const { l } = await world({ manualBoxes: true });
+  const incident = await raiseBoxIncident(l, { at: new Date("2026-12-14T09:00:00Z") });
+  const clock = clockAt("2026-12-14T10:00:00Z");
+  const logs: string[] = [];
+  await blockProofAgent(l, true);
+  const p = launch(l, clock, logs);
+  await p.ready;
+  expect(failureLogs(logs)).toHaveLength(1);
+  expect(await p.pass()).toBe(60_000);
+  clock.advance(60_000);
+  expect(await p.pass()).toBe(5 * 60_000);
+  expect(failureLogs(logs)).toHaveLength(2);
+  clock.advance(5 * 60_000);
+  expect(await p.pass()).toBe(15 * 60_000);
+  expect(failureLogs(logs)).toHaveLength(3);
+  clock.advance(15 * 60_000);
+  expect(await p.pass()).toBe(60 * 60_000);
+  expect(failureLogs(logs)).toHaveLength(4);
+  // Retries are exhausted: the next attempt is an hour away, not immediate.
+  clock.advance(30 * 60_000);
+  expect(await p.pass()).toBe(30 * 60_000);
+  expect(failureLogs(logs)).toHaveLength(4);
+  clock.advance(30 * 60_000);
+  expect(await p.pass()).toBe(60_000);
+  expect(failureLogs(logs)).toHaveLength(5);
+  expect(await commentsOn(l, incident)).toHaveLength(1);
+  expect(await count(l, "select count(*)::int as n from core.tasks where workspace_id = $1", [l.ws])).toBe(1);
+});
+
+test("a recovered proof timestamp replaces the incident-time baseline", async () => {
+  const { l } = await world({ manualBoxes: true });
+  const incident = await raiseBoxIncident(l, { at: new Date("2026-12-14T10:00:00Z") });
+  await failedBaseline(l, new Date("2026-12-14T09:00:00Z"));
+  const clock = clockAt("2026-12-14T10:30:00Z");
+  let readFails = true;
+  const run: typeof l.core.incidents = async (ws, fn) => {
+    const result = await l.core.incidents(ws, fn);
+    if (readFails && result instanceof Map) throw new Error("the proof timestamps could not be read");
+    return result;
+  };
+  const p = startBoxProof({ ...deps(l), run, now: () => clock.now() });
+  stops.push(p.stop);
+  await p.ready;
+  expect(await proofsOf(l)).toHaveLength(1);
+  expect(await markers(l)).toEqual(["reopen"]);
+  expect(await commentsOn(l, incident)).toHaveLength(1);
+  expect(await p.pass()).toBe(5 * 60_000);
+  expect(await commentsOn(l, incident)).toHaveLength(1);
+  // A minute later the timestamp read works: the proof's 10:00 deadline is overdue even though the incident began at 10:00.
+  readFails = false;
+  clock.advance(60_000);
+  await p.pass();
+  expect(await proofsOf(l)).toHaveLength(2);
+  expect(await markers(l)).toEqual(["hour:1:2026-12-14T10", "reopen"]);
 });
