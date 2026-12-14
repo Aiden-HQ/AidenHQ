@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeDigest } from "@aidenhq/core-sdk";
 import { AskAudience, PrincipalFacts, WriteId, type AgentId } from "../../src/kinds/index.ts";
-import { admitClaim, admitLine, admitLimits, audienceOf, eligibleOffers, principalOf, resolveOffers } from "../../src/policy/index.ts";
+import { admitClaim, admitLine, admitLimits, audienceOf, eligibleOffers, principalOf } from "../../src/policy/index.ts";
 import { loadOutsiderContext } from "../../src/loop/index.ts";
 import { createTask } from "../../src/work/index.ts";
 import { servicesWorld, type ServicesWorld } from "../services-world.ts";
