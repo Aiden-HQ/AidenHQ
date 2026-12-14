@@ -18,6 +18,7 @@ import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-chec
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { reportStatus, STATUS_COLS, StatusRow } from "./status.ts";
+import { Listed, ListPage } from "./tool-list.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
 import type { CallBy, InvokeResult, LiveCall, Workers } from "./workers.ts";
 
@@ -54,12 +55,12 @@ type ToolHost = {
   // instead of asking vendors, so a start applies a known drift before it serves anything.
   // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
   // `connection`: that one connection's list.
-  refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
+  refresh(o?: { live?: boolean; module?: string; connection?: string }): Promise<void>;
   /** `refresh({ live: true, module })` whose failure rejects, for a publication that must not report ready on an old catalog. */
   refreshStrict(module: string): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; ownerRepos?: () => string[]; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; ownerRepos?: () => string[]; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }>; adapterList?: (connection: string, timeoutMs?: number) => Promise<Listed[] | undefined> };
 
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
 /** A result an agent is handed, at most MAX_RESULT bytes: over it, the notice that the call ran. */
@@ -71,15 +72,6 @@ export const servedBy = (registry: Pick<Registry, "connection">, connection: str
 export const capBytes = <T>(v: T, c: { connection: string; tool: string }): T | string => (sizeOf(v) > MAX_RESULT ? oversized(c.connection, c.tool, sizeOf(v)) : v);
 const RenderRow = z.object({ signs: z.string().nullable(), sends: z.object({ verify: Verify.optional() }).loose().nullable() });
 const ToolRow = z.object({ sends: z.object({ refuse: z.string().optional() }).nullable(), input_schema: z.unknown() });
-// An upstream tool as tools/list gives it, and as a worker's `hook:tools` declares its own.
-const Listed = z.object({
-  name: z.string(),
-  description: z.string().optional(),
-  inputSchema: z.unknown().optional(),
-  annotations: z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional() }).loose().optional(),
-});
-type Listed = z.infer<typeof Listed>;
-const ListPage = z.object({ tools: z.array(z.unknown()), nextCursor: z.string().optional() });
 const Declared = z.record(z.string(), z.record(z.string(), z.object({ description: z.string().optional(), input_schema: z.unknown().optional() })));
 
 // What a read that gave no answer says, in the vendor's or the kernel's words.
@@ -188,12 +180,7 @@ export async function listAll(mcp: Pick<Mcp, "request">, connection: string): Pr
     const r = await mcp.request(connection, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
     const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
     if (!p?.success) return undefined;
-    // One unreadable entry makes the whole list unusable, never a shorter one.
-    for (const t of p.data.tools) {
-      const l = Listed.safeParse(t);
-      if (!l.success) return undefined;
-      tools.push(l.data);
-    }
+    tools.push(...p.data.tools);
     cursor = p.data.nextCursor;
     if (!cursor) return tools;
   }
@@ -550,8 +537,8 @@ export function createToolHost(d: Deps): ToolHost {
     }
   };
 
-  // One connection's tool list: the vendor's complete tools/list for MCP, or the worker's `hook:tools` for code
-  // connections. Undefined when it can't be had whole, so a partial list never counts as the vendor's.
+  // One connection's tool list: the vendor's complete tools/list for MCP, the adapter's complete tools/list, or the
+  // worker's `hook:tools` for code connections. Undefined when it can't be had whole, so a partial list never counts.
   async function listOf(name: string, { module: m, decl: c, raw }: ResolvedConnection, timeoutMs?: number): Promise<Listed[] | "no_list" | undefined> {
     if (c.transport.kind === "mcp") {
       const tools = await listAll(d.mcp, name);
@@ -560,7 +547,8 @@ export function createToolHost(d: Deps): ToolHost {
       return tools.filter((t) => !deny?.test(t.name));
     }
     if (raw) return RAW_TOOLS;
-    if (!m.bundle || c.transport.kind === "adapter") return undefined;
+    if (c.transport.kind === "adapter") return d.adapterList?.(name, timeoutMs);
+    if (!m.bundle) return undefined;
     const r = await d.workers.invoke(m.name, "hook:tools", {}, timeoutMs ?? timeoutOf(name), {});
     // The hook is optional: a module with none keeps its stored schemas, and that is not a list that failed to load.
     if ("error" in r && r.error === "no_handler") return "no_list";
@@ -685,10 +673,11 @@ export function createToolHost(d: Deps): ToolHost {
     serial(PASSES, async () => {
       if (!stopped) await pass(true, { module }, true);
     });
-  const refresh = (o: { live: boolean; module?: string; connection?: string } = { live: true }): Promise<void> => {
-    if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(o.live, { connection: o.connection }).catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err));
+  const refresh = (o: { live?: boolean; module?: string; connection?: string } = {}): Promise<void> => {
+    const live = o.live ?? true;
+    if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(live, { connection: o.connection }).catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err));
     return serial(PASSES, async () => {
-      if (!stopped) await pass(o.live, o.module === undefined ? {} : { module: o.module });
+      if (!stopped) await pass(live, o.module === undefined ? {} : { module: o.module });
     }).catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err));
   };
   async function pass(live: boolean, only: { module?: string; connection?: string } = {}, strict = false): Promise<void> {

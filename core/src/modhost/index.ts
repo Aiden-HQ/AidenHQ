@@ -28,6 +28,7 @@ import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readModules, 
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
+import type { Listed } from "./tool-list.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, ownServiceUrl, serviceFns } from "./services.ts";
 import { answerFns } from "./answers.ts";
@@ -108,7 +109,12 @@ export type ModuleHostOpts = {
   held?: () => boolean;
   livenessMs?: number;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
-  adapter?: Executor & { account?(connection: string): Promise<string | undefined>; read?(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>; pair?: AdapterPairing };
+  adapter?: Executor & {
+    account?(connection: string): Promise<string | undefined>;
+    read?(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>;
+    list?(connection: string, timeoutMs?: number): Promise<Listed[] | undefined>;
+    pair?: AdapterPairing;
+  };
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
   instance?: { agentRules: Record<string, string> };
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
@@ -154,7 +160,7 @@ export type ModuleHost = {
   // The one signed write executor for this workspace's connections.
   executor: Executor;
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
-  refresh(): Promise<void>;
+  refresh(o?: { live?: boolean; module?: string; connection?: string }): Promise<void>;
   // The digest a local module's folder has at `sha` of the instance repository (fetched into the pin store), for its pinned source.
   localDigest(name: string, sha: string, url: string): Promise<{ digest: string } | { refused: string }>;
   // A module's setting changed: sessions to the old address end and every tool list is asked for again.
@@ -746,7 +752,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), ...(o.ownerRepos ? { ownerRepos: o.ownerRepos } : {}), ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), ...(o.ownerRepos ? { ownerRepos: o.ownerRepos } : {}), ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}), ...(o.adapter?.list ? { adapterList: o.adapter.list } : {}) });
   const settingsChanged = async () => {
     registry.resolve();
     mcp.reset();
@@ -868,7 +874,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     sandbox: "unavailable" in sandbox ? `unavailable: ${sandbox.unavailable}` : sandbox.describe(),
     tools: toolHost.ports,
     executor,
-    refresh: () => toolHost.refresh(),
+    refresh: (o) => toolHost.refresh(o),
     localDigest: async (name, sha, url) => {
       if (!o.pins) return { refused: "this install keeps no pin store" };
       const got = await fetchLocal(o.pins.fetch, o.pins.root, { url }, name, sha);

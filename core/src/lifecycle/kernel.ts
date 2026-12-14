@@ -41,6 +41,16 @@ function adapterAt(registry: Registry | undefined, connection: string): AdapterA
   return auth?.kind === "pairing" ? { service: auth.service, url: `http://${auth.service}:${ADAPTER_PORT}/mcp` } : undefined;
 }
 
+// Adapter tool schemas come from their MCP tools/list; ask now and on the minute pass, since an adapter may still be starting.
+function refreshAdapters(modules: ModuleHost | undefined): void {
+  if (!modules) return;
+  for (const m of modules.registry.modules.values()) {
+    for (const [connection, c] of Object.entries(m.manifest.connections ?? {})) {
+      if (c.transport.kind === "adapter") void modules.refresh({ live: true, connection });
+    }
+  }
+}
+
 /** The database seam the vector extension upgrade reads and writes, narrowed so its decision is testable without a server. */
 export type VectorRow = { installed?: string; available?: string; path?: string | null };
 export type VectorDb = { query(text: string, values?: unknown[]): Promise<{ rows: VectorRow[]; rowCount: number | null }> };
@@ -384,6 +394,8 @@ export async function runKernel(env: Env): Promise<void> {
   }
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };
+  // The start's background refresh runs before the registry is assigned, so adapter connections locate again now.
+  refreshAdapters(core.modules);
   view = core.view;
   await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => kernelLog("error", "kernel", "the local instance repository could not be created", err));
   boot.lap("instance repository");
@@ -496,6 +508,7 @@ export async function runKernel(env: Env): Promise<void> {
         await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => kernelLog("error", "kernel", "checking the refused modules failed", err));
       });
       const attest = () => {
+        refreshAdapters(host);
         void drifting.run().catch((err: unknown) => kernelLog("error", "kernel", "checking the local modules' pins failed", err));
         void checks.run();
       };
