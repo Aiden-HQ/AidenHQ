@@ -15,7 +15,7 @@ import { markDue, settlePost, type Tx } from "./state.ts";
 import { diffKeys, type Pr } from "./classify.ts";
 import { onComment } from "./comments.ts";
 import { asEffect, driftEvent, onEvent, owe, type Effect } from "./events.ts";
-import { reconcile } from "./schedule.ts";
+import { probeRunning, reconcile } from "./schedule.ts";
 
 const TICK = "code-review.tick";
 
@@ -114,6 +114,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       // The heads whose verdict events owe written again (`owe`); a pending state is sent by the pass's own step before this.
       const owed = (await tx.query("update owed_status set verdict = false where repo = $1 and number = $2 and verdict returning head, seq", key)).rows.sort((a, b) => Number(a.seq) - Number(b.seq));
       await tx.query("delete from owed_status where repo = $1 and number = $2 and pending is null and not verdict", key);
+      await probeRunning(ctx, tx, { repo: key[0], number: key[1] });
       const entry = entryOf(cfg, key[0]);
       if (!entry) return [];
       const at = (head: string) => ({ repo: key[0], number: key[1], head });

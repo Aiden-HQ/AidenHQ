@@ -6,8 +6,15 @@ export const WORDS = ["fixed", "disputed", "by design", "won't fix"] as const;
 export type Word = (typeof WORDS)[number];
 type Tx = { query: HostApi["db"]["query"] };
 
-const ANSWER = /^\s*(fixed|disputed|by design|won['’]?t fix)\b[\s:,.;\-–—]*([\s\S]*)$/i;
-const LEADING_WORD = /^(?:\s*(?:fixed|disputed|by design|won['’]?t fix)(?:\s*:|\s+[-–—])\s*)+/i;
+// An answer word counts only with its delimiter: a colon, a dash with a space after it (`fixed: …`, `fixed — …`), or the commit
+// form Ship replies with (`fixed in <sha>: …`, the commit kept in the reason). Prose that merely opens with the word ("Fixed-width
+// fields are still truncated.", "Fixed, but …") is no answer.
+const WORD = String.raw`(?:fixed|disputed|by design|won['’]?t fix)`;
+const DELIM = String.raw`(?:\s*(?::|[-–—](?=\s))|(?=\s+in\s+[0-9a-f]{7,40}\s*:))`;
+const ANSWER = new RegExp(String.raw`^\s*(${WORD})${DELIM}([\s\S]*)$`, "i");
+const LEADING_WORD = new RegExp(String.raw`^(?:\s*${WORD}${DELIM}\s*)+`, "i");
+/** The start of each answer in a comment that may hold several: a line opening with an answer word and its delimiter. */
+export const ANSWER_START = new RegExp(String.raw`^ {0,3}(?=${WORD}${DELIM})`, "gim");
 const REASON = /\p{L}{2,}/u;
 export const FINDING_ID = /^[A-Za-z0-9_-]{1,64}$/;
 

@@ -151,7 +151,14 @@ test("the settings parser lists every problem and drops the repo that has one", 
 test("an answer needs a word and a reason that says something", () => {
   expect(answerOf("Fixed: moved the check")).toEqual({ word: "fixed", reason: "moved the check" });
   expect(answerOf("won’t fix - old code path")).toEqual({ word: "won't fix", reason: "old code path" });
-  expect(answerOf("by design, the caller retries")).toEqual({ word: "by design", reason: "the caller retries" });
+  expect(answerOf("by design: the caller retries")).toEqual({ word: "by design", reason: "the caller retries" });
+  expect(answerOf("fixed — moved the check")).toEqual({ word: "fixed", reason: "moved the check" });
+  expect(answerOf("fixed in abc1234: moved the check")).toEqual({ word: "fixed", reason: "in abc1234: moved the check" });
+  // Prose that only opens with the word is no answer: the word needs its colon, a spaced dash or the commit form.
+  expect(answerOf("by design, the caller retries")).toBeUndefined();
+  expect(answerOf("Fixed-width fields are still truncated.")).toBeUndefined();
+  expect(answerOf("Fixed. The fields are still truncated")).toBeUndefined();
+  expect(answerOf("fixed in the next PR: maybe")).toBeUndefined();
   expect(answerOf("fixed")).toBeUndefined();
   expect(answerOf("fixed: --")).toBeUndefined();
   expect(answerOf("looks fixed to me")).toBeUndefined();
