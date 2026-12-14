@@ -118,14 +118,20 @@ async function draftAttachments(g: Google, draftId: string, messageId: string, r
   const walk = (p: Part) => {
     if (p.parts?.length) return p.parts.forEach(walk);
     const disposition = p.headers?.find((h) => h.name.toLowerCase() === "content-disposition")?.value ?? "";
-    const textBody = /^text\/(plain|html)\b/i.test(p.mimeType ?? "") && !p.filename && !/^\s*attachment/i.test(disposition) && !p.body?.attachmentId;
+    // A text part with no file name is the draft's own body, whether Gmail stored it inline or by attachment id.
+    const textBody = /^text\/(plain|html)\b/i.test(p.mimeType ?? "") && !p.filename && !/^\s*attachment/i.test(disposition);
     if (!textBody && (p.filename || p.body?.attachmentId || /^\s*attachment/i.test(disposition))) found.push(p);
   };
   if (root) walk(root);
   return Promise.all(found.map(async (p): Promise<Attachment> => {
     const name = p.filename || "attachment";
     const id = p.body?.attachmentId;
-    const data = id ? (await g.get(AttachmentBody, `${gmailRoot(g)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(id)}`)).data : p.body?.data;
+    const data = id
+      ? (await g.get(AttachmentBody, `${gmailRoot(g)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(id)}`).catch((err: unknown) => {
+          if (err instanceof Error && /oversized/i.test(err.message)) throw new Refused(`draft ${draftId} has an attachment (${name}) too large to carry through here: nothing was sent. Send the draft from Gmail`);
+          throw err;
+        })).data
+      : p.body?.data;
     if (data === undefined) throw new Refused(`draft ${draftId} has an attachment (${name}) that could not be read: nothing was sent`);
     const header = (n: string) => p.headers?.find((h) => h.name.toLowerCase() === n)?.value;
     const contentId = header("content-id");

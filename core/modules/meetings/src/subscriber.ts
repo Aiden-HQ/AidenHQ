@@ -37,7 +37,7 @@ const MAX_FILING_AGE_DAYS = 14;
 export const filingKey = (meetingId: string, actionKey: string): string => `meeting:${meetingId}:${actionKey}`;
 
 /** The owner's own name against an action's owner text, for a publication that predates `mine`: the full name, or the first name alone. */
-export function ownerMatches(actionOwner: string | null, ownerName: string | undefined): boolean {
+function ownerMatches(actionOwner: string | null, ownerName: string | undefined): boolean {
   if (!actionOwner || !ownerName) return false;
   const a = words(actionOwner);
   const full = words(ownerName);

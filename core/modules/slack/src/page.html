@@ -41,7 +41,10 @@
   document.getElementById("create").addEventListener("click", (e) => val("agent")
     ? run(e.currentTarget, "create_agent_app", { agent: { key: val("agent"), name: val("name") } }, (r) => `Created the app${r.app_id ? ` ${r.app_id} (${apps(r.app_id)})` : ""}. Install it to your workspace from its page, then paste its tokens.`)
     : say("Name the agent: the instance's app is made by Connect Slack in Connections.", true));
-  document.getElementById("update").addEventListener("click", (e) => run(e.currentTarget, "update_app", { ...who("uagent", "uname"), app_id: val("app") }, (r) => r.permissions_updated ? `Updated. New scopes or events need a reinstall: open ${apps(val("app"))}, go to Install App and press Reinstall.` : "Updated. Nothing needs a reinstall."));
+  document.getElementById("update").addEventListener("click", (e) => {
+    const app = val("app");
+    return run(e.currentTarget, "update_app", { ...who("uagent", "uname"), app_id: app }, (r) => r.permissions_updated ? `Updated. New scopes or events need a reinstall: open ${apps(app)}, go to Install App and press Reinstall.` : "Updated. Nothing needs a reinstall.");
+  });
 </script>
 </body>
 </html>

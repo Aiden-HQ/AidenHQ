@@ -60,7 +60,9 @@ async function assertFree(c: Ctx, e: { start: string; end: string; timezone?: st
 /** The instant `zone`'s wall clock reads `wall` (wall time as epoch ms in UTC); a time the zone skips lands an hour on. */
 function atWall(wall: number, zone: string): number {
   const day = Math.floor(wall / 86_400_000) * 86_400_000;
-  return wallOn(new Date(day).toISOString().slice(0, 10), Math.round((wall - day) / 60_000), zone) ?? wall - offsetMs(wall, zone);
+  const minutes = Math.floor((wall - day) / 60_000);
+  const at = wallOn(new Date(day).toISOString().slice(0, 10), minutes, zone);
+  return at === undefined ? wall - offsetMs(wall, zone) : at + (wall - day - minutes * 60_000);
 }
 
 /** Moving a series shifts every occurrence's wall clock alike (Google expands it in its zone), so the next 12 weeks are checked at the instants those shifted wall times have, across daylight saving. */

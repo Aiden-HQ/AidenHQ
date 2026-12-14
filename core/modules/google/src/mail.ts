@@ -74,8 +74,8 @@ export function messageText(part: GmailPart | undefined, quotes = true): string 
   const found = walk(part, "text/html");
   const html = found && !quotes ? withoutQuotes(found) : found;
   const flat = html ? html.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, "").replace(/<br\s*\/?>|<\/p>|<\/div>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\n{3,}/g, "\n\n") : "";
-  // The attribution line ("On Tue, Dana wrote:") above a cut quote goes with it.
-  return quotes ? flat : flat.replace(/^[^\n]*:[ \t]*\n+(?=>)/gm, "");
+  // The attribution line ("On Tue, Dana wrote:") above a cut quote goes with it; any other line above it is the sender's own.
+  return quotes ? flat : flat.replace(/^[^\n]*(?:wrote|schrieb|a écrit|escribió|ha scritto|escreveu|schreef|написал[аи]?|写道|書きました)[ \t]*:[ \t]*\n+(?=>)/gim, "");
 }
 
 export function attachments(part: GmailPart | undefined): string[] {

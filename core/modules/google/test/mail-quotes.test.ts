@@ -9,6 +9,10 @@ test("an HTML reply keeps its new words above and below a quoted block, never th
   expect(ownWords(html('<p>Sure</p><div class="gmail_quote"><div class="gmail_attr">On Mon, Dana wrote:<br></div><blockquote>Can we meet?<div>x</div></blockquote></div><p>After</p>'))).toBe("Sure\n\nAfter");
 });
 
+test("a line of the sender's own above a quote is kept; only an attribution goes", () => {
+  expect(ownWords(html("<p>My answer is no:</p><blockquote>Can we meet?</blockquote><p>Sorry</p>"))).toBe("My answer is no:\n\nSorry");
+});
+
 test("an Outlook-style quote with no wrapper still cuts everything after it, and plain text is unchanged", () => {
   expect(ownWords(html('<p>Thanks</p><div id="appendonsend"></div><hr><div id="divRplyFwdMsg">From: Dana</div><p>quoted body</p>'))).toBe("Thanks");
   expect(ownWords({ mimeType: "text/plain", body: { data: Buffer.from("Thanks\n> quoted\n").toString("base64url") } })).toBe("Thanks");

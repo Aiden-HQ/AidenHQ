@@ -10,7 +10,6 @@ import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, type MatchConfig, scoreCandidates, WINDOW_MS } from "./score.ts";
 import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { normalizeTokens, sharedTokens, titleSimilarity } from "./text.ts";
-import { ownerMatches } from "./subscriber.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
 import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";
 
@@ -680,7 +679,7 @@ async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, time
 
 async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ meeting_id: string; find: string; replace: string }>(input);
-  const { cfg, name: ownerName } = await owner(ctx);
+  const { cfg } = await owner(ctx);
   return ctx.db.tx(async ({ query: q }) => {
     await lockRevs(q);
     await q("select 1 from meetings where id = $1 for update", [a.meeting_id]);
@@ -699,13 +698,12 @@ async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
       ...x,
       summary: fix(x.summary),
       decisions: x.decisions.map((d) => ({ ...d, text: fix(d.text) })),
-      // Whose action it is follows its owner text: a corrected owner that no longer names the owner is a reassignment, so `mine` goes and
-      // filing reads the corrected name (same key, so the commitment already filed is not filed twice); one that still names them
-      // (a spelling fix of their own name) keeps it.
+      // Whose action it is follows its owner text: a corrected owner is no longer the person `mine` was decided for, so the flag
+      // goes and filing reads the corrected name (same key, so the commitment already filed is not filed twice).
       actions: x.actions.map((act) => {
         const who = act.owner === null ? null : fix(act.owner);
         const { mine, ...rest } = act;
-        return { ...rest, ...(mine !== undefined && (who === act.owner || ownerMatches(who, ownerName)) ? { mine } : {}), owner: who, action: fix(act.action), ...(act.source_quote === undefined ? {} : { source_quote: fix(act.source_quote) }) };
+        return { ...rest, ...(mine !== undefined && who === act.owner ? { mine } : {}), owner: who, action: fix(act.action), ...(act.source_quote === undefined ? {} : { source_quote: fix(act.source_quote) }) };
       }),
       open_questions: x.open_questions.map(fix),
       context: x.context.map(fix),
