@@ -7,7 +7,7 @@
 import { z } from "zod";
 import { type WorkspaceId } from "../kinds/index.ts";
 import { PROVIDER_CONNECTIONS } from "../models/index.ts";
-import { MS_BUCKETS, ModelOutcome, ModelProvider, RunEndCode, STEP_BUCKETS, S_BUCKETS, ToolFailure, eventId, wireName } from "../kinds/telemetry.ts";
+import { MS_BUCKETS, ModelOutcome, ModelProvider, RunCause, RunEndCode, STEP_BUCKETS, S_BUCKETS, ToolFailure, eventId, wireName } from "../kinds/telemetry.ts";
 import type { Tx } from "../store/index.ts";
 
 type Db = Pick<Tx, "query">;
@@ -88,6 +88,55 @@ async function roles(db: Db, ws: WorkspaceId, n: Names): Promise<(agent: unknown
   return (agent) => (agent === null || agent === undefined ? "kernel" : (by.get(String(agent)) ?? "custom"));
 }
 
+/** The end codes that name their own cause; a model call's failure is the better cause only for the vague ones below. */
+const OWN_CAUSE: Record<string, RunCause> = {
+  spend_limit: "spend_limit",
+  no_start: "box_start",
+  no_computer: "box_start",
+  listener_unreachable: "tools_unreachable",
+  timeout: "timeout",
+  signed_out: "model_auth",
+};
+/** End codes that say only that the run stopped: the model gateway's last answer for the attempt tells why. */
+const VAGUE = new Set(["failed", "provider", "no_progress", "harness_failed", "fault", "error", "engine_retries", "no_reply", "no_call", "text_as_call"]);
+const NOT_A_FAILURE = new Set(["done", "superseded"]);
+
+/** A model call's cause: its recorded outcome and HTTP status (the gateway's literals, never the response text); null for a call that succeeded. */
+function modelCause(call: { outcome: unknown; status: unknown; provider?: unknown } | null): RunCause | null {
+  if (!call || call.outcome === null || call.outcome === undefined || call.outcome === "ok") return null;
+  const status = Number(call.status);
+  // The gateway's own reading of the call: a bare 403 it did not call `auth` is not proof of a refused key (a firewall, a plan without the model).
+  if (call.outcome === "auth") return "model_auth";
+  // A quota on a paid key (OpenRouter) is out of credit unless the provider said 429; on a plan (ChatGPT, Claude) it is a usage limit being hit.
+  if (call.outcome === "quota") return status !== 429 && (status === 402 || call.provider === "openrouter") ? "model_credit" : "model_rate";
+  // `ambiguous` (a call that may or may not have run, or a synthetic row for a stopped session) establishes no model failure: the end code decides.
+  if (call.outcome === "ambiguous") return null;
+  // Any other recorded classification is honoured (a 402 the gateway read as a too-large `request` is not an empty balance).
+  if (call.outcome === "request" || call.outcome === "model_unavailable") return "model_error";
+  return status === 429 ? "model_rate" : "model_error";
+}
+
+/**
+ * Why a run that did not finish failed, from facts the kernel recorded: the attempt's own end code and the last model call the
+ * gateway settled for it. A code that names its cause keeps it; a vague stop takes the model call's failure when the last call failed
+ * (a key refused, credit out, rate limited, a provider error), else its own class. Null for a run that finished.
+ */
+export function runCause(code: string | null, state: string, lastCall: { outcome: unknown; status: unknown; provider?: unknown } | null): RunCause | null {
+  if (state === "done" || state === "superseded") return null;
+  const end = code ?? (state === "refused" ? "refused" : "failed");
+  if (NOT_A_FAILURE.has(end)) return null;
+  const own = OWN_CAUSE[end];
+  if (own) return own;
+  if (VAGUE.has(end)) {
+    const m = modelCause(lastCall);
+    if (m) return m;
+    if (end === "provider") return "model_error";
+    if (end === "no_progress") return "stalled";
+    if (end === "harness_failed" || end === "fault") return "harness_exit";
+  }
+  return "other";
+}
+
 type Stamp = (at: Date) => { release?: string };
 type Window = { ws: WorkspaceId; installId: string; from: Date; to: Date; cut: Date | null; names: Names; stamp: Stamp };
 /** An hourly event's id: its kind, hour and dimensions (a retry resends the page as first built, so the same ids). */
@@ -101,8 +150,10 @@ async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awai
     `select date_trunc('hour', a.ended_at, 'UTC') as hour, a.agent_id, a.state, a.outcome->>'kind' as kind, a.outcome->>'code' as code,
             extract(epoch from a.ended_at - a.started_at)::float8 as dur,
             (select count(*) from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null) as steps,
-            b.harness, b.provider, b.model
+            b.harness, b.provider, b.model, lc.outcome as last_outcome, lc.http_status as last_status, coalesce(lc.provider, b.provider) as last_provider
        from core.attempts a
+       left join lateral (select s.outcome, s.http_status, s.provider from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null
+                           order by s.at desc limit 1) lc on true
        left join lateral (select x.spec->>'harness' as harness, x.provider, x.spec->>'model' as model from core.sandboxes x
                            where x.workspace_id = a.workspace_id and x.launched_by = a.id and x.kind = 'session' order by x.created_at desc limit 1) b on true
       where a.workspace_id = $1 and a.ended_at >= $2 and a.ended_at < $3 and ($4::timestamptz is null or a.started_at >= $4)`,
@@ -115,7 +166,8 @@ async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awai
     const end = r.state === "done" ? "done" : r.state === "superseded" ? "superseded" : RunEndCode.catch(r.state === "refused" ? "refused" : "failed").parse(r.state === "refused" ? r.code ?? r.kind : r.code);
     const harness = r.harness === "codex" || r.harness === "claude" ? r.harness : "none";
     const m = harness === "none" ? { provider: null, model: null } : model(r.provider === null ? null : String(r.provider), r.model === null ? null : String(r.model));
-    const dims = { agent: role(r.agent_id), harness, provider: m.provider, model: m.model, end };
+    const cause = runCause(r.code === null ? null : String(r.code), String(r.state), { outcome: r.last_outcome, status: r.last_status, provider: r.last_provider });
+    const dims = { agent: role(r.agent_id), harness, provider: m.provider, model: m.model, end, cause };
     const k = JSON.stringify([hour.toISOString(), dims]);
     const fresh: G = { hour, dims, durs: [], steps: [] };
     const g = groups.get(k) ?? fresh;

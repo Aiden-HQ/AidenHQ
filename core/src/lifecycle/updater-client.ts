@@ -92,7 +92,8 @@ const refusal = (r: { status: number; body: unknown }, missing: string) => {
 export function updaterClient(call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: unknown }>): FullClient {
   const must = async (method: string, path: string, body?: unknown) => {
     const r = await call(method, path, body);
-    if (r.status >= 500) throw new Error(`the updater answered ${r.status} to ${method} ${path}`);
+    // The status rides on the error as a number too (product telemetry reads it, never the message).
+    if (r.status >= 500) throw Object.assign(new Error(`the updater answered ${r.status} to ${method} ${path}`), { status: r.status });
     return r;
   };
   const state = async () => UpdaterStatus.parse((await must("GET", "/status?incidents=1")).body);

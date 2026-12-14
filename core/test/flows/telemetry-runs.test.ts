@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { Batch, MS_BUCKETS, ModelOutcome, ModelProvider, S_BUCKETS } from "../../src/kinds/telemetry.ts";
-import { startTelemetry } from "../../src/lifecycle/index.ts";
+import { runCause, startTelemetry } from "../../src/lifecycle/index.ts";
 import { ModelErrorKind, PROVIDER_IDS } from "../../src/models/index.ts";
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -73,11 +73,11 @@ async function seededRun(w: World, agent: Awaited<ReturnType<World["agent"]>>, o
   await w.q("insert into core.spend (workspace_id, id, attempt_id, effect_key, step, status, cost_usd, at) values ($1, $2, $3, $4, 'run', 'settled', 0, $5)", [w.ws, env, a?.id, `env:${env}`, at(5)]);
   const sandbox = `sbx-${env.slice(0, 8)}`;
   await w.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, spec, envelope, provider) values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, 'openrouter')", [w.ws, sandbox, a?.work_item, a?.id, agent, task, JSON.stringify({ harness: "codex", model: o.model }), env]);
-  for (const c of o.calls) {
+  for (const [i, c] of o.calls.entries()) {
     await w.q(
       `insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, parent_id, tokens, latency_ms, first_token_ms, outcome, http_status, provider, at, generation_id)
        values ($1, $2, $3, 'turn', 'settled', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-      [w.ws, a?.id, `call:${randomUUID()}`, c.usd, c.model, env, JSON.stringify({ input: 1000, cached: 800, output: 50 }), c.ms, Math.round(c.ms / 4), c.outcome, c.status, c.provider ?? "openrouter", at(7), c.plan ? null : `gen-${randomUUID()}`],
+      [w.ws, a?.id, `call:${randomUUID()}`, c.usd, c.model, env, JSON.stringify({ input: 1000, cached: 800, output: 50 }), c.ms, Math.round(c.ms / 4), c.outcome, c.status, c.provider ?? "openrouter", new Date(at(7).getTime() + i * 1000), c.plan ? null : `gen-${randomUUID()}`],
     );
   }
   return { sandbox, work: String(a?.work_item) };
@@ -92,6 +92,68 @@ const toolCall = (w: World, box: { sandbox: string; work: string }, seq: number,
 test("the contract's providers and model outcomes are the kernel's own", () => {
   expect([...ModelProvider.options]).toEqual([...PROVIDER_IDS]);
   expect(ModelOutcome.options.filter((o) => o !== "ok" && o !== "other")).toEqual([...ModelErrorKind.options]);
+});
+
+test("a failed run's cause comes from its end code and the gateway's last call, never from text", () => {
+  const call = (outcome: string, status: number, provider = "openrouter") => ({ outcome, status, provider });
+  // A run that finished has none.
+  expect(runCause(null, "done", null)).toBeNull();
+  expect(runCause(null, "superseded", call("auth", 401))).toBeNull();
+  // The gateway's last call explains a vague stop.
+  expect(runCause("provider", "failed", call("auth", 401))).toBe("model_auth");
+  expect(runCause("no_progress", "failed", call("auth", 403))).toBe("model_auth");
+  // A bare 403 the gateway did not call auth is not proof of a refused key.
+  expect(runCause("provider", "failed", call("request", 403))).toBe("model_error");
+  expect(runCause("provider", "failed", call("quota", 402))).toBe("model_credit");
+  expect(runCause("provider", "failed", call("quota", 429))).toBe("model_rate");
+  // A plan's usage limit inside a 200 stream is a limit, not exhausted credit.
+  expect(runCause("provider", "failed", call("quota", 200, "chatgpt"))).toBe("model_rate");
+  expect(runCause("provider", "failed", call("quota", 0, "claude"))).toBe("model_rate");
+  // OpenRouter's exhausted credit, from a stream or an error body with no 402, is still credit.
+  expect(runCause("provider", "failed", call("quota", 0))).toBe("model_credit");
+  expect(runCause("provider", "failed", call("quota", 200))).toBe("model_credit");
+  expect(runCause("failed", "failed", call("transient", 429))).toBe("model_rate");
+  expect(runCause("provider", "failed", call("transient", 503))).toBe("model_error");
+  // An ambiguous last call (also the synthetic row of a stopped session) leaves the end code to decide.
+  expect(runCause("harness_failed", "failed", call("ambiguous", 0))).toBe("harness_exit");
+  expect(runCause("no_progress", "failed", call("ambiguous", 0))).toBe("stalled");
+  // A 402 the gateway classed as a too-large request is not exhausted credit.
+  expect(runCause("provider", "failed", call("request", 402))).toBe("model_error");
+  // No failing call: the end code's own class.
+  expect(runCause("provider", "failed", null)).toBe("model_error");
+  expect(runCause("no_progress", "failed", call("ok", 200))).toBe("stalled");
+  expect(runCause("harness_failed", "failed", null)).toBe("harness_exit");
+  expect(runCause("fault", "failed", call("ok", 200))).toBe("harness_exit");
+  expect(runCause(null, "failed", null)).toBe("other");
+  // A code that names its cause keeps it, whatever the last call said.
+  expect(runCause("spend_limit", "failed", call("auth", 401))).toBe("spend_limit");
+  expect(runCause("no_start", "failed", null)).toBe("box_start");
+  expect(runCause("no_computer", "failed", null)).toBe("box_start");
+  expect(runCause("listener_unreachable", "failed", null)).toBe("tools_unreachable");
+  expect(runCause("timeout", "failed", call("transient", 500))).toBe("timeout");
+  expect(runCause("signed_out", "failed", null)).toBe("model_auth");
+  expect(runCause("agent_off", "refused", null)).toBe("other");
+  // A refused attempt keeps the code it recorded: the spend cap's refusal is the spend limit.
+  expect(runCause("spend_limit", "refused", null)).toBe("spend_limit");
+  expect(runCause(null, "refused", null)).toBe("other");
+});
+
+test("run.hourly carries each failed run's cause; one that finished has none", async () => {
+  const w = await fresh();
+  const bad = await w.agent("cause-bad");
+  const good = await w.agent("cause-good");
+  w.bodies.set(bad, async () => ({ unfinished: { why: "the model provider refused its key", code: "provider" as const, cause: "provider" as const } }));
+  w.bodies.set(good, async () => ({ reply: "done" }));
+  await seededRun(w, bad, { model: "m", calls: [{ model: "m", outcome: "ok", status: 200, ms: 100, usd: 0 }, { model: "m", outcome: "auth", status: 401, ms: 100, usd: 0 }] });
+  await seededRun(w, good, { model: "m", calls: [{ model: "m", outcome: "ok", status: 200, ms: 100, usd: 0 }] });
+  const broke = await w.agent("cause-broke");
+  w.bodies.set(broke, async () => ({ unfinished: { why: "the model provider said no", code: "provider" as const, cause: "provider" as const } }));
+  await seededRun(w, broke, { model: "m", calls: [{ model: "m", outcome: "quota", status: 0, ms: 100, usd: 0 }] });
+  const x = exporter(w);
+  await x.pass();
+  const runs = x.events("run.hourly").flatMap((e) => (e.kind === "run.hourly" ? [{ end: e.end, cause: e.cause }] : []));
+  expect(runs).toEqual(expect.arrayContaining([{ end: "provider", cause: "model_auth" }, { end: "provider", cause: "model_credit" }, { end: "done", cause: null }]));
+  expect(x.bodies.join("")).not.toContain("refused its key");
 });
 
 test("runs, model calls and tool calls go as hourly bucket counts; only shipped names and catalogued models leave the box", async () => {

@@ -37,7 +37,8 @@ const HostEnv = z.strictObject({
   os_major: z.number().int().min(0).max(99).nullable(),
   arch: z.enum(["amd64", "arm64", "other"]),
   docker_major: z.number().int().min(0).max(999).nullable(),
-  host_kind: z.enum(["server", "mac-vm"]),
+  // `test`: a release-graduation install (the harness sets AIDENHQ_HOST_KIND=test), kept out of user counts.
+  host_kind: z.enum(["server", "mac-vm", "test"]),
   exposure: z.enum(["public", "tailscale", "local", "gateway"]).nullable(),
   install_age_days: z.number().int().min(0).max(36_500),
   tz_offset_min: z.number().int().min(-720).max(840),
@@ -169,6 +170,8 @@ const ErrorFingerprint = z.strictObject({
   component: Component,
   name: ErrorName,
   code: z.union([Errno, SqlState]).nullable(),
+  // The HTTP status the error carried (or its cause), when it had one; absent from releases before it was sent.
+  status: z.number().int().min(100).max(599).nullable().optional(),
   frames: z.array(Frame).max(5),
   // sha256 of origin, component, name, code and frames: the same failure on any install has the same one.
   fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
@@ -365,6 +368,13 @@ export const RunEndCode = z.enum([
   "no_computer", "signed_out", "untrusted", "lost", "stopped", "no_reply", "failed",
 ]);
 export type RunEndCode = z.infer<typeof RunEndCode>;
+/**
+ * Why a run that did not finish failed, derived in code from the attempt's end code and the model gateway's last call for it (never
+ * from text): the provider refused the key, the account is out of credit, rate-limited, or errored; our spend cap; the box would
+ * not start or its tools never answered; the progress judge stopped it; it timed out; the harness exited; anything else.
+ */
+export const RunCause = z.enum(["model_auth", "model_credit", "model_rate", "model_error", "spend_limit", "box_start", "tools_unreachable", "stalled", "timeout", "harness_exit", "other"]);
+export type RunCause = z.infer<typeof RunCause>;
 /** Why a tool call failed, set where it was answered: not offered, bad arguments, a repeat refused, the call threw, the tool said no. */
 export const ToolFailure = z.enum(["unknown_tool", "schema", "repeated", "failed", "refused"]);
 export type ToolFailure = z.infer<typeof ToolFailure>;
@@ -379,6 +389,8 @@ const RunHourly = z.strictObject({
   provider: ModelProvider.nullable(),
   model: ModelId.nullable(),
   end: RunEndCode,
+  // Why a run that failed failed; null for one that finished, absent from releases before it was sent.
+  cause: RunCause.nullable().optional(),
   runs: Count,
   // Per S_BUCKETS: how long the runs took; per STEP_BUCKETS: how many model calls each made.
   dur_s: CountBuckets(S_BUCKETS),
