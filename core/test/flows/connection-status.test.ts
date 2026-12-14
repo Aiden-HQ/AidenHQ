@@ -10,6 +10,7 @@ import { boardPart, declsOf } from "../../src/board/index.ts";
 import { append } from "../../src/events/index.ts";
 import type { Store } from "../../src/store/index.ts";
 import { netPolicy, reportNeed, reportStatus, statusWriter } from "../../src/modhost/index.ts";
+import { checkOwnerCall, type OwnerCall } from "../../src/work/index.ts";
 import { providerSignin, type ProviderSignin } from "../../src/models/index.ts";
 import { Subject } from "../../src/settings/index.ts";
 import type { ClaudeRun } from "../../launcher/protocol.ts";
@@ -191,6 +192,20 @@ test("a tile offers the scope groups the manifest declares, ticked as it recomme
   // A read-only grant leaves the recommended write group unticked: nothing is added that the account doesn't hold.
   await c.holdGrant("jira", "default", "read");
   expect((await c.tile("jira"))?.signin).toMatchObject({ readOnly: false, granted: { default: [] }, groups: [{ id: "write", on: false }] });
+});
+
+test("a need naming a manifest's optional scope group pages the owner, a borrowed sign-in by its lender's groups", async () => {
+  const c = await setup();
+  const route = (call: OwnerCall) => c.w.core.store.tx((tx) => checkOwnerCall(tx, c.w.ws, call));
+  // Jira's manifest declares `write` and Glean's `admin`: each names a grant the owner gives under Change access.
+  expect(await route({ class: "access", connection: "jira", need: "write" })).toBeUndefined();
+  expect(await route({ class: "access", connection: "glean", need: "admin" })).toBeUndefined();
+  // A need no manifest declares is not the owner's to act on.
+  expect(await route({ class: "access", connection: "jira", need: "not-a-group" })).toMatchObject({ kind: "refused", code: "not_owner_only" });
+  // A connection borrowing Glean's sign-in answers with Glean's groups, not its own empty declaration.
+  await c.w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'borrower', 'vendors', '{\"kind\":\"http\",\"auth\":{\"kind\":\"credential\",\"credential\":\"glean\"}}', 'connected')", [c.w.ws]);
+  expect(await route({ class: "access", connection: "borrower", need: "write" })).toBeUndefined();
+  expect(await route({ class: "access", connection: "borrower", need: "not-a-group" })).toMatchObject({ kind: "refused", code: "not_owner_only" });
 });
 
 test("Connect asks the scopes the picker named: groups, none, the manifest's own pick, another account", async () => {
