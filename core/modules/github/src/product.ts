@@ -36,10 +36,10 @@ const COMMENTS_ON = z
   .string()
   .max(500)
   .describe("post this report as a comment on an existing issue instead of deduping or opening one: #600 for an issue on the product repo, owner/name#600 naming the product repo, or the issue's full address. The issue must be open on the product repo; its fingerprint is recorded in the comment so a later report with it dedupes here");
-const EVIDENCE = z
+export const EVIDENCE = z
   .object({
     module: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).describe("the module the defect is in (kernel for the kernel)"),
-    version: z.string().regex(/^(?:[0-9a-f]{7,40}|v?\d+(?:\.\d+){1,3})$/).describe("the product sha (instance.yaml product:) or release it was seen at"),
+    version: z.string().regex(/^(?:[0-9a-f]{7,40}|v?\d+(?:\.\d+){1,3})$/).describe("the product sha (instance.yaml product:, a bare 7-40 lowercase hex string) or the release tag it was seen at (such as v1.2.3), and nothing else: generation, pin date or other context goes in evidence.reproduction or the report body, not here"),
     reproduction: z.string().min(1).max(4000).describe("numbered steps, expected and actual"),
     log: z.string().min(1).max(8000).describe("the failing check, error text or log lines, trimmed to what matters"),
   })
