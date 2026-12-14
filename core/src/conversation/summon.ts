@@ -73,11 +73,21 @@ type Fields = z.infer<typeof Fields>;
 // Whose a claim is: a person other than the owner, by the subject the attesting connection logged ({ issuer, id } as JSON text,
 // the claim's `principal`); null for the owner's own claims and every claim opened before claims named their person.
 const Subject = z.object({ issuer: z.string(), id: z.string() });
-// A sender the connection did not name is no one's: such a message stays out of every person's claim and is no ask.
-const subjectOf = (connection: string, ns: string, actor: Actor): z.infer<typeof Subject> | undefined => (actor.kind === "connector" && actor.externalId ? { issuer: `${connection}:${ns}`, id: actor.externalId } : undefined);
+// A sender the connection did not name is a person of that one message only: it reaches no one else's claim.
+const subjectOf = (connection: string, ns: string, actor: Actor, message: string | undefined): z.infer<typeof Subject> | undefined =>
+  actor.kind === "connector" && (actor.externalId || message) ? { issuer: `${connection}:${ns}`, id: actor.externalId || `unnamed:${message}` } : undefined;
 // Whether a claim's first line was the owner's own (an owner-opened summons), and whether two logged senders are one person.
 const ownerOpened = (a: Actor) => a.kind === "connector" && a.attestedOwner;
-const sameSender = (a: Actor, b: Actor) => a.kind === "connector" && b.kind === "connector" && a.connection === b.connection && a.externalId === b.externalId;
+const sameSender = (a: Actor, b: Actor) => a.kind === "connector" && b.kind === "connector" && a.externalId !== "" && a.connection === b.connection && a.externalId === b.externalId;
+// Whether an ask's first event was a fresh copy of its message (a second fresh one is another door's); a revision or day-0 history
+// that came first gives the ask to this fresh delivery, which routes as itself.
+async function freshFirst(tx: Tx, ws: WorkspaceId, ask: string, position: bigint): Promise<boolean> {
+  const { rows } = await tx.query("select l.body from core.asks a left join events.log l on l.workspace_id = a.workspace_id and l.position = a.first_position where a.workspace_id = $1 and a.id = $2", [ws, ask]);
+  const first = Fields.safeParse(rows[0]?.body);
+  if (!first.success || rows[0]?.body === null || rows[0]?.body === undefined || freshAsk(first.data)) return true;
+  await tx.query("update core.asks set first_position = $3 where workspace_id = $1 and id = $2", [ws, ask, position.toString()]);
+  return false;
+}
 // The router's principal: the logged sender alone, nothing looked up (admission refreshes it).
 const principalOfSubject = (subject: z.infer<typeof Subject>): Principal => ({ subject, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null });
 
@@ -271,6 +281,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const echo = message && (await echoed(d, tx, ws, connection, f, owner, roster));
   type ClaimWithLines = OpenClaim & { conversation: string; task: string | null; lines: string[]; principal: string | null; opener: Actor | null };
   let claims: ClaimWithLines[] = [];
+  let asData: ClaimWithLines[] = [];
   let conversation = "";
   // An entry point counts only from a connection that attests, like the other owner fields.
   const entry = attests && typeof f.entry === "string" ? f.entry : undefined;
@@ -281,13 +292,13 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const own = conversationKey(connection, ns, f.resource ?? "", f.thread, entry);
   // A person's message other than the owner's is an ask, recorded by its canonical key before anything else: the same message
   // through another door (the owner-account copy of an app's message, a second mail alias) is held as that ask, before any claim.
-  const subject = isOutsiderMessage({ kind: e.kind, actor: e.actor, attests, body: f }) && !echo ? subjectOf(connection, ns, e.actor) : undefined;
+  const subject = isOutsiderMessage({ kind: e.kind, actor: e.actor, attests, body: f }) && !echo ? subjectOf(connection, ns, e.actor, f.id) : undefined;
   const key = subject ? askKeyOf(f) : undefined;
   let ask: string | undefined;
   if (subject && key && f.id !== undefined) {
     const a = await recordAsk(tx, ws, { key, position: e.position, principal: principalOfSubject(subject), conversation: own, message: f.id, at: e.at });
     // A revision or day-0 history names its message's ask (recorded here if it came first); only a fresh copy is another door's.
-    if (!a.first && freshAsk(f)) {
+    if (!a.first && freshAsk(f) && (await freshFirst(tx, ws, a.id, e.position))) {
       await setRoute(tx, ws, e.position, "held");
       await eventDisposition(tx, ws, e, "held", "held: same ask (this message already came in by another door)", { ask: a.id });
       return;
@@ -308,7 +319,10 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     conversation = claimConversation(f, ns, connection, entry, rows);
     // A person's line reaches only their own claims and the owner's (and any claim opened before claims named their person); the
     // owner's reaches every summons. A representative's claim holds no line.
-    claims = rows.filter((c) => c.conversation === conversation && c.kind === "summon" && (owner || (whose !== null && c.principal === whose) || (c.principal === null && c.opener !== null && (ownerOpened(c.opener) || sameSender(c.opener, e.actor)))));
+    const here = rows.filter((c) => c.conversation === conversation && c.kind === "summon");
+    claims = here.filter((c) => owner || (whose !== null && c.principal === whose) || (c.principal === null && c.opener !== null && !ownerOpened(c.opener) && sameSender(c.opener, e.actor)));
+    // Someone else's line in a conversation the owner summoned an agent into is data on that summons: it wakes nothing there.
+    if (!owner) asData = here.filter((c) => c.principal === null && c.opener !== null && ownerOpened(c.opener));
   }
   // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
   const reached = attests ? (f.data?.agent_address ?? []) : [];
@@ -328,6 +342,17 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     return;
   }
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
+  // The owner's summons in this conversation hold the line as data: on a filed one's task as context, on a pending one until it files.
+  const held = asData.filter((c) => !r.close.includes(c.id) && (c.state === "pending" || c.taskOpen));
+  for (const c of held) {
+    await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, c.id, e.position.toString()]);
+    if (c.state === "filed" && c.task && !blank(f)) await comment(w, TaskId.parse(c.task), { body: lineOf(f, false), by: e.actor, effect: { key: `summon:${c.id}:${e.position}`, item: `summon:${c.id}` }, attach: true });
+    await eventDisposition(tx, ws, e, "held", `held: ${c.task ?? c.id} (as data on the owner's summons)`, { claim: c.id });
+  }
+  if (held.length && r.route === "deliver") {
+    await setRoute(tx, ws, e.position, held[0]?.task ? "held" : "pending", held[0]?.task ?? undefined);
+    return;
+  }
   // Summons are off and this message would have opened a claim: it opens none, and says so (what happens to the line itself
   // follows from the claims already open: a held or pending line stays with them, any other goes to triage).
   if ("declined" in r && r.declined) await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message opened no summons", { connection });
@@ -381,9 +406,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
       continue;
     }
     // A removal or a wordless revision is held with the claim (its reply target follows it) but says nothing on the task and wakes no one.
-    // Someone else's line on a summons the owner opened is data on the task: it wakes nothing and starts no run.
-    const data = !owner && claims.some((c) => c.id === id && c.opener !== null && ownerOpened(c.opener));
-    if (!blank(f)) await comment(w, t, aside ? { body: asideOf(f), by: { kind: "system" }, effect, attach: true } : { body: lineOf(f, owner), by: e.actor, effect, ...(data ? { attach: true } : {}) });
+    if (!blank(f)) await comment(w, t, aside ? { body: asideOf(f), by: { kind: "system" }, effect, attach: true } : { body: lineOf(f, owner), by: e.actor, effect });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
     await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);
     await eventDisposition(tx, ws, e, "held", `held: ${t}`, { task: t });

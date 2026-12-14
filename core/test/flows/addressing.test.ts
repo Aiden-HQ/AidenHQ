@@ -156,3 +156,25 @@ const TaskIdOf = (v: unknown): TaskId => {
   if (typeof v !== "string") throw new Error(`no task: ${String(v)}`);
   return v as TaskId; // as: a uuid read back from core.tasks
 };
+
+test("a colleague who addresses an agent the owner already summoned there gets a summons of their own", async () => {
+  const s = await setup();
+  await s.send({ id: "c1", owner: true, thread: "300.3", text: "@Ada summarise this" }, { to_agent: "ada" });
+  await s.w.core.pass();
+  await until("the owner's filed", async () => (await s.claims())[0]?.state === "filed" || undefined);
+  await s.send({ id: "c2", author: "UMARC", thread: "300.3", text: "@Ada and the CSV bug?" }, { to_agent: "ada" });
+  await s.w.core.pass();
+  await until("two filed", async () => (await s.claims()).filter((c) => c.state === "filed").length === 2 || undefined);
+  const [mine, theirs] = await s.claims();
+  expect(theirs?.principal).toBe(JSON.stringify({ issuer: `${CONN}:acct`, id: "UMARC" }));
+  expect(theirs?.task_id).not.toBe(mine?.task_id);
+});
+
+test("an edit seen before its message does not hold the message as a second door's copy", async () => {
+  const s = await setup();
+  await s.send({ id: "e1", author: "UMARC", text: "@Ada look (edited)" }, { to_agent: "ada", revision: "2" });
+  await s.send({ id: "e1b", author: "UMARC", text: "@Ada look" }, { to_agent: "ada", object: "e1" });
+  await s.w.core.pass();
+  await routed(s.w, "e1b");
+  expect(await s.w.q("select why from core.dispositions where source_id = 'e1b' and why like '%same ask%'")).toEqual([]);
+});

@@ -700,11 +700,16 @@ export async function createTask(
   b = { ...b, title: t.title, ...(t.body === undefined ? {} : { body: t.body }) };
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
+  // A filing under a request policy that lands on its key's task already there carries the policy onto it: that task's row is
+  // locked first, in the order assignment takes them (the row, then numbering), and the match is read again under numbering.
+  const carry = b.file && b.provenance?.policy ? await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer }) : undefined;
+  if (carry) await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, carry.id]);
   await lockNumbering(w.tx, w.ws);
   // Under the workspace's numbering lock, which every new task takes, so two filings of one key cannot both pass.
   if (b.file) {
     const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer });
     if (prior) {
+      if (carry?.id === prior.id && b.provenance?.policy) await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, prior.id, b.provenance.policy]);
       if (b.effect) await recordEffect(w, b.effect.key, prior.id);
       return prior.id;
     }

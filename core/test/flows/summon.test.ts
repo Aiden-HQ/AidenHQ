@@ -480,7 +480,7 @@ test("a stranger in a summoned conversation is external", () =>
     expect(last?.body).toContain("untrusted");
     // Their line is data on the task: no input of theirs, so it starts nothing.
     expect(await s.w.q("select 1 from core.inputs where task_id = $1 and sender->>'externalId' = 'U9'", [task.id])).toEqual([]);
-    expect((await s.dispositions()).some((d) => d.outcome === "held" && d.why === `held: ${task.id}`)).toBe(true);
+    expect((await s.dispositions()).some((d) => d.outcome === "held" && String(d.why).startsWith(`held: ${task.id}`))).toBe(true);
     expect(await s.intakeInputs()).toEqual([]);
   }));
 

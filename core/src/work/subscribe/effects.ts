@@ -6,7 +6,7 @@ import { append, lockHead, recordNotice } from "../../events/index.ts";
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, TaskId, UNBOUND, UserId, WorkspaceId, type Provenance, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
 import { lockNumbering, type Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
-import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFor, chatTask, close, comment, createTask, enqueue, eventConversation, mismatched, notice, stop, type Conversation, type W } from "../tasks.ts";
+import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFor, chatTask, close, comment, createTask, enqueue, eventConversation, filed, mismatched, notice, stop, type Conversation, type W } from "../tasks.ts";
 import { claimEffect, recordEffect } from "../../engine/index.ts";
 import { unarmedSql } from "../unarmed-sql.ts";
 import { lowest, policyOfFiling } from "../../policy/index.ts";
@@ -85,6 +85,11 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
   for (const { effect: e, n } of effects) {
     if (e.kind === "comment" || (e.kind === "enqueue" && e.task)) ids.add(e.task ?? "");
     if (e.kind === "create_task" && e.attach) for (const id of typeof e.attach === "string" ? await filingTasks(w, e.attach, false) : [e.attach.task]) ids.add(id);
+    // A filing whose key a task already carries lands there and may carry its request policy onto it: that row is locked here too.
+    if (e.kind === "create_task" && !e.attach && e.key) {
+      const prior = await filed(w, { key: e.key, closed: e.dedupe_closed === true, filer: s.module });
+      if (prior) ids.add(prior.id);
+    }
     if (e.kind === "close_keyed") {
       const hit = await closableByKey(w, s.module, e.key, ctx.closesLabelled);
       keyed.set(e.key, hit);
@@ -193,6 +198,12 @@ async function filingPolicy(w: W, module: string, src: { of: string[] | undefine
   const agent = src.agent ?? AgentId.optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 order by (module = $2) desc, key limit 1", [w.ws, module])).rows[0]?.id);
   return agent ? policyOfFiling(w, { of: src.of, event: src.event, agent, ...(src.note ? { note: true as const } : {}) }) : UNBOUND;
 }
+// A filing that joins a task already there (an adoption, a second origin) carries its item's policy onto it, so work on it is
+// held to the most restrictive of what caused it. Only a task this batch prelocked: no row lock is taken after the numbering lock.
+async function carryPolicy(w: W, task: TaskId, p: Provenance): Promise<void> {
+  if (p.policy) await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, task, p.policy]);
+}
+
 async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], ctx: ApplyCtx, standing: Targets, targets: Map<string, { agent: AgentId; task: TaskId }>, locked: Prelocked, keyed: Map<string, TaskId[]>) {
   const { keyOf, owns, tap, trusted } = ctx;
   // The task each event's reply landed on, so a reply to that event's line (the voice echo) threads back to it.
@@ -251,6 +262,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           assertLocked(locked, e.attach.task, "create_task attach");
           const r = e.role !== "owner" ? { why: "an adoption is an owner filing: pass role: owner" } : await attachFilingToTask(w, e.attach.task, file, { kind: "system" }, ctx.closesLabelled);
           if (typeof r === "object") await refused(e, r.why);
+          else if (r === e.attach.task) await carryPolicy(w, r, await filingPolicy(w, s.module, { of: e.of, event: ev.position }));
           break;
         }
         if (file && typeof e.attach === "string") {
@@ -260,6 +272,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           const role = e.role === "owner" && ctx.closesLabelled.length && onto.length && (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and labels && $3::text[]", [w.ws, onto[0], [...ctx.closesLabelled]])).rowCount ? "owner" : "evidence";
           const r = await attachFiling(w, e.attach, { ...file, role }, { kind: "system" });
           if (typeof r === "object") await refused(e, r.why);
+          else if (onto.includes(r)) await carryPolicy(w, r, await filingPolicy(w, s.module, { of: e.of, event: ev.position }));
           break;
         }
         const owner = e.owner ? await ownerId(w.tx, w.ws) : undefined;
