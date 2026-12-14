@@ -82,6 +82,24 @@ test("signature appended in code", async () => {
   expect(await writes(t2)).toEqual([]);
 });
 
+test("a message to a person never tells them to run a root or shell command, nor leaves a template blank", async () => {
+  const first = await setup({ access: "write", signs: "text" });
+  await done(first.task);
+  const sends = [
+    "Run `sudo AIDENHQ_USER=<host-user> bash ~/aidenhq/ops/vm/setup.sh` on the server",
+    "Try this:\n$ sudo systemctl restart aidenhq",
+    "Hi <@U123>, see <#C456> and <https://example.com|the doc>, then ask <!here>. Never use sudo: say what is wrong instead.\n```\nsudo apt update\n```",
+  ];
+  const sent: unknown[] = [];
+  w.bodies.set(first.agent, async (a) => {
+    for (const text of sends) sent.push(await a.tool("send", { connection: "chat", tool: "send", args: { text } }));
+    return {};
+  });
+  await done(await w.task(first.agent));
+  expect(sent.slice(0, 2)).toEqual([expect.objectContaining({ kind: "refused", code: "not_for_a_person" }), expect.objectContaining({ kind: "refused", code: "not_for_a_person" })]);
+  expect(sent[2]).not.toMatchObject({ kind: "refused" });
+});
+
 // N16: the vendor call runs between the `sending` claim and the result transaction, so an echo can come back first.
 test("an echo is a write's own only by its target and its text, once the write has its target", async () => {
   const SENT = "hello there\n\nSent by mailer from [AidenHQ](https://aidenhq.ai)";
