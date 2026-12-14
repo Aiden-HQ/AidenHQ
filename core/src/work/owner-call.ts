@@ -62,13 +62,16 @@ export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskI
   const at = new Date(Math.max(episode.ok_at?.getTime() ?? 0, episode.changed_at?.getTime() ?? 0));
   const subject = `${SPEND_LIMIT_SUBJECT}:${limits}`;
   if (await pagedSince(tx, ws, [subject], at)) return;
+  // An unknown delivery is not a page: the next refusal tells the owner under a fresh key instead of colliding with it.
+  const prefix = `spend-limit:${at.getTime()}:${limits}`;
+  const { rows: pages } = await tx.query("select count(*)::int as n from core.notices where workspace_id = $1 and starts_with(source, $2)", [ws, `core:${prefix}:`]);
   const { rows } = await tx.query(
     "select (select number from core.tasks where workspace_id = $1 and id = $2) as number, (select name from core.agents where workspace_id = $1 and id = $3) as agent",
     [ws, run.task, run.agent],
   );
   await recordNotice(tx, ws, {
     source: "core",
-    key: `spend-limit:${at.getTime()}:${limits}`,
+    key: `${prefix}:${z.number().parse(pages[0]?.n) + 1}`,
     actor: { kind: "agent", agent: run.agent, attempt: run.attempt },
     task: run.task,
     notice: { kind: "alert", subject, text: spendLimitNotice(Number(rows[0]?.number), String(rows[0]?.agent ?? "its agent")) },

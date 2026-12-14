@@ -40,7 +40,7 @@ export async function resumeInstallLimit(store: Store, deps: WorkDeps, limits: L
       let retried = false;
       await store.tx((tx) =>
         retry({ ...deps, tx, ws }, AgentId.parse(t.agent), TaskId.parse(t.task), { kind: "system" }, async (loaded, q) => {
-          if (loaded.failedRev === null || loaded.liveRun !== null || loaded.item?.id !== t.item) return false;
+          if (loaded.failedRev === null || loaded.liveRun !== null || loaded.item?.id !== t.item || loaded.revision > loaded.failedRev) return false;
           const { rows } = await q.query(
             `select ${OPEN_TASK("t")} as open,
                     (select a.outcome->>'code' from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc, a.id desc limit 1) as code

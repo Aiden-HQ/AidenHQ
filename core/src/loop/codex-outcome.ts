@@ -92,11 +92,11 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   // The box was killed for memory: the machinery's end (code `lost`, never the agent's failure), so it resumes like a lost box.
   // The notice is said only when the body parks it (a second memory kill of the item in a row).
   if (end.oom && end.exit !== "done") return { notice: `**Stopped:** the run's computer ran out of memory${failure ? ` (${failure})` : ""}.${withNote} ${AGAIN}`, failed: `the run's computer ran out of memory${failure ? `: ${failure}` : ""}`, code: "lost", cause: "interrupted", ...close };
-  // The provider answered the run's call with an outcome that ended it (the box gateway recorded it): its kind says whether the item resumes or parks.
-  if (end.exit !== "done" && state.provider) return { notice: `**Failed:** the model provider said: ${head(state.provider.message, 300)}.${withNote} ${AGAIN}`, failed: `the model provider: ${head(state.provider.message, 300)}`, code: "provider", cause: "provider", disposition: disposition(state.provider.kind), ...close };
   // The install's own spend limit refused a call in the box: the same outcome a launch refused at that limit records,
   // never the provider's quota refusal.
   if (end.exit === "harness_failed" && state.spendLimit) return { notice: `**Failed:** the install's spend limit is reached; the run runs again by itself when there is room.${withNote}`, failed: "spend_limit", code: "spend_limit", ...close };
+  // The provider answered the run's call with an outcome that ended it (the box gateway recorded it): its kind says whether the item resumes or parks.
+  if (end.exit !== "done" && state.provider) return { notice: `**Failed:** the model provider said: ${head(state.provider.message, 300)}.${withNote} ${AGAIN}`, failed: `the model provider: ${head(state.provider.message, 300)}`, code: "provider", cause: "provider", disposition: disposition(state.provider.kind), ...close };
   if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}`, code: "harness_failed", ...close };
   // The launcher refused it: the refusal may hold, so the item parks and its requester hears.
   if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${AGAIN}`, failed: "no computer could be started", code: "no_computer", ...close };

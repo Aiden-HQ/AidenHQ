@@ -624,6 +624,13 @@ test("install spend-limit refusals page once per episode, and again after a succ
   let told = await notices();
   expect(told).toHaveLength(1);
   expect(told[0]?.subject).toMatch(/^spend-limit:/);
+  // A delivery whose outcome is unknown is not a page: the next refusal records a fresh page.
+  const first = z.object({ source_id: z.string(), body: z.object({ subject: z.string(), text: z.string() }) }).parse((await x.events("notice.owner"))[0]);
+  await x.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject) values ($1, $2, 'alert', $3, $4, 'unknown', $5)", [x.ws, `core:${first.source_id}`, first.body.text, `unknown-${first.source_id}`, first.body.subject]);
+  const resent = await x.task(a, { title: "Refused after unknown delivery" });
+  await x.settled(resent);
+  told = await notices();
+  expect(told).toHaveLength(2);
   // A successful model call re-arms the alert for a later refusal.
   limits.dayUsd = 100;
   const ok = await x.task(a, { title: "Success" });
@@ -632,17 +639,17 @@ test("install spend-limit refusals page once per episode, and again after a succ
   const afterSuccess = await x.task(a, { title: "Refused after success" });
   await x.settled(afterSuccess);
   told = await notices();
-  expect(told).toHaveLength(2);
+  expect(told).toHaveLength(3);
   // A limit change re-arms it too, even with no successful call in between.
   await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "spend_day_usd" }, value: 150, base: 0 }], "board");
   const changed = await x.task(a, { title: "Refused after limit change" });
   await x.settled(changed);
   told = await notices();
-  expect(told).toHaveLength(3);
+  expect(told).toHaveLength(4);
   // Further refusals in the now-current episode add nothing.
   const another = await x.task(a, { title: "Another refusal" });
   await x.settled(another);
-  expect(await notices()).toHaveLength(3);
+  expect(await notices()).toHaveLength(4);
 });
 
 // ---- the meter
