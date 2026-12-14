@@ -4,6 +4,7 @@
 // says becomes a review.
 import { createHash } from "node:crypto";
 import { isMap, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
+import { awaitsAdd, entryOf, type Config } from "./config.ts";
 import { reportHealth } from "./health.ts";
 import { failRun, markDue, recordReview } from "./state.ts";
 import { forget } from "./cache.ts";
@@ -35,13 +36,21 @@ async function claimOne(ctx: HostApi): Promise<RunRow | undefined> {
  *  first, so two workers never start one twice; a run the kernel refuses fails with why (its PR then retries it after a backoff),
  *  and one whose check already ended is recorded as finished, for `settleFinished`. What is left waits queued for the next pass.
  *  Returns the heads whose status changed. Only the work pass calls it. */
-export async function startQueued(ctx: HostApi, room: () => boolean): Promise<Head[]> {
+export async function startQueued(ctx: HostApi, cfg: Config, room: () => boolean): Promise<Head[]> {
   // A review of a PR closed or merged since it was queued never starts (a one-off may name a merged PR, so it is left).
   await ctx.db.query("update runs set status = 'skipped', why = 'the PR was closed', ended_at = now() where check_id is null and status in ('queued', 'running') and kind <> 'oneoff' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open)");
   const heads: Head[] = [];
   // A claim taken with no room to lay its check goes back to the queue, so the next pass starts it.
   const unclaim = (r: RunRow) => ctx.db.query("update runs set status = 'queued', started_at = null where id = $1 and status = 'running' and check_id is null", [r.id]);
   for (let r = room() ? await claimOne(ctx) : undefined; r; r = room() ? await claimOne(ctx) : undefined) {
+    // A repo stopped since this run was queued never runs its automatic review; a one-off asked by name still does, and a
+    // fleet-org repo the setting does not name yet is waiting for this pass's own save.
+    if (r.kind !== "oneoff" && !entryOf(cfg, r.repo) && !awaitsAdd(cfg, r.repo)) {
+      // A spec read a cut-short start kept would outlive the stop: a rewatched repo revives this run against fresh settings.
+      await forget(ctx.db, `spec:${r.id}:`);
+      await ctx.db.query("update runs set status = 'skipped', why = 'the repo is no longer reviewed', ended_at = now() where id = $1 and status = 'running' and check_id is null", [r.id]);
+      continue;
+    }
     let check: { id: string; hash: string };
     if (!passRoom(ctx)) {
       await unclaim(r);

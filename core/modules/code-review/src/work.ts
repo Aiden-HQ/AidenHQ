@@ -196,7 +196,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   }
   out.push(...(await postOwed(ctx, position, roomy, WORK_EFFECTS - out.length)));
   out.push(...(await resolveThreads(ctx, position, roomy, WORK_EFFECTS - out.length)));
-  const started = await startQueued(ctx, roomy);
+  const started = await startQueued(ctx, cfg, roomy);
   if (started.length) out.push(...(await ctx.db.tx(async (tx) => kept(tx, await statusFor(ctx, started, position, tx)))));
   // A one-off ask the pass settled is told by the caller's `toldAsks` over the batch's positions, this one included.
   // Work left (out of room, or a start that failed marked its PR due): the next pass is asked for now rather than at the next tick.

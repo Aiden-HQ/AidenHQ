@@ -3,7 +3,8 @@
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { bootReviewWorld, callOutcome, deliverPr, finishCheck, newRuns, postOutcome, resetReviewWorld, setFilesFail, settle, tick, workPass, type ReviewWorld } from "./world.ts";
+import { bootReviewWorld, callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, resetReviewWorld, setFilesFail, settle, tick, workPass, type ReviewWorld } from "./world.ts";
+import { tool } from "./review-helpers.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -102,6 +103,27 @@ test("a PR closed or merged while its review runs stops it and drops its result;
   // Another PR's event runs the starter (that PR gets its own review).
   await deliver(h, event("pull_request.edited", A, { number: 8 }));
   expect((await h.db.owner.pool.query(`select status, why, check_id from ${T}.runs where id = 'queued-1'`)).rows).toEqual([{ status: "skipped", why: "the PR was closed", check_id: null }]);
+});
+
+test("stopping a repo skips its queued automatic reviews but leaves a one-off and an already-laid review", async () => {
+  h = await fresh(watched({ push_rounds: 1 }), FILES);
+  const [laidRun] = await deliver(h, event("pull_request.opened", A));
+  const laid = String((await h.db.owner.pool.query(`select check_id from ${T}.runs where id = $1`, [laidRun])).rows[0]?.check_id);
+  // The page's Stop proposes the setting change; the owner's Save applies it.
+  const stop = (await tool(h, "code_review_propose", { unwatch: [REPO] }, "owner")) as { ok: { _aidenhq: { settings_change: { value: unknown; base: number }[] } } };
+  const [change] = stop.ok._aidenhq.settings_change;
+  expect("code" in (await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: change?.value, base: change?.base ?? 0 }], "board"))).toBe(false);
+  await drain(h);
+  // A queued automatic review for the now-stopped repo, and a one-off asked by name on the same repo.
+  await h.db.owner.pool.query(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, created_at) values ('stopped-auto', $1, 7, $2, 'push', 'auto', 'codex', 'm', 'low', true, 'queued', now() - interval '2 minutes'), ('same-repo-oneoff', $1, 7, $2, 'open', 'oneoff', 'codex', 'm', 'low', false, 'queued', now() - interval '1 minute')`, [REPO, B]);
+  const checks = async () => Number((await h.core.store.pool.query("select count(*)::int as n from core.sandboxes where kind = 'check'")).rows[0]?.n);
+  const before = await checks();
+  await settle(h);
+  // The automatic run is skipped without a box laid; the one-off starts a box; the review already laid keeps its own.
+  expect((await h.db.owner.pool.query(`select status, why, check_id from ${T}.runs where id = 'stopped-auto'`)).rows).toEqual([{ status: "skipped", why: "the repo is no longer reviewed", check_id: null }]);
+  expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'same-repo-oneoff'`)).rows).toEqual([{ status: "running", check_id: expect.any(String) }]);
+  expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = $1`, [laidRun])).rows).toEqual([{ status: "running", check_id: laid }]);
+  expect(await checks()).toBe(before + 1);
 });
 
 test("a PR reopened at the head its close cut short gets that review again", async () => {
