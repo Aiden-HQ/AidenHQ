@@ -24,7 +24,7 @@ import { loadSkills, type SkillIndex } from "./skills.ts";
 import { rezoneRoutines, uncoveredRequiredConnection, type Seed } from "./declarations.ts";
 import { TIER } from "./module.ts";
 import { claimPass } from "./claims.ts";
-import { codeRefused, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
@@ -312,6 +312,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // digest already runs, so it is not published a second time).
   const unfinished = new Set<string>();
   const finish = async (name: string) => {
+    const m = registry.modules.get(name);
+    if (m) await dropUndeclared(store, o.ws, m);
     await apps.provision(name);
     await apps.reconcile();
     // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
@@ -393,6 +395,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         return out;
       }
       if (!admitted.size) return out;
+      // Only now, with its migration and its worker both through, does a revision drop what it no longer declares (`finish` again).
+      for (const name of admitted) await dropUndeclared(store, o.ws, pass(name)).catch((err: unknown) => log("error", "modhost", `module ${name} still holds what its revision dropped`, err));
       skills = skillIndex();
       for (const name of admitted) unfinished.add(name);
       if (o2.start) return out;

@@ -297,6 +297,22 @@ test("a worker started again for part of a pass is checked for each admitted mod
   expect(await peek()).toEqual(before);
 }, 60_000);
 
+test("a revision refused at its migration leaves the running one's connections, accounts and tools as they were", async () => {
+  const h = await world();
+  const m = h.host.registry.modules.get("probe");
+  if (!m) throw new Error("probe did not load");
+  await h.q("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'probe-vendor', 'work', true) on conflict do nothing", [h.ws]);
+  const state = () => h.q("select c.name, c.status, a.account from core.connections c left join core.connection_accounts a on a.workspace_id = c.workspace_id and a.connection = c.name where c.module = 'probe' order by c.name, a.account");
+  const tools = () => h.q("select connection, tool from core.tools where connection like 'probe%' order by 1, 2");
+  const before = { state: await state(), tools: await tools() };
+  const { "probe-vendor": _dropped, ...kept } = m.manifest.connections ?? {};
+  // Drops a connection and a tool, then its schema step refuses it.
+  const candidate = { ...m, digest: "drops-and-fails", manifest: { ...m.manifest, connections: { ...kept, probe: { ...kept.probe!, tools: { ...kept.probe!.tools, read: ["run", "peek", "guarded"] } } }, worklist: [{ table: "nope", due: "at", grace_min: 5 }] } };
+  expect(await h.host.publish(candidate)).toEqual({ refused: expect.stringContaining("worklist nope.at") });
+  expect({ state: await state(), tools: await tools() }).toEqual(before);
+  expect(before.state).toContainEqual(expect.objectContaining({ name: "probe-vendor", account: "work" }));
+}, 60_000);
+
 test("a worker connection declared with no worker stays visibly unavailable", async () => {
   const h = await world();
   const m = h.host.registry.modules.get("probe");

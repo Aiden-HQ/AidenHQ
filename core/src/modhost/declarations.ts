@@ -180,8 +180,6 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     const next = [...new Set([...heldSkills(declared.skills, skills), ...extraOf(String(r.key))])];
     if (JSON.stringify(next) !== JSON.stringify(r.skills)) await tx.query("update core.agents set skills = $3 where workspace_id = $1 and key = $2", [ws, String(r.key), next]);
   }
-  // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
-  await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null", [ws, m.name, keys]);
   // `provides: [fleet_ops]`: the module's one agent is the fleet's settler (work/requester.ts); one module provides it.
   const settles = man.provides?.includes("fleet_ops") === true;
   if (settles && keys.length !== 1) refuse(`provides fleet_ops makes the module's one agent the settler: module ${m.name} declares ${keys.length} agents`);
