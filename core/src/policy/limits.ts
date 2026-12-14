@@ -88,6 +88,8 @@ async function installLimits(tx: Tx): Promise<z.infer<typeof Limits>> {
 
 // What attributed spend counts as since `$2`: what settled, and a reservation only while its call is really running (`COUNTED` in
 // `spend.ts`, which this cannot import: an envelope holds only what its children have not used).
+/** The spend component of a call made for someone else before their policy exists (admission's routing step): counted in the outsider share. */
+export const OUTSIDE_ROUTE = "admission.route";
 const OUTSIDE_SPEND = `select coalesce(sum(case when s.status = 'estimated' then 0 when s.status <> 'reserved' then s.cost_usd
     when a.state = 'running' or (s.attempt_id is null and s.at >= now() - interval '${KEYED_ABANDONED}')
       or exists (select 1 from core.sandboxes x where x.workspace_id = s.workspace_id and x.envelope = coalesce(s.parent_id, s.id) and x.state not in ('exited', 'collected'))
@@ -95,7 +97,7 @@ const OUTSIDE_SPEND = `select coalesce(sum(case when s.status = 'estimated' then
                  else greatest(0, s.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = s.workspace_id and c.parent_id = s.id), 0)) end)
     else 0 end), 0)::float8 as n
   from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
-  where s.policy_id is not null and s.at >= $2::timestamptz`;
+  where (s.policy_id is not null or s.component = '${OUTSIDE_ROUTE}') and s.at >= $2::timestamptz`;
 
 // Triage of an outsider's own item (a background policy that is not a task's: no filing, no derived child) is counted, never refused.
 const countedOnly = (p: RequestPolicy) => p.kind === "background" && p.provenance !== "filing" && p.provenance !== "derived";

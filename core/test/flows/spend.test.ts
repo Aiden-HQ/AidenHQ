@@ -15,6 +15,7 @@ import {
   reserveEnvelope,
   releaseUnstarted,
   recordPolicy,
+  OUTSIDE_ROUTE,
   reserveKeyed,
   settle,
   settleEstimates,
@@ -833,9 +834,11 @@ test("a call for someone else before their policy exists (admission's routing st
   );
   // The share is 20% of the default $50 day: $10, of which $9.95 is spent.
   await x.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, policy_id) values ($1, 'o', 'o', 1, 'settled', 9.95, 9.95, $2)", [x.ws, p.id]);
-  const route = (key: string, usd: number) => x.db.store.tx((tx) => reserveKeyed(tx, x.ws, { key, component: "route", estimateUsd: usd, outside: true }, limits));
+  const route = (key: string, usd: number) => x.db.store.tx((tx) => reserveKeyed(tx, x.ws, { key, component: OUTSIDE_ROUTE, estimateUsd: usd, outside: true }, limits));
   expect(await route("route:a", 0.1)).toMatchObject({ kind: "refused", code: "request_limit" });
   expect("id" in (await route("route:b", 0.04))).toBe(true);
+  // Held with no policy, it still counts toward the share: the next one no longer fits.
+  expect(await route("route:c", 0.04)).toMatchObject({ kind: "refused", code: "request_limit" });
   // The owner's own keyed calls are not held to the share.
   expect("id" in (await keyed(x, "search:a", 0.1, limits))).toBe(true);
 });

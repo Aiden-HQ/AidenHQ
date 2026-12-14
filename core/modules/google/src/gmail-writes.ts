@@ -161,6 +161,7 @@ async function readDraft(g: Google, draftId: string) {
 // never widens it). A conversation that came in at an agent's address is answered from that address, once the mailbox may still send
 // as it; the owner's own mailbox is answered from the account. Not `gmail_send`: nothing here waits for the owner's send approval.
 const MAX_RECIPIENTS = 50;
+const AUDIENCE_MAX = 1000;
 const SummonReply = z.object({
   conversation: z.string().min(1).max(600).describe("the summoned conversation (the kernel's key)"),
   message: z.string().min(1).max(400).describe("the summoning message's event id"),
@@ -232,7 +233,8 @@ export const summonReads: Record<string, Read> = {
       const { summoned } = await messagesOf(c, at);
       const all = replyAll(summoned, new Set([at.email, ...(at.address ? [at.address] : [])]));
       const ns = a.conversation.split("|")[1] ?? "";
-      const people = [...new Set([...all.to, ...all.cc])].slice(0, MAX_RECIPIENTS);
+      // Everyone the summoning mail names (as many as the kernel snapshots): the reply's own recipient limit is the send's to apply.
+      const people = [...new Set([...all.to, ...all.cc])].slice(0, AUDIENCE_MAX);
       return { members: people.map((subject) => ({ subject, agent: false, member: false, guest: false, org: null, email: null, ns })), complete: people.length === all.to.length + all.cc.length, whole: false };
     },
   ),

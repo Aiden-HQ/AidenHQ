@@ -71,8 +71,9 @@ async function bookingsOf(c: Ctx, who: string) {
   } while (pageToken);
   return out;
 }
-// The asker's next booking number: one past the highest Google still holds, so a purged old booking never brings a used number back.
-const nextSeq = (all: z.infer<typeof MarkedEvent>[]) => all.reduce((n, e) => Math.max(n, (z.coerce.number().int().min(0).safeParse(e.extendedProperties?.private?.[SEQ]).data ?? -1) + 1), 0);
+// The asker's next booking number: one past the highest Google still holds (and never below how many it holds), so a purged old
+// booking never brings a used number back.
+const nextSeq = (all: z.infer<typeof MarkedEvent>[]) => all.reduce((n, e) => Math.max(n, (z.coerce.number().int().min(0).safeParse(e.extendedProperties?.private?.[SEQ]).data ?? -1) + 1), all.length);
 
 // A new booking still fits right before it is sent: the asker holds none ahead, and the time is still open.
 async function checkBook(c: Ctx, a: { start: string; end: string }, o: Outside, now: number) {

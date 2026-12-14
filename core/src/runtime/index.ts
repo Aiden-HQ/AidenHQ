@@ -13,7 +13,7 @@ import { EMBEDDING_MODEL, keyedTurn, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
 import { createNotices, type Channel, type HeldReview, type Notices } from "../notify/index.ts";
 import { serialLane, singleFlight } from "../proc/index.ts";
-import { admitSettle, authorize, authorizeAgent, billedCall, cutoverUnboundClaims, refreshAudience, refreshPrincipal, type AdmissionDeps, type AdmitDecision, type AudienceDeps, type ClaimRef, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
+import { admitSettle, authorize, authorizeAgent, billedCall, cutoverUnboundClaims, OUTSIDE_ROUTE, refreshAudience, refreshPrincipal, type AdmissionDeps, type AdmitDecision, type AudienceDeps, type ClaimRef, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, coreToolRows, createSettings, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
@@ -531,7 +531,7 @@ export async function startCore(
       const request = { model: pick.model, effort: pick.effort, instructions: call.instructions, input: [{ role: "user" as const, content: call.input }], tools: [], affinity: "route", maxOutput: 100 };
       // For someone else before their policy exists: the outsider share decides whether it runs at all.
       const routing = { ...billing, reserveKeyed: (tx: Tx, w: WorkspaceId, o: { key: string; component: string; estimateUsd: number }) => reserveKeyed(tx, w, { ...o, outside: true }, limits) };
-      const out = await keyedTurn({ store, models, billing: routing }, ws, { key: call.key, component: "route", request, roomUsd: 0.05, timeoutMs: 60_000 });
+      const out = await keyedTurn({ store, models, billing: routing }, ws, { key: call.key, component: OUTSIDE_ROUTE, request, roomUsd: 0.05, timeoutMs: 60_000 });
       return "turn" in out && out.turn.kind === "final" ? out.turn.text : null;
     },
   };
