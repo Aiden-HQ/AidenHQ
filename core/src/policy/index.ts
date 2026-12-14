@@ -20,5 +20,5 @@ export { eligibleOffers, effective, narrowest, wideningProblem, introduced, mark
 export { principalOf } from "./principal.ts"; // test seam: Lane 0 contract; verified principals (L4)
 export { currentPrincipal, isTeam, LOOKUP_AFTER_MS, refreshPrincipal, TEAM_FRESH_MS, teamIdentity, type IdentityAnswer } from "./principal.ts"; // test seam: L4 contract; the settle run (L8) refreshes, the delivery check (L5) applies isTeam
 export { refreshAudience, UNLISTED, type AudienceDeps } from "./audience-refresh.ts"; // test seam: L4 contract; the settle run (L8) refreshes the audience L5 reads
-export { audienceOf, type Member } from "./audience.ts"; // test seam: Lane 0 contract; the conversation's audience (L4, L5)
+export { AUDIENCE_FRESH_MS, audienceFacts, audienceOf, deliverable, type Member } from "./audience.ts"; // test seam: Lane 0 contract; the conversation's audience (L4, L5)
 export { admitLimits } from "./limits.ts"; // test seam: Lane 0 contract; admission's limits (L7, L8)

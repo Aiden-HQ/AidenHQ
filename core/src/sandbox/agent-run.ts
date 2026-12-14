@@ -106,8 +106,18 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
   };
 }
 
-/** The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). */
-const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
+/**
+ * The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). A run answering someone
+ * other than the owner (a bound policy) gets one of that policy's own, so it never shares files, checkouts or session history
+ * with the owner's runs on the task or with another policy's.
+ */
+const agentVolume = (ws: string, agent: string, task: string, bound: string | null) =>
+  `ws-${createHash("sha256").update(`${ws}:${agent}:${task}${bound === null ? "" : `:${bound}`}`).digest("hex").slice(0, 12)}`;
+/** The bound policy an attempt runs under, or null (the owner's own work, or work an outsider's message caused). */
+const boundPolicyOf = async (tx: Tx, ws: string, attempt: string): Promise<string | null> =>
+  z.uuid().nullable().parse(
+    (await tx.query("select p.id from core.attempts a join core.request_policies p on p.workspace_id = a.workspace_id and p.id = a.policy_id where a.workspace_id = $1 and a.id = $2 and p.kind <> 'background'", [ws, attempt])).rows[0]?.id ?? null,
+  );
 
 const Thread = z.object({ id: z.string(), spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
 const Frozen = z.looseObject({ fresh: z.boolean() });
@@ -127,7 +137,8 @@ const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional()
  * last box left no thread starts fresh. Read in the launch transaction. `billedUsd`: on the Claude plan, what Claude Code already
  * reported for the thread this run resumes (its running total), which this run's cost is counted above.
  */
-async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string, toolSet: string, catalog: z.infer<typeof ToolCatalog>): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
+async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, run: { provider: string; handbook: string; toolSet: string; catalog: z.infer<typeof ToolCatalog>; volume: string }): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
+  const { provider, handbook, toolSet, catalog } = run;
   const { rows } = await tx.query(
     `select id, spec, provider, volume, result, result->>'harnessSession' as harness_session from core.sandboxes
      where workspace_id = $1 and agent_id = $2 and task_id = $3 and kind = 'session' and spec->>'mode' = 'agent'
@@ -138,7 +149,8 @@ async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, pr
   const last = runs[0];
   const fresh = { fresh: true, handbook, billedUsd: 0 };
   // A reclaimed volume (reclaimVolumes) took the thread's files with it: the next run starts afresh.
-  if (!last || last.provider !== provider || !last.harness_session || last.volume === null) return fresh;
+  // So did a run on another volume (the owner's, or another policy's): its thread is not on this one.
+  if (!last || last.provider !== provider || !last.harness_session || last.volume === null || last.volume !== run.volume) return fresh;
   // A thread remembers the tools it was offered, and its model keeps calling them. One resumed under a different set (a narrower
   // recipe scope, a grant added or withdrawn) starts afresh, so what it sees is what the run can do. A run from before this
   // record has no set and starts afresh once.
@@ -326,7 +338,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         if (had.rowCount) return { id, deadline: z.date().parse(had.rows[0]?.deadline_at).toISOString() };
         if (!(await holds(tx, refOf(a)))) return refuse("stale_authority", "this attempt no longer holds the task");
         const limits = await d.limits(tx, a.ws);
-        const volume = agentVolume(a.ws, a.agent, a.task);
+        const volume = agentVolume(a.ws, a.agent, a.task, await boundPolicyOf(tx, a.ws, a.attempt));
         // Held until this commits, so a reclaim of the volume (reclaimVolumes) either finished first and the thread starts
         // fresh, or sees this box and leaves the volume.
         await lockVolume(tx, volume);
@@ -340,7 +352,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         if ("kind" in env) return env;
         const toolSet = toolSetOf(ask.tools, untrusted);
         const toolCatalog = catalogOf(ask.catalog, untrusted);
-        const thread = await threadOf(tx, a, ask.provider, ask.handbook, toolSet, toolCatalog);
+        const thread = await threadOf(tx, a, { provider: ask.provider, handbook: ask.handbook, toolSet, catalog: toolCatalog, volume });
         // Claude Code is held to what the envelope could reserve (less than its size near a limit): the CLI's spend is never
         // more than the hold it settles against.
         const held = plan ? z.number().parse((await tx.query("select reserved_usd::float8 as usd from core.spend where workspace_id = $1 and id = $2", [a.ws, env.id])).rows[0]?.usd) : 0;

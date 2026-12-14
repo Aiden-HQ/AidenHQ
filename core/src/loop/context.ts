@@ -1,9 +1,9 @@
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Actor, Input, isMap, modelToolName, ownerDecisionsBlock, PromptApplies, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
+import { Actor, Input, isBound, isMap, type RequestPolicy, modelToolName, ownerDecisionsBlock, PromptApplies, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
-import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
+import { isOwnerPrincipal, policyFor, scopeOf } from "../policy/index.ts";
 import { grantOnly } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
@@ -13,6 +13,7 @@ import { render, ToolView, type Context, type Down, type Envelope, type Facts, t
 import type { SkillIndex } from "../modhost/index.ts";
 import { THREAD_BUDGET, THREAD_EACH } from "./fence.ts";
 import { namedIn, tailOf, toolUse } from "./tail.ts";
+import { loadOutsiderContext, renderOutsider } from "./outsider-context.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
 // persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
@@ -94,6 +95,38 @@ async function asideText(tx: Tx, ws: string, task: string): Promise<{ title: str
   const said = comments.map((c) => `- ${c.author.kind === "user" ? "the owner" : c.author.kind}: ${c.body}`);
   const subs = children.map((k) => `- T-${z.coerce.number().parse(k.number)} ${z.string().parse(k.title)} (${z.string().parse(k.status)})`);
   return { title: `T-${t.number} ${t.title}`, body: [t.body, said.length ? `Newest comments:\n${said.join("\n")}` : "", subs.length ? `Sub-tasks:\n${subs.join("\n")}` : ""].filter(Boolean).join("\n\n") };
+}
+
+/** The policy the attempt runs under (null: the owner's own work) and the ask it answers. */
+export async function attemptPolicy(tx: Tx, ref: Pick<Ref, "ws" | "attempt">) {
+  const { rows } = await tx.query("select policy_id, ask_id from core.attempts where workspace_id = $1 and id = $2", [ref.ws, ref.attempt]);
+  const ask = z.uuid().nullable().parse(rows[0]?.ask_id ?? null);
+  return { policy: await policyFor(tx, { ws: ref.ws, policy: z.uuid().nullable().parse(rows[0]?.policy_id ?? null) }), ask };
+}
+
+/**
+ * A bound run's context (it answers someone other than the owner): the outsider context's instructions and only the tools it
+ * names, from the agent's grants and the core's own. Nothing of the owner's is read.
+ */
+async function boundRender(tx: Tx, ref: Ref, d: ContextDeps, run: { policy: RequestPolicy; ask: string | null; at: Date }): Promise<{ instructions: string; tools: ToolView[] }> {
+  const oc = await loadOutsiderContext(tx, ref.ws, run.policy, { now: run.at, ask: run.ask });
+  const allowed = new Set(oc.tools);
+  const granted = (
+    await tx.query(
+      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced from core.grants g
+       join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+       where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null order by t.connection, t.tool`,
+      [ref.ws, ref.agent],
+    )
+  ).rows.flatMap((r) => {
+    const t = ToolRow.parse(r);
+    if (!allowed.has(`${t.connection}.${t.tool}`) || toolUnavailable(t.connection, t.tool, t.input_schema)) return [];
+    return [toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced })];
+  });
+  const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
+  const core = d.coreTools().map((l) => l.view).filter((v) => allowed.has(`core.${v.tool}`) && !held.has(`core.${v.tool}`));
+  const name = z.string().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent])).rows[0]?.name);
+  return { instructions: renderOutsider(oc, { agentName: name }), tools: [...granted, ...core].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) };
 }
 
 /** Everything a work item's context renders, read in the caller's transaction. */
@@ -330,8 +363,8 @@ async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefix
   const had = await stored();
   if (had) return had;
   const at = d.now();
-  const { context, chat } = await loadContext(tx, ref, d, at);
-  const r = render(context, { chat });
+  const { policy, ask } = await attemptPolicy(tx, ref);
+  const r = isBound(policy) ? await boundRender(tx, ref, d, { policy, ask, at }) : await loadContext(tx, ref, d, at).then(({ context, chat }) => render(context, { chat }));
   const tools = canonicalJson(r.tools);
   const rev = createHash("sha256").update(r.instructions).update(tools).digest("hex");
   await tx.query("insert into core.context_prefixes (workspace_id, rev, instructions, tools) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, rev, r.instructions, tools]);
