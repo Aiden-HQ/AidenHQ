@@ -936,6 +936,28 @@ test("a PR's state carries code review's open findings and tier, and members' co
   expect(await w.call("pr_state", ask)).toMatchObject({ kind: "failed", error: expect.stringContaining("more comments than can be read") });
 }, 60_000);
 
+
+test("a signed reply the installed App posted answers the member's comment or thread it cites, as a member's would", async () => {
+  g = await world("app-identity", { ...MAIN, app: () => ({ token: async () => undefined, forget() {}, identity: async () => ({ id: "1", login: "aiden[bot]" }) }) });
+  const w = g;
+  const bot = (login: string) => ({ author: { __typename: "Bot", login }, authorAssociation: "NONE" });
+  const comments = {
+    reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [
+      { id: "T1", isResolved: false, comments: { nodes: [{ fullDatabaseId: "11", body: "rename this", ...who("ana") }] }, last: { nodes: [{ fullDatabaseId: "11", body: "rename this", ...who("ana") }, { fullDatabaseId: "12", body: `fixed in abc${SIGNED}`, ...bot("aiden") }] } },
+      { id: "T2", isResolved: false, comments: { nodes: [{ fullDatabaseId: "21", body: "rename that", ...who("ana") }] }, last: { nodes: [{ fullDatabaseId: "21", body: "rename that", ...who("ana") }, { fullDatabaseId: "22", body: `fixed in abc${SIGNED}`, ...bot("other-app") }] } },
+    ] },
+    comments: { pageInfo: { hasPreviousPage: false }, nodes: [
+      { fullDatabaseId: "51", createdAt: "2026-12-07T01:00:00Z", body: "please add a test", ...who("ana") },
+      { fullDatabaseId: "52", createdAt: "2026-12-07T01:00:00Z", body: "and a doc", ...who("ana") },
+      { fullDatabaseId: "53", createdAt: "2026-12-07T02:00:00Z", body: `51: done${SIGNED}`, ...bot("aiden[bot]") },
+    ] },
+  };
+  w.vendor.state.answer = (r) => (path(r) !== "/graphql" ? { status: 404 } : doc(r) !== "member_comments" ? { status: 200, body: mergeState() } : { status: 200, body: { data: { repository: { pullRequest: comments } } } });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 12, comments: { since: "2026-12-07T00:00:00Z" } })).toMatchObject({
+    kind: "ok",
+    result: { open_comments: [{ id: "thread:T2:21", kind: "thread" }, { id: "comment:52", kind: "comment" }] },
+  });
+}, 60_000);
 test("a head's check contexts are read past the first hundred, so a re-run's newest run decides the merge", async () => {
   g = await world("main", MAIN);
   const w = g;

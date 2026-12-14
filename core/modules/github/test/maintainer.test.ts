@@ -304,3 +304,27 @@ test("an open issue is fleet-filed only when it is a product-bug report this ins
   // install's report opened by a stranger (4) never count.
   expect(await read()).toEqual([[1, true], [2, false], [3, false], [4, false]]);
 });
+
+test("a cited thread's member word is found past the first 100 comments and in a submitted review of a pull request", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: [] });
+  const plain = g.vendor.state.answer;
+  const hundred = (assoc: string) => Array.from({ length: 100 }, () => ({ author_association: assoc }));
+  g.vendor.state.answer = (r, n) => {
+    const p = path(r);
+    const page = new URLSearchParams(r.path.split("?")[1] ?? "").get("page");
+    if (p === "/repos/acme/api/issues/3") return { status: 200, body: { author_association: "NONE" } };
+    if (p === "/repos/acme/api/issues/3/comments") return { status: 200, body: page === "2" ? [{ author_association: "MEMBER" }] : hundred("NONE") };
+    if (p === "/repos/acme/api/issues/4") return { status: 200, body: { author_association: "NONE", pull_request: {} } };
+    if (p === "/repos/acme/api/issues/4/comments") return { status: 200, body: [{ author_association: "NONE" }] };
+    if (p === "/repos/acme/api/pulls/4/reviews") return { status: 200, body: [{ author_association: "MEMBER", state: "PENDING" }, { author_association: "OWNER", state: "APPROVED" }] };
+    if (p === "/repos/acme/api/issues/5") return { status: 200, body: { author_association: "NONE", pull_request: {} } };
+    if (p === "/repos/acme/api/issues/5/comments") return { status: 200, body: [] };
+    if (p === "/repos/acme/api/pulls/5/reviews") return { status: 200, body: [{ author_association: "MEMBER", state: "PENDING" }] };
+    return plain(r, n);
+  };
+  expect(await decide(g, { decision_ref: "acme/api#3" })).toMatchObject({ kind: "ok" });
+  expect(await decide(g, { decision_ref: "acme/api#4" })).toMatchObject({ kind: "ok" });
+  expect(await decide(g, { decision_ref: "acme/api#5" })).toMatchObject({ kind: "refused", why: expect.stringContaining("no word of a member") });
+});

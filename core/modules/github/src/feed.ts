@@ -134,13 +134,20 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   };
   /** GitHub stamps one close twice, a second or so apart: a close within CLOSE_SLACK of one already announced for that number is the same close. */
   const CLOSE_SLACK = 5_000;
+  /** When each PR was reopened (the issue events this pass reads, and the reopens announced earlier): two closes with a reopen between them are two closes. */
+  const reopenAt = new Map<number, number[]>();
+  const noteReopen = (n: number, at: number) => reopenAt.set(n, [...(reopenAt.get(n) ?? []), at]);
+  for (const k of Object.keys(rs.sent)) {
+    const m = /^reopen:(\d+):(.+)$/.exec(k);
+    if (m && Number.isFinite(Date.parse(m[2] ?? ""))) noteReopen(Number(m[1]), Date.parse(m[2] ?? ""));
+  }
   const closeSeen = (n: number, at: string) => {
     const when = Date.parse(at);
     for (const k of Object.keys(rs.sent)) {
       const m = /^close:(\d+):(.+)$/.exec(k);
       if (!m || Number(m[1]) !== n) continue;
       const seen = Date.parse(m[2] ?? "");
-      if (Number.isFinite(seen) && Math.abs(seen - when) <= CLOSE_SLACK) return true;
+      if (Number.isFinite(seen) && Math.abs(seen - when) <= CLOSE_SLACK && !(reopenAt.get(n) ?? []).some((r) => r >= Math.min(seen, when) && r <= Math.max(seen, when))) return true;
     }
     return false;
   };
@@ -438,7 +445,9 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
 
   // 3. Issue events (newest first by nature).
   const eventsPath = `/repos/${repo}/issues/events`;
-  for (const e of await creations("issue events", eventsPath)) {
+  const issueEvents = await creations("issue events", eventsPath);
+  for (const e of issueEvents) if (str(dig(e, "event")) === "reopened" && dig(e, "issue", "pull_request")) noteReopen(Number(dig(e, "issue", "number")), Date.parse(closeStamp(dig(e, "created_at"), "")));
+  for (const e of issueEvents) {
     const id = str(dig(e, "id"));
     if (!fresh(`ev:${id}`, dig(e, "created_at"))) continue;
     const pr = Boolean(dig(e, "issue", "pull_request"));
@@ -479,6 +488,35 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
           const sha = same ? dig(body, "merge_commit_sha") : null;
           emit(closed(p, { head: dig(body, "head"), merged_at: merged, merge_commit_sha: sha, closed_at: at }, closedId(p.n, { closed_at: at, merged_at: merged, merge_commit_sha: sha })));
           rs.closed = [...rs.closed, p.n].slice(-200);
+        }
+      }
+    } else if (event === "reopened" && pr) {
+      // A PR closed and reopened between two polls stays in the open list, so the diff above never sees the reopen: this event is
+      // the only word of it. Announced only while the feed holds the PR as closed (the diff announces one it saw come back).
+      const at = closeStamp(dig(e, "created_at"), isoZ(t));
+      const seenKey = `reopen:${n}:${at}`;
+      if (!rs.sent[seenKey] && !rs.closed.includes(n)) rs.sent[seenKey] = t;
+      else if (!rs.sent[seenKey]) {
+        const g = await get(`/repos/${repo}/pulls/${n}`);
+        const p = g ? prOf(g.body) : undefined;
+        const j = p && !p.author_kind ? await judge(p.author, p.association, p.signed === true, prReceipt(p)) : undefined;
+        if (j?.pending) {
+          delete rs.sent[`ev:${id}`];
+          hold(str(dig(e, "created_at")), eventsPath);
+          continue;
+        }
+        if (p) {
+          if (j) {
+            p.author_kind = j.kind;
+            p.kind_sure = j.sure;
+          }
+          rs.sent[seenKey] = t;
+          emit({ ...pull(p), id: `${repo}#${n}:reopened:${at}`, kind: "pull_request.reopened", data: record(p) });
+          // Open now: the feed holds it as open again. Closed again since (a later close event or the list says so): it stays closed.
+          if (str(dig(g?.body, "state")) === "open") {
+            rs.closed = rs.closed.filter((x) => x !== n);
+            rs.prs[String(n)] = p;
+          }
         }
       }
     } else if (!pr && (event === "closed" || event === "reopened")) {
@@ -552,7 +590,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
         commits.push(...got);
         if (got.length < 100 || commits.length >= Number(dig(moved.body, "total_commits") ?? 0)) break;
       }
-      emit({ id: nextId(`${repo}:push`), kind: "push", data: { ref: `refs/heads/${rs.branch}`.slice(0, 200), before: rs.tip, after: sha, commits } });
+      emit({ id: nextId(`${repo}:push`), kind: "push", data: { ref: `refs/heads/${rs.branch}`.slice(0, 200), before: rs.tip, after: sha, commits, default: true } });
     }
     if (sha) rs.tip = sha;
   }

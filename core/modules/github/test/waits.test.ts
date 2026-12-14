@@ -161,9 +161,11 @@ test("a commit not yet on the default branch arms the wait; the branch move that
   const task = await taskOf("abc1234");
   const other = await taskOf("fff0000");
 
-  const push = (position: string, after: string, commits: string[], o: { resource?: string; at?: string } = {}) => ({ position, kind: "push", ...(o.at ? { at: o.at } : {}), body: { resource: o.resource ?? "acme/api", data: { ref: "refs/heads/main", before: "t0", after, commits } } });
+  const push = (position: string, after: string, commits: string[], o: { resource?: string; at?: string } = {}) => ({ position, kind: "push", ...(o.at ? { at: o.at } : {}), body: { resource: o.resource ?? "acme/api", data: { ref: "refs/heads/main", before: "t0", after, commits, default: true } } });
   // A move that does not bring it and another repo's move change nothing.
   expect(await deliver(w, [push("10", "0000000aaaa", ["0000000aaaa"]), push("11", SHA, [SHA], { resource: "acme/other" })])).toEqual([]);
+  // An auto-deploying app's staging branch moves to it: that is no landing on the default branch.
+  expect(await deliver(w, [{ position: "12", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/staging", before: "t0", after: SHA } } }])).toEqual([]);
   // It lands in the middle of a move: the move's commits carry it.
   const first = await deliver(w, [push("13", "9999999eeee", [SHA, "9999999eeee"])]);
   expect(first).toEqual([{ position: "13", kind: "comment", task, body: "GitHub: abc1234 is on acme/api's default branch.", wake: true }]);
@@ -212,7 +214,7 @@ test("a commit the live deploy carries answers at once; one it does not arms the
   // Not on main yet: a deploy settling wakes nothing.
   expect(await settled(w, "2", "core-1b", P1)).toEqual([]);
   // The push that brings it comes after a deploy settled (core-1b is live): the wait wakes at once to ask about that deploy.
-  const early = await deliver(w, [{ position: "3", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }]);
+  const early = await deliver(w, [{ position: "3", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA], default: true } } }]);
   expect(early).toEqual([{ position: "3", kind: "comment", task, body: `GitHub: release core-1b (product 1111111) is live on acme/api. Ask github_wait again for ${SHA} with until "deployed" to learn whether it carries it.`, wake: true }]);
   expect((await w.h.db.owner.pool.query('select 1 from "mod_github".task_deploy_waits')).rowCount).toBe(0);
   // Asked again, core-1b does not carry it: armed for the next deploy, which wakes it once.
@@ -292,7 +294,7 @@ test("with no deploy known yet a deployed wait is refused; once one settles, the
   expect(await w.call("github_wait", { repo: "acme/api", sha: SHA, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
   const task = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
   // The push lands it on the default branch with a deploy already live: it wakes at once to ask that deploy.
-  expect(await deliver(w, [{ position: "1", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }])).toEqual([expect.objectContaining({ kind: "comment", task, body: expect.stringContaining("release core-0a") })]);
+  expect(await deliver(w, [{ position: "1", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA], default: true } } }])).toEqual([expect.objectContaining({ kind: "comment", task, body: expect.stringContaining("release core-0a") })]);
 
   // A release that settled before the module existed is read from the log (the subscription starts at the oldest retained event).
   await fileDeploySettled(w.h.core.store, w.h.ws, { release: "core-0", product: "0000000000000000000000000000000000000000", previous: null, at: new Date(), repo: "Acme/Api" });

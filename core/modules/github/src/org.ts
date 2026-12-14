@@ -121,8 +121,16 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
     // A board the account can no longer read answers 200 with a null project: that is no empty board, so nothing is removed.
     // A FORBIDDEN (the org's SSO, its OAuth-app policy or IP allow-list, or the signed-in account's access withdrawn) is the
     // owner's to fix, not another pass's, so it is an authorization need the scheduler backs off, keeping GitHub's own
-    // reason and page. A NOT_FOUND is a board that is gone, an ordinary failure. Only the per-item content refusals are
+    // reason and page. A NOT_FOUND on the project is a board that is gone: it leaves the queue. Only the per-item content refusals are
     // tolerated.
+    // The board itself gone (GitHub answers NOT_FOUND on the project): it leaves the queue, its items unread and nothing removed. Any
+    // other refusal of the whole board (no answer, partial, indeterminate) is read again.
+    if (!isRec(conn) && r.errors.length > 0 && r.errors.every((e) => dig(e, "type") === "NOT_FOUND" && JSON.stringify(dig(e, "path")) === JSON.stringify(["organization", "projectV2"]))) {
+      const queue = st.queue.filter((x) => x !== number);
+      patch("queue", queue);
+      patch("seen", []);
+      return nextBoard([], queue);
+    }
     if (!isRec(conn) || r.errors.some((e) => !isContentRefusal(e))) {
       const detail = JSON.stringify(r.errors).slice(0, 200);
       const forbidden = r.errors.find((e) => dig(e, "type") === "FORBIDDEN");
