@@ -19,6 +19,21 @@ export function endsSigned(signature: string, text: string): boolean {
   return (!before || before.endsWith("\n\n")) && !/^\s*>/.test(lastLine(t)) && !openQuote(before);
 }
 
+/** The text formats a signed field is written in: `markdown` (the template as written), `mrkdwn` (Slack: `<url|label>`) and
+ *  `plain` (no link markup: `label (url)`). A tool declares its own as `sign_as`; the kernel signs in it, so the footer reads
+ *  right in the channel without the module touching the signed text. */
+export const SIGN_AS = ["markdown", "mrkdwn", "plain"] as const;
+export type SignAs = (typeof SIGN_AS)[number];
+const MD_LINK = /\[([^\]\n]*)\]\((https?:\/\/[^\s()]+)\)/g;
+
+/** A signature (written with markdown links) in `as`'s link syntax. */
+export function signatureAs(signature: string, as: SignAs): string {
+  if (as === "markdown") return signature;
+  return signature.replace(MD_LINK, (_, label: string, url: string) =>
+    as === "mrkdwn" ? `<${url}|${label.replace(/[<>|]/g, "")}>` : label === url || !label ? url : `${label} (${url})`,
+  );
+}
+
 /** `text` cut so that it takes at most `bytes` UTF-8 bytes inside a JSON string (escapes counted), on a character
  *  boundary, ending in an ellipsis when cut: the one clip a module and the kernel's `verify.content.clip` agree on (a
  *  push payload is JSON with a hard size limit). */

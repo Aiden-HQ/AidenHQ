@@ -6,12 +6,13 @@ import { append, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { signedFieldsIn, signedPaths, withField, fieldAt } from "@aidenhq/core-sdk";
+import { signedFieldsIn, signedPaths, withField, fieldAt, SIGN_AS, type SignAs } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 import { isOwner, ownerId } from "../identity/index.ts";
 
+const SignAsOf = z.enum(SIGN_AS);
 type Refused = Extract<Verdict, { kind: "refused" }>;
 type WriteDeps = {
   store: Store;
@@ -258,7 +259,7 @@ const recordOf = (w: WriteRow): WriteRecord => ({
 });
 
 // The signature goes on the declared field before the digest, so a decision binds to exactly what is sent.
-function signed(args: unknown, field: string | null, template: string, agent: string): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
+function signed(args: unknown, field: string | null, template: string, agent: string, as: SignAs): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
   if (!field) return { kind: "signed", args, signed: null };
   if (args === null || typeof args !== "object" || Array.isArray(args)) return refuse("bad_args", `the tool signs ${field}: pass an object`);
   // A write that leaves the signed field out sends nothing in it, so there is nothing to sign; one that sets it signs it.
@@ -269,9 +270,9 @@ function signed(args: unknown, field: string | null, template: string, agent: st
   for (const at of found) {
     const text = fieldAt(args, at);
     if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${at} is empty: write the message`);
-    out = withField(out, at, signText(template, agent, text));
+    out = withField(out, at, signText(template, agent, text, as));
   }
-  return { kind: "signed", args: out, signed: { field, signature: agentSignature(template, agent) } };
+  return { kind: "signed", args: out, signed: { field, signature: agentSignature(template, agent, as) } };
 }
 
 function actorOf(o: Owner): Actor {
@@ -339,7 +340,9 @@ export function createWrites(d: WriteDeps) {
   async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
     const prepared = await ports.prepare(ref, { ...call, ws });
     if ("kind" in prepared) return prepared;
-    let s = signed(prepared.args, signs, d.signature(ws), signer);
+    // The signature is written in the text format the tool declares (`sends.sign_as`), so its link renders in that channel.
+    const as = signs ? SignAsOf.parse((await store.tx((tx) => tx.query("select sends->>'sign_as' as as from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]))).rows[0]?.as ?? "markdown") : "markdown";
+    let s = signed(prepared.args, signs, d.signature(ws), signer, as);
     if (s.kind === "refused") return s;
     const renderOf = (args: unknown) => (ports.render ? ports.render(ref, { connection: call.connection, tool: call.tool, args, ...(prepared.account ? { account: prepared.account } : {}) }) : Promise.resolve(undefined));
     let rendered = await renderOf(s.args);

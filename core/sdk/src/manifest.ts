@@ -3,6 +3,7 @@ import { ToolName } from "./protocol.ts";
 import { hostMatches, numberProblem } from "./setting-checks.ts";
 import { fromApi2 } from "./api2.ts";
 import { isMap } from "./util.ts";
+import { SIGN_AS } from "./signature.ts";
 
 export { numberProblem } from "./setting-checks.ts";
 
@@ -23,7 +24,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.2.0";
+export const MODULE_API = "3.3.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -244,6 +245,9 @@ const Send = z
     // The signed text fields: one path, or a list (`[body, comments[].body]`; `[]` after a key is every item of that list),
     // kept as one comma-separated string. The first is the tool's main text.
     signs: z.union([text, z.array(text).min(1)]).transform((v) => (typeof v === "string" ? v : v.join(","))).optional(),
+    // The text format the signed fields are written in (`mrkdwn`: Slack, `plain`: a plain-text email); the kernel signs in it so the
+    // footer's link renders in the channel. Default `markdown`.
+    sign_as: z.enum(SIGN_AS).optional(),
     none: z.string().optional(),
     refuse: z.string().optional(),
     verify: Verify.optional(),
@@ -267,6 +271,7 @@ const Send = z
   })
   .superRefine((s, ctx) => {
     if (s.route && s.signs === undefined) ctx.addIssue({ code: "custom", path: ["route"], message: "a routed send signs its text: declare signs, which both legs sign too" });
+    if (s.sign_as !== undefined && s.signs === undefined) ctx.addIssue({ code: "custom", path: ["sign_as"], message: "sign_as is the format of the signed field: declare signs" });
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
     if (set.length !== 1) ctx.addIssue({ code: "custom", message: "declare exactly one of { signs: <field> }, { none: <why> } or { refuse: <why> }" });
     // A saved field is a new credential: the outcome keeps named fields only, never one holding a saved value.
@@ -1141,6 +1146,7 @@ export const Manifest = z.strictObject({
         if (!ref || send.route[leg].startsWith(`${cn}.`)) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must name a tool of another connection of this module: <connection>.<tool>`);
         else if (!ref.connection?.tools.destructive.includes(ref.tool)) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} is not a destructive tool of a connection of this module`);
         else if (legSend?.signs !== send.signs) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must sign ${send.signs ?? "the same field"}, as the routed send does`);
+        else if (legSend?.sign_as !== send.sign_as) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must declare sign_as ${send.sign_as ?? "markdown (none)"}, as the routed send does`);
         else if (legSend?.route) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} is routed itself: a leg is a send of its own`);
       }
     }

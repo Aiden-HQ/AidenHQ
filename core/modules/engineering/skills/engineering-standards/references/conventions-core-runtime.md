@@ -22,7 +22,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   decision. An escalation opens a decision bound to the write's digest with a deadline, and only the owner (a session or a
   paired device) decides it. Enforced by: `core/test/flows/writes.test.ts`.
 - **[R:core.signed-writes]** MUST: a tool that declares `signs` gets the agent's signature appended in code to that field (every field it lists: a `[]` path such as `comments[].body` signs each list item) before
-  the digest is taken, so review, the owner's decision and the vendor see the same text; empty text is refused. Enforced by: `core/test/flows/writes.test.ts`.
+  the digest is taken, so review, the owner's decision and the vendor see the same text; empty text is refused. The footer is written in the text format the tool declares (`sends.<tool>.sign_as`: `markdown` by default, `mrkdwn` for Slack, `plain` for plain-text mail), so its link renders in that channel and the module never rewrites signed text. Enforced by: `core/test/flows/writes.test.ts`, `core/test/flows/signature-formats.test.ts`.
 - **[R:core.delivery-unknown]** MUST: a write is an intent row under its effect key, then one claim to `sending`, then the vendor
   call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
   a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not

@@ -8,3 +8,9 @@ test("bold labels, italic, code and links become entities", () => {
   expect(r.text).toBe("Time: 3pm, maybe ok site");
   expect(types(r)).toEqual([["Time:", "Bold", undefined], ["maybe", "Italic", undefined], ["ok", "Code", undefined], ["site", "TextUrl", "https://a.b/x_(y)"]]);
 });
+
+test("the kernel's signature footer is a link", () => {
+  const r = renderTelegram("Shipped.\n\nSent by Dara from [AidenHQ](https://aidenhq.ai)");
+  expect(r.text).toBe("Shipped.\n\nSent by Dara from AidenHQ");
+  expect(types(r)).toEqual([["AidenHQ", "TextUrl", "https://aidenhq.ai"]]);
+});

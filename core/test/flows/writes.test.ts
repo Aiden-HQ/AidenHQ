@@ -26,7 +26,7 @@ function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outc
   return { calls, executor, proof };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; signAs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
   const proof = o.proof;
   const v = vendor(o.execute);
   // A module that can prove its writes later answers "not yet" until it can; one with no way to prove them says so.
@@ -37,7 +37,7 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; revie
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
   w = await world({ executor: v.executor, review, ...(o.tools ? { tools: o.tools } : {}) });
   const agent = await w.agent("mailer");
-  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, sends) values ($1, 'chat', 'send', $2, $3, $4)", [w.ws, o.access, o.signs ?? null, o.readback ? JSON.stringify({ none: "reads back from its target", readback: true }) : null]);
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, sends) values ($1, 'chat', 'send', $2, $3, $4)", [w.ws, o.access, o.signs ?? null, o.readback ? JSON.stringify({ none: "reads back from its target", readback: true }) : o.signAs ? JSON.stringify({ signs: o.signs, sign_as: o.signAs }) : null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
@@ -81,6 +81,17 @@ test("signature appended in code", async () => {
   expect(first.results.at(-1)).toMatchObject({ kind: "refused", code: "bad_args" });
   expect(await writes(t2)).toEqual([]);
 });
+
+for (const [signAs, footer] of [["mrkdwn", "<https://aidenhq.ai|AidenHQ>"], ["plain", "AidenHQ (https://aidenhq.ai)"]] as const) {
+  test(`the signature is written in the tool's declared ${signAs} format`, async () => {
+    const { v, task } = await setup({ access: "write", signs: "text", signAs });
+    await done(task);
+    const [row] = await writes(task);
+    expect(z.object({ text: z.string() }).parse(row.args).text).toBe(`hello there\n\nSent by mailer from ${footer}`);
+    expect(row.signed).toEqual({ field: "text", signature: `Sent by mailer from ${footer}` });
+    expect(v.calls).toEqual([row.args]);
+  });
+}
 
 // N16: the vendor call runs between the `sending` claim and the result transaction, so an echo can come back first.
 test("an echo is a write's own only by its target and its text, once the write has its target", async () => {

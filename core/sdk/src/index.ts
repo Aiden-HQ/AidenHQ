@@ -6,7 +6,7 @@ export { AgentNotice, Effect, NOTICE_KINDS, OwnerNotice } from "./effects.ts";
 export { HostFns } from "./host-fns.ts";
 export * from "./selector.ts";
 export * from "./protocol.ts";
-export { clipText, endsSigned, expandField, fieldAt, signedFieldsIn, signedPaths, withField } from "./signature.ts";
+export { SIGN_AS, signatureAs, type SignAs, clipText, endsSigned, expandField, fieldAt, signedFieldsIn, signedPaths, withField } from "./signature.ts";
 export { runWorker, type LoadedModule } from "./worker.ts";
 export * from "./source.ts";
 export * from "./source-module.ts";
