@@ -253,7 +253,15 @@ test("the page shows each enabled repo's PRs with their verdicts, and the config
   const served = await x.host.workers.invoke("approval-carry", "page:approval-carry", {}, 20_000, {});
   expect("ok" in served ? JSON.stringify(served.value) : "").toContain("/*kit:css*/");
   expect(await x.tool("approval_carry_overview", {})).toEqual({ problems: [], repos: [{ repo: REPO, mode: "enforce", model: MODEL, needs_app: false, prs: [{ number: 7, head: A, verdict: { conclusion: "success", reason: "ok", title: expect.any(String), uncovered: [] } }] }] });
-  expect(await x.tool("approval_carry_configure", { repo: REPO, mode: "observe" })).toEqual({ changes: [`set ${REPO}`], _aidenhq: { settings_change: [{ kind: "setting", key: "approval_carry", value: { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } }, base: expect.any(Number) }] } });
+  expect(await x.tool("approval_carry_configure", { edits: [{ repo: REPO, mode: "observe" }] })).toEqual({ changes: [`set ${REPO}`], _aidenhq: { settings_change: [{ kind: "setting", key: "approval_carry", value: { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } }, base: expect.any(Number) }] } });
+});
+
+test("one configure call edits several repositories together against the saved setting", async () => {
+  const x = await open("enforce", A);
+  expect(await x.tool("approval_carry_configure", { edits: [{ repo: REPO, mode: "observe" }, { repo: "Acme/Web", model: "m2" }] })).toEqual({
+    changes: [`set ${REPO}`, "set acme/web"],
+    _aidenhq: { settings_change: [{ kind: "setting", key: "approval_carry", value: { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL }, "acme/web": { enabled: true, mode: "observe", model: "m2" } } }, base: expect.any(Number) }] },
+  });
 });
 
 test("the tools take a repository or a pull request as the full address people paste", async () => {
@@ -263,8 +271,8 @@ test("the tools take a repository or a pull request as the full address people p
   expect(await x.tool("approval_carry_status", { repo: url })).toEqual(await x.tool("approval_carry_status", { repo: REPO, number: 7 }));
   await expect(x.tool("approval_carry_status", { repo: url, number: 8 })).rejects.toThrow(/#7/);
   await expect(x.tool("approval_carry_status", { repo: "https://gitlab.com/acme/api/pull/7" })).rejects.toThrow(/for example acme\/api/);
-  expect(await x.tool("approval_carry_configure", { repo: `https://www.github.com/${REPO}.git`, mode: "observe" })).toMatchObject({ changes: [`set ${REPO}`] });
-  await expect(x.tool("approval_carry_configure", { repo: "https://example.com/acme/api" })).rejects.toThrow(/for example acme\/api or https:\/\/github\.com\/acme\/api/);
+  expect(await x.tool("approval_carry_configure", { edits: [{ repo: `https://www.github.com/${REPO}.git`, mode: "observe" }] })).toMatchObject({ changes: [`set ${REPO}`] });
+  await expect(x.tool("approval_carry_configure", { edits: [{ repo: "https://example.com/acme/api" }] })).rejects.toThrow(/for example acme\/api or https:\/\/github\.com\/acme\/api/);
 });
 
 test("a PR text over the kernel's input cap is cut to fit, keeping every commit and thread", () => {

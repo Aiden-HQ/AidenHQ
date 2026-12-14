@@ -40,7 +40,7 @@ browserTest("the repository field takes a pasted address and proposes owner/name
   await page.getByLabel("Repository to enable").fill("  https://github.com/0xpolygon/bpn-api/ ");
   await page.getByRole("button", { name: "Enable in observe" }).click();
   await until("the proposal", async () => proposals.length === 1);
-  expect(proposals[0]).toEqual({ repo: "0xpolygon/bpn-api", enabled: true, mode: "observe" });
+  expect(proposals[0]).toEqual({ edits: [{ repo: "0xpolygon/bpn-api", enabled: true, mode: "observe" }] });
   await page.getByText("Observing 0xpolygon/bpn-api: Save in the bar above applies it.").waitFor();
   await page.getByLabel("Repository to enable").fill("https://gitlab.com/acme/api");
   await page.getByRole("button", { name: "Enable in observe" }).click();
@@ -56,6 +56,20 @@ browserTest("a model edited after a mode keeps the mode in the proposal", async 
   await page.getByLabel("acme/api model").fill("m2");
   await page.getByLabel("acme/api model").blur();
   await until("the model proposal", async () => proposals.length === 2);
-  expect(proposals[1]).toEqual({ repo: "acme/api", mode: "enforce", model: "m2" });
+  expect(proposals[1]).toEqual({ edits: [{ repo: "acme/api", mode: "enforce", model: "m2" }] });
+  await host.close();
+});
+
+browserTest("edits to two repositories before Save travel together in the last proposal", async () => {
+  const { page, host, proposals } = await open([
+    { repo: "acme/api", mode: "observe", model: "m1", prs: [], needs_app: false },
+    { repo: "acme/web", mode: "observe", model: "m1", prs: [], needs_app: false },
+  ]);
+  await page.getByRole("radio", { name: "enforce" }).first().click();
+  await until("the first proposal", async () => proposals.length === 1);
+  await page.getByLabel("acme/web model").fill("m3");
+  await page.getByLabel("acme/web model").blur();
+  await until("the second proposal", async () => proposals.length === 2);
+  expect(proposals[1]).toEqual({ edits: [{ repo: "acme/api", mode: "enforce" }, { repo: "acme/web", model: "m3" }] });
   await host.close();
 });
