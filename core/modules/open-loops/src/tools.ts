@@ -72,11 +72,16 @@ async function due(input: unknown, ctx: HostApi): Promise<Dict> {
     const why = whyNot(r, entry);
     const read = !why && entry ? await readThread(ctx, entry, r) : undefined;
     const failed = read && "failed" in read ? read.failed : null;
+    // New evidence or a close during the read wins: back off only the row this run claimed and read.
     await q(
       `update obligations set unaddressable = $2, noted = (noted and unaddressable is not distinct from $2), read_failed = $3,
-         next_at = case when $3::text is null then next_at else now() + $4::interval end
+         next_at = case
+           when $3::text is null then next_at
+           when closed_at is null and claim = $5 and rev = $6 then now() + $4::interval
+           else next_at
+         end
        where task_id = $1`,
-      [r.task_id, why ?? null, failed, READ_FAILED_BACKOFF],
+      [r.task_id, why ?? null, failed, READ_FAILED_BACKOFF, claim, r.rev],
     );
     const since = iso(r.judged_at);
     const item: Dict = {
