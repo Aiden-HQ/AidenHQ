@@ -5,7 +5,7 @@ export { readTotals, billedCall, cappedTasks, CAP_REFUSAL, chargeChild, closeEnv
 export { scopeOf } from "./scope.ts";
 export { spendMeter } from "./meter.ts";
 export { outsideOf, policyFor, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
-export { boundStart } from "./limits.ts";
+export { boundStart, outsideBudget, reserveCall, pruneUsage, BOUND_CALLS, USAGE_DAYS, SPEND_DEFAULTS, SENDER_ASKS, CONVERSATION_TURNS_DAY, OUTSIDE_SHARE, BOUND_ATTEMPTS } from "./limits.ts";
 export { releaseResult } from "./release.ts";
 export { actionOf, normalizedArgs } from "./decide-bound.ts";
 // The request policy's contracts whose callers land with their lanes (admission, offers, identity, audience, limits); the

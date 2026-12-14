@@ -63,6 +63,12 @@ export const lockNotice = (tx: Q, ws: WorkspaceId, key: string) => xactExt(tx, "
 export const lockNotifyBrake = (tx: Q, ws: WorkspaceId, agent: AgentId, task: TaskId) => xactExt(tx, "$1", [`core.notify_brake:${ws}:${agent}:${task}`]);
 /** One spend key (a task's or agent's ledger row). */
 export const lockSpendKey = (tx: Q, ws: WorkspaceId, key: string) => xactExt(tx, "'core.spend.key:' || $1 || ':' || $2", [ws, key]);
+/** Every admission of outsider work in the workspace (its senders' and conversations' rolling counts). Held alone. */
+export const lockOutsideAdmit = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext('core.outside.admit:' || $1)", [ws]);
+/** Every reservation of outsider spend, install-wide. Taken last in a reservation: after the spend key's lock, held to the transaction's end. */
+export const lockOutsideSpend = (tx: Q) => tx.query("select pg_advisory_xact_lock(hashtext('core.outside.spend'))");
+/** The start of a bound attempt (its install-wide and per-principal concurrency count). Held alone. */
+export const lockBoundStart = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext('core.outside.start:' || $1)", [ws]);
 /** One agent's memory. */
 export const lockMemory = (tx: Q, ws: WorkspaceId, agent: AgentId) => xactExt(tx, "'memory:' || $1 || ':' || $2", [ws, agent]);
 /** The grants the agents' read roles are made from. */
