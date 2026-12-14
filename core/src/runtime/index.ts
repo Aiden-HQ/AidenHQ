@@ -27,7 +27,7 @@ import { applySchema, recordConnection, accountsHandler, connectAccount, disconn
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { askReview, askSeams, attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { askReview, askSeams, attemptHandler, boxAttempt, close, incidentPort, resumeCapped, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -614,7 +614,7 @@ export async function startCore(
   }
   const work: WorkDeps = { ...base, engine: started.engine };
   // Admission is real: outsiders' claims filed before it existed close, their running work stopped (idempotent).
-  await cutoverUnboundClaims(store, (tx, ws, task) => stop({ ...work, tx, ws }, task, { kind: "system" }, "admission replaced unbound outsider requests"));
+  await cutoverUnboundClaims(store, async (tx, ws, task) => (await stop({ ...work, tx, ws }, task, { kind: "system" }, "admission replaced unbound outsider requests"), await close({ ...work, tx, ws }, task, "cancelled", { kind: "system" })));
   if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
   const w = writes;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);

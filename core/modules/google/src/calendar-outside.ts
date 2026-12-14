@@ -58,10 +58,10 @@ async function assertBookable(c: Ctx, { start, end }: { start: string; end: stri
 
 const MarkedEvent = GEvent.extend({ extendedProperties: z.object({ private: z.record(z.string(), z.string()).optional() }).loose().optional() });
 const Marked = z.object({ items: z.array(MarkedEvent).optional() }).loose();
-// The asker's bookings still ahead, by their private mark.
-async function bookingsOf(c: Ctx, who: string, now: number) {
-  const page = await c.g.get(Marked, eventsUrl(c.g), { privateExtendedProperty: `${WHO}=${who}`, timeMin: new Date(now).toISOString(), singleEvents: true, maxResults: 10 });
-  return (page.items ?? []).filter((e) => e.status !== "cancelled");
+// Every booking the asker ever made, cancelled ones too, by their private mark.
+async function bookingsOf(c: Ctx, who: string) {
+  const page = await c.g.get(Marked, eventsUrl(c.g), { privateExtendedProperty: `${WHO}=${who}`, showDeleted: true, maxResults: 2500 });
+  return page.items ?? [];
 }
 
 const Slots = z.strictObject({ duration_min: duration, days: z.number().int().min(1).max(HORIZON_DAYS).optional().describe(`How many days ahead to look; at most ${HORIZON_DAYS}, default 7`) });
@@ -102,11 +102,11 @@ export const outsideWrites: Record<string, Write> = {
       const email = emailOf(o);
       const now = Date.now();
       const who = asker(o);
-      if ((await bookingsOf(c, who, now)).length) throw new Refused("this person already has a meeting booked with the owner: move or cancel it with calendar_change_own_booking");
-      // One event per ask: a retried booking names the same event.
-      const id = eventIdFor("primary", `outside:${o.ask ?? o.policy}`);
-      const made = await c.g.get(GEvent, eventsUrl(c.g, id)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
-      if (made) throw new Refused(`this booking was already made (event ${id})`);
+      const all = await bookingsOf(c, who);
+      const ahead = all.filter((e) => e.status !== "cancelled" && Date.parse(e.end?.dateTime ?? "") > now);
+      if (ahead.length) throw new Refused("this person already has a meeting booked with the owner: move or cancel it with calendar_change_own_booking");
+      // The asker's next booking has one id: two bookings planned at once name the same event, and Google creates only the first.
+      const id = eventIdFor("primary", `outside:${who}:${all.length}`);
       await assertBookable(c, a, { now });
       const owner = await c.owner();
       const body = {
@@ -130,11 +130,20 @@ export const outsideWrites: Record<string, Write> = {
       const held = await c.g.get(MarkedEvent, eventsUrl(c.g, a.id)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
       const marks = held?.extendedProperties?.private ?? {};
       if (!held || held.status === "cancelled" || marks[MARK] !== "1" || marks[WHO] !== asker(o)) throw new Refused("not_own_booking: that isn't a meeting this person booked with the owner");
+      // Still the meeting it was booked as: the owner's own, one time, between the owner and this person only.
+      const owner = (await c.owner()).toLowerCase();
+      const people = (held.attendees ?? []).map((x) => String(x.email ?? "").toLowerCase());
+      const mine = emailOf(o).toLowerCase();
+      if (held.recurrence?.length || held.recurringEventId || (held.organizer && held.organizer.self !== true) || !people.includes(mine) || people.some((p) => p !== owner && p !== mine)) {
+        throw new Refused("not_own_booking: that meeting has changed since it was booked; the owner handles it now");
+      }
       const start = held.start?.dateTime;
       if (!start || Date.parse(start) <= now) throw new Refused("that meeting has already started or passed");
-      if (a.transition === "cancel") return { requests: [request("DELETE", eventsUrl(c.g, a.id), { query: { sendUpdates: "all" } })] };
+      // The change applies only to the version checked here: Google answers 412 when the event moved on before the send.
+      const ifMatch = held.etag ? { headers: { "if-match": held.etag } } : {};
+      if (a.transition === "cancel") return { requests: [request("DELETE", eventsUrl(c.g, a.id), { query: { sendUpdates: "all" }, ...ifMatch })] };
       await assertBookable(c, a, { except: held.id, now });
-      return { requests: [request("PATCH", eventsUrl(c.g, a.id), { query: { sendUpdates: "all" }, body: { start: { dateTime: a.start }, end: { dateTime: a.end } }, ...(held.etag ? { headers: { "if-match": held.etag } } : {}) })] };
+      return { requests: [request("PATCH", eventsUrl(c.g, a.id), { query: { sendUpdates: "all" }, body: { start: { dateTime: a.start }, end: { dateTime: a.end } }, ...ifMatch })] };
     },
   ),
 };

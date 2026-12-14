@@ -11,9 +11,9 @@ const channels: Record<string, Record<string, unknown>> = {
   C0SHARED1: { id: "C0SHARED1", name: "partner", is_channel: true, is_private: false, is_ext_shared: true, context_team_id: "T1" },
 };
 const fetched: string[] = [];
-const ctxOf = (outside: boolean) =>
+const ctxOf = (outside: boolean, who = "slack:T1") =>
   ({
-    call: outside ? { outside: { policy: "p" } } : {},
+    call: outside ? { outside: { policy: "p", principal: { subject: { issuer: who, id: "U1" }, team: who !== "slack:Tguest" } } } : {},
     http: {
       fetch: async ({ url }: { url: string }) => {
         const u = new URL(url);
@@ -36,10 +36,13 @@ test("a public channel of the workspace is read, with only who, when and what", 
   expect(await channelReadPublic({ channel: "C0PUBLIC1" }, ctxOf(true))).toEqual({ channel: "C0PUBLIC1", name: "launch", messages: [{ ts: "1.1", user: "U1", text: "shipping friday" }] });
 });
 
-test("a private or shared channel, or a call that serves no one, is refused", async () => {
+test("a private or shared channel, another workspace's asker, or a call that serves no one, is refused", async () => {
   await expect(channelReadPublic({ channel: "C0PRIVAT1" }, ctxOf(true))).rejects.toThrow(/not_public/);
   await expect(channelReadPublic({ channel: "C0SHARED1" }, ctxOf(true))).rejects.toThrow(/not_public/);
   await expect(channelReadPublic({ channel: "D0DIRECT1" }, ctxOf(true))).rejects.toThrow(/public channel id/);
+  // Someone of another workspace, or not a verified member, reads nothing.
+  await expect(channelReadPublic({ channel: "C0PUBLIC1" }, ctxOf(true, "slack:T2"))).rejects.toThrow(/not_member/);
+  await expect(channelReadPublic({ channel: "C0PUBLIC1" }, ctxOf(true, "slack:Tguest"))).rejects.toThrow(/not_member/);
   fetched.length = 0;
   await expect(channelReadPublic({ channel: "C0PUBLIC1" }, ctxOf(false))).rejects.toThrow(/serves/);
   expect(fetched).toEqual([]);

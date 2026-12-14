@@ -83,8 +83,9 @@ export function routedOffer(answer: string, offers: readonly EligibleOffer[]): E
   return r.success && r.data.offer !== null ? (offers.find((o) => o.name === r.data.offer) ?? null) : null;
 }
 
+// A tier's reach: Team is the workspace's people, Anyone everyone. The less trusted of two facts is the wider reach.
 const RANK = { team: 1, anyone: 2 } as const;
-const lower = (a: Tier, b: Tier): Tier => (RANK[a] <= RANK[b] ? a : b);
+const wider = (a: Tier, b: Tier): Tier => (RANK[a] >= RANK[b] ? a : b);
 /** The lowest tier among an audience's people (agents aside); an audience nobody could read is `anyone`. */
 export function floorOf(members: readonly { principal: Principal; agent: boolean }[]): Tier {
   const people = members.filter((m) => !m.agent);
@@ -98,10 +99,12 @@ export function floorOf(members: readonly { principal: Principal; agent: boolean
  * already narrowed by `agent_offers`).
  */
 export function eligibleFrom(resolved: readonly EligibleOffer[], principal: Principal, floor: Tier): EligibleOffer[] {
-  const reach = lower(principal.team ? "team" : "anyone", floor);
+  // Who the answer may reach: Anyone when the asker or anyone in the room is not Team.
+  const reach = wider(principal.team ? "team" : "anyone", floor);
   return resolved.flatMap((o) => {
-    if (RANK[o.to] < RANK["anyone"] && reach === "anyone") return [];
-    const uses = o.uses.filter((c) => RANK[c.tier] >= RANK[reach]).map((c) => ({ ...c, tier: lower(c.tier, reach) }));
+    if (RANK[o.to] < RANK[reach]) return [];
+    // A cell admits its tier's people: a Team cell only when everyone it reaches is Team. Kept cells are held at the reach.
+    const uses = o.uses.filter((c) => RANK[c.tier] >= RANK[reach]).map((c) => ({ ...c, tier: reach }));
     return [{ ...o, uses }];
   });
 }

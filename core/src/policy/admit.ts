@@ -185,8 +185,8 @@ async function claimPolicy(tx: Tx, ws: WorkspaceId, claim: string): Promise<Requ
 
 /**
  * The cutover to real admission: a claim filed for someone other than the owner before admission existed carries no
- * policy. Each is closed and its task's running attempt superseded; the task keeps its history, and the person's next line is
- * admitted afresh. Idempotent: after admission every filed outsider claim carries a policy, so later starts find none.
+ * policy. Each is closed and `stopTask` retires its task (the runtime stops its run and cancels it, so no queued input runs
+ * unbound); the task keeps its history, and the person's next line is admitted afresh. Idempotent: after admission every filed outsider claim carries a policy, so later starts find none.
  */
 export async function cutoverUnboundClaims(store: Store, stopTask: (tx: Tx, ws: WorkspaceId, task: TaskId) => Promise<unknown>): Promise<number> {
   let closed = 0;

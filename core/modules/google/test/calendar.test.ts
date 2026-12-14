@@ -228,6 +228,11 @@ describe("calendar as a service to other people", () => {
     await expect(book(owner, weekday(14))).rejects.toThrow(/serves no one/);
   });
 
+  test("two bookings planned at once name the same event, so Google makes only one", async () => {
+    const ids = await Promise.all([book(dana, weekday(14)), book(dana, weekday(16))].map(async (p) => ((await p) as { requests: { body: { id: string } }[] }).requests[0]?.body.id));
+    expect(new Set(ids).size).toBe(1);
+  });
+
   test("a booking invites only the asker's verified email and the owner, marked as theirs", async () => {
     const plan = (await book(dana, weekday(14))) as { requests: { method: string; query?: Record<string, string>; body: { attendees: { email: string }[]; extendedProperties: { private: Record<string, string> } } }[] };
     const [r] = plan.requests;
@@ -246,7 +251,7 @@ describe("calendar as a service to other people", () => {
     await expect(book(dana, sat)).rejects.toThrow(/isn't open|within/);
     await expect(book(dana, weekday(10, 30))).rejects.toThrow(/within 14 days/);
     const mine = weekday(15);
-    events["booked"] = { id: "booked", summary: "Intro", status: "confirmed", etag: '"b1"', start: { dateTime: at(mine) }, end: { dateTime: at(mine, 30) }, extendedProperties: { private: { aidenhq_booking: "1", aidenhq_principal: "slack:T1:U-dana" } } };
+    events["booked"] = { id: "booked", summary: "Intro", status: "confirmed", etag: '"b1"', start: { dateTime: at(mine) }, end: { dateTime: at(mine, 30) }, organizer: { self: true }, attendees: [{ email: "owner@acme.test" }, { email: "dana@acme.test" }], extendedProperties: { private: { aidenhq_booking: "1", aidenhq_principal: "slack:T1:U-dana" } } };
     try {
       await expect(book(dana, weekday(14))).rejects.toThrow(/already has a meeting booked/);
     } finally {
@@ -256,15 +261,18 @@ describe("calendar as a service to other people", () => {
 
   test("only the asker's own booking moves or cancels", async () => {
     const mine = weekday(15);
-    events["booked"] = { id: "booked", summary: "Intro", status: "confirmed", etag: '"b1"', start: { dateTime: at(mine) }, end: { dateTime: at(mine, 30) }, extendedProperties: { private: { aidenhq_booking: "1", aidenhq_principal: "slack:T1:U-dana" } } };
+    events["booked"] = { id: "booked", summary: "Intro", status: "confirmed", etag: '"b1"', start: { dateTime: at(mine) }, end: { dateTime: at(mine, 30) }, organizer: { self: true }, attendees: [{ email: "owner@acme.test" }, { email: "dana@acme.test" }], extendedProperties: { private: { aidenhq_booking: "1", aidenhq_principal: "slack:T1:U-dana" } } };
     try {
       const change = (c: ReturnType<typeof ctxFor>, a: Record<string, unknown>) => outsideWrites.calendar_change_own_booking!.plan(a, c) as Promise<{ requests: { method: string; headers?: Record<string, string>; body?: unknown }[] }>;
       await expect(change(ctxFor(outside("U-other", "o@acme.test")), { transition: "cancel", id: "booked" })).rejects.toThrow(/not_own_booking/);
       await expect(change(dana, { transition: "cancel", id: "standup" })).rejects.toThrow(/not_own_booking/);
-      expect((await change(dana, { transition: "cancel", id: "booked" })).requests.map((r) => r.method)).toEqual(["DELETE"]);
+      expect((await change(dana, { transition: "cancel", id: "booked" })).requests[0]).toMatchObject({ method: "DELETE", headers: { "if-match": '"b1"' } });
       const moved = await change(dana, { transition: "move", id: "booked", start: at(weekday(16)), end: at(weekday(16), 30) });
       expect(moved.requests[0]).toMatchObject({ method: "PATCH", headers: { "if-match": '"b1"' }, body: { start: { dateTime: at(weekday(16)) } } });
       await expect(change(dana, { transition: "move", id: "booked", start: at(busy), end: at(busy, 30) })).rejects.toThrow(/isn't open/);
+      // A booking the owner has since changed (another guest added) is the owner's to handle.
+      (events["booked"]["attendees"] as unknown[]).push({ email: "eve@elsewhere.test" });
+      await expect(change(dana, { transition: "cancel", id: "booked" })).rejects.toThrow(/has changed since/);
     } finally {
       delete events["booked"];
     }
