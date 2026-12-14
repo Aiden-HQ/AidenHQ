@@ -139,6 +139,16 @@ test("sign-in needs TOTP", async () => {
   expect((await codes.json()).codes.length).toBeGreaterThan(0);
 });
 
+test("the session names the owner by the display name setting, not the account value sign-up was given", async () => {
+  const b = await setup();
+  // The account row can hold anything sign-up was handed (an autofilled field, an install-time value); the display name is a setting.
+  await b.w.db.owner.tx((tx) => tx.query("update core.users set name = $2 where id = $1", [b.user, "credential-sentinel"]));
+  const cookie = await b.signIn();
+  expect(await (await b.at("/api/session", { headers: { cookie } })).json()).toMatchObject({ name: "credential-sentinel" });
+  await b.set("owner_name", "Alice Example");
+  expect(await (await b.at("/api/session", { headers: { cookie } })).json()).toMatchObject({ name: "Alice Example" });
+});
+
 test("over https the session cookies are __Host-, a planted plain one is ignored, and sign-out clears them", async () => {
   const b = await setup({ origin: "https://board.test" });
   const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp: await b.totp() }) });

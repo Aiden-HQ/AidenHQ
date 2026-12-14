@@ -66,6 +66,7 @@ describe("Home", () => {
   it("greets with the count of what needs the owner and leaves out an empty Today", async () => {
     const { el } = await mount();
     expect(el.querySelector("h1")?.textContent).toContain("Three things need you; the rest is handled.");
+    expect(el.querySelector("h1")?.textContent).toContain("Alex");
     expect(el.textContent).not.toContain("Today");
   });
 
