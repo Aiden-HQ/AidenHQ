@@ -30,7 +30,8 @@ export function answerOf(body: string): { word: Word; reason: string } | undefin
   const m = ANSWER.exec(body);
   const word = m?.[1] ? wordOf(m[1]) : undefined;
   const reason = m?.[2]?.trim() ?? "";
-  return word && REASON.test(reason) ? { word, reason } : undefined;
+  // The commit form's reason is what follows the commit: `fixed in abc1234:` alone says nothing.
+  return word && REASON.test(reason.replace(/^in\s+[0-9a-f]{7,40}\s*:/i, "")) ? { word, reason } : undefined;
 }
 
 /** The one way an answer closes an open finding: fixed, else dismissed. A repeat answer, or a finding already closed, changes nothing. */

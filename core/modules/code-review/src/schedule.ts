@@ -92,7 +92,8 @@ export async function probeRunning(ctx: HostApi, tx: Tx, p: { repo: string; numb
       console.warn(`code-review: check ${text(r.check_id)} could not be probed: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
       return undefined;
     });
-    if (isMap(view) && view.state === "exited") await tx.query("insert into finished (check_id) values ($1) on conflict do nothing", [r.check_id]);
+    // Committed at once, outside the PR's item: a pass cut short later keeps what it found, and the settle step takes it.
+    if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [r.check_id]);
   }
   if (rows.length) await markDue(tx, p, new Date(Date.now() + PROBE_MS));
 }

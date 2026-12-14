@@ -159,6 +159,8 @@ test("an answer needs a word and a reason that says something", () => {
   expect(answerOf("Fixed-width fields are still truncated.")).toBeUndefined();
   expect(answerOf("Fixed. The fields are still truncated")).toBeUndefined();
   expect(answerOf("fixed in the next PR: maybe")).toBeUndefined();
+  expect(answerOf("fixed in abc1234:")).toBeUndefined();
+  expect(answerOf("fixed in abc1234: --")).toBeUndefined();
   expect(answerOf("fixed")).toBeUndefined();
   expect(answerOf("fixed: --")).toBeUndefined();
   expect(answerOf("looks fixed to me")).toBeUndefined();
