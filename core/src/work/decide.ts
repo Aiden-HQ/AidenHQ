@@ -45,7 +45,8 @@ export type TaskEffect =
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
   // `body`: typed facts for the log (never text), e.g. which kind of wait a task now waits on.
-  | { kind: "event"; event: string; body?: Record<string, string> }
+  // `supersededRun`: the run this transition superseded (a close).
+  | { kind: "event"; event: string; body?: Record<string, string>; supersededRun?: string }
   // The owner answered a task it holds: the filer runs on its own part, which carries the words as input.
   | { kind: "filer_part"; agent: AgentId; input: Input; comment?: string }
   // A module filed it: a workspace event its subscriber may read.
@@ -127,7 +128,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     case "close": {
       const effects: TaskEffect[] = t.run ? [{ kind: "supersede", run: t.run }] : [];
       if (agent) effects.push({ kind: "retire_pending", agent });
-      return { state: { ...t, status: e.as, waiting: null, run: null }, effects: [...effects, { kind: "event", event: `task.${e.as}` }] };
+      return { state: { ...t, status: e.as, waiting: null, run: null }, effects: [...effects, { kind: "event", event: `task.${e.as}`, ...(t.run ? { supersededRun: t.run } : {}) }] };
     }
     case "reopen": {
       if (!closed(t.status)) return { state: t, effects: [] };

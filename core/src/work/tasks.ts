@@ -435,7 +435,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
         [w.ws, task],
       );
       const row = z.object({ number: z.coerce.number(), agent: z.string().nullable(), markers: z.array(z.string()) }).parse(rows[0]);
-      const body = end ? { number: row.number, data: await endFacts(w, task), ...(await filingFacts(w, task)) } : { number: row.number, to: row.agent ?? "owner", markers: row.markers, ...(await filingFacts(w, task)) };
+      const body = end ? { number: row.number, data: await endFacts(w, task, fx.supersededRun), ...(await filingFacts(w, task)) } : { number: row.number, to: row.agent ?? "owner", markers: row.markers, ...(await filingFacts(w, task)) };
       await emit(w, fx.event, { task, ...(actor ? { actor } : {}), body });
       return;
     }
@@ -465,19 +465,19 @@ const EndFacts = z.object({ holds_write: z.boolean(), reported: z.boolean(), las
 /**
  * What a task's end says of how it went, as facts a subscriber's selector can match (`data`): whether it is a self-task holding
  * a write (a delivery or a decision, not work), whether its agent left any comment on it, and how that agent's latest run on it
- * ended (`none` when it never ran), with why when it failed. A run superseded by the close is passed over in favor of the agent's latest
- * attempt that was not superseded, falling back to the latest superseded one when every attempt was.
+ * ended (`none` when it never ran), with why when it failed. The run this close superseded is passed over for the latest other
+ * attempt, falling back to it when it was the only one; a run superseded earlier (stopped, reassigned) stays the latest outcome.
  */
-async function endFacts(w: W, task: TaskId): Promise<z.infer<typeof EndFacts>> {
+async function endFacts(w: W, task: TaskId, supersededRun?: string): Promise<z.infer<typeof EndFacts>> {
   const { rows } = await w.tx.query(
     `select exists (select 1 from core.writes x where x.workspace_id = t.workspace_id and x.wait_task = t.id) as holds_write,
        exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.author->>'kind' = 'agent' and c.author->>'agent' = t.assignee_agent_id::text) as reported,
        coalesce(r.state, 'none') as last_run, r.why as last_why
      from core.tasks t
      left join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.agent_id = t.assignee_agent_id
-                        order by (a.state <> 'superseded') desc, a.started_at desc, a.id desc limit 1) r on true
+                        order by (a.id is distinct from $3::text) desc, a.started_at desc, a.id desc limit 1) r on true
      where t.workspace_id = $1 and t.id = $2`,
-    [w.ws, task],
+    [w.ws, task, supersededRun ?? null],
   );
   const f = EndFacts.parse(rows[0]);
   // Cut on a whole character: the event's JSON refuses half a surrogate pair.

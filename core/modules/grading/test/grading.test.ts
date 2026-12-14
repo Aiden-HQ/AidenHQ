@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { close, comment } from "../../../src/work/index.ts";
+import { close, comment, stop } from "../../../src/work/index.ts";
 import { gradingWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
@@ -122,6 +122,80 @@ test("a task whose only run is superseded by the close stays superseded and is n
   const [ev] = await x.q("select body from events.log where kind = 'task.done' and task_id = $1", [task]);
   expect(ev?.body).toMatchObject({ number: taskNumber, data: { holds_write: false, reported: false, last_run: "superseded" } });
   // No finished run means nothing to grade: neither the facts' hand nor the grader's routine acts.
+  await x.core.pass();
+  expect((await graderInputs(x)).some((b) => b.body?.number === taskNumber)).toBe(false);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_grading.grades where task = $1", [taskNumber])).rows[0]?.n).toBe(0);
+});
+
+test("a follow-up run the owner stopped stays the latest outcome when the task closes", async () => {
+  h = await fresh();
+  const x = h;
+  const worker = await x.agent("worker");
+  // The first run finishes done and leaves a report while the task stays open.
+  x.bodies.set(worker, async () => ({ reply: "Deployed and checked." }));
+  const task = await x.task(worker, { title: "Deploy" });
+  await x.settled(task);
+  // A follow-up run starts, and the owner stops it before the task closes.
+  const inside = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<void>();
+  x.bodies.set(worker, async () => {
+    inside.resolve();
+    await hold.promise;
+    return {};
+  });
+  await x.tx((w) => comment(w, task, { body: "Check the rollout.", by: x.owner }));
+  await inside.promise;
+  await until("the follow-up run is active", async () => (await x.attempts(task)).some((r) => r.state === "running"));
+  expect(await x.tx((w) => stop(w, task, x.owner))).toBe(true);
+  hold.resolve();
+  // The task closes later with no live run: the stopped follow-up is its latest outcome, not the older report.
+  await x.tx((w) => close(w, task, "done", x.owner));
+  const taskNumber = await numberOf(x, task);
+  const [ev] = await x.q("select body from events.log where kind = 'task.done' and task_id = $1", [task]);
+  expect(ev?.body).toMatchObject({ number: taskNumber, data: { holds_write: false, reported: true, last_run: "superseded" } });
+  await x.core.pass();
+  expect((await graderInputs(x)).some((b) => b.body?.number === taskNumber)).toBe(false);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_grading.grades where task = $1", [taskNumber])).rows[0]?.n).toBe(0);
+});
+
+test("closing while a new run is active skips only that run, not an earlier stopped one", async () => {
+  h = await fresh();
+  const x = h;
+  const worker = await x.agent("worker");
+  // The first run finishes done and leaves a report while the task stays open.
+  x.bodies.set(worker, async () => ({ reply: "Deployed and checked." }));
+  const task = await x.task(worker, { title: "Deploy" });
+  await x.settled(task);
+  // A follow-up run starts, and the owner stops it.
+  const first = Promise.withResolvers<void>();
+  const holdFirst = Promise.withResolvers<void>();
+  x.bodies.set(worker, async () => {
+    first.resolve();
+    await holdFirst.promise;
+    return {};
+  });
+  await x.tx((w) => comment(w, task, { body: "Check the rollout.", by: x.owner }));
+  await first.promise;
+  await until("the follow-up run is active", async () => (await x.attempts(task)).some((r) => r.state === "running"));
+  expect(await x.tx((w) => stop(w, task, x.owner))).toBe(true);
+  holdFirst.resolve();
+  // A new run starts and blocks, and the task closes while it is active.
+  const second = Promise.withResolvers<void>();
+  const holdSecond = Promise.withResolvers<void>();
+  x.bodies.set(worker, async () => {
+    second.resolve();
+    await holdSecond.promise;
+    return {};
+  });
+  await x.tx((w) => comment(w, task, { body: "One more look.", by: x.owner }));
+  await second.promise;
+  await until("the new run is active", async () => (await x.attempts(task)).some((r) => r.state === "running"));
+  await x.tx((w) => close(w, task, "done", x.owner));
+  holdSecond.resolve();
+  const taskNumber = await numberOf(x, task);
+  const [ev] = await x.q("select body from events.log where kind = 'task.done' and task_id = $1", [task]);
+  // The close skipped only its own run; the stopped run is the latest remaining attempt, not the older report.
+  expect(ev?.body).toMatchObject({ number: taskNumber, data: { holds_write: false, reported: true, last_run: "superseded" } });
   await x.core.pass();
   expect((await graderInputs(x)).some((b) => b.body?.number === taskNumber)).toBe(false);
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_grading.grades where task = $1", [taskNumber])).rows[0]?.n).toBe(0);
