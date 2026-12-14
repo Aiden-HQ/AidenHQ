@@ -1,7 +1,10 @@
 // Runs locally what CI would run for your diff: node scripts/ci-local.ts [--base <ref>] [--list] [--fast]
 // The selection and each command are CI's own (.github/ci/select.ts, areas.json, `run`): the suites the diff touches and core's
-// affected flow tests (`select.ts core`, on the Postgres `cd core && bun run db` starts); in a checkout `aidenhq ship checkout` made
-// (a ship fix round), core's flows are only the changed tests and the touched modules' own, and CI runs the rest. The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only. --fast (`bun run aidenhq:fast-check`) is an agent's quick loop: the typecheck of each installed package the diff touches, then the lint.
+// affected flow tests (`select.ts core`, on the Postgres `cd core && bun run db` starts). In an agent box (`AIDENHQ_SANDBOX_TOKEN` set)
+// or a checkout `aidenhq ship checkout` made (a ship fix round), ordinary changes run only the changed tests and the touched modules' own
+// flows, while shared-root changes still run every flow; CI runs the full import-graph set. The diff is the merge-base with the base
+// (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only. --fast
+// (`bun run aidenhq:fast-check`) is an agent's quick loop: the typecheck of each installed package the diff touches, then the lint.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,8 +93,16 @@ async function main() {
   const scope = selectCore("core-scope");
   if (!list && scope !== "none" && !existsSync(join(root, "core/node_modules"))) install("core");
   const fix = fixBase !== undefined;
-  const flows = scope === "none" ? [] : fix ? coreExtra(files, coreTests(join(root, "core"))).map((f) => `./${f}`) : lines(selectCore("core"));
-  if (fix) console.log("Ship fix round: what changed since the PR head; core flows are the changed tests and the touched modules' own, and CI runs the rest.");
+  const inBox = process.env["AIDENHQ_SANDBOX_TOKEN"] !== undefined;
+  const narrow = fix || inBox;
+  const allFlows = scope === "all";
+  const flows = scope === "none" ? [] : narrow && !allFlows ? coreExtra(files, coreTests(join(root, "core"))).map((f) => `./${f}`) : lines(selectCore("core"));
+  if (narrow) {
+    const where = [fix ? "ship fix round" : "", inBox ? "agent box" : ""].filter(Boolean).join("/");
+    console.log(allFlows
+      ? `Full core flows (${where}): shared-root changes run every flow, as in CI.`
+      : `Narrow core flows (${where}): the changed tests and the touched modules' own, and CI runs the full import-graph set.`);
+  }
   for (const f of flows) console.log(`  core flow ${f}`);
   console.log("  supply-chain (always): npm-age.ts, pins.ts");
   if (list) return;
@@ -130,7 +141,6 @@ async function main() {
   jobs.push({ name: "supply-chain", cwd: root, cmd: `s=0; node core/modules/ci/template/.github/supply-chain/npm-age.ts ${mergeBase} HEAD || s=1; node core/modules/ci/template/.github/supply-chain/pins.ts ${mergeBase} HEAD || s=1; exit $s` });
   // Module workers abort under an agent computer's gVisor with Bun's JIT on (seen on core's flows), so only that job runs JIT-off there:
   // every other suite and the typecheck keep the JIT, and no caller sets the variable for a whole shell.
-  const inBox = process.env["AIDENHQ_SANDBOX_TOKEN"] !== undefined;
   const run = (j: { name: string; cwd: string; cmd: string }) => new Promise<boolean>((done) => {
     const log = join(tmp, `${j.name.replace(/\W/g, "_")}.log`);
     const t0 = Date.now();
