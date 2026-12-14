@@ -147,9 +147,9 @@ function EntryListEditor({ r, agents, value, set, disabled }: { r: SettingRow; a
 
 /** Why the value can't be saved, in words that finish "Needs …", or null. The form's own rules (a required row, an agent and a different name for each entry) come first; the rest is the kernel's (`settingProblem`). */
 function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
+  if (next === BAD_JSON) return "valid JSON";
   const d = r.decl;
   if (!d) return null;
-  if (next === BAD_JSON) return "valid JSON";
   if (isEntryList(r) && !o.control) return entryProblem(r, next) ?? settingProblem(d, next);
   if (o.control) return settingProblem(d, d.repo ? repoValue(next) : next);
   if (isStructured(r)) return settingProblem(d, next);

@@ -53,7 +53,7 @@
   const pending = {};
   function propose(change, what) {
     const before = pending[change.repo];
-    const sent = change.remove ? change : { ...before, ...change };
+    const sent = change.remove ? change : { ...(before?.remove ? {} : before), ...change };
     pending[change.repo] = sent;
     tool("approval_carry_configure", sent).then(
       (out) => { const proposed = Array.isArray(out?._aidenhq?.settings_change) && out._aidenhq.settings_change.length > 0; say(proposed ? `${what}: Save in the bar above applies it.` : "That is how it is already.", false); },

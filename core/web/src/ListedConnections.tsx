@@ -42,7 +42,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved }: { tile: AddedT
       setTools(next.tools);
       setReviewAll(next.reviewAll);
       setGuide(next.guide);
-      void loadAccess().catch(fail);
+      void loadAccess(true).catch(fail);
     }
   }, [def.revision]);
   const [busy, setBusy] = useState("");
@@ -52,20 +52,20 @@ export function ListedPanel({ tile, primary, reload, onRemoved }: { tile: AddedT
   const fail = (e: unknown) => (setError(message(e)));
 
   // Who holds what now, as the kernel lists it: read on opening and after a save that left nothing unsaved.
-  // What lands replaces an agent's row only where the owner has not touched it since the last read.
+  // A background read (`keepEdits`) replaces an agent's row only where the owner has not touched it since the last read.
   const seenNow = useRef<Access[] | null>(null);
-  const loadAccess = async () => {
+  const merged = (fresh: Grants, before: Grants) => (now: Grants) => {
+    const out: Grants = {};
+    for (const id of new Set([...Object.keys(fresh), ...Object.keys(now), ...Object.keys(before)])) {
+      const pick = same(now[id] ?? null, before[id] ?? null) ? fresh[id] : now[id];
+      if (pick) out[id] = pick;
+    }
+    return out;
+  };
+  const loadAccess = async (keepEdits = false) => {
     const a = await accessOf(name);
     const fresh = grantsOf(a);
-    const before = grantsOf(seenNow.current ?? []);
-    setGrants((now) => {
-      const out: Grants = {};
-      for (const id of new Set([...Object.keys(fresh), ...Object.keys(now), ...Object.keys(before)])) {
-        const pick = same(now[id] ?? null, before[id] ?? null) ? fresh[id] : now[id];
-        if (pick) out[id] = pick;
-      }
-      return out;
-    });
+    setGrants(keepEdits ? merged(fresh, grantsOf(seenNow.current ?? [])) : fresh);
     seenNow.current = a;
     setSeen(a);
   };

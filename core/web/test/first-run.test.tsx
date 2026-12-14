@@ -138,6 +138,13 @@ it("offers a retry when the status read fails, and a valid link then resumes", a
   expect(el.textContent).toContain("Step 1 of 4 · Your account");
 });
 
+it("says a used or expired link is no longer valid, with no retry", async () => {
+  server({ state: { status: 410, body: { code: "setup_link_used", why: "used" } } });
+  await mount();
+  expect(el.textContent).toContain("no longer valid");
+  expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Try again")).toBe(false);
+});
+
 it("says a dropped setup request failed, keeping what was typed", async () => {
   server();
   const answered = globalThis.fetch;
