@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
+import { isBound, refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
 import { AgentModels, PROVIDER_IDS, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, scopeOf } from "../policy/index.ts";
 import { fromComputer, sandboxIdOf, grantOnly, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
@@ -12,7 +12,8 @@ import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE, REPLY_HELD, REPLY_TRI
 import type { codexInbox } from "./codex-input.ts";
 import { codexPrompt } from "./codex-prompt.ts";
 import { catalogTools, codexTools, RunState, threadTools } from "./codex-tools.ts";
-import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
+import { attemptPolicy, contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
+import { loadOutsiderContext, renderOutsider } from "./outsider-context.ts";
 import { AGAIN, carryOf, codexOutcome, madeNoCall, mergeRunState, QUIET_STOPS, SILENT, stalledWhy, type Carried } from "./codex-outcome.ts";
 import { scheduled } from "./scheduled.ts";
 import { resultText } from "../tool-text/index.ts";
@@ -154,6 +155,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
 
     await contextStep(a, store, d);
     const ctx = await store.tx((tx) => readContext(tx, a));
+    // A run answering someone other than the owner (a bound policy) starts from its outsider context alone: no skills, repos,
+    // bundle or token, and a thread of its own policy only.
+    const policy = await store.tx((tx) => attemptPolicy(tx, a));
+    const bound = isBound(policy) ? policy : null;
     // The provider is read with the pick it resolves on: a launch never sends one provider's model to another.
     const provider = models.provider();
     // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for: only the
@@ -163,6 +168,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const p = Prompt.parse(
       await a.step("codex:prompt", () =>
         store.tx(async (tx) => {
+          if (bound) {
+            const name = z.string().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent])).rows[0]?.name);
+            const { prompt } = renderOutsider(await loadOutsiderContext(tx, a.ws, bound, { now: ctx.at }), { agentName: name });
+            return { prompt, fullPrompt: prompt, name };
+          }
           const { context } = await loadContext(tx, a, d, ctx.at);
           const meta = await tx.query("select g.name, t.number from core.agents g, core.tasks t where g.workspace_id = $1 and g.id = $2 and t.workspace_id = $1 and t.id = $3", [a.ws, a.agent, a.task]);
           const name = String(meta.rows[0]?.name);
@@ -175,9 +185,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // the credential-free bundle too). `spec.repos` enables only the read-only bundle and a read token.
     const engineer = ctx.tools.some((t) => grantOnly(t) || fromComputer(t));
     // A recipe scope or a third-party module keeps even an Engineer's run from any bundle or read token.
-    const bounded = (await store.tx((tx) => scopeOf(tx, a.ws, a.item))) !== null || (await thirdPartyAgent(store, a));
+    const bounded = bound !== null || (await store.tx((tx) => scopeOf(tx, a.ws, a.item))) !== null || (await thirdPartyAgent(store, a));
     const named = bounded ? { repos: [], notes: [] } : Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed")));
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: bound ? [] : env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
     // A release proof's one turn, on the route it was filed for (loop/proof.ts): no reply, pause, nudge or retry.
     const proof = row.executor?.proof;
     if (proof) return runProof(a, { store, provider }, proof, (name) => run(a, name, { ...ask, model: proof.route.model, effort: proof.route.effort, prompt: p.prompt, fullPrompt: p.fullPrompt }, { once: true }));
@@ -403,7 +413,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // the attempt began with.
     const live = (await store.tx((tx) => readContext(tx, a))).tools;
     const served = codexTools(live, false);
-    const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web: searchesWeb(live) };
+    // A thread resumes only under the tool set it began with: a bound run's set names its policy, so no session started under
+    // another policy (or none) is ever resumed by it.
+    const policy = await store.tx((tx) => attemptPolicy(tx, a));
+    const launchedAsk: AgentRunAsk = { ...ask, tools: [...threadTools(served), ...(isBound(policy) ? [{ name: `policy:${policy.id}`, core: true }] : [])], catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web: searchesWeb(live) };
     // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
     // step, so a run already launched is collected whatever the provider is now.
     let launched: z.infer<typeof Launched>;

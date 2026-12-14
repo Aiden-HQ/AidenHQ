@@ -15,5 +15,5 @@ export { admitClaim, admitLine, type ClaimRef } from "./admit.ts"; // test seam:
 export { type AdmitDecision, type AdmitFacts } from "./decide-admit.ts"; // test seam: Lane 0 contract; admission's pure core (L8)
 export { eligibleOffers, resolveOffers } from "./offers.ts"; // test seam: Lane 0 contract; the services card (L3) and admission (L8)
 export { principalOf } from "./principal.ts"; // test seam: Lane 0 contract; verified principals (L4)
-export { audienceOf, type Member } from "./audience.ts"; // test seam: Lane 0 contract; the conversation's audience (L4, L5)
+export { AUDIENCE_FRESH_MS, audienceFacts, audienceOf, deliverable, type Member } from "./audience.ts"; // test seam: Lane 0 contract; the conversation's audience (L4, L5)
 export { admitLimits } from "./limits.ts"; // test seam: Lane 0 contract; admission's limits (L7, L8)

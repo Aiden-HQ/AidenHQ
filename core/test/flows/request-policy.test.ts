@@ -1,8 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeDigest } from "@aidenhq/core-sdk";
 import { AskAudience, PrincipalFacts, WriteId, type AgentId } from "../../src/kinds/index.ts";
-import { admitClaim, admitLine, admitLimits, audienceOf, eligibleOffers, principalOf, resolveOffers } from "../../src/policy/index.ts";
-import { loadOutsiderContext } from "../../src/loop/index.ts";
+import { admitClaim, admitLine, admitLimits, eligibleOffers, principalOf, resolveOffers } from "../../src/policy/index.ts";
 import { createTask } from "../../src/work/index.ts";
 import { servicesWorld, type ServicesWorld } from "../services-world.ts";
 
@@ -188,7 +187,8 @@ test("the kernel's capabilities and the web carry their declarations", async () 
   expect(await s.q("select 1 from core.grants where workspace_id = $1 and connection = 'core' and tool in ('answer', 'leave_message', 'request_status')", [s.ws])).toEqual([]);
 });
 
-test("the admission, offer, identity, audience, limit and context stubs answer today's behaviour", async () => {
+// The audience and the outsider context are real (L5): test/flows/outsider-context.test.ts.
+test("the admission, offer, identity and limit stubs answer today's behaviour", async () => {
   const p = await s.policy(agent, { conversation: "stub|1" });
   const claim = { id: "c", kind: "summon" as const, connection: "slack", conversation: "slack|T1|C1|1.0", message: "m", agent, sender: { issuer: "slack:T1", id: "U1" }, policy: null };
   await s.tx(async (w) => {
@@ -196,10 +196,8 @@ test("the admission, offer, identity, audience, limit and context stubs answer t
     expect(await admitClaim(w.tx, w.ws, { ...claim, kind: "represent" })).toEqual({ kind: "close" });
     expect(await admitLine(w.tx, w.ws, claim, "a")).toEqual({ kind: "legacy" });
     expect(await principalOf(w.tx, w.ws, { issuer: "slack:T1", id: "U1" })).toMatchObject({ email: null, team: false, verifiedAt: null });
-    expect(await audienceOf(w.tx, w.ws, "slack|T1|C1|1.0")).toEqual([]);
     expect(await resolveOffers(w.tx, w.ws, agent)).toEqual([]);
     expect(await eligibleOffers(w.tx, w.ws, agent, p.principal, [])).toEqual([]);
     expect(await admitLimits(w.tx, w.ws, { sender: "s", conversation: null })).toEqual({ ok: true });
-    expect(await loadOutsiderContext(w.tx, w.ws, p, { now: new Date(0) })).toEqual({ brief: "", now: new Date(0).toISOString(), tools: [], lines: [] });
   });
 });

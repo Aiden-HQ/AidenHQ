@@ -22,7 +22,7 @@ export const NOTICE_MAX = 6000;
 const BATCH = 20;
 const RUN_MAX = 200;
 
-const Owed = z.object({ revision: z.coerce.bigint(), to_rev: z.coerce.bigint(), sender: Actor, authority: Authority, tools: z.array(z.string()).nullable(), comment_id: z.string().nullable(), body: z.string().nullable(), operator: z.boolean().nullable() });
+const Owed = z.object({ revision: z.coerce.bigint(), to_rev: z.coerce.bigint(), sender: Actor, authority: Authority, tools: z.array(z.string()).nullable(), comment_id: z.string().nullable(), body: z.string().nullable(), operator: z.boolean().nullable(), root: z.string().nullable() });
 type Owed = z.infer<typeof Owed>;
 type Held = { ws: WorkspaceId; item: string | null; sandbox: string; ref: Pick<AttemptRef, "agent" | "task" | "attempt" | "authority"> };
 
@@ -30,15 +30,19 @@ type Held = { ws: WorkspaceId; item: string | null; sandbox: string; ref: Pick<A
 async function owed(tx: Tx, c: Held): Promise<Owed[]> {
   if (!c.item) return [];
   const { rows } = await tx.query(
-    `select n.revision, wi.to_rev, n.sender, n.authority, n.tools, n.comment_id, c.body, c.operator
+    `select n.revision, wi.to_rev, n.sender, n.authority, n.tools, n.comment_id, c.body, c.operator, ip.root_id as root
      from core.pending p
      join core.work_items wi on wi.workspace_id = p.workspace_id and wi.id = p.item and wi.state = 'open'
      join core.inputs n on n.workspace_id = p.workspace_id and n.agent_id = p.agent_id and n.task_id = p.task_id and n.revision > wi.to_rev
      left join core.comments c on c.workspace_id = n.workspace_id and c.id = n.comment_id
+     left join core.request_policies ip on ip.workspace_id = n.workspace_id and ip.id = n.policy_id
      where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 and p.item = $4 and p.live_run = $5
      order by n.revision limit $6`,
     [c.ws, c.ref.agent, c.ref.task, c.item, c.ref.attempt, RUN_MAX],
   );
+  // A bound run (answering someone other than the owner) reads only inputs of its own policy's root: any other ends it.
+  const run = (await tx.query("select p.root_id, p.kind from core.attempts a join core.request_policies p on p.workspace_id = a.workspace_id and p.id = a.policy_id where a.workspace_id = $1 and a.id = $2", [c.ws, c.ref.attempt])).rows[0];
+  const boundRoot = run && run.kind !== "background" ? z.string().parse(run.root_id) : null;
   const out: Owed[] = [];
   let want: bigint | undefined;
   for (const r of rows) {
@@ -47,7 +51,8 @@ async function owed(tx: Tx, c: Held): Promise<Owed[]> {
     // A gap, another kind of input, words with nothing to say, a recipe scope (it would narrow a run already under way) or less
     // authority than the run holds ends the run: that one and what follows wait.
     const lowers = o.authority === "external" && c.ref.authority === "owner";
-    if (o.revision !== want || o.tools !== null || lowers || o.comment_id === null || o.body === null || !stripHidden(o.body).trim()) break;
+    const foreign = boundRoot !== null && o.root !== boundRoot;
+    if (o.revision !== want || o.tools !== null || lowers || foreign || o.comment_id === null || o.body === null || !stripHidden(o.body).trim()) break;
     out.push(o);
     want++;
   }

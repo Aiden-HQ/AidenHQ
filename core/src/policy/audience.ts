@@ -1,18 +1,143 @@
-import type { Delivery, PolicyCall, Principal, RequestPolicy, Tier, WorkspaceId } from "../kinds/index.ts";
+import { z } from "zod";
+import { read } from "../events/index.ts";
+import { Principal, type Delivery, type PolicyCall, type RequestPolicy, type Tier, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
-// Who can see a bound run's answer. Lane 0 stubs: everyone is `anyone`, and every reply is deliverable.
+// Who can see a bound run's answer, from the members snapshot the settle run records at each admission (`core.ask_audiences`,
+// read with the identity source's facts in `core.principal_facts`). Without a fresh snapshot the audience is what the ask's own
+// event proves, and that fails closed: a group's other members are unknown, so `anyone`; only a direct conversation with the
+// agent or the owner is the asker alone. Delivery needs a fresh snapshot.
 
 export type Member = { principal: Principal; agent: boolean };
+
+/** How long a members snapshot stands for the conversation: an older one is looked up again at the next admission. */
+export const AUDIENCE_FRESH_MS = 30 * 60_000;
+
+// Stand-ins for the identity source's rule (`isTeam`, `teamIdentity` in ./principal.ts, from the identity lane): nobody is team yet.
+const teamIdentity = async (_tx: Tx, _ws: WorkspaceId): Promise<{ issuer: string; org: string } | null> => null;
+const isTeam = (_f: { issuer: string; member: boolean; guest: boolean; org: string | null; verified_at: Date }, _identity: { issuer: string; org: string } | null, _now: Date): boolean => false;
+
+/** A recipient as releases name them: `<issuer>:<id>`. */
+const recipientKey = (p: Pick<Principal, "subject">): string => `${p.subject.issuer}:${p.subject.id}`;
+
+const anyone = (issuer: string, id: string, f: { verifiedAt?: string | null; org?: string | null; email?: string | null } = {}): Principal => ({ subject: { issuer, id }, represents: null, org: f.org ?? null, email: f.email ?? null, team: false, verifiedAt: f.verifiedAt ?? null, delegation: null });
+// The member the fallback cannot name: everyone else who may be in a group. Never team, never a recipient a release names.
+const UNKNOWN: Member = { principal: anyone("aidenhq", "unknown-members"), agent: false };
+// Ours: the agent addressed, or the owner in a direct message to them.
+const OURS: Member = { principal: { ...anyone("aidenhq", "ours"), team: true }, agent: true };
+
+const SnapRow = z.object({ ask_id: z.uuid(), issuer: z.string(), subject: z.string(), is_agent: z.boolean(), fetched_at: z.date(), member: z.boolean().nullable(), guest: z.boolean().nullable(), org: z.string().nullable(), email: z.string().nullable(), verified_at: z.date().nullable() });
+type Snapshot = { ask: string; at: Date; members: Member[] };
+
+/** The newest members snapshot among the asks `where` selects, with each member's identity facts; undefined when none. */
+async function snapshot(tx: Tx, ws: WorkspaceId, where: { sql: string; args: unknown[] }, now: Date): Promise<Snapshot | undefined> {
+  const { rows } = await tx.query(
+    `with newest as (select a.ask_id from core.ask_audiences a join core.asks k on k.workspace_id = a.workspace_id and k.id = a.ask_id
+                     where a.workspace_id = $1 and ${where.sql} order by a.fetched_at desc limit 1)
+     select a.ask_id, a.issuer, a.subject, a.is_agent, a.fetched_at, f.member, f.guest, f.org, f.email, f.verified_at from core.ask_audiences a
+     join newest n on n.ask_id = a.ask_id
+     left join core.principal_facts f on f.workspace_id = a.workspace_id and f.issuer = a.issuer and f.subject = a.subject
+     where a.workspace_id = $1 order by a.issuer, a.subject`,
+    [ws, ...where.args],
+  );
+  const snap = rows.map((r) => SnapRow.parse(r));
+  const first = snap[0];
+  if (!first) return undefined;
+  const identity = await teamIdentity(tx, ws);
+  const members = snap.map((r): Member => {
+    const team = r.member !== null && r.guest !== null && r.verified_at !== null && isTeam({ issuer: r.issuer, member: r.member, guest: r.guest, org: r.org, verified_at: r.verified_at }, identity, now);
+    return { principal: { ...anyone(r.issuer, r.subject, { verifiedAt: r.verified_at?.toISOString() ?? null, org: r.org, email: r.email }), team }, agent: r.is_agent };
+  });
+  return { ask: first.ask_id, at: first.fetched_at, members };
+}
+const fresh = (s: Snapshot | undefined, now: Date): s is Snapshot => s !== undefined && now.getTime() - s.at.getTime() <= AUDIENCE_FRESH_MS;
+
+const AskRow = z.object({ principal: Principal, first_position: z.coerce.bigint() });
+const Direct = z.looseObject({ addressing: z.looseObject({ conversation: z.enum(["direct", "group", "channel"]).nullable() }).optional() });
+/** The audience the conversation's newest ask proves by itself: in a direct conversation the asker and us, elsewhere the asker and unknown others. */
+async function provenBy(tx: Tx, ws: WorkspaceId, conversation: string): Promise<Member[]> {
+  const { rows } = await tx.query("select principal, first_position from core.asks where workspace_id = $1 and conversation = $2 order by at desc, first_position desc limit 1", [ws, conversation]);
+  if (!rows[0]) return [];
+  const ask = AskRow.parse(rows[0]);
+  const e = (await read(tx, ws, ask.first_position - 1n, { limit: 1 })).rows[0];
+  // An ask is recorded only by the router, from an attesting connection, so its event's addressing is the connection's word.
+  const direct = e?.position === ask.first_position && Direct.safeParse(e.body).data?.addressing?.conversation === "direct";
+  return [{ principal: ask.principal, agent: false }, direct ? OURS : UNKNOWN];
+}
+
 /** The conversation's current members with their principal facts (for mail: the ask's From, To and Cc). */
-export async function audienceOf(_tx: Tx, _ws: WorkspaceId, _conversation: string): Promise<Member[]> {
-  return [];
+export async function audienceOf(tx: Tx, ws: WorkspaceId, conversation: string, now = new Date()): Promise<Member[]> {
+  const snap = await snapshot(tx, ws, { sql: "k.conversation = $2", args: [conversation] }, now);
+  return fresh(snap, now) ? snap.members : provenBy(tx, ws, conversation);
 }
+
+/** The lowest tier among the people in an audience; nobody known is `anyone`. */
+const floorOf = (members: Member[]): Tier => {
+  const people = members.filter((m) => !m.agent);
+  return people.length > 0 && people.every((m) => m.principal.team) ? "team" : "anyone";
+};
+/** Whether the people in an audience are exactly one verified principal (the asker): a personal projection may go only there. */
+const oneToOneWith = (members: Member[], principal: Principal): boolean => {
+  const people = members.filter((m) => !m.agent);
+  return people.length === 1 && people[0] !== undefined && recipientKey(people[0].principal) === recipientKey(principal) && people[0].principal.verifiedAt !== null && principal.verifiedAt !== null;
+};
+
+const policyAsks = { sql: "k.policy_id in (select id from core.request_policies where workspace_id = $1 and root_id = $2)" };
 /** The conversation's audience as a bound call is decided on: its lowest tier, and whether it is a verified one-to-one with the principal. */
-export async function audienceFacts(_tx: Tx, _ws: WorkspaceId, _policy: RequestPolicy): Promise<{ floor: Tier; oneToOne: boolean }> {
-  return { floor: "anyone", oneToOne: false };
+export async function audienceFacts(tx: Tx, ws: WorkspaceId, policy: RequestPolicy, now = new Date()): Promise<{ floor: Tier; oneToOne: boolean }> {
+  const snap = await snapshot(tx, ws, { ...policyAsks, args: [policy.root] }, now);
+  const members = fresh(snap, now) ? snap.members : policy.conversation === null ? [] : await provenBy(tx, ws, policy.conversation);
+  return { floor: floorOf(members), oneToOne: oneToOneWith(members, policy.principal) };
 }
-/** Re-reads a bound reply's actual recipients and checks every release the run could have seen against them. */
-export async function deliverable(_tx: Tx, _ws: WorkspaceId, _policy: RequestPolicy, _call: PolicyCall): Promise<Delivery> {
+
+const ReleaseRow = z.object({ id: z.string(), tier: z.enum(["team", "anyone"]), recipients: z.array(z.string()).nullable() });
+const Pointer = z.looseObject({ arg: z.string() });
+const Recipients = z.looseObject({ verify: z.looseObject({ recipient: z.union([Pointer, z.array(Pointer)]).optional() }).optional() });
+
+/** The recipients a send's prepared arguments name (the tool's declared `verify.recipient` arguments: mail's To and Cc), lowercased. */
+async function preparedRecipients(tx: Tx, ws: WorkspaceId, call: PolicyCall): Promise<string[] | null> {
+  const { rows } = await tx.query("select sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
+  const r = Recipients.safeParse(rows[0]?.sends ?? {}).data?.verify?.recipient;
+  if (r === undefined) return null;
+  const args = z.record(z.string(), z.unknown()).catch({}).parse(call.args);
+  return (Array.isArray(r) ? r : [r]).flatMap((p) => {
+    const v = args[p.arg];
+    return (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  });
+}
+
+/**
+ * Re-reads a bound reply's actual recipients and checks every release the run could have seen against them: its own, those of
+ * earlier attempts of the same policy (a resumed session) and of its children. Each recipient must meet a release's tier and,
+ * where the release names recipients, be one of them. The recipients are the ask's members snapshot (fresh, else refused); a
+ * send that names its recipients (mail) may name none beyond them.
+ */
+export async function deliverable(tx: Tx, ws: WorkspaceId, policy: RequestPolicy, call: PolicyCall): Promise<Delivery> {
+  const now = new Date();
+  const snap = call.ask !== null ? await snapshot(tx, ws, { sql: "a.ask_id = $2", args: [call.ask] }, now) : await snapshot(tx, ws, { ...policyAsks, args: [policy.root] }, now);
+  if (!snap) return { ok: false, why: "nobody has looked up who is in this conversation, so the reply cannot be checked against its audience" };
+  if (!fresh(snap, now)) return { ok: false, why: "who is in this conversation was last looked up too long ago to send this reply" };
+  let people = snap.members.filter((m) => !m.agent);
+  const named = await preparedRecipients(tx, ws, call);
+  if (named !== null) {
+    const known = new Map(people.map((m) => [m.principal.subject.id.trim().toLowerCase(), m]));
+    const beyond = named.filter((n) => !known.has(n));
+    if (beyond.length) return { ok: false, why: `the reply is addressed to ${beyond.length} recipient(s) beyond the people who asked` };
+    people = named.flatMap((n) => {
+      const m = known.get(n);
+      return m ? [m] : [];
+    });
+  }
+  const { rows } = await tx.query(
+    "select r.id, r.tier, r.recipients from core.request_releases r join core.request_policies p on p.workspace_id = r.workspace_id and p.id = r.policy_id where r.workspace_id = $1 and p.root_id = $2 order by r.id",
+    [ws, policy.root],
+  );
+  for (const r of rows.map((x) => ReleaseRow.parse(x))) {
+    for (const m of people) {
+      const key = recipientKey(m.principal);
+      if (r.tier === "team" && !m.principal.team) return { ok: false, why: `${key} may not see what the service looked up for the team` };
+      if (r.recipients !== null && !r.recipients.includes(key)) return { ok: false, why: `${key} is not one of the people what the service looked up may go to` };
+    }
+  }
   return { ok: true };
 }
