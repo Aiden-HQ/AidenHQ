@@ -328,7 +328,7 @@ test("a binary that replaced itself runs the same command again by the new binar
     writeFileSync(
       main,
       `import { renameSync } from "node:fs";
-import { rerunSelf } from ${JSON.stringify(join(import.meta.dir, "../../src/updater/run.ts"))};
+import { rerunSelf } from ${JSON.stringify(join(import.meta.dir, "../../src/updater/index.ts"))};
 renameSync(${JSON.stringify(join(dir, "replacement"))}, ${JSON.stringify(bin)});
 // Read only now, as a binary that reads its path late would: on Linux this is \`<path> (deleted)\`.
 process.exit(rerunSelf(process.execPath, process.argv.slice(2)));`,
