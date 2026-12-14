@@ -76,7 +76,7 @@ type AudienceMember = Facts & { subject: string; agent: boolean };
  * their facts, and whether that is all of them. Our own bots are `agent`. Only the bot's own workspace is read: elsewhere it
  * refuses, and the kernel keeps no audience. The owner's own direct message is the owner and the one other person in it.
  */
-export async function conversationAudience(input: unknown, ctx: Host, account = "default"): Promise<{ members: AudienceMember[]; complete: boolean }> {
+export async function conversationAudience(input: unknown, ctx: Host, account = "default"): Promise<{ members: AudienceMember[]; complete: boolean; whole: boolean }> {
   const parts = (isObj(input) ? (str(input.conversation) ?? "") : "").split("|");
   const team = parts[1] ?? "";
   const channel = (parts[2] ?? "").split(":").at(-1) ?? "";
@@ -84,8 +84,9 @@ export async function conversationAudience(input: unknown, ctx: Host, account = 
   const home = await homeOf(ctx);
   if (team !== home.team) throw new Refused("only the instance bot's own workspace can say who is in a conversation");
   const entry = parts[4] ?? "";
-  const { ids, complete: whole } = entry === "" && channel.startsWith("D") ? { ids: await ownerDm(ctx, account, home, channel), complete: true } : await memberIds(ctx, channel, entry);
-  let complete = whole;
+  const read = entry === "" && channel.startsWith("D") ? { ids: await ownerDm(ctx, account, home, channel), complete: true, closed: true } : await memberIds(ctx, channel, entry);
+  const { ids } = read;
+  let complete = read.complete;
   const ours = await ourBots(ctx);
   const listed: AudienceMember[] = [];
   for (const id of ids.slice(0, AUDIENCE_MAX)) {
@@ -96,7 +97,8 @@ export async function conversationAudience(input: unknown, ctx: Host, account = 
     }
     listed.push({ subject: id, agent: ours.has(id), ...(ours.has(id) ? { member: false, guest: false, org: null, email: null, ns: home.team } : await lookUp(ctx, home, id)) });
   }
-  return { members: listed, complete: complete && ids.length <= AUDIENCE_MAX };
+  const all = complete && ids.length <= AUDIENCE_MAX;
+  return { members: listed, complete: all, whole: all && read.closed };
 }
 
 /**
@@ -118,22 +120,27 @@ async function ownerDm(ctx: Host, account: string, home: Home, channel: string):
 
 // Everyone `conversations.members` lists, read as the instance's bot, or as the agent app a conversation came in through (it
 // may be one only that app's bot is in).
-async function memberIds(ctx: Host, channel: string, entry: string): Promise<{ ids: string[]; complete: boolean }> {
+async function memberIds(ctx: Host, channel: string, entry: string): Promise<{ ids: string[]; complete: boolean; closed: boolean }> {
   const app = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from mod_slack.agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
   const agent = typeof app?.agent === "string" ? app.agent : undefined;
   if (entry.startsWith(APP_ENTRY) && !agent) throw new Refused("that conversation's Slack app is no longer connected");
-  const members = (params: Record<string, string>) => (agent ? appApi(ctx, agent, "conversations.members", params) : botCall(ctx, "conversations.members", params));
+  const api = (method: string, params: Record<string, string>) => (agent ? appApi(ctx, agent, method, params) : botCall(ctx, method, params));
+  // Closed: only its members can read it (a DM, a group DM, a private channel), so the list is the whole readership. A public
+  // channel, or one Slack won't describe, is not.
+  // ignore: a conversation Slack won't describe is read as open, never as closed
+  const info = await api("conversations.info", { channel }).then((r) => r.channel, () => undefined);
+  const closed = isObj(info) && info.id === channel && (info.is_im === true || info.is_mpim === true || info.is_private === true);
   const ids: string[] = [];
   let cursor = "";
   for (;;) {
-    const page = await members({ channel, limit: "200", ...(cursor ? { cursor } : {}) });
+    const page = await api("conversations.members", { channel, limit: "200", ...(cursor ? { cursor } : {}) });
     // A page without its list is no answer: a list read as empty would look complete.
     if (!Array.isArray(page.members)) throw new Error("slack conversations.members answered without members");
     // An entry that is no id string is someone the list can't name: it stays in the count, so the audience reads incomplete.
     for (const u of page.members) ids.push(typeof u === "string" ? u : "");
     cursor = isObj(page.response_metadata) ? (str(page.response_metadata.next_cursor) ?? "") : "";
-    if (ids.length > AUDIENCE_MAX) return { ids, complete: false };
-    if (!cursor) return { ids, complete: true };
+    if (ids.length > AUDIENCE_MAX) return { ids, complete: false, closed };
+    if (!cursor) return { ids, complete: true, closed };
   }
 }
 

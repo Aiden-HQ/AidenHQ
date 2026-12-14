@@ -43,7 +43,7 @@ test("a deleted user, a bot or nobody is no member", () => {
 });
 
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: JSON.stringify(v) });
-function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { malformed?: boolean; me?: Record<string, unknown>; dm?: Record<string, unknown>; botTeam?: string } = {}) {
+function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { malformed?: boolean; me?: Record<string, unknown>; dm?: Record<string, unknown>; botTeam?: string; channel?: Record<string, unknown> } = {}) {
   const calls: string[] = [];
   const tokens: string[] = [];
   const ctx: Host = {
@@ -64,6 +64,7 @@ function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { m
           const user = users[u.searchParams.get("user") ?? ""];
           return reply(user === undefined ? { ok: false, error: "user_not_found" } : user === "down" ? { ok: false, error: "internal_error" } : { ok: true, user });
         }
+        if (method === "conversations.info") return reply({ ok: true, channel: { id: u.searchParams.get("channel"), is_channel: true, is_private: false, ...o.channel } });
         if (method === "conversations.members") {
           const page = Number(u.searchParams.get("cursor") || 0);
           if (o.malformed) return reply({ ok: true });
@@ -188,4 +189,16 @@ test("the kernel's audience read reaches the module's answer on the owner's sign
   } finally {
     await h.close();
   }
+});
+
+test("only a conversation nobody outside it can read is whole", async () => {
+  // A public channel with only the asker and our bot in it: anyone in the workspace can still read it.
+  const open = await conversationAudience({ conversation: "slack|T1|C1|1.0" }, slack({ UANN: person() }, [["UANN", "UBOT"]]).ctx);
+  expect(open).toMatchObject({ complete: true, whole: false });
+  // A private channel's members are its readers.
+  expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN", "UBOT"]], { channel: { is_private: true } }).ctx)).toMatchObject({ whole: true });
+  // A conversation Slack won't describe, or describes as another one, is not.
+  expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN"]], { channel: { is_private: true, id: "G2" } }).ctx)).toMatchObject({ whole: false });
+  // The owner's own DM is whole.
+  expect(await conversationAudience({ conversation: "slack|T1|D9|1.0" }, slack({ UCOLL: person({ id: "UCOLL" }), UOWNER: person({ id: "UOWNER" }) }).ctx)).toMatchObject({ complete: true, whole: true });
 });

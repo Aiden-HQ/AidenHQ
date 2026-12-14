@@ -11,7 +11,8 @@ export const UNLISTED = "*";
 
 const Member = IdentityAnswer.extend({ subject: z.string().min(1).max(200), agent: z.boolean() });
 /** The audience tool's answer: the members, and whether that is all of them. */
-const AudienceAnswer = z.object({ members: z.array(Member).max(1000), complete: z.boolean() });
+// `whole`: the members are everyone who can read the conversation (a direct message, a private one); never a public channel.
+const AudienceAnswer = z.object({ members: z.array(Member).max(1000), complete: z.boolean(), whole: z.boolean().default(false) });
 
 export type AudienceDeps = IdentityDeps & { audienceOf(connection: string): string | undefined };
 
@@ -40,13 +41,15 @@ export async function refreshAudience(d: AudienceDeps, ws: WorkspaceId, policy: 
   // Only the identity source states who is a member; anyone else's answer only lists who is there.
   const attests = d.identityOf(connection) !== undefined;
   const at = d.now();
+  // Only the identity source's word that the list is the whole readership counts, and only for a list it calls complete.
+  const whole = attests && got.data.complete && got.data.whole;
   await d.store.tx(async (tx) => {
     await tx.query("delete from core.ask_audiences where workspace_id = $1 and ask_id = $2", [ws, ask]);
     const members = [...got.data.members.map((m) => ({ issuer: `${connection}:${m.ns}`, subject: m.subject, agent: m.agent, facts: m })), ...(got.data.complete ? [] : [{ issuer: `${connection}:*`, subject: UNLISTED, agent: false, facts: undefined }])];
     for (const m of members) {
       await tx.query(
-        "insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject, is_agent, fetched_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict (workspace_id, ask_id, issuer, subject) do nothing",
-        [ws, policy.id, ask, m.issuer, m.subject, m.agent, at],
+        "insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject, is_agent, whole, fetched_at) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (workspace_id, ask_id, issuer, subject) do nothing",
+        [ws, policy.id, ask, m.issuer, m.subject, m.agent, whole, at],
       );
       // Only a person of the conversation's own namespace: the source never speaks for another workspace's people here.
       if (attests && m.facts && !m.agent && m.facts.ns === ns) await recordFacts(tx, ws, { who: { issuer: m.issuer, id: m.subject }, answer: m.facts, at });
