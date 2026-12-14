@@ -399,6 +399,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         const why = probed.kind === "failed" ? probed.error : probed.kind === "refused" ? probed.why : "no answer";
         const problem = `${c.health?.tool ?? "its probe"} failed: ${why.slice(0, 300)}`;
         // Refused here (a drifted tool, its own arguments, no reader wired) says nothing of the vendor: nothing is written.
+        // An unanswered probe is the vendor not answering: `reportHealth` owns that, after a second one in a row.
+        if (probed.kind === "failed" && !probed.answered) return { ok: false, problem, fix: "it is checked again by itself" };
         if (probed.kind !== "refused") await setProblem(connection, problem, probeAt);
         return { ok: false, problem, fix: "it is checked again by itself" };
       }
