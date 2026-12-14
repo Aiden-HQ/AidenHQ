@@ -64,15 +64,16 @@ The owner chose guidance over gates (2026-12-13): "We trust our models and agent
 
 ## When the advisor is asked (Claude's call, per the owner's "decide at which stages")
 
-1. **Plan, after reading the code and before editing.** For any change beyond an obvious local fix (a one-file change
-   can still change a shared contract):
+1. **Plan, after reading the code and before editing.** Unless the change stays in one file and changes no exported
+   function, type or schema (a test a weaker model can check):
    - send the brief, the plan, the existing helpers and callers found with `rg` (`path:line`), and the rule ids that
      apply;
    - ask for the simplest design that reuses what exists.
 
    This catches a wrong approach and over-built machinery before they cost anything. It is the stage where a strong
    planner with a cheap coder helped most in Aider's measurements.
-2. **Simplify, after the code works and before self-review:**
+2. **Simplify, after the code works and before self-review,** as `publish`'s first step (Engineers reliably run
+   `publish`'s self-review, so the step sits beside it), once per branch, with the same skip test as the plan:
    - send the diff (`git diff origin/<base>...HEAD`) and the plan;
    - ask what can be deleted, merged, made generic, or replaced by existing code.
 
@@ -100,16 +101,14 @@ The draft build steps for `write-code`, which replace today's "Build" list:
 
 > ## Build
 > 1. Read the brief and the repo's instructions. Find the helpers, types and callers you will reuse (`rg -n`).
-> 2. **Plan.** Unless the fix is local and obvious, ask the advisor (`advisor_ask`) for the simplest design: send the
->    brief, your plan, the code you found (`path:line` with excerpts) and the rule ids that apply. Build from its answer
->    when it holds against the code.
+> 2. **Plan.** Ask the advisor (`advisor_ask`) for the simplest design before editing, unless the change stays in one
+>    file and changes no exported function, type or schema: send the brief, your plan, the code you found (`path:line`
+>    with excerpts) and the rule ids that apply. Build from its answer when it holds against the code.
 > 3. **Build the smallest change that meets the brief.** Reuse existing code; one helper, never a copy; generic, never a
->    vendor or case by name. Test at the seam ([R:code.seam-tests]), run the repo's checks, commit.
-> 4. **Simplify** (whenever step 2 applied): send the advisor your plan and the diff (`git diff origin/<base>...HEAD`) and
->    ask what to delete, merge or reuse. Apply what fits, rerun the checks, commit.
-> 5. Load `publish` for self-review and the PR.
+>    vendor or case by name. Test at the seam ([R:code.seam-tests]) and run the repo's checks.
+> 4. Commit and load `publish`: it starts with the advisor's simplify pass, then self-review and the PR.
 
-`publish` gains one step: when review findings point at the design, send the advisor the finding and the relevant
+`publish` gains two steps: the simplify pass first (also before a local module's first `aidenhq apply`), and, when review findings point at the design, send the advisor the finding and the relevant
 patch, and ask what design change would resolve it, instead of patching around it.
 
 ### What gets cut (from Codex's read of the three files)
