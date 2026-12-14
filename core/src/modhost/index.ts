@@ -24,7 +24,7 @@ import { loadSkills, type SkillIndex } from "./skills.ts";
 import { rezoneRoutines, uncoveredRequiredConnection, type Seed } from "./declarations.ts";
 import { TIER } from "./module.ts";
 import { claimPass } from "./claims.ts";
-import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
@@ -788,7 +788,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (refusedAny) await settleDeclarations(store, o.ws, registry.modules, decl.seed, { offers: false });
     }
     // Admission is final: the modules left announce their offers and mark the services' introduction.
-    await settleDeclarations(store, o.ws, registry.modules, decl.seed);
+    await settleServices(store, o.ws);
     if (uncovered.length) {
       await dropCode(uncovered);
       skills = skillIndex();

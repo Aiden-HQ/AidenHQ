@@ -1095,7 +1095,7 @@ const WHO = { team: "your team", anyone: "anyone" } as const;
  * so: no owner narrowing) and says so once; from then on a new offer starts off (writeOffers). With no offer nothing is marked,
  * so the release that ships the first offers is the one that opens them.
  */
-async function settleOffers(tx: Tx, ws: WorkspaceId): Promise<void> {
+export async function settleOffers(tx: Tx, ws: WorkspaceId): Promise<void> {
   if (await introduced(tx, ws)) return;
   const { rows } = await tx.query("select a.id, a.name from core.agents a where a.workspace_id = $1 and a.enabled and a.template is null and exists (select 1 from core.offers o where o.workspace_id = a.workspace_id and o.agent_id = a.id) order by a.name", [ws]);
   const lines: string[] = [];

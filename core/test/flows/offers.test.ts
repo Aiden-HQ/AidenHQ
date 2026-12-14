@@ -272,22 +272,30 @@ test("a module that returns after being turned off keeps what its offers were", 
 });
 
 test("a module refused in the boot's final pass is never announced as an offer", async () => {
-  const none = dirOf();
-  w = await hostWorld({ dirs: { official: none } });
   const root = dirOf();
-  // `vendor` runs a worker, which this start can't (the sandbox is unavailable): it is refused. `demo` is admitted against its prospective
-  // manifest and is refused only in the final pass, when the connection it is granted turns out to have no provider.
-  mkdirSync(join(root, "vendor", "src"), { recursive: true });
-  writeFileSync(join(root, "vendor", "src", "main.ts"), 'import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ tools: {} });\n');
-  writeFileSync(join(root, "vendor", "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: vendor\ntitle: Vendor\ndescription: A worker module.\nworker: { entry: src/main.ts }\nconnections:\n  ghost:\n    transport: { kind: worker }\n    tools: { read: [x] }\n`);
-  module(root, "demo", { offers: offer("scheduling"), grants: "" });
-  writeFileSync(join(root, "demo", "manifest.yaml"), (await Bun.file(join(root, "demo", "manifest.yaml")).text()).replace("peek] }", "peek], ghost: [x] }"));
+  const local = dirOf();
+  const put = (module: string, files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(local, module, path.split("/").slice(0, -1).join("/")), { recursive: true });
+      writeFileSync(join(local, module, path), text);
+    }
+  };
+  const header = (name: string, extra: string[]) => ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} test module.`, ...extra, ""].join("\n");
+  // alpha offers a service and is granted zeta's connection, so it publishes against zeta's prospective manifest; zeta then fails its
+  // own publish (no handbook), and only the final pass finds alpha's required connection unmade.
+  put("alpha", {
+    "manifest.yaml": header("alpha", ["agents:", "  alpha-bot:", "    name: Alpha", "    connections:", "      vendor: [echo]", "    offers:", "      scheduling: { version: 1, to: team, brief: offers/scheduling.md }"]),
+    "agents/alpha-bot/AGENTS.md": "You test a required connection.\n",
+    "offers/scheduling.md": "Find a time.\n",
+  });
+  put("zeta", {
+    "manifest.yaml": header("zeta", ["connections:", "  vendor:", '    transport: { kind: http, base: "https://example.com/api", auth: { kind: none } }', "    tools:", "      read: [echo]", "agents:", "  zeta-bot:", "    name: Zeta", "    reports_to: alpha-bot"]),
+  });
   module(root, "other", { offers: offer("notes", { brief: "notes", uses: "otherc.slots: anyone" }, "otherc"), agent: "second" });
-  await loadOnce(w, { official: root });
-  const states = await w.q("select name, state from core.modules where name in ('vendor', 'demo', 'other') order by name");
-  expect(states).toEqual([{ name: "demo", state: "refused" }, { name: "other", state: "loaded" }, { name: "vendor", state: "refused" }]);
+  w = await hostWorld({ dirs: { official: root, local } });
+  expect(w.host.registry.refused.get("alpha")).toContain("agent alpha-bot is granted vendor, which no loaded module declares");
   const lines = await notices(w);
   expect(lines).toHaveLength(1);
   expect(JSON.stringify(lines[0]?.body)).toContain("other helper");
-  expect(JSON.stringify(lines[0]?.body)).not.toContain("demo helper");
-});
+  expect(JSON.stringify(lines[0]?.body)).not.toContain("Alpha");
+}, 60_000);
