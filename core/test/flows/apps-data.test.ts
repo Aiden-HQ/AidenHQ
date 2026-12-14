@@ -3,12 +3,13 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { type Actor } from "../../src/kinds/index.ts";
-import { close, comment, createTask } from "../../src/work/index.ts";
+import { close, comment, createTask, reopen } from "../../src/work/index.ts";
 import { GATE_HEADER, gateSecret, identityKeys } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { sharedWorld } from "../shared-world.ts";
+import { until } from "../until.ts";
 import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { USERS } from "@aidenhq/core-sdk";
 import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
@@ -1036,10 +1037,14 @@ test("cancelling a task clears its unfinished build records, keeps live ones, an
   expect(await upd({ name: "lookalike-app", title: "Lookalike app", task: lookalike, ...started })).toMatchObject({ stage: "plan" });
   const changed = (await a.events("app.changed")).length;
   await a.tx((x) => close(x, task, "cancelled", a.owner));
-  await a.core.pass();
+  const rows = () => a.mod("select key, stage from <m>.builds order by key");
+  // The cancellation asks for the module's work pass, which reconciles the records against task state.
+  await until("the cancelled builds to clear", async () => {
+    await a.core.pass();
+    return (await rows()).length === 3 || undefined;
+  });
   // The unfinished records of the cancelled task go (both identifier forms); the other task's, the finished one and the
   // lookalike stay.
-  const rows = () => a.mod("select key, stage from <m>.builds order by key");
   expect(await rows()).toEqual([
     { key: "live-app", stage: "live" },
     { key: "lookalike-app", stage: "plan" },
@@ -1054,28 +1059,88 @@ test("cancelling a task clears its unfinished build records, keeps live ones, an
   // One app.changed per removed record, with the same body the build update emits.
   const emitted = (await a.events("app.changed")).slice(changed).map((e) => e.body);
   expect(emitted).toEqual([{ app: "cancelled-app" }, { app: "uuid-app" }]);
-  // A redelivery of the same task.cancelled event returns the same effects once, without touching the surviving rows.
+  // A redelivered task.cancelled event asks for the pass again; the pass's own receipt returns the effects it first owed.
   const cancelled = (await a.events("task.cancelled")).find((e) => e.task_id === task);
   if (!cancelled) throw new Error("no task.cancelled event");
-  const event = { position: String(cancelled.position), kind: "task.cancelled", taskId: String(cancelled.task_id), body: cancelled.body };
-  const invoke = async () => {
+  const cancelledEvent = { position: String(cancelled.position), kind: "task.cancelled", taskId: String(cancelled.task_id), body: cancelled.body };
+  const onCore = async (event: typeof cancelledEvent) => {
     const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_core", { events: [event] }, 30_000);
     if (!("ok" in r)) throw new Error(`on_core: ${JSON.stringify(r)}`);
     return r.value;
   };
-  const effects = [
-    { position: event.position, kind: "emit", event: "app.changed", body: { app: "cancelled-app" } },
-    { position: event.position, kind: "emit", event: "app.changed", body: { app: "uuid-app" } },
-  ];
-  expect(await invoke()).toEqual(effects);
+  expect(await onCore(cancelledEvent)).toEqual([{ position: cancelledEvent.position, kind: "emit", event: "apps-platform.due", body: {} }]);
+  const due = (await a.events("apps-platform.due")).at(-1);
+  if (!due) throw new Error("no apps-platform.due event");
+  const dueEvent = { position: String(due.position), kind: "apps-platform.due", body: due.body };
+  const onPreviews = async () => {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [dueEvent] }, 30_000);
+    if (!("ok" in r)) throw new Error(`on_previews: ${JSON.stringify(r)}`);
+    return r.value;
+  };
+  expect(await onPreviews()).toEqual([
+    { position: dueEvent.position, kind: "emit", event: "app.changed", body: { app: "cancelled-app" } },
+    { position: dueEvent.position, kind: "emit", event: "app.changed", body: { app: "uuid-app" } },
+  ]);
   expect(await rows()).toEqual([
     { key: "live-app", stage: "live" },
     { key: "lookalike-app", stage: "plan" },
     { key: "other-app", stage: "plan" },
   ]);
   expect((await a.events("app.changed")).length).toBe(changed + 2);
+  // A cancelled task never gets a new or changed record: a late first update is refused for both identifier forms.
+  expect(await upd({ name: "late-app", title: "Late app", task: `T-${n}`, ...started })).toMatchObject({ ok: false, error: expect.stringContaining("is cancelled") });
+  expect(await upd({ name: "late-uuid", title: "Late uuid", task, ...started })).toMatchObject({ ok: false, error: expect.stringContaining("is cancelled") });
+  expect((await rows()).map((r) => r.key)).not.toContain("late-app");
+  // A finished record stays history: its late details may still be recorded.
+  expect(await upd({ name: "live-app", checks: { live: true } })).toMatchObject({ stage: "live", checks: { live: true } });
+  // A task reopened before the cancellation reaches the work pass is active again: its unfinished record stays and can be updated.
+  const resumed = await newTask("resume the build");
+  const rn = await numberOf(resumed);
+  expect(await upd({ name: "resumed-app", title: "Resumed app", task: `T-${rn}`, ...started })).toMatchObject({ stage: "plan" });
+  await a.tx(async (x) => {
+    await close(x, resumed, "cancelled", a.owner);
+    await reopen(x, resumed, { by: a.owner, authority: "owner" });
+  });
+  await a.core.pass();
+  await a.core.pass();
+  expect(await rows()).toContainEqual({ key: "resumed-app", stage: "plan" });
+  expect(await upd({ name: "resumed-app", stage: "build" })).toMatchObject({ stage: "build" });
   // The cancelled record no longer blocks a new build of the app under another task.
   expect(await upd({ name: "cancelled-app", title: "Cancelled app", task: `T-${m}`, ...started })).toMatchObject({ stage: "plan", task: `T-${m}` });
+}, 120_000);
+
+test("an upgrade reconciles unfinished builds for tasks cancelled before the subscription existed", async () => {
+  const a = await dataWorld();
+  const as = (agent: string, module = "apps-platform") => a.as(agent, module);
+  const upd = (args: Record<string, unknown>, by = as("app-maintainer")) => a.write("app_build_update", args, by) as Promise<Record<string, unknown>>;
+  const newTask = (title: string) => a.tx((x) => createTask(x, { title, assignee: { user: a.ownerId }, by: a.owner, authority: "owner" }));
+  const numberOf = async (id: string) => Number((await a.q("select number from core.tasks where id = $1", [id]))[0]?.number);
+  const started = { builder: "fleet" };
+  const cancelled = await newTask("cancelled before the upgrade");
+  const active = await newTask("still building");
+  const cn = await numberOf(cancelled);
+  const an = await numberOf(active);
+  // Existing unfinished records in both identifier forms, a finished record, and one under an active task.
+  expect(await upd({ name: "stale-app", title: "Stale app", task: `T-${cn}`, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "stale-uuid", title: "Stale uuid", task: cancelled, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "live-stale", title: "Live stale", task: `T-${cn}`, stage: "live", ...started })).toMatchObject({ stage: "live" });
+  expect(await upd({ name: "active-app", title: "Active app", task: `T-${an}`, ...started })).toMatchObject({ stage: "plan" });
+  // Mark the task cancelled without an event, as a cancellation from before the subscription was installed.
+  await a.q("update core.tasks set status = 'cancelled' where workspace_id = $1 and id = $2", [a.ws, cancelled]);
+  const changed = (await a.events("app.changed")).length;
+  // The minute previews tick runs the work pass, which reconciles the existing records against task state.
+  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "9001", kind: "apps-platform.tick", body: { name: "previews" } }] }, 30_000);
+  if (!("ok" in r)) throw new Error(`on_previews: ${JSON.stringify(r)}`);
+  const rows = () => a.mod("select key, stage from <m>.builds order by key");
+  expect(await rows()).toEqual([
+    { key: "active-app", stage: "plan" },
+    { key: "live-stale", stage: "live" },
+  ]);
+  const emitted = (r.value as { position: string; kind: string; event?: string; body?: { app?: string } }[])
+    .filter((e) => e.kind === "emit" && e.event === "app.changed")
+    .map((e) => e.body?.app);
+  expect(emitted).toEqual(["stale-app", "stale-uuid"]);
+  expect((await a.events("app.changed")).length).toBe(changed);
 }, 120_000);
 
 test("the owner's Claude reads the sources it builds on, and reports its build as the Claude builder", async () => {
