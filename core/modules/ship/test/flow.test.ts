@@ -216,15 +216,24 @@ const tickNow = async (w: GithubWorld) => {
 };
 
 // Waits for what a later Ship tick reaches: a daily duty a pass cut short asks for `ship.due` (which runs no daily duty), and the
-// next tick continues it as the kernel's minute tick does live. Each attempt re-arms the yearly cron at a due slot
-// (`tick:<name>:<slot>`); a second between attempts moves the slot on, so every tick is a fresh one.
+// next tick continues it as the kernel's minute tick does live. It reads the wait first, so a reached one leaves no tick in flight,
+// then arms one fresh tick and waits for its delivery before arming another. Each arm's slot is taken from the world's clock and
+// moved a millisecond on, so `tick:<name>:<slot>` is unique without waiting out wall time.
+let tickArms = 0;
 const tickUntil = <T>(w: GithubWorld, what: string, fn: () => Promise<T | undefined | false>, ms = 60_000) =>
   until(what, async () => {
-    await w.h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '2 days'");
-    await w.h.q("update core.module_ticks set next_at = clock_timestamp() - interval '1 second' where module = 'ship'");
     const v = await fn();
     if (v !== undefined && v !== false) return v;
-    await Bun.sleep(1_000); // sleep: the next tick needs a later slot, and the kernel's scheduler posts due ticks on its own pass
+    await w.h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '2 days'");
+    const at = w.h.clock.frozenAt ?? Date.now() + w.h.clock.offsetMs;
+    const slot = new Date(at - 60_000 + tickArms++).toISOString();
+    await w.h.q("update core.module_ticks set cron = '0 0 1 1 *', next_at = $1 where module = 'ship'", [slot]);
+    // Kick the kernel's loops by hand: this scheduler pass posts the tick, then the consumer pass hands it to Ship.
+    await w.h.core.pass();
+    const tick = (await w.h.q("select position from events.log where kind = 'ship.tick' order by position desc limit 1"))[0]?.position;
+    await w.h.core.pass();
+    // The subscription's move past the tick proves Ship processed it (its effects commit with that move).
+    if (tick !== undefined) await until("Ship to deliver the tick", async () => ((await w.h.q("select 1 from core.subscriptions where filter->>'connection' = 'ship' and position >= $1", [tick])).length ? true : undefined), 30_000);
     return undefined;
   }, ms);
 
