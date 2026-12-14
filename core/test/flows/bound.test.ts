@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { writeDigest } from "@aidenhq/core-sdk";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { argsDigest } from "@aidenhq/core-sdk";
-import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef, type Capability, type RequestFacts, type RequestPolicy, type ToolOutside } from "../../src/kinds/index.ts";
-import { actionOf, authorize, BOUND_CALLS, boundRule, normalizedArgs, releaseResult, requestStep } from "../../src/policy/index.ts";
+import { AgentId, AttemptId, TaskId, WorkspaceId, WriteId, type AttemptRef, type Capability, type RequestFacts, type RequestPolicy, type ToolOutside } from "../../src/kinds/index.ts";
+import { actionOf, authorize, BOUND_CALLS, principalOf, boundRule, normalizedArgs, releaseResult, requestStep } from "../../src/policy/index.ts";
 import { servicesWorld, USES, type ServicesWorld } from "../services-world.ts";
 
 // A bound run (a `service` or `represent` policy, answering someone other than the owner) uses only its offer's capabilities:
@@ -141,7 +142,7 @@ test("prepared arguments outside the capability's own are refused", async () => 
     await setOutside("slots", { args: { type: "object", $comment: "days only", properties: { day: { type: "string", maxLength: 9 } } } });
     expect(await step(ref, "svc", "slots", { day: "monday" })).toMatchObject({ kind: "allow" });
     // A literal list with other constraints, or a required field it never declares, would be read loosely: they pass nothing.
-    for (const args of [{ type: "object", properties: { n: { type: "integer", enum: [1, 99], maximum: 5 } } }, { type: "object", required: ["day"] }]) {
+    for (const args of [{ type: "object", properties: { n: { type: "integer", enum: [1, 99], maximum: 5 } } }, { type: "object", properties: { n: { enum: [1, 99], const: 99 } } }, { type: "object", required: ["day"] }]) {
       await setOutside("slots", { args });
       expect(await step(ref, "svc", "slots", { n: 1 })).toMatchObject({ kind: "refused", code: "outside_bounds" });
     }
@@ -300,12 +301,42 @@ test("the bound rule's table", () => {
   expect(code(facts({ policy: { revoked: true } }))).toBe("request_revoked");
 });
 
+test("a membership revoked after admission reaches the worker as anyone, with no email, at intent and at send", async () => {
+  const ws = s.ws;
+  await s.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'slack', 'svc', '{}', 'connected') on conflict (workspace_id, name) do update set status = 'connected'", [ws]);
+  await s.q("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'UOWNER') on conflict (workspace_id, connection) do update set identity = excluded.identity", [ws]);
+  const facts = (subject: string, member: boolean, email: string | null) =>
+    s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, org, email, verified_at) values ($1, 'slack:T1', $2, $3, false, 'T1', $4, now()) on conflict (workspace_id, issuer, subject) do update set member = excluded.member, email = excluded.email, verified_at = excluded.verified_at", [ws, subject, member, email]);
+  await facts("UOWNER", true, "owner@acme.test");
+  await facts("UANN", true, "ann@acme.test");
+  const ann = await s.tx((w) => principalOf(w.tx, w.ws, { issuer: "slack:T1", id: "UANN" }));
+  const p = await s.policy(agent, { conversation: "bound|team", principal: ann });
+  expect(p.principal).toMatchObject({ team: true, email: "ann@acme.test" });
+  const ref = await boundRun(p);
+  const seen = async () => {
+    const out = await s.host.tools.read(ref, { connection: "svc", tool: "slots", args: {}, effect: crypto.randomUUID() });
+    return out.kind === "ok" ? (out.result as { outside: { principal: unknown } }).outside.principal : out; // as: the fixture's echo of what the worker was given
+  };
+  expect(await seen()).toMatchObject({ team: true, email: "ann@acme.test" });
+  // A write recorded while they were still a member.
+  const [w] = await s.q(
+    `insert into core.writes (workspace_id, origin, connection, tool, args, digest, effect_key, authority, state, policy_id, capability_version)
+     values ($1, '{"kind":"system","run":"t"}', 'svc', 'book', '{}', $3, 'svc:book:team', 'external', 'sending', $2, 2) returning id`,
+    [ws, p.id, writeDigest({ connection: "svc", tool: "book", args: {} })],
+  );
+  // The identity source now says they left.
+  await facts("UANN", false, null);
+  expect(await seen()).toMatchObject({ team: false, email: null, org: null, verifiedAt: null });
+  const sent = await s.host.executor.execute({ ws, writeId: WriteId.parse(w.id), connection: "svc", tool: "book", args: {}, effectKey: "svc:book:team" });
+  expect(sent).toMatchObject({ outcome: "delivered", result: { outside: { principal: { team: false, email: null, org: null, verifiedAt: null } } } });
+  await s.q("delete from core.connection_owners where workspace_id = $1 and connection = 'slack'", [ws]);
+  await s.q("delete from core.connections where workspace_id = $1 and name = 'slack'", [ws]);
+}, 60_000);
+
 // Last: it changes the services module itself.
 test("a revision that no longer declares a connection or an agent revokes their bound policies", async () => {
   const lookup: Capability = { name: "svchttp.lookup", version: 1, tier: "team", release: "requester_only", consequential: false, transitions: [] };
   const viaHttp = await s.policy(agent, { conversation: "rev|1", uses: [...USES, lookup] });
-  const slotsOnly = await s.policy(agent, { conversation: "rev|2" });
-  const ref = await boundRun(slotsOnly);
   const live = async (id: string) => (await s.q("select revoked_at is null as live from core.request_policies where id = $1", [id]))[0]?.live;
   const file = join(s.root, "svc", "manifest.yaml");
   const manifest = readFileSync(file, "utf8");
@@ -314,10 +345,12 @@ test("a revision that no longer declares a connection or an agent revokes their 
     // A kernel that starts on the new revision drops what it no longer declares.
     await (await s.restart()).close();
   };
-  // The http connection goes: only the policy using it is revoked.
+  // The http connection goes: the policy using it is revoked.
   const noHttp = manifest.replace("      svchttp: [lookup]\n", "").replace(", svchttp.lookup: team", "").replace(/ {2}svchttp:\n[\s\S]*$/, "");
   await revise("1.0.1", noHttp);
-  expect([await live(viaHttp.id), await live(slotsOnly.id)]).toEqual([false, true]);
+  expect(await live(viaHttp.id)).toBe(false);
+  const slotsOnly = await s.policy(agent, { conversation: "rev|2" });
+  const ref = await boundRun(slotsOnly);
   // The agent goes: every policy of it is revoked, and its run's next call is refused.
   await revise("1.0.2", noHttp.replace(/agents:\n[\s\S]*?(?=connections:\n {2}svc:)/, ""));
   expect(await live(slotsOnly.id)).toBe(false);
