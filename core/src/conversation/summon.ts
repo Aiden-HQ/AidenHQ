@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, read, type Logged } from "../events/index.ts";
-import { AgentId, REQUEST_CODES, TaskId, WorkspaceId, type Actor, type Principal, type Provenance, OPEN_TASK } from "../kinds/index.ts";
-import { admitClaim, admitLine, askKeyOf, isOutsiderMessage, policyFor, recordAsk, recordDecision, type AdmitDecision, type ClaimRef } from "../policy/index.ts";
+import { AgentId, TaskId, WorkspaceId, type Actor, type Principal, type Provenance, OPEN_TASK } from "../kinds/index.ts";
+import { admitClaim, admitLine, askKeyOf, isOutsiderMessage, policyFor, recordAsk, type AdmitDecision, type ClaimRef } from "../policy/index.ts";
 import type { LoadedSource, SourceCalls, Summon } from "../sources/index.ts";
 import { workspaces, type Store, type Tx, lockSummon } from "../store/index.ts";
 import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
@@ -547,7 +547,7 @@ const AckInput = z.object({ connection: z.string(), conversation: z.string(), me
 const SettleInput = z.union([z.object({ ws: WorkspaceId, claim: z.uuid() }), z.object({ ws: WorkspaceId, ack: AckInput }), z.object({ ws: WorkspaceId, line: LineInput })]);
 const Check = z.object({ answer: z.enum(["ok", "excluded"]) }).or(z.object({ timeout: z.literal(true) })).or(z.object({ retryAt: z.string() }));
 // What admission decided, as the settle run journals it.
-const Admitted = z.object({ kind: z.enum(["legacy", "close", "admit", "route", "deny"]), code: z.string().optional(), why: z.string().optional() });
+const Admitted = z.object({ kind: z.enum(["legacy", "close", "admit", "route", "deny"]) });
 
 async function loadClaim(tx: Tx, ws: WorkspaceId, id: string, lock: boolean): Promise<Claim | undefined> {
   const { rows } = await tx.query(`select connection, conversation, message, agent_id, account, state, events, opened_at, kind, principal, policy_id, task_id from core.summon_claims where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
@@ -568,7 +568,7 @@ async function admitted(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string
       const ref = await d.store.tx((tx) => claimRef(tx, ws, id, c));
       if (!ref) return { kind: "legacy" };
       const dec = d.admission ? await d.admission(ws, ref, ask) : await d.store.tx((tx) => (ask ? admitLine(tx, ws, ref, ask) : admitClaim(tx, ws, ref)));
-      return dec.kind === "deny" ? { kind: "deny", code: dec.code, why: dec.why } : { kind: dec.kind };
+      return { kind: dec.kind };
     }),
   );
 }
@@ -599,7 +599,7 @@ export function settleSummon(d: SettleDeps) {
       if (c.kind === "represent") {
         if (checked.kind === "excluded" || checked.kind === "timeout") return settle(d, ctx, ws, id, { close: checked.kind });
         const dec = await admitted(d, ctx, ws, id, c);
-        if (dec.kind === "deny") return settle(d, ctx, ws, id, { deny: dec });
+        if (dec.kind === "deny") return settle(d, ctx, ws, id, { deny: true });
         // Until a representative is admitted (an offer of its own), its claim ends quietly.
         if (dec.kind !== "admit") return settle(d, ctx, ws, id, { close: "not admitted" });
         return settle(d, ctx, ws, id, { file: true, reacted: false });
@@ -607,7 +607,7 @@ export function settleSummon(d: SettleDeps) {
       if (checked.kind === "excluded") return settle(d, ctx, ws, id, { release: "excluded" });
       if (checked.kind === "timeout") return settle(d, ctx, ws, id, { release: "no answer" });
       const dec = await admitted(d, ctx, ws, id, c);
-      if (dec.kind === "deny") return settle(d, ctx, ws, id, { deny: dec });
+      if (dec.kind === "deny") return settle(d, ctx, ws, id, { deny: true });
       if (dec.kind === "close" || dec.kind === "route") return settle(d, ctx, ws, id, { close: "not admitted" });
       // A source with no reaction to give (mail) has nothing to ask or to send: the claim is filed at once, under the same
       // identity and attestation the router already applied, once per claim (a replayed event never reaches the router twice).
@@ -634,10 +634,8 @@ async function followUp(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, l: z.infer
       await lockSummon(tx, ws, loaded.connection, loaded.conversation);
       const c = await loadClaim(tx, ws, l.claim, true);
       if (!c || c.state !== "filed" || c.task_id === null) return { line: c?.state ?? "missing" };
-      if (dec.kind === "deny" || dec.kind === "close" || dec.kind === "route") {
-        await recordDecision(tx, ws, { policy: c.policy_id, ask: l.ask, stage: "admit", outcome: "refused", ...(dec.kind === "deny" ? { code: z.enum(REQUEST_CODES).catch("not_offered").parse(dec.code) } : {}), detail: dec.why ?? "the follow-up was not admitted" });
-        return { line: "refused" };
-      }
+      // Admission recorded its own decision; the line stays held with the claim and never reaches the task.
+      if (dec.kind === "deny" || dec.kind === "close" || dec.kind === "route") return { line: "refused" };
       const [e] = await eventsAt(tx, ws, [BigInt(l.line)]);
       if (!e) return { line: "gone" };
       const f = Fields.safeParse(e.body).data ?? {};
@@ -711,7 +709,7 @@ async function check(d: SettleDeps, ctx: StepCtx, src: LoadedSource, c: Acked, k
   return { retryAt: new Date(Date.now() + delay).toISOString() };
 }
 
-type How = { file: true; reacted?: boolean } | { release: string } | { close: string } | { deny: { code?: string | undefined; why?: string | undefined } };
+type How = { file: true; reacted?: boolean } | { release: string } | { close: string } | { deny: true };
 function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: How) {
   return ctx.step("settle", () =>
     d.store.tx(async (tx) => {
@@ -728,9 +726,8 @@ function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: H
         return { settled: "closed" };
       }
       if ("deny" in how) {
-        // Terminal: the claim keeps its lines (never triage, never another claim), and the refusal is recorded.
+        // Terminal: the claim keeps its lines (never triage, never another claim); admission recorded why.
         await tx.query("update core.summon_claims set state = 'denied' where workspace_id = $1 and id = $2", [ws, id]);
-        await recordDecision(tx, ws, { policy: c.policy_id, ask: null, stage: "admit", outcome: "refused", code: z.enum(REQUEST_CODES).catch("not_offered").parse(how.deny.code), detail: how.deny.why ?? "not admitted" });
         return { settled: "denied" };
       }
       return release(w, id, c, how.release);
