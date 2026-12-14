@@ -105,7 +105,7 @@ async function bringRepo(repo: string, o: AgentRunOpts): Promise<string | undefi
 
 /** How long a box waits for the launcher's listener to accept a connection at all before its run ends: a host firewall's drop. */
 const UNREACHABLE_MS = 60_000;
-/** The box never reached the launcher's listener (a host firewall drops it): its result says so, and the kernel ends the run as such. */
+/** The box never reached the launcher's listener (most often a host firewall drops it): its result says so, and the kernel ends the run as such. */
 export class ListenerUnreachable extends Error {}
 
 /** Whether `url`'s host accepts a TCP connection within `ms`: a listener that answers nothing yet (the kernel restarting) still does. */
@@ -121,14 +121,25 @@ function connects(url: string, ms: number): Promise<boolean> {
 }
 
 /**
- * Waits until the kernel serves this box's tools. It answers 503 until the run's attempt waits on the box (a box can boot
- * first), and Codex never retries its MCP start, so a turn started earlier would run without its tools. A listener that never
- * accepts a connection within `unreachableMs` of the start is a host firewall, not a slow kernel: the run ends at once.
+ * Waits until the launcher's listener at `url` accepts a connection, before anything the run does goes through it (bundles, tools,
+ * the model). One that never does within `windowMs` is a host firewall or a launcher that is down, not a slow kernel: the run ends
+ * at once, never at its deadline.
  */
-export async function mcpReady(url: string, token: string, o: { deadline: Date; abort: AbortSignal; progress(line: string): void; unreachableMs?: number }): Promise<void> {
+export async function listenerReachable(url: string, o: { abort: AbortSignal; windowMs?: number }): Promise<void> {
+  const end = Date.now() + (o.windowMs ?? UNREACHABLE_MS);
+  while (!(await connects(url, Math.max(1, Math.min(5_000, end - Date.now()))))) {
+    if (o.abort.aborted) throw new Error("the run was stopped before it reached the server");
+    if (Date.now() >= end) throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}`);
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+}
+
+/**
+ * Waits until the kernel serves this box's tools. It answers 503 until the run's attempt waits on the box (a box can boot
+ * first), and Codex never retries its MCP start, so a turn started earlier would run without its tools.
+ */
+export async function mcpReady(url: string, token: string, o: { deadline: Date; abort: AbortSignal; progress(line: string): void }): Promise<void> {
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aidenhq-runner", version: "1" } } });
-  const start = Date.now();
-  let reached = false;
   for (let said = false; ; said = true) {
     if (o.abort.aborted) throw new Error("the run was stopped before its tools were served");
     const left = o.deadline.getTime() - Date.now();
@@ -140,10 +151,6 @@ export async function mcpReady(url: string, token: string, o: { deadline: Date; 
     if (r && r.status !== 503) {
       if (!r.ok) throw new Error(`the kernel refused this run's tools (${r.status})`);
       return;
-    }
-    reached ||= r !== undefined || (!o.abort.aborted && (await connects(url, 5_000)));
-    if (!reached && Date.now() - start >= (o.unreachableMs ?? UNREACHABLE_MS)) {
-      throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}: a firewall on the server drops it`);
     }
     if (!said) o.progress("waiting for the run's tools");
     await new Promise((ok) => setTimeout(ok, 1000));
@@ -179,6 +186,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     if (existsSync(trimmed)) {
       notes.push("Dependencies, package caches and build output were removed from this workspace when the task closed; install them again with the repo's package manager before building or testing.");
     }
+    await listenerReachable(spec.kernelUrl, o);
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
       const said = await bringRepo(repo, o);

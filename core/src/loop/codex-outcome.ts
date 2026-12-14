@@ -80,8 +80,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     const notice = note && !said ? quiet(note) : note;
     return { ...(reply ? { reply } : {}), ...(notice ? { notice } : {}), ...close };
   }
-  // The box never reached the server's own listener: a host firewall drops it, so no run can work until the owner allows it. It parks.
-  if (end.unreachable && end.exit !== "done") return { notice: `**Couldn't start:** this run's computer couldn't connect to AidenHQ on its own server: a firewall on the server (such as ufw) drops the connection. The updater's alert says what to allow.${withNote} ${AGAIN}`, failed: "the run's computer could not reach AidenHQ on its server (a host firewall)", code: "listener_unreachable", ...close };
+  // The box never reached the server's own listener (most often a host firewall drops it): no run works until that is fixed. It parks.
+  if (end.unreachable && end.exit !== "done") return { notice: `**Couldn't start:** this run's computer couldn't connect to AidenHQ on its own server. Most often a firewall on the server (such as ufw) drops the connection; the updater checks it after each update and says what to allow.${withNote} ${AGAIN}`, failed: "the run's computer could not connect to AidenHQ on its server", code: "listener_unreachable", ...close };
   // The progress judge: the run was stopped for making none, and the notice says what it last did.
   // The notice is said only when the body parks it (a repeated stop); before that it resumes unsaid.
   if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}.${withNote} Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state), code: "no_progress", cause: "interrupted", ...close };

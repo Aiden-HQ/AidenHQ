@@ -189,12 +189,12 @@ describe("runUpgrade", () => {
     const w = setup();
     const problems: string[] = [];
     const store = { ...w.store, problem: async (check: "box_network", episode: string) => void problems.push(`${check} ${episode}`) };
-    let legs: ("box" | "control")[] = ["box"];
+    let legs: { leg: "box" | "control"; iface: string }[] = [{ leg: "box", iface: "ahq-core-boxes" }];
     w.host.launcherReach = async () => legs;
     expect(await runUpgrade(w.host, store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
     const [alert] = (await w.store.alerts()).filter((a) => a.id.startsWith("launcher-reach:"));
     expect(alert?.text).toContain("a host firewall drops traffic from agent computers (interface ahq-core-boxes) to 10.231.10.1 port 8200");
-    expect(alert?.text).toContain("sudo ufw allow in on ahq-core-boxes to 10.231.10.1 port 8200 proto tcp");
+    expect(alert?.text).toContain("sudo ufw insert 1 allow in on ahq-core-boxes to 10.231.10.1 port 8200 proto tcp");
     expect(problems).toEqual([expect.stringMatching(new RegExp(`^box_network ${TARGET.release}:\\d{4}-`))]);
     // Fixed by the next update: resolved, and nothing new is raised.
     legs = [];

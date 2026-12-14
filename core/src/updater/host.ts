@@ -22,6 +22,7 @@ import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
 import type { Host, Probes, ServerSteps, Stopped } from "./run.ts";
 import { writeWhole } from "./durable.ts";
+import { launcherRules } from "./launcher-firewall.ts";
 import { checkGeneration, dumpDigest, generationIn, newGeneration, publish, readRecord, sha256File, sweep } from "./dumps.ts";
 export { writeWhole };
 
@@ -813,10 +814,12 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
         { leg: "box" as const, argv: ["docker", "run", "--rm", "--network", BOX_NET.network, "--entrypoint", "bun", image, "-e", call(BOX_NET.boxPort)] },
         { leg: "control" as const, argv: ["docker", "exec", `${PROJECT}-kernel-1`, "bun", "-e", call(BOX_NET.controlPort)] },
       ];
-      const out: ("box" | "control")[] = [];
+      const out: { leg: "box" | "control"; iface: string }[] = [];
+      const rules = await launcherRules(run);
       for (const { leg, argv } of legs) {
         const r = await run(argv, { timeoutMs: 120_000 });
-        if (r.code === 3) out.push(leg);
+        const iface = rules.find((x) => x.port === (leg === "box" ? BOX_NET.boxPort : BOX_NET.controlPort))?.iface;
+        if (r.code === 3) out.push({ leg, iface: iface ?? "the kernel's Docker bridge" });
         else if (r.code !== 0) throw new Error(`probing the launcher's ${leg} listener failed (exit ${r.code}): ${reason(r, 300)}`);
       }
       return out;

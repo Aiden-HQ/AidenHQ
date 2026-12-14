@@ -101,7 +101,7 @@ export interface ServerSteps {
   selfReplace(release: string, sha256: string): Promise<void>;
   /** The launcher's listeners that their callers can't reach (a host firewall drops them): `box` from the box network, `control`
    *  from the kernel. Empty when both answer or no launcher runs; throws when the probe itself could not run. */
-  launcherReach?(release: CoreManifest): Promise<("box" | "control")[]>;
+  launcherReach?(release: CoreManifest): Promise<{ leg: "box" | "control"; iface: string }[]>;
 }
 
 /** The updater replaced its binary: the process exits with EXIT_RESTART and systemd starts the new one, which resumes. */
@@ -160,17 +160,12 @@ async function serverSettle(host: Host, server: ServerSteps, store: StateStore, 
 }
 
 const REACH_CAUSE = "launcher-reach";
-/** What blocks each leg, and the ufw rule that allows it (the updater keeps those itself, so this text names what else may drop it). */
-const LEGS = {
-  box: `from agent computers (interface ${BOX_NET.bridge}) to ${BOX_NET.gateway} port ${BOX_NET.boxPort}`,
-  control: `from the kernel's Docker network to ${BOX_NET.gateway} port ${BOX_NET.controlPort}`,
-};
+const LEGS = { box: { who: "agent computers", port: BOX_NET.boxPort }, control: { who: "the kernel", port: BOX_NET.controlPort } };
 
-// Installed and settled: the launcher's listeners must answer their callers, or every agent run waits on its tools and fails. An
-// unreachable one is the owner's to fix (a host firewall), raised once per episode and never a rollback; the next settle that
-// reaches both resolves it.
+// Installed and settled: the launcher's listeners must answer their callers, or every agent run fails. An unreachable one is the
+// owner's to fix (a host firewall), raised once per episode and never a rollback; the next settle that reaches both resolves it.
 async function launcherReach(server: ServerSteps, store: StateStore, s: UpdaterState): Promise<void> {
-  let legs: ("box" | "control")[];
+  let legs: Awaited<ReturnType<NonNullable<ServerSteps["launcherReach"]>>>;
   try {
     if (!server.launcherReach) return;
     legs = await server.launcherReach(s.to);
@@ -184,10 +179,11 @@ async function launcherReach(server: ServerSteps, store: StateStore, s: UpdaterS
     return;
   }
   if (open !== undefined) return;
-  const blocked = legs.map((l) => LEGS[l]).join(", and ");
+  const blocked = legs.map((l) => `from ${LEGS[l.leg].who} (interface ${l.iface}) to ${BOX_NET.gateway} port ${LEGS[l.leg].port}`).join(", and ");
+  const fixes = legs.map((l) => `\`sudo ufw insert 1 allow in on ${l.iface} to ${BOX_NET.gateway} port ${LEGS[l.leg].port} proto tcp\``).join(" and ");
   await store.alert(
     `${REACH_CAUSE}:${s.attempt}`,
-    `Agent runs on this server fail: a host firewall drops traffic ${blocked}. AidenHQ allows this in ufw itself, so another firewall, or a ufw deny rule that comes first, blocks it. Allow that TCP traffic (with ufw: \`sudo ufw allow in on ${BOX_NET.bridge} to ${BOX_NET.gateway} port ${BOX_NET.boxPort} proto tcp\`); the next update checks again.`,
+    `Agent runs on this server fail: a host firewall drops traffic ${blocked}. AidenHQ allows this in ufw itself, so another firewall, or a ufw deny rule listed before its allow, blocks it. Allow that TCP traffic ahead of any deny (with ufw: ${fixes}); the next update checks again.`,
     "alert",
     { cause: REACH_CAUSE, episode: s.attempt },
   );

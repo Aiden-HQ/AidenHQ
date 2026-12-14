@@ -5,12 +5,12 @@ import { launcherRules, syncLauncherRules } from "../../src/updater/index.ts";
 type Exec = Parameters<typeof syncLauncherRules>[0];
 
 /** A host with ufw (or none): `ufw show added` lists what it holds; allow and delete change it, as ufw does. */
-function ufwHost(o: { ufw?: boolean; kernelNetwork?: string | null; own?: string[] } = {}) {
+function ufwHost(o: { ufw?: boolean; kernelNetwork?: string | null; own?: string[]; noValue?: string } = {}) {
   const rules = new Set<string>(o.own ?? ["ufw allow OpenSSH"]);
   const calls: string[] = [];
   const run: Exec = async (argv) => {
     calls.push(argv.join(" "));
-    if (argv[0] === "docker") return o.kernelNetwork === null ? { code: 1, out: "", err: "network not found" } : { code: 0, out: `${o.kernelNetwork ?? "caf3cc5c3fcb0a7b7442eff7"} <no value>\n`, err: "" };
+    if (argv[0] === "docker") return o.kernelNetwork === null ? { code: 1, out: "", err: "network not found" } : { code: 0, out: `${o.kernelNetwork ?? "caf3cc5c3fcb0a7b7442eff7"}|${o.noValue ?? "<no value>"}\n`, err: "" };
     if (o.ufw === false) return { code: 127, out: "", err: "ufw: not found" };
     const [, verb, ...rest] = argv;
     if (verb === "show") return { code: 0, out: `Added user rules (see 'ufw status' for running firewall):\n${[...rules].join("\n")}\n`, err: "" };
@@ -41,6 +41,15 @@ test("a recreated kernel network moves the control rule to its new bridge; the o
   const h = ufwHost({ own: ["ufw allow OpenSSH", theirs, BOX, CONTROL], kernelNetwork: "0123456789abcdef" });
   await syncLauncherRules(h.run, await launcherRules(h.run));
   expect([...h.rules]).toEqual(["ufw allow OpenSSH", theirs, BOX, "ufw allow in on br-0123456789ab to 10.231.10.1 port 8201 proto tcp comment 'aidenhq-launcher'"]);
+  await syncLauncherRules(h.run, []);
+  expect([...h.rules]).toEqual(["ufw allow OpenSSH", theirs]);
+});
+
+test("a bridge rule the operator already has stays theirs: never re-added under our marker, never removed; Docker's empty option reads as none", async () => {
+  const theirs = "ufw allow in on br-caf3cc5c3fcb to 10.231.10.1 port 8201 proto tcp";
+  const h = ufwHost({ own: ["ufw allow OpenSSH", theirs], noValue: "" });
+  await syncLauncherRules(h.run, await launcherRules(h.run));
+  expect([...h.rules]).toEqual(["ufw allow OpenSSH", theirs, BOX]);
   await syncLauncherRules(h.run, []);
   expect([...h.rules]).toEqual(["ufw allow OpenSSH", theirs]);
 });
