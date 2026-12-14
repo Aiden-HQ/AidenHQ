@@ -131,17 +131,10 @@ describe("runUpgrade", () => {
     expect(v.hostCalls().slice(-(2 + BACK.length))).toEqual(["migrationEnded", "installedSchema", ...BACK]);
   });
 
-  test("a failed_hard rollback is repaired by the updater itself before any update; a repair that fails again leaves the update pending", async () => {
-    for (const origin of ["kernel", "cli", "install"] as const) {
-      const w = setup(state("failed_hard", { why: "rollback: restore failed", last: "rollback", dumped: true }));
-      expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, origin })).toMatchObject({ phase: "good" });
-      expect(w.hostCalls().slice(0, RESTORE.length + BACK.length)).toEqual([...RESTORE, ...BACK]);
-    }
-    const stuck = setup(state("failed_hard", { why: "rollback: restore failed", last: "rollback", dumped: true }));
-    stuck.host.fail.restoreDump = "still failing";
-    await expect(runUpgrade(stuck.host, stuck.store, TARGET, opts)).rejects.toThrow(/its repair has not succeeded yet: the update stays pending/);
+  test("after failed_hard nothing upgrades until repair; repair re-runs only the step that failed", async () => {
     const w = setup(state("failed_hard", { why: "rollback: restore failed", last: "rollback", dumped: true }));
-    expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed" });
+    for (const origin of ["kernel", "cli", "install"] as const) await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin })).rejects.toThrow(/rollback is not repaired yet: the update stays pending/);
+    expect(await repair(w.host, w.store)).toMatchObject({ phase: "failed" });
     expect(w.hostCalls()).toEqual([...RESTORE, ...BACK]);
     // Once the previous release had started, repair only starts it again: it may have sent since the restore.
     const v = setup(state("failed_hard", { why: "restored: not ready", last: "restored", dumped: true }));

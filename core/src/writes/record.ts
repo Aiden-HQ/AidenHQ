@@ -272,7 +272,7 @@ function signed(args: unknown, field: string | null, template: string, agent: st
     if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${at} is empty: write the message`);
     // What an agent says to people: never a root or shell command, never a template with a blank left in it.
     const problem = toPeople ? toPersonProblem(text) : null;
-    if (problem) return refuse("not_for_a_person", `${at} may not go out as written: ${problem}`);
+    if (problem) return refuse("bad_args", `${at} may not go out as written: ${problem}`);
     out = withField(out, at, signText(template, agent, text));
   }
   return { kind: "signed", args: out, signed: { field, signature: agentSignature(template, agent) } };

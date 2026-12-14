@@ -435,7 +435,7 @@ async function tell(host: Host, store: StateStore, s: UpdaterState) {
   }
   if (s.phase === "failed") return incident(store, s, "failed", `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
   if (s.phase === "failed_forward") return incident(store, s, "failed_forward", `${s.to.release} is installed but did not become ready (${s.why}). It stays installed: the fix goes forward.`, true);
-  if (s.phase === "failed_hard") return incident(store, s, "failed_hard", `The update to ${s.to.release} failed and ${running} could not be started again (${s.why}). The updater repairs it itself when it next starts or an update begins.`, true);
+  if (s.phase === "failed_hard") return incident(store, s, "failed_hard", `The update to ${s.to.release} failed and ${running} could not be started again (${s.why}). The rollback is not repaired yet, and updates stay pending until it is.`, true);
   return Promise.resolve();
 }
 
@@ -512,12 +512,8 @@ type RunOpts = {
 export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {
   const cur = await store.read();
   if (cur && !settled(cur)) throw new Busy(`the update to ${cur.to.release} is unfinished (${cur.phase}): it resumes first`);
-  // The database may be half restored: the updater repairs first, so the one good dump is never overwritten by a new run's dump.
-  if (cur?.phase === "failed_hard") {
-    const repaired = await repair(host, store, o.now, o.sleep);
-    if (repaired?.phase === "failed_hard") throw new Refused(`the update to ${cur.to.release} failed hard and its repair has not succeeded yet: the update stays pending`);
-    return runUpgrade(host, store, target, o);
-  }
+  // The database may be half restored: repair first, so the one good dump is never overwritten by a new run's dump.
+  if (cur?.phase === "failed_hard") throw new Refused(`the update to ${cur.to.release} failed hard and its rollback is not repaired yet: the update stays pending`);
   const from = cur ? runningOf(cur) : null;
   const force = o.force === true;
   // A dev build is the owner's own: the kernel (its night, Update now) never installs one or moves a host off one; the root
@@ -552,8 +548,6 @@ export async function repair(host: Host, store: StateStore, now: () => Date = ()
 export async function resume(host: Host, store: StateStore, now: () => Date = () => new Date(), sleep?: (ms: number) => Promise<void>): Promise<UpdaterState | null> {
   const s = await store.read();
   if (!s) return s;
-  // A rollback that failed hard is repaired here, with no one asked: its failed step runs again.
-  if (s.phase === "failed_hard") return repair(host, store, now, sleep);
   // A failure's alert may not have been recorded before the kill: its id makes telling again a no-op, and its retry record
   // names this attempt already.
   if (settled(s)) return (await journal(store, s), await keepRetries(store, s, now), await tell(host, store, s), s);

@@ -96,7 +96,7 @@ test("a message to a person never tells them to run a root or shell command, nor
     return {};
   });
   await done(await w.task(first.agent));
-  expect(sent.slice(0, 2)).toEqual([expect.objectContaining({ kind: "refused", code: "not_for_a_person" }), expect.objectContaining({ kind: "refused", code: "not_for_a_person" })]);
+  expect(sent.slice(0, 2)).toEqual([expect.objectContaining({ kind: "refused", code: "bad_args" }), expect.objectContaining({ kind: "refused", code: "bad_args" })]);
   expect(sent[2]).not.toMatchObject({ kind: "refused" });
 });
 
