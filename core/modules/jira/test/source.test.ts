@@ -139,6 +139,7 @@ test("a rejected nextPageToken restarts the walk with no gap or duplicate", () =
       expect((await w.rows("issue")).length).toBe(120);
     },
     {
+      pin: true,
       wrap: (vendor) => (tool, args) => {
         if (tool === "searchJiraIssuesUsingJql") {
           if (refusedJql === undefined && args.nextPageToken !== undefined && typeof args.jql === "string") {

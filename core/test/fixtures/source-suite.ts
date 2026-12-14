@@ -35,11 +35,11 @@ export type SourceScenario<V extends Answers> = {
 };
 export type SourceSuite<V extends Answers> = SourceScenario<V> & { expected: Expected };
 
-export async function withWorld<V extends Answers>(s: SourceScenario<V>, fn: (w: SourceWorld, v: V) => Promise<void>, o: { bulk?: boolean; wrap?: (vendor: Vendor) => Vendor } = {}) {
+export async function withWorld<V extends Answers>(s: SourceScenario<V>, fn: (w: SourceWorld, v: V) => Promise<void>, o: { bulk?: boolean; pin?: boolean; wrap?: (vendor: Vendor) => Vendor } = {}) {
   const ref: { w?: SourceWorld } = {};
   const v = s.vendor(() => ref.w?.now() ?? s.at);
   const base: Vendor = (tool, args) => v.answer(tool, args);
-  const w = await sourceWorld({ module: s.module, connection: s.connection, impl: s.impl, vendor: o.wrap ? o.wrap(base) : base, at: s.at, bulk: o.bulk ?? true, ...(s.http ? { http: s.http(v) } : {}), ...(s.features ? { features: s.features } : {}), ...(s.settings ? { settings: s.settings } : {}) });
+  const w = await sourceWorld({ module: s.module, connection: s.connection, impl: s.impl, vendor: o.wrap ? o.wrap(base) : base, at: s.at, bulk: o.bulk ?? true, ...(o.pin ? { pin: true } : {}), ...(s.http ? { http: s.http(v) } : {}), ...(s.features ? { features: s.features } : {}), ...(s.settings ? { settings: s.settings } : {}) });
   ref.w = w;
   try {
     await fn(w, v);
