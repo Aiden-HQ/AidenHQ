@@ -35,10 +35,7 @@ export async function resumeInstallLimit(store: Store, deps: WorkDeps, limits: L
   const now = deps.now().getTime();
   for (const ws of await workspaces(store)) {
     const found = await store.tx(async (tx) => installLimitTasks(tx, ws, await limits(tx, ws)));
-    const seen = new Set<string>();
     for (const t of found) {
-      if (seen.has(t.task)) continue;
-      seen.add(t.task);
       if (t.fails > 1 && t.endedAt.getTime() + backoffMs(t.fails - 1) > now) continue;
       await store.tx((tx) => retry({ ...deps, tx, ws }, AgentId.parse(t.agent), TaskId.parse(t.task), { kind: "system" }));
       resumed++;
