@@ -299,6 +299,20 @@ test("run records and reboot guards: a submitted run is read as cut off only whe
     expect(again.result.notes.filter((n) => n.includes("a reboot is pending"))).toEqual([]);
   });
 
+  await step("a deferred patch frees its slot for the next window, and a check that finds no reboot needed clears a queued one", async () => {
+    const at = (plus: number) => { const t = new Date(Date.now() + plus * 60_000); return `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}`; };
+    const { w, agent, x } = await setup([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: at(120), quiet_end: at(180) }]);
+    await rows(w, "insert into sm.slots (machine, kind, slot) values ('vm-one', 'full', '2026-12-14@03:00')");
+    const deferred = await call(w, agent, "maintenance_run", { machine: "vm-one", action: "patch", mode: "full", hash: "a".repeat(64), fingerprint: PIN, slot: "full|2026-12-14@03:00" });
+    expect(deferred.result).toMatchObject({ kind: "ok", result: { refused: "deferred" } });
+    expect(await rows(w, "select count(*)::int as n from sm.slots")).toEqual([{ n: 0 }]);
+    await call(w, agent, "server_manager_check", {});
+    expect(await rows(w, "select count(*)::int as n from sm.machines where pending is not null")).toEqual([{ n: 1 }]);
+    x.host.setRebootNeeded(false);
+    await call(w, agent, "server_manager_check", {});
+    expect(await rows(w, "select count(*)::int as n from sm.machines where pending is not null")).toEqual([{ n: 0 }]);
+  });
+
   await step("a machine that asks before it reboots reboots only from the owner's own press", async () => {
     const { w, agent } = await setup([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", reboot_policy: "ask" }]);
     const task = await w.task(agent);

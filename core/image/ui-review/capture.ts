@@ -251,9 +251,10 @@ export async function captureCommand(argv: string[]): Promise<number> {
   const frozenAt = (baseline && readReport(baseline)?.frozenAt) || prior?.frozenAt || new Date().toISOString();
   writeFileSync(runFile, JSON.stringify({ base, commit, frozenAt, pages, widths, themes, states, baseline }, null, 2));
   const q = openQueue(join(out, "queue.json"), pages, { widths, themes, states, max: PAGE_MAX, resume: !!v.resume });
-  // A resume with nothing left to capture keeps the finished report: rewriting it would drop its review, bugs and spend.
+  // A resume with nothing left to capture, whose report covers the whole queue, keeps it: rewriting it would drop its review, bugs and spend.
   const kept = v.resume ? readReport(out) : null;
-  if (kept && !q.items.some((i) => i.status === "todo")) {
+  const left = q.counts();
+  if (kept && left.done && !q.items.some((i) => i.status === "todo") && JSON.stringify(kept.coverage) === JSON.stringify(left) && (!v.baseline || v.baseline === prior?.baseline)) {
     console.log(`${join(out, "report.md")}: nothing left to capture; the report is kept as it was`);
     return kept.blocking?.length ? 1 : 0;
   }

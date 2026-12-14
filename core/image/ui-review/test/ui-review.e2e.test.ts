@@ -627,7 +627,6 @@ describe("repro", chrome, () => {
         assert.equal(cited.length, 6, "both replays' pictures for the bug, one replay's for the friction");
         assert.ok(cited.every((f) => f === basename(f) && NAME.test(f) && existsSync(join(out, f))), "what the report cites is what an upload would name");
         names.push(...cited);
-        await sleep(20);
       }
       assert.equal(new Set(names).size, names.length, "a later batch never reuses an earlier name");
     } finally { await fake.close(); }

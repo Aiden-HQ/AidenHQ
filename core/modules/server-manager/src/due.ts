@@ -64,8 +64,8 @@ export const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
   const listed = [...enabled.slice(first), ...enabled.slice(0, first)];
   for (const m of listed) {
     const seenAt = await db.markSeen(q, m.name);
-    const slot = dueFor(m, now, f.timeZone, await db.slotsOf(q, m.name, seenAt));
     const inWin = inWindow(m.quiet_start, m.quiet_end, now, f.timeZone);
+    const slot = dueFor(m, now, f.timeZone, await db.slotsOf(q, m.name, seenAt), inWin);
     // A slot already checked while the window was shut stays due, and is not checked again until the window opens.
     const waiting = slot ? await db.slotWaiting(q, slot) : false;
     const claimed = slot && !(waiting && !inWin) && fitsRefresh(ctx) ? await (waiting ? db.resumeSlot(q, slot) : db.startSlot(q, slot)) : false;

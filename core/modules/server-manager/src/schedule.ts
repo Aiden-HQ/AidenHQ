@@ -49,11 +49,11 @@ function dueSince(m: Machine, at: Date, timeZone: string, firstSeen?: Date): { s
   return out;
 }
 
-/** What a machine is due for now: nothing or one slot. A weekly pass and a check in the same wall-clock slot are one `full` run (the weekly read includes the check's). A started slot is never due again. */
-export function dueFor(m: Machine, at: Date, timeZone: string, slots: Slots): Slot | undefined {
+/** What a machine is due for now: nothing or one slot. A weekly pass and a check in the same wall-clock slot are one `full` run (the weekly read includes the check's). A started slot is never due again. The weekly pass waits for the quiet window (`windowOpen`) and the hourly checks go on meanwhile. */
+export function dueFor(m: Machine, at: Date, timeZone: string, slots: Slots, windowOpen = true): Slot | undefined {
   if (!m.enabled) return undefined;
   const d = dueSince(m, at, timeZone, slots.seenAt(m.name));
-  const weekly = d.weekly ? { kind: "full" as const, slot: d.weekly } : undefined;
+  const weekly = d.weekly && windowOpen ? { kind: "full" as const, slot: d.weekly } : undefined;
   const check = d.security ? { kind: "security" as const, slot: d.security } : undefined;
   // The whole slot, date included: Monday 03:00 weekly and Tuesday 03:00 check share a time of day but are different slots; comparing only the time would coalesce them.
   const sameSlot = weekly !== undefined && check !== undefined && weekly.slot === check.slot;

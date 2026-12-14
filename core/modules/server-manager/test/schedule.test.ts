@@ -38,6 +38,15 @@ test("an hourly check is due at its slot and only once: the durable record is wh
   assert.equal(store.start(due!, at), false, "the store refuses a second start");
 });
 
+test("a weekly pass waits for the quiet window while the hourly checks go on", () => {
+  const store = seeded("2026-11-23T03:30:00Z");
+  const at = new Date("2026-11-30T03:05:00Z");
+  assert.deepEqual(dueFor(m(), at, "UTC", store, false), { machine: "vm-one", kind: "security", slot: "2026-11-30@03:00" });
+  assert.deepEqual(dueFor(m(), at, "UTC", store, true), { machine: "vm-one", kind: "full", slot: "2026-11-30@03:00" });
+  // Missed while the window was shut: still due, as the full pass, once it opens.
+  assert.deepEqual(dueFor(m(), new Date("2026-11-30T12:05:00Z"), "UTC", store, true), { machine: "vm-one", kind: "full", slot: "2026-11-30@03:00" });
+});
+
 test("missed runs coalesce: hours the service was down are one run, not one per hour", () => {
   const store = seeded("2026-11-23T03:30:00Z");
   // Down from 06:00 to 11:20: the latest hourly slot is 11:00, and it is the one run.

@@ -27,6 +27,7 @@ export async function checkOne(ctx: HostApi, m: Machine, refresh: boolean): Prom
   // A reboot the host already needs enters the machine's reboot flow; an id already noted keeps its clock and offered mark.
   const pending = isMap(r.reboot) ? str(r.reboot.pending_id) : undefined;
   if (r.ok === true && pending) await db.notePending(ctx.db.query, m.name, pending, { fingerprint: str(r.fingerprint) ?? null });
+  else if (r.ok === true && isMap(r.reboot) && r.reboot.needed === false) await db.dropPending(ctx.db.query, m.name);
   return r;
 }
 
@@ -41,7 +42,8 @@ export async function settle(ctx: HostApi, run: db.RunRow, outcome: Row): Promis
     else if (pending && (outcome.ok === true || outcome.refused === "deferred")) await db.notePending(q, machine, pending, { fingerprint: str(outcome.fingerprint) ?? null, reoffer: outcome.refused === "deferred" });
     if (run.slot) {
       const [kind, slot] = run.slot.split("|");
-      if (kind && slot) await db.finishSlot(q, { machine, kind, slot }, outcome.ok === true, str(outcome.text)?.split("\n")[0] ?? "run finished");
+      // A patch the window closed on installed nothing: its slot is due again, and the schedule offers it once a window is open.
+      if (kind && slot) await (outcome.refused === "deferred" && run.action === "patch" ? db.releaseSlot(q, { machine, kind, slot }) : db.finishSlot(q, { machine, kind, slot }, outcome.ok === true, str(outcome.text)?.split("\n")[0] ?? "run finished"));
     }
   });
 }

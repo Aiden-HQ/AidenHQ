@@ -1,4 +1,5 @@
 // Reproduction: the only way a bug reaches the report. Each `bug` of clicks.json is replayed twice, each in a fresh context (signed in from --session), with pictures before and after its last step; one judge call per replay says whether the after picture shows the defect. Verified only when both show it. `friction` items are replayed once without a judge for pictures and go to friction.json (the design consolidation reads them as ease candidates). Nothing else writes `bugs`.
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -118,7 +119,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
     if (!ok) dropped.push(`${c.title ?? "(untitled)"}: no usable steps`);
     return ok;
   });
-  const batch = Date.now().toString(36); // names every file of this run: never overwrites an earlier bug's evidence, and the flat names upload as they are cited
+  const batch = randomBytes(4).toString("hex"); // names every file of this run: never overwrites an earlier bug's evidence, and the flat names upload as they are cited
   spend.usd = 0; spend.calls = 0;
   const over = () => o.maxUsd !== undefined && spend.usd >= o.maxUsd;
   // The guard signs every fresh context in with the session (guard.ts seed), as it does for capture.
