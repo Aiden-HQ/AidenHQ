@@ -258,10 +258,10 @@ test("the page shows each enabled repo's PRs with their verdicts, and the config
 
 test("one configure call edits several repositories together against the saved setting", async () => {
   const x = await open("enforce", A);
-  const out: any = await x.tool("approval_carry_configure", { edits: [{ repo: REPO, mode: "observe" }, { repo: "Acme/Web", model: "m2" }] });
-  expect(out.changes).toEqual([`set ${REPO}`, "set acme/web"]);
-  expect(out._aidenhq.settings_change).toHaveLength(1);
-  expect(out._aidenhq.settings_change[0].value.repos).toEqual({ [REPO]: { enabled: true, mode: "observe", model: MODEL }, "acme/web": { enabled: true, mode: "observe", model: "m2" } });
+  expect(await x.tool("approval_carry_configure", { edits: [{ repo: REPO, mode: "observe" }, { repo: "Acme/Web", model: "m2" }] })).toEqual({
+    changes: [`set ${REPO}`, "set acme/web"],
+    _aidenhq: { settings_change: [{ kind: "setting", key: "approval_carry", value: { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL }, "acme/web": { enabled: true, mode: "observe", model: "m2" } } }, base: expect.any(Number) }] },
+  });
 });
 
 test("the tools take a repository or a pull request as the full address people paste", async () => {
