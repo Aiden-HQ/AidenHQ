@@ -29,7 +29,8 @@ export function factsOf(user: Obj | undefined, home: Home): Facts {
   const org = enterprise ?? str(user.enterprise_id) ?? str(user.team_id) ?? null;
   const person = user.deleted !== true && user.is_bot !== true && user.is_app_user !== true && user.is_stranger !== true && str(user.id) !== "USLACKBOT";
   const member = person && org !== null && org === home.org;
-  const guest = user.is_restricted === true || user.is_ultra_restricted === true;
+  // A guest unless Slack says outright it is neither kind: a user object that leaves either flag out is no proof.
+  const guest = !(user.is_restricted === false && user.is_ultra_restricted === false);
   const profile = isObj(user.profile) ? user.profile : {};
   return { member, guest, org, email: member && !guest ? (str(profile.email) ?? null) : null, ns: home.team };
 }

@@ -9,7 +9,7 @@ import { slackPost } from "../src/main.ts";
 afterEach(forgetAll);
 
 const HOME = { team: "T1", org: "T1" };
-const person = (o: Record<string, unknown> = {}) => ({ id: "UANN", team_id: "T1", profile: { email: "ann@acme.test" }, ...o });
+const person = (o: Record<string, unknown> = {}) => ({ id: "UANN", team_id: "T1", is_restricted: false, is_ultra_restricted: false, profile: { email: "ann@acme.test" }, ...o });
 
 test("a member of the identity org is a member, with their email", () => {
   expect(factsOf(person(), HOME)).toEqual({ member: true, guest: false, org: "T1", email: "ann@acme.test", ns: "T1" });
@@ -20,6 +20,9 @@ test("a member of the identity org is a member, with their email", () => {
 test("single- and multi-channel guests are guests, and keep no email", () => {
   expect(factsOf(person({ is_restricted: true }), HOME)).toEqual({ member: true, guest: true, org: "T1", email: null, ns: "T1" });
   expect(factsOf(person({ is_ultra_restricted: true }), HOME)).toMatchObject({ guest: true, email: null });
+  // A user object that leaves a guest flag out is read as a guest.
+  expect(factsOf(person({ is_restricted: undefined }), HOME)).toMatchObject({ guest: true, email: null });
+  expect(factsOf(person({ is_ultra_restricted: undefined }), HOME)).toMatchObject({ guest: true });
 });
 
 test("a Slack Connect user is no member", () => {

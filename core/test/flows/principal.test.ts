@@ -224,9 +224,10 @@ test("audience lists members with their facts", async () => {
   answer = { complete: false, members: [{ subject: "UANN", agent: false, ...member() }] };
   expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
   expect((await s.q("select subject from core.ask_audiences where workspace_id = $1 and ask_id = $2 order by subject", [s.ws, a.id])).map((r) => r.subject)).toEqual([UNLISTED, "UANN"]);
-  // An unreadable answer leaves the last snapshot as it was and says so.
+  // An unreadable answer removes the last snapshot: it may predate who joined since.
   answer = { members: "nope" };
   expect(await refreshAudience(d, s.ws, p, a.id)).toBe(false);
+  expect(await s.q("select 1 from core.ask_audiences where workspace_id = $1 and ask_id = $2", [s.ws, a.id])).toEqual([]);
   // A connection with no audience tool has none.
   expect(await refreshAudience(deps({ audienceOf: () => undefined }), s.ws, p, a.id)).toBe(false);
 });

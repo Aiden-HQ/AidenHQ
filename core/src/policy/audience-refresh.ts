@@ -17,18 +17,23 @@ export type AudienceDeps = IdentityDeps & { audienceOf(connection: string): stri
 
 /**
  * Reads the ask's conversation's members and replaces the ask's snapshot with them. False when nothing could be fetched (no
- * audience tool, a failed or unreadable read): the snapshot is then left missing, which the delivery check refuses.
+ * audience tool, a failed or unreadable read): any earlier snapshot is then removed, and the delivery check refuses on none.
  */
 export async function refreshAudience(d: AudienceDeps, ws: WorkspaceId, policy: RequestPolicy, ask: string): Promise<boolean> {
   const row = await d.store.tx(async (tx) => (await tx.query("select conversation, message from core.asks where workspace_id = $1 and id = $2", [ws, ask])).rows[0]);
-  if (!row) return false;
+  // A refresh that can't read the audience drops the ask's earlier snapshot: an old one may predate who joined since.
+  const drop = async () => {
+    await d.store.tx((tx) => tx.query("delete from core.ask_audiences where workspace_id = $1 and ask_id = $2", [ws, ask]));
+    return false;
+  };
+  if (!row) return drop();
   const conversation = String(row.conversation);
   const [connection = "", ns = ""] = conversation.split("|");
   const tool = connection ? d.audienceOf(connection) : undefined;
-  if (!tool) return false;
+  if (!tool) return drop();
   // ignore: an audience that can't be read is left missing, and the delivery check refuses on that (fail closed)
   const got = AudienceAnswer.safeParse(await d.read(tool, { conversation, message: String(row.message) }).catch(() => undefined));
-  if (!got.success) return false;
+  if (!got.success) return drop();
   // Only the identity source states who is a member; anyone else's answer only lists who is there.
   const attests = d.identityOf(connection) !== undefined;
   const at = d.now();
