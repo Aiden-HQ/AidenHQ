@@ -1,0 +1,47 @@
+import { z } from "zod";
+import type { RequestPolicy, WorkspaceId } from "../kinds/index.ts";
+import { IdentityAnswer, recordFacts, type IdentityDeps } from "./principal.ts";
+
+// The conversation's members as fetched when an ask is admitted (`core.ask_audiences`), from the read tool the source's
+// `summon.audience` names. The members' team status is not stored here: it joins `core.principal_facts` by the one rule
+// (`isTeam`). The identity source's own answer also records each member's facts; another connection's answer lists members only.
+
+/** A member that stands for everyone the source could not list (a conversation larger than it reads): it has no facts, so it is `anyone`. */
+export const UNLISTED = "*";
+
+const Member = IdentityAnswer.extend({ subject: z.string().min(1).max(200), agent: z.boolean() });
+/** The audience tool's answer: the members, and whether that is all of them. */
+export const AudienceAnswer = z.object({ members: z.array(Member).max(1000), complete: z.boolean() });
+
+export type AudienceDeps = IdentityDeps & { audienceOf(connection: string): string | undefined };
+
+/**
+ * Reads the ask's conversation's members and replaces the ask's snapshot with them. False when nothing could be fetched (no
+ * audience tool, a failed or unreadable read): the snapshot is then left missing, which the delivery check refuses.
+ */
+export async function refreshAudience(d: AudienceDeps, ws: WorkspaceId, policy: RequestPolicy, ask: string): Promise<boolean> {
+  const row = await d.store.tx(async (tx) => (await tx.query("select conversation, message from core.asks where workspace_id = $1 and id = $2", [ws, ask])).rows[0]);
+  if (!row) return false;
+  const conversation = String(row.conversation);
+  const connection = conversation.slice(0, Math.max(0, conversation.indexOf("|")));
+  const tool = connection ? d.audienceOf(connection) : undefined;
+  if (!tool) return false;
+  // ignore: an audience that can't be read is left missing, and the delivery check refuses on that (fail closed)
+  const got = AudienceAnswer.safeParse(await d.read(tool, { conversation, message: String(row.message) }).catch(() => undefined));
+  if (!got.success) return false;
+  // Only the identity source states who is a member; anyone else's answer only lists who is there.
+  const attests = d.identityOf(connection) !== undefined;
+  const at = d.now();
+  await d.store.tx(async (tx) => {
+    await tx.query("delete from core.ask_audiences where workspace_id = $1 and ask_id = $2", [ws, ask]);
+    const members = [...got.data.members.map((m) => ({ issuer: `${connection}:${m.ns}`, subject: m.subject, agent: m.agent, facts: m })), ...(got.data.complete ? [] : [{ issuer: `${connection}:*`, subject: UNLISTED, agent: false, facts: undefined }])];
+    for (const m of members) {
+      await tx.query(
+        "insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject, is_agent, fetched_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict (workspace_id, ask_id, issuer, subject) do nothing",
+        [ws, policy.id, ask, m.issuer, m.subject, m.agent, at],
+      );
+      if (attests && m.facts && !m.agent) await recordFacts(tx, ws, { issuer: m.issuer, id: m.subject }, m.facts, at);
+    }
+  });
+  return true;
+}

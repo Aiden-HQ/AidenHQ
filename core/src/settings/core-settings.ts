@@ -284,6 +284,15 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     values: ["all", "standard", "none"],
     authority: true,
   },
+  team_identity: {
+    title: "Team identity source",
+    doc: "The connection that says who is on your team (e.g. slack): a non-guest member of your own organisation there, as that connection verifies it, may use the services your agents offer to your team. Empty: the one paired connection that can verify people. Nobody is team while none can. Mail never makes anyone team.",
+    default: "",
+    pattern: "^([a-z0-9][a-z0-9_-]{0,62})?$",
+    writers: ["owner"],
+    // Who counts as team widens what outsiders' requests may reach: an agent's change to it is an authority change.
+    authority: true,
+  },
   model_picks: {
     title: "Model picks",
     doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor, vision and chat.",
