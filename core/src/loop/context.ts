@@ -297,6 +297,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       prompts: d.prompts,
       handbook: agent.handbook.trim(),
       rules: agent.rules?.trim() ?? "",
+      moduleAgent: agent.module !== null,
       fields,
       modules: d.modules(),
       modulePrompts,

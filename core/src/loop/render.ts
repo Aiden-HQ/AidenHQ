@@ -42,6 +42,8 @@ export type Context = {
   handbook: string;
   // The file self_change replaces: a module agent's instance rules, or the whole stored handbook of an agent made by hand.
   rules: string;
+  // A module agent's handbook is published by its module; an agent made by hand owns its handbook.
+  moduleAgent: boolean;
   fields: Record<string, unknown>;
   modules: string[];
   modulePrompts: ModulePrompt[];
@@ -92,8 +94,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
     .filter((p) => applies(p.applies, view))
     .sort((a, b) => byteOrder(a.module, b.module) || byteOrder(a.id, b.id));
   const skills = [...c.skills].sort((a, b) => byteOrder(a.id, b.id));
-  const moduleAgent = typeof c.fields.module === "string";
-  const stored = moduleAgent
+  const stored = c.moduleAgent
     ? [c.handbook ? `${COMPILER_SECTIONS.moduleHandbook}\n\n${c.handbook}` : "", `${COMPILER_SECTIONS.storedRules}${c.rules ? `\n\n${c.rules}` : ""}`]
     : [`${COMPILER_SECTIONS.storedHandbook}${c.handbook ? `\n\n${c.handbook}` : ""}`, c.rules ? `${COMPILER_SECTIONS.ownerRules}\n\n${c.rules}` : ""];
   const shared = [
