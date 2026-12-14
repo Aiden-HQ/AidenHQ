@@ -157,12 +157,17 @@ export async function moduleSave(tx: Tx, ws: WorkspaceId, invoke: { module: stri
  * a change it didn't read.
  */
 export async function moduleCodeSave(tx: Tx, ws: WorkspaceId, module: string, changes: Change[], ctx: KindCtx): Promise<Saved | SaveRefusal> {
+  return notCodeWritable(module, changes, ctx.catalog) ?? save(tx, ws, { changes, by: { kind: "system" }, authority: "external", via: "module" }, ctx);
+}
+
+/** The first change `module`'s own code may not save: a setting another module declares, or one only the owner writes. */
+export function notCodeWritable(module: string, changes: Change[], catalog: KindCtx["catalog"]): SaveRefusal | undefined {
   for (const c of changes) {
     const key = subjectKey(c.subject);
-    const d = c.subject.kind === "setting" ? ctx.catalog.decl(c.subject.key) : undefined;
+    const d = c.subject.kind === "setting" ? catalog.decl(c.subject.key) : undefined;
     if (!d || d.module !== module || !(d.decl.writers ?? []).some((w) => w !== "owner")) return { ...refuse("not_writer", `${module}'s own code does not write ${key}`), subject: key };
   }
-  return save(tx, ws, { changes, by: { kind: "system" }, authority: "external", via: "module" }, ctx);
+  return undefined;
 }
 
 /**

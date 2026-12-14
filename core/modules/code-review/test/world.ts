@@ -195,7 +195,7 @@ export async function setFilesFail(h: HostWorld, fail: boolean): Promise<void> {
 
 /** A batch of `github.pr_state` snapshots on the state subscription, then the work passes it asks for: the effects of all. */
 export async function deliverState(h: HostWorld, events: unknown[]): Promise<unknown[]> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_state", { events }, CALL_MS, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_state", { events }, CALL_MS, { dbOnly: true });
   if (!("ok" in res)) throw new Error(res.why);
   const first = noEmit(res.value);
   return [...(Array.isArray(first) ? first : []), ...(await settle(h))];
@@ -203,7 +203,7 @@ export async function deliverState(h: HostWorld, events: unknown[]): Promise<unk
 
 /** A batch of pull request events, then the work passes it asks for: the effects of all, the passes' after the batch's. */
 export async function deliverPr(h: HostWorld, events: unknown[]): Promise<unknown[]> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, CALL_MS, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, CALL_MS, { dbOnly: true });
   if (!("ok" in res)) throw new Error(res.why);
   const first = noEmit(res.value);
   return [...(Array.isArray(first) ? first : []), ...(await settle(h))];

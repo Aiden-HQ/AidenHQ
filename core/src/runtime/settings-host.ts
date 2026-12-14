@@ -88,7 +88,7 @@ export function bindSettingsHostFns(host: ModuleHost, settings: Settings, ws: Wo
     async (call, args) => {
       const { changes } = Save.parse(args);
       const p = opParts(call.op);
-      // The module's own subscriber, delivered by the kernel with no agent: its own code's change, from the revision it read.
+      // The module's own subscriber with no agent (a work pass: an event delivery is db-only, so never reaches here): its own code's change, from the revision it read.
       if (p?.ns === "subscriber" && !call.ref) {
         if (changes.some((c) => c.base === undefined)) throw new HostRefused("a subscriber's settings.save names the revision it read (base)");
         const r = await settings.moduleCodeSave(ws, call.module.name, changes.map((c) => ({ subject: { kind: "setting", key: c.key }, value: c.value, base: c.base ?? 0 })));

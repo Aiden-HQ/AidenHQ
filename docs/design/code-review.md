@@ -462,11 +462,11 @@ PR (paste its link; reviewers default to the repo's `on_open` combos, Review aga
 ## The fleet org's repos are added by themselves
 
 `settings.code_review` is the one list of reviewed repos. The first time the module sees a repo of the agents org
-(`<github_fleet_org>/*`, each user's own) that the setting doesn't name (a pull request event or the feed's snapshot of it), it
-adds `{ repo }` (the default entry: `standard` preset, `standard` class, no `rules`) to the setting from its own subscriber, before
-it reads that event, so the repo's first PR is reviewed and from then on it is a listed repo the owner tunes or stops like any
-other. Until it is added, the gate answers a PR of such a repo with a wait (`not_started`), never a pass. Stopping a repo (the
+(`<github_fleet_org>/*`, each user's own) that the setting doesn't name (a pull request event or the feed's snapshot of it), the
+event delivery marks the PR due to be read live, and the work pass adds `{ repo }` (the default entry: `standard` preset,
+`standard` class, no `rules`) to the setting before it claims the mark, so the repo's first PR is reviewed and from then on it is
+a listed repo the owner tunes or stops like any other. A refused add is logged and retried from the feed's next snapshot. Until it is added, the gate answers a PR of such a repo with a wait (`not_started`), never a pass. Stopping a repo (the
 page's "Stop reviewing this repo", or `unwatch`) removes its entry and names it in `off: [owner/name]`, so it is not added again;
-watching it again takes it out of `off`. The save is a module's own subscriber save (`settings.save` outside a tool call: its own
-setting, a base revision, recorded as the system's `via: module`). The org's repos are gated like any other: the github module's
+watching it again takes it out of `off`. The save is a module's own work-pass save (`settings.save` from a subscriber that is not an event
+delivery: its own setting, a base revision, recorded as the system's `via: module`). The org's repos are gated like any other: the github module's
 merge rule asks the verdict (`review:gate`).

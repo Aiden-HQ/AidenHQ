@@ -29,8 +29,8 @@ export async function loadConfig(ctx: HostApi): Promise<Config> {
 
 /**
  * The fleet org's repos among `repos` that the setting doesn't name yet, added to it as default entries (a module save from
- * its own subscriber), so every reviewed repo is one the owner sees, tunes and can stop. The config after the save; a save
- * that loses a race throws, and the event is delivered again.
+ * its own work pass), so every reviewed repo is one the owner sees, tunes and can stop. The config after the save. A refused
+ * save is said and the config returned as it was: the work pass goes on, and the feed's next snapshot marks the PRs again.
  */
 export async function addFleetRepos(ctx: HostApi, cfg: Config, repos: string[]): Promise<Config> {
   if (!repos.some((r) => awaitsAdd(cfg, r))) return cfg;
@@ -40,7 +40,12 @@ export async function addFleetRepos(ctx: HostApi, cfg: Config, repos: string[]):
   if (!add.length) return loadConfig(ctx);
   const doc = isMap(value) ? value : {};
   const listed = Array.isArray(doc.repos) ? doc.repos : [];
-  await ctx.host("settings.save", { changes: [{ key: "code_review", value: { ...doc, repos: [...listed, ...add.map((repo) => ({ repo }))] }, base: rev }] });
+  try {
+    await ctx.host("settings.save", { changes: [{ key: "code_review", value: { ...doc, repos: [...listed, ...add.map((repo) => ({ repo }))] }, base: rev }] });
+  } catch (err) {
+    console.error(`code-review: couldn't add ${add.join(", ")} (repos of the fleet's org) to the reviewed repos: ${err instanceof Error ? err.message : String(err)}`);
+    return cfg;
+  }
   for (const r of add) console.log(`code-review: added ${r}, a repo of the fleet's org, to the reviewed repos`);
   return loadConfig(ctx);
 }

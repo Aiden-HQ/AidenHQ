@@ -150,9 +150,11 @@ test("a repo of the fleet's org is added to the setting on its first event and r
   // Before the module has seen the repo, its PR waits for review: never a pass for Ship to merge on.
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", requires_review: true });
   const outside = { ...event("pull_request.opened", A, { number: 9 }), body: { resource: "other/app", author: "dev", data: { number: 9, head: A, base: BASE, base_ref: "main", author_kind: "owner", draft: false, fork: false } } };
+  // The event delivery only marks the PR; the work pass adds the repo (its own save) and reads the PR live.
+  await setLive(h, { 7: { head: A } });
   expect(await deliver(h, event("pull_request.opened", A), outside)).toHaveLength(1);
   expect(await rows(h, `select repo, number, moment, mandatory from ${T}.runs`)).toEqual([{ repo: REPO, number: 7, moment: "open", mandatory: true }]);
-  // The first event added a real entry, the module's own save; the page lists it as any other repo.
+  // A real entry, recorded as the module's own save; the page lists it as any other repo.
   expect(await setting()).toEqual({ repos: [{ repo: REPO }] });
   expect((await h.core.store.pool.query("select by, via, authority from core.revisions order by seq desc limit 1")).rows[0]).toEqual({ by: { kind: "system" }, via: "module", authority: "external" });
   expect(await tool(h, "code_review_overview", {}, "owner")).toMatchObject({ ok: { repos: [{ repo: REPO, prs: [{ number: 7 }] }] } });
