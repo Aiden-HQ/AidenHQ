@@ -21,7 +21,8 @@ import { FLEET_OPERATE, fleetOps, fleetToolRow, type FleetHost } from "./fleet-o
 import { bindIncidents } from "./incidents.ts";
 import { sourceReplayOps, sourceReplayToolRow, SOURCE_REPLAY } from "./source-replay.ts";
 import { zoneOr } from "../schedule/index.ts";
-import { isSummonReply, reactions, reactTarget, settleSummon, spawnSettle, startRouter, summonReplyTo } from "../conversation/index.ts";
+import { fallbackReplyAllowed, isSummonReply, reactions, reactTarget, replyChainFor, settleSummon, spawnSettle, startRouter, summonReplyTo } from "../conversation/index.ts";
+import { z } from "zod";
 import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
@@ -499,6 +500,16 @@ export async function startCore(
   // The summon reactions are this start's (a module reload keeps them); the channels' are read at each write, so a
   // channel turned on live can send.
   const summonReactions = [...sourceList.values()].flatMap((x) => (x.summon ? reactions(x.summon).map((react) => reactTarget(x.connection, react)) : []));
+  // Every tool a summons answers through, with the source whose reply chain it belongs to: `reply_first`'s fallback is checked below.
+  const summonReplyTools = [...sourceList.values()].flatMap((x) => {
+    const summon = x.summon;
+    if (!summon) return [];
+    return [summon.reply, summon.reply_first, ...Object.values(summon.reply_by_entry ?? {})].flatMap((r) => {
+      if (r === undefined) return [];
+      const at = reactTarget(x.connection, r);
+      return [{ connection: at.connection, tool: at.tool, source: x.connection, summon }];
+    });
+  });
   const same = (a: { connection: string; tool: string }) => (b: { connection?: string; tool: string }) => a.connection === b.connection && a.tool === b.tool;
   const isSummonReaction = (call: { connection: string; tool: string }) => summonReactions.some(same(call));
   // A source keeps its summons only where each reaction is one of this start's kernel receipts (a new one joins at the next
@@ -530,9 +541,23 @@ export async function startCore(
         systemTools,
         // A summoned task's reply into its own conversation is granted by the task itself (the claim the router filed it from).
         // A summons' 👀 is the kernel's receipt only: no grant reaches it, whatever the module lists it under.
-        authorize: async (tx, ref, call) => kernelReceipt(call) ?? authorize(tx, ref, call, await limits(tx, ref.ws), async (t, r, c) => {
-          return isSummonReply(await summonReplyTo(t, r.ws, r.task, r.agent, summonOf, r.attempt), c);
-        }),
+        authorize: async (tx, ref, call) => {
+          const receipt = kernelReceipt(call);
+          if (receipt) return receipt;
+          // A reply chain's owner leg answers only after the leg tried first proved it could not reach the conversation: no grant
+          // on the owner's own tool skips the bot that answers wherever it can.
+          const reply = summonReplyTools.find(same(call));
+          const args = reply ? z.object({ conversation: z.string(), message: z.string() }).safeParse(call.args) : undefined;
+          if (reply && args?.success) {
+            const chain = replyChainFor(reply.source, reply.summon, args.data.conversation.split("|")[4]);
+            if (chain?.first && chain.to && same(chain.to)(call) && !same(chain.first)(call) && !(await fallbackReplyAllowed(tx, ref, chain.first, args.data.conversation, args.data.message))) {
+              return { kind: "refused" as const, code: "not_granted" as const, why: "the owner's account answers that conversation only after the leg tried first proved it could not reach it" };
+            }
+          }
+          return authorize(tx, ref, call, await limits(tx, ref.ws), async (t, r, c) => {
+            return isSummonReply(await summonReplyTo(t, r.ws, r.task, r.agent, summonOf, r.attempt), c);
+          });
+        },
         authorizeAgent: async (tx, ws, by, call, authority) => kernelReceipt(call) ?? authorizeAgent(tx, ws, by, call, authority, await limits(tx, ws)),
         signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
         decisionExpiry: deps.decisionExpiry ?? 7 * DAY,

@@ -551,7 +551,12 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // The source's app answers where it can post; where it could not reach the conversation (`unreached`), the owner's own account does.
       let sent = to.first ? await send(name, to.first) : undefined;
       let last = name;
-      if (!sent || unreached(sent)) sent = await send((last = to.first ? `${name}:owner` : name), to);
+      // The leg the last send used, kept beside the target it went to: a paced retry re-sends under it, never under the target's fallback identity.
+      let leg = to.first ?? to;
+      if (!sent || unreached(sent)) {
+        leg = to;
+        sent = await send((last = to.first ? `${name}:owner` : name), to);
+      }
       let target = to;
       // The vendor turned the reply away because its target went (deleted while the reply was on its way): the claim now answers
       // through the summoner's line that stands, once.
@@ -570,9 +575,16 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         // Retarget the leg that failed: the first leg when it was the one tried, else the owner's account; one unreachable
         // again on the standing line hands over to the owner's account.
         if (moved && last === name && to.first) {
-          sent = await send(`${name}:retarget`, moved.first ?? to.first, (target = moved));
-          if (unreached(sent)) sent = await send(`${name}:retarget:owner`, moved, target);
-        } else if (moved) sent = await send(`${name}:retarget`, moved, (target = moved));
+          leg = moved.first ?? to.first;
+          sent = await send(`${name}:retarget`, leg, (target = moved));
+          if (unreached(sent)) {
+            leg = moved;
+            sent = await send(`${name}:retarget:owner`, moved, target);
+          }
+        } else if (moved) {
+          leg = moved;
+          sent = await send(`${name}:retarget`, moved, (target = moved));
+        }
       }
       // The account's per-chat pacer names when the same words may go again: when that is near, wait it out and re-send under
       // its own key (the refused write stays failed under its own). The hourly cap, or a far instant, keeps today's alert.
@@ -580,7 +592,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         const until = pacedUntil(sent.error);
         if (!until || until.getTime() - deps.now().getTime() > PACED_WAIT_MS) break;
         await a.sleepUntil(`${name}:pace:wait:${retry}`, new Date(until.getTime() + PACED_MARGIN_MS));
-        sent = await send(`${name}:pace${retry === 1 ? "" : `:${retry}`}`, target, target);
+        sent = await send(`${name}:pace${retry === 1 ? "" : `:${retry}`}`, leg, target);
       }
       // A refused or failed write left the conversation unanswered, so the channel still hears it.
       const held = sent.kind === "refused" && (sent.code === "delivery_unknown" || sent.code === "awaiting_owner");

@@ -517,6 +517,49 @@ test("Slack: an MPIM summons stored with `slack:bot` falls back to the owner's a
   expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => `${x.connection}:${String((x.args as { text: string }).text)}`)).toEqual([`slack_bot:${signed("Through the owner.")}`, `slack_user:${signed("Through the owner.")}`, `slack_bot:${signed("Through the app.")}`]);
 });
 
+test("Slack: a paced retarget of the bot leg retries the bot, not the owner's account", async () => {
+  let calls = 0;
+  let move: (() => Promise<void>) | undefined;
+  const s = await setup({
+    botFirst: true,
+    review: async (r) => {
+      const hop = move;
+      if (hop && r.write.connection === "slack_bot" && r.write.tool === "summon_reply") {
+        move = undefined;
+        await hop();
+      }
+      return { decision: "approve", reason: "fine" };
+    },
+    fails: (tool) => {
+      if (tool !== "summon_reply") return undefined;
+      calls++;
+      if (calls === 1) return "Slack refused: msg_too_long";
+      if (calls === 2) return pacerRefused(Date.now() + 150);
+      return undefined;
+    },
+  });
+  s.lw.replyAs(s.ada, { events: answer("Here it is.") });
+  // The summoning message disappears mid-reply and the owner's later line in the thread stands.
+  move = async () => {
+    await s.post({ connection: "slack", id: "C0PUB:500.2", resource: "C0PUB", thread: "500.1", text: "and the docs too", owner: true });
+    await s.remove({ connection: "slack", id: "C0PUB:500.1", resource: "C0PUB" });
+    await s.lw.q(
+      `update core.summon_claims set events = (select array_agg(position order by position) from events.log where source_id = any($2::text[])) where workspace_id = $1 and conversation = 'slack|acct|C0PUB|500.1'`,
+      [s.lw.ws, ["C0PUB:500.1", "C0PUB:500.1/deleted", "C0PUB:500.2"]],
+    );
+  };
+  await s.post({ connection: "slack", id: "C0PUB:500.1", resource: "C0PUB", thread: "500.1", text: "cc Ada check this", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  // The retargeted bot leg is paced, and its retry goes out as the bot again (the bug re-sent it from the owner's account).
+  expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => `${x.connection}:${z.object({ message: z.string() }).parse(x.args).message}`)).toEqual([
+    "slack_bot:C0PUB:500.1",
+    "slack_bot:C0PUB:500.2",
+    "slack_bot:C0PUB:500.2",
+  ]);
+  expect((await s.writes("summon_reply")).map((r) => r["state"])).toEqual(["failed", "failed", "delivered"]);
+});
+
 test("Slack: an app reply the reviewer rejects is not retried from the owner's account", async () => {
   const s = await setup({ botFirst: true, botRefuses, review: async () => ({ decision: "reject", reason: "no" }) });
   s.lw.replyAs(s.ada, { events: answer("Not this.") });

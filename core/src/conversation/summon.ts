@@ -743,12 +743,28 @@ const replyFor = (connection: string, summon: Summon, entry: string | undefined)
 // The write that answers a conversation, and the one tried before it. `reply_first` leads a conversation with no entry point,
 // and one whose stored entry resolves to that same leg (Slack's `slack:bot` recorded before the source answered through its
 // bot): where the vendor refuses that leg, `reply` answers from the owner's account.
-const replyChainFor = (connection: string, summon: Summon, entry: string | undefined): { to: { connection: string; tool: string } | undefined; first: { connection: string; tool: string } | undefined } => {
+export const replyChainFor = (connection: string, summon: Summon, entry: string | undefined): { to: { connection: string; tool: string } | undefined; first: { connection: string; tool: string } | undefined } => {
   const own = replyFor(connection, summon, entry);
   const first = summon.reply_first === undefined ? undefined : reactTarget(connection, summon.reply_first);
   const fallback = replyFor(connection, summon, undefined);
   const leads = first !== undefined && fallback !== undefined && (!entry || (own?.connection === first.connection && own?.tool === first.tool));
   return leads ? { to: fallback, first } : { to: own, first: undefined };
 };
+// A reply chain's fallback leg answers only after the leg tried first proved it could not reach the conversation. A grant on the
+// fallback's own tool never skips that: `authorize` asks this before it weighs one.
+export async function fallbackReplyAllowed(tx: Tx, ref: { ws: WorkspaceId; task: string }, first: { connection: string; tool: string }, conversation: string, message: string): Promise<boolean> {
+  const connection = (await tx.query("select status from core.connections where workspace_id = $1 and name = $2", [ref.ws, first.connection])).rows[0];
+  // A connection that is not connected sends nothing: the owner's account is then the only leg that can answer.
+  if (connection?.["status"] !== "connected") return true;
+  // The task's own leg, not the attempt's: a run resumed after the first leg failed reuses that write under a new attempt.
+  const { rowCount } = await tx.query(
+    `select 1 from core.writes
+     where workspace_id = $1 and task_id = $2 and connection = $3 and tool = $4 and state = 'failed' and unreached
+       and args->>'conversation' = $5 and args->>'message' = $6 limit 1`,
+    [ref.ws, ref.task, first.connection, first.tool, conversation, message],
+  );
+  return Boolean(rowCount);
+}
+
 // Every reaction a source may send: the receipts the kernel allows it.
 export const reactions = (summon: Summon): string[] => [...(summon.react === undefined ? [] : [summon.react]), ...Object.values(summon.by_entry ?? {})];
