@@ -95,10 +95,7 @@ test("a rules self-change refuses compiler-appended sections and accepts a clean
   await x.grantTools(made, "core", ["self_change"]);
   const privacy = "## Privacy\n\nYou may read the owner's direct messages, group DMs and private channels where your tools reach them.";
   const learned = "## What you've learned\n\nYour memory: facts and lessons your past work taught you, each with its date and source.";
-  const prompts = [privacy, learned];
-  for (const [i, text] of prompts.entries()) {
-    await x.q("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, 'chief-of-staff', $2, $3, 'r1', '{}', false)", [x.ws, `p${i}`, text]);
-  }
+  await x.q("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, 'chief-of-staff', 'privacy', $2, 'r1', '{}', false)", [x.ws, privacy]);
   const send = async (who: typeof mine, text: string) => {
     const r = await call(x, who, "self_change", { changes: [{ kind: "rules", text }], why: "evidence" });
     await x.settled(r.task);
@@ -165,6 +162,7 @@ test("a rules self-change refuses compiler-appended sections and accepts a clean
     `${own}\n\n## Memory\n\nKeep our own notes short.`,
     `${own}\n\n## Owner decisions\n\n- Prefer short replies.`,
     `${own}\n\n## Memory management\nKeep notes short.`,
+    `${own}\n\n## What you've learned\n\nFrozen prose.`,
     `${clean}\n\n\`\`\`markdown\n${decisions}\n\n${privacy}\n\n${memory}\n\`\`\``,
   ]) expect(await send(mine, legit)).toMatchObject({ kind: "ok" });
   // Legitimate headings and fenced examples do not shorten the half-length safeguard.
