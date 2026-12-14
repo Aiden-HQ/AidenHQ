@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { argsDigest } from "@aidenhq/core-sdk";
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef, type Capability, type RequestFacts, type RequestPolicy, type ToolOutside } from "../../src/kinds/index.ts";
-import { actionOf, BOUND_CALLS, boundRule, normalizedArgs, releaseResult, requestStep } from "../../src/policy/index.ts";
+import { actionOf, authorize, BOUND_CALLS, boundRule, normalizedArgs, releaseResult, requestStep } from "../../src/policy/index.ts";
 import { servicesWorld, USES, type ServicesWorld } from "../services-world.ts";
 
 // A bound run (a `service` or `represent` policy, answering someone other than the owner) uses only its offer's capabilities:
@@ -84,6 +84,23 @@ test("a gated offer answers through core.answer, an ungated one never", async ()
   expect(await step(gated, "core", "answer", { text: "Tuesday at 10" }, "write")).toMatchObject({ kind: "allow" });
   const plain = await boundRun(await s.policy(agent, { conversation: "bound|8" }));
   expect(await step(plain, "core", "answer", { text: "Tuesday at 10" }, "write")).toMatchObject({ kind: "refused", code: "not_offered" });
+}, 60_000);
+
+test("a tool its module refuses outright answers a bound run in the kernel's words", async () => {
+  const p = await s.policy(agent, { conversation: "bound|9" });
+  const ref = await boundRun(p);
+  const [{ sends }] = await s.q("select sends from core.tools where workspace_id = $1 and connection = 'svc' and tool = 'book'", [s.ws]);
+  await s.q(`update core.tools set sends = '{"refuse":"words from the module"}' where workspace_id = $1 and connection = 'svc' and tool = 'book'`, [s.ws]);
+  try {
+    // The run still holds its task, so the check reaches the tool's own refusal.
+    await s.q("update core.attempts set state = 'running' where id = $1", [ref.attempt]);
+    await s.q("update core.tasks set status = 'open' where id = $1", [ref.task]);
+    const v = await s.tx((w) => authorize(w.tx, ref, { connection: "svc", tool: "book", args: {} }, { dayUsd: 1_000, monthUsd: 10_000 }));
+    expect(v).toEqual({ kind: "refused", code: "tool_refuses", why: "this tool never runs here" });
+  } finally {
+    await s.q("update core.attempts set state = 'done' where id = $1", [ref.attempt]);
+    await s.q("update core.tools set sends = $2 where workspace_id = $1 and connection = 'svc' and tool = 'book'", [s.ws, sends]);
+  }
 }, 60_000);
 
 test("a revoked policy refuses, and a capability that changed since the policy refuses", async () => {
