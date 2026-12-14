@@ -30,7 +30,7 @@ export const ACTIONS = {
   telegram_save_draft: "draft",
 } as const;
 export type Action = (typeof ACTIONS)[keyof typeof ACTIONS];
-export type WriteArgs = { chat_id: string; text?: string; reply_to_message_id?: string; message_id?: string; emoji?: string };
+export type WriteArgs = { chat_id: string | number; text?: string; reply_to_message_id?: string | number; message_id?: string | number; emoji?: string };
 
 /** The final message ids of sends, from TDLib's `updateMessageSendSucceeded` / `Failed` (keyed by the temporary id `sendMessage` returned). */
 type Settled = { id: number } | { error: string; code: number };
@@ -162,7 +162,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
               chat_id: chatId,
               draft_message: {
                 _: "draftMessage",
-                ...(a.reply_to_message_id ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(a.reply_to_message_id) } } : {}),
+                ...(a.reply_to_message_id !== undefined ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(a.reply_to_message_id) } } : {}),
                 content: { _: "draftMessageContentText", text: { _: "formattedText", ...text! } },
               },
             });

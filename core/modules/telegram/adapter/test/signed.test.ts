@@ -121,3 +121,51 @@ test("the kernel's summoned reply answers the message it names, in its chat, sig
   const bare = { ...args, text: "the plan" };
   expect((await call(await w.client(), "telegram_summon_reply", bare, w.sign("telegram_summon_reply", bare, { effectKey: "k2" }))).outcome).toBe("refused");
 });
+
+test("numeric ids returned by reads are accepted by every write schema and reach TDLib as numbers", async () => {
+  const id = -100123;
+  const w = world();
+  w.td
+    .on("getChats", { chat_ids: [id] })
+    .on("getChat", (r: { chat_id: number }) => ({ id: r.chat_id, title: "Ops", type: { _: "chatTypePrivate", user_id: 7 }, unread_count: 0, notification_settings: { mute_for: 0 }, chat_lists: [{ _: "chatListMain" }], can_be_deleted_for_all_users: true }))
+    .on("getChatHistory", { messages: [3, 2].map((mid) => ({ id: mid, chat_id: id, date: 1_700_000_000, is_outgoing: mid === 2, sender_id: { _: "messageSenderUser", user_id: mid === 2 ? ME.user_id : 7 }, content: { _: "messageText", text: { text: `hello ${mid}` } } })) })
+    .on("getMessage", (r: { message_id: number }) => ({ id: r.message_id, chat_id: id, is_outgoing: r.message_id === 2, sender_id: { _: "messageSenderUser", user_id: r.message_id === 2 ? ME.user_id : 7 } }))
+    .on("getScopeNotificationSettings", { mute_for: 0 })
+    .on("deleteChatHistory", {})
+    .on("setMessageSenderBlockList", {});
+  const c = await w.client();
+  const read = async (name: string, args: Record<string, unknown>) => {
+    const r = (await c.callTool({ name, arguments: args })) as { content: { text: string }[] };
+    return JSON.parse(r.content[0]!.text) as { chats?: { id: number }[]; messages?: { id: number }[] };
+  };
+  const listed = await read("telegram_list_chats", {});
+  const chat_id = listed.chats![0]!.id;
+  expect(typeof chat_id).toBe("number");
+  const ids = (await read("telegram_read_chat", { chat_id })).messages!.map((m) => m.id);
+  expect(ids.every((n) => typeof n === "number")).toBe(true);
+  const own = ids.find((n) => n === 2)!;
+  const incoming = ids.find((n) => n === 3)!;
+
+  let effect = 0;
+  const write = (tool: string, args: Record<string, unknown>) => call(c, tool, args, w.sign(tool, args, { effectKey: `numeric-${++effect}` }));
+  const signed = (text: string) => `${text}\n\n${SIG}`;
+
+  expect((await write("telegram_send", { chat_id, text: signed("hi") })).outcome).toBe("delivered");
+  expect(w.td.calls.filter((x) => x._ === "sendMessage").at(-1)).toMatchObject({ chat_id });
+  expect((await write("telegram_reply", { chat_id, reply_to_message_id: own, text: signed("reply") })).outcome).toBe("delivered");
+  expect(w.td.calls.filter((x) => x._ === "sendMessage").at(-1)).toMatchObject({ chat_id, reply_to: { message_id: own } });
+  expect((await write("telegram_react", { chat_id, message_id: own, emoji: "👍" })).outcome).toBe("delivered");
+  expect(w.td.calls.filter((x) => x._ === "addMessageReaction").at(-1)).toMatchObject({ chat_id, message_id: own });
+  expect((await write("telegram_edit_own", { chat_id, message_id: own, text: signed("edit") })).outcome).toBe("delivered");
+  expect(w.td.calls.filter((x) => x._ === "editMessageText").at(-1)).toMatchObject({ chat_id, message_id: own });
+  expect((await write("telegram_delete_own", { chat_id, message_id: own })).outcome).toBe("delivered");
+  expect((await write("telegram_delete_incoming", { chat_id, message_id: incoming })).outcome).toBe("delivered");
+  expect(w.td.calls.filter((x) => x._ === "deleteMessages").at(-1)).toMatchObject({ chat_id, message_ids: [incoming] });
+  expect((await write("telegram_save_draft", { chat_id, reply_to_message_id: own, text: "a draft" })).outcome).toBe("delivered");
+  expect(w.td.calls.filter((x) => x._ === "setChatDraftMessage").at(-1)).toMatchObject({ chat_id, draft_message: { reply_to: { message_id: own } } });
+  expect((await write("telegram_delete_chat", { chat_id })).outcome).toBe("delivered");
+  expect(w.td.calls.filter((x) => x._ === "deleteChatHistory").at(-1)).toMatchObject({ chat_id });
+  expect((await write("telegram_block_user", { chat_id })).outcome).toBe("delivered");
+  expect(w.td.calls.filter((x) => x._ === "setMessageSenderBlockList").at(-1)).toMatchObject({ sender_id: { user_id: 7 } });
+  expect(await write("telegram_forward", { from_chat_id: chat_id, message_id: own, chat_id })).toMatchObject({ outcome: "refused", why: "refused" });
+});
