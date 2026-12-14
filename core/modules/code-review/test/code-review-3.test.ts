@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { entryOf, readConfig } from "../src/config.ts";
+import { awaitsAdd, entryOf, readConfig } from "../src/config.ts";
 import { POST_CONFIRM_MS } from "../src/coverage.ts";
 import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, postOutcomeLogged, setLive, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 import { A, B, C, BASE, REPO, WATCHED, tool, op, T, rows, nextPos, event, type Effects, deliverAll, deliver, failTwice, gate, finish, imp, comment, started, idsOf, ageClaim, specOf, markerReads, closeRows } from "./review-helpers.ts";
@@ -144,17 +144,33 @@ test("the page announces an open head owed an opening review, so a settings chan
   expect(await rows(h, `select 1 from ${T}.runs where engine = 'claude-code'`)).toHaveLength(1);
 });
 
-test("a repo of the fleet's org is reviewed with the default settings unless the setting lists it; another org's repo is not", async () => {
+test("a repo of the fleet's org is added to the setting on its first event and reviewed; stopped, it stays stopped; another org's repo is not", async () => {
   h = await fresh({ code_review: { repos: [] }, github_fleet_org: "Acme" }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const setting = async () => (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0]?.value;
+  // Before the module has seen the repo, its PR waits for review: never a pass for Ship to merge on.
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", requires_review: true });
   const outside = { ...event("pull_request.opened", A, { number: 9 }), body: { resource: "other/app", author: "dev", data: { number: 9, head: A, base: BASE, base_ref: "main", author_kind: "owner", draft: false, fork: false } } };
   expect(await deliver(h, event("pull_request.opened", A), outside)).toHaveLength(1);
   expect(await rows(h, `select repo, number, moment, mandatory from ${T}.runs`)).toEqual([{ repo: REPO, number: 7, moment: "open", mandatory: true }]);
-  // The Board's page shows it, and a repo the setting names with an entry it refuses never falls back to the default.
-  expect(await tool(h, "code_review_overview", {}, "owner")).toMatchObject({ ok: { repos: [{ repo: REPO, fleet: true, listed: false, prs: [{ number: 7 }] }] } });
+  // The first event added a real entry, the module's own save; the page lists it as any other repo.
+  expect(await setting()).toEqual({ repos: [{ repo: REPO }] });
+  expect((await h.core.store.pool.query("select by, via, authority from core.revisions order by seq desc limit 1")).rows[0]).toEqual({ by: { kind: "system" }, via: "module", authority: "external" });
+  expect(await tool(h, "code_review_overview", {}, "owner")).toMatchObject({ ok: { repos: [{ repo: REPO, prs: [{ number: 7 }] }] } });
+  // Stopping it names it in `off`: a new PR is not reviewed, and the module doesn't add it back.
+  const stop = (await tool(h, "code_review_propose", { unwatch: [REPO] }, "owner")) as { ok: { _aidenhq: { settings_change: { value: unknown; base: number }[] } } };
+  const [change] = stop.ok._aidenhq.settings_change;
+  expect(change?.value).toEqual({ repos: [], off: [REPO] });
+  expect("code" in (await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: change?.value, base: change?.base ?? 0 }], "board"))).toBe(false);
+  await drain(h);
+  expect(await deliver(h, event("pull_request.opened", B, { number: 8 }))).toEqual([]);
+  expect(await setting()).toEqual({ repos: [], off: [REPO] });
+  expect(await rows(h, `select number from ${T}.runs where number = 8`)).toEqual([]);
+  // Watching it again takes it out of `off`.
+  const back = (await tool(h, "code_review_propose", { watch: [{ repo: REPO }] }, "owner")) as { ok: { _aidenhq: { settings_change: { value: unknown }[] } } };
+  expect(back.ok._aidenhq.settings_change[0]?.value).toEqual({ repos: [{ repo: REPO }] });
   const bad = readConfig({ repos: [{ repo: "acme/x", preset: "nope" }] }, "acme");
-  expect(entryOf(bad, "acme/x")).toBeUndefined();
-  expect(entryOf(bad, "acme/y")?.repo).toBe("acme/y");
-  expect(entryOf(bad, "other/y")).toBeUndefined();
+  expect([awaitsAdd(bad, "acme/x"), awaitsAdd(bad, "acme/y"), awaitsAdd(bad, "other/y")]).toEqual([false, true, false]);
+  expect(entryOf(bad, "acme/y")).toBeUndefined();
 });
 
 test("the board's Review fork PR queues the head's required reviews, which a one-off review never is", async () => {
