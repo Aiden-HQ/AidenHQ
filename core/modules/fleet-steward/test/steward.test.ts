@@ -75,13 +75,13 @@ test("every Fleet issues log lookup tries the canonical marker then both legacy 
   }
 });
 
-test("the Fleet Steward creates its Fleet issues log with the plural canonical marker and standing: true", () => {
+test("the Fleet Steward creates its Fleet issues log with an atomic marker, the canonical plain marker, and standing: true", () => {
   const text = readFileSync(join(here, "agents/fleet-steward/AGENTS.md"), "utf8");
   const start = text.indexOf("## Your log");
   expect(start).toBeGreaterThanOrEqual(0);
   const end = text.indexOf("\n## ", start + 1);
   const log = end === -1 ? text.slice(start) : text.slice(start, end);
+  expect(log).toMatch(/\bmarker\s*:\s*["']fleet-steward:log["']/);
   expect(log).toMatch(/markers:\s*\[\s*["']fleet-steward:log["']\s*\]/);
   expect(log).toMatch(/standing:\s*true/);
-  expect(log).not.toMatch(/\bmarker\s*:\s*["'](?:source:)?fleet-steward:log["']/);
 });

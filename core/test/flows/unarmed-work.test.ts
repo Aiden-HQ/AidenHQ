@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type pg from "pg";
@@ -29,6 +29,7 @@ const heard = (agent: AgentId, task: TaskId) => inputKinds(agent, task, ["child.
 const claims = async () => w.q("select effect_key, result from core.effects where kind = 'episode'");
 const UNARMED_EVENT = "task.unarmed";
 const episodeKey = (item: string) => `failed:${item}`;
+const LEGACY_FLEET_LOG_MIGRATION = readFileSync(new URL("../../migrations/202612141627_legacy_fleet_issues_log_standing.sql", import.meta.url), "utf8");
 // A scheduler's first pass runs the requested checks and the hourly safety net; closing it waits for both.
 const quiet = async () => {
   await w.core.pass();
@@ -118,6 +119,28 @@ test("a standing task (a self-filed log) whose newest run is done is not unarmed
   const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
   expect((await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [log]))[0]?.standing).toBe("true");
   expect(await found(log)).toBe(0);
+  expect(await found(plain)).toBe(1);
+});
+
+test("the legacy Fleet issues log migration marks an open self-filed source:fleet-issues-log task standing and leaves others alone", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  w.bodies.set(a, async () => ({}));
+  const legacy = await w.tx((x) => createTask(x, { title: "Fleet issues", body: "log", assignee: { agent: a }, by: as(a), authority: "owner", markers: ["source:fleet-issues-log"] }));
+  const plain = await w.tx((x) => createTask(x, { title: "one-off", body: "do it", assignee: { agent: a }, by: as(a), authority: "owner", markers: ["source:other-log"] }));
+  const closed = await w.tx((x) => createTask(x, { title: "Old Fleet issues", body: "log", assignee: { agent: a }, by: as(a), authority: "owner", markers: ["source:fleet-issues-log"] }));
+  await w.tx((x) => close(x, closed, "cancelled", w.owner));
+  await w.settled(legacy);
+  await w.settled(plain);
+  const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
+  const standing = async (task: TaskId) => (await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [task]))[0]?.standing;
+  expect(await found(legacy)).toBe(1);
+  await w.db.owner.pool.query(LEGACY_FLEET_LOG_MIGRATION);
+  await w.db.owner.pool.query(LEGACY_FLEET_LOG_MIGRATION);
+  expect(await standing(legacy)).toBe("true");
+  expect(await standing(closed)).toBeNull();
+  expect(await standing(plain)).toBeNull();
+  expect(await found(legacy)).toBe(0);
   expect(await found(plain)).toBe(1);
 });
 
