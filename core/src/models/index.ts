@@ -393,7 +393,9 @@ export function createModels(o: ModelsOptions): Models {
         const refused = !e.produced && !e.spent && c.refused === true;
         const ran = e.produced || e.started || named || e.spent !== undefined;
         const kind = refused ? c.kind : ran && c.kind === "transient" ? "ambiguous" : c.kind;
-        const spent = e.spent && { ...e.spent, costUsd: e.spent.costUsd ?? costOf(prices, r.model, e.spent.tokens) };
+        // A cost it can't price (no cost reported, the model unlisted) keeps the hold for the true-up instead.
+        const usd = e.spent && (e.spent.costUsd ?? costOf(prices, r.model, e.spent.tokens));
+        const spent = e.spent && usd !== undefined ? { ...e.spent, costUsd: usd } : undefined;
         if (refused || (!ran && kind === "transient")) await x.release(rec(kind));
         else await x.note?.(rec(kind), spent);
         if (kind === "model_unavailable") memory.set(scope, r.model, c.message);

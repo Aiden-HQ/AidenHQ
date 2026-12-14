@@ -429,7 +429,7 @@ test("an attempt's trace shows only the model output it paid for: a retry's outp
       // The first execution pays for an answer that is no answer (it fails its schema) and fails; the retry's is stored.
       const first = runs++ === 0;
       const value = first ? {} : { text: "retried" };
-      await a.model("say", { schema: z.object({ text: z.string().optional() }).refine((v) => v.text !== undefined), estimateUsd: 0.01, call: async () => ({ value, receipt: { model: "m", tokens: { input: 1, output: 1 }, costUsd: 0.01, generationId: first ? "gen-first" : "gen-retry" } }) });
+      await a.model("say", { schema: z.object({ text: z.string().optional() }).refine((v) => v.text !== undefined), estimateUsd: 0.01, call: async () => ({ value, receipt: { model: "m", tokens: { input: 1, output: 1 }, costUsd: 0.01 } }) });
       return {};
     });
     const task = await b.task(agent);

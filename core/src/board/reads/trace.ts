@@ -28,13 +28,14 @@ export async function trace(tx: Tx, ws: WorkspaceId, id: string): Promise<RunTra
   );
   if (!rows[0]) return undefined;
   const a = Row.parse(rows[0]);
-  // An attempt's own outputs: the steps it paid for, by the generation that answered when the output names one. Another
-  // attempt of the same work item (a retry) shows its own.
+  // An attempt's own outputs: a step's output is the attempt's that paid for it last, since once an output is stored the
+  // step is never bought again (an earlier attempt's try that failed, or answered off-schema, is not it).
   const outputs = await tx.query(
     `select m.step, m.at, m.output from core.model_outputs m
      where m.workspace_id = $1 and m.work_item = $2
-       and exists (select 1 from core.spend s where s.workspace_id = m.workspace_id and s.attempt_id = $3 and s.step = m.step
-                   and (m.generation_id is null or s.generation_id = m.generation_id))
+       and (select s.attempt_id from core.spend s join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id
+            where s.workspace_id = m.workspace_id and x.work_item = m.work_item and s.step = m.step and s.parent_id is null
+            order by s.at desc, s.try desc limit 1) = $3
      order by m.at, m.step`,
     [ws, a.work_item, id],
   );

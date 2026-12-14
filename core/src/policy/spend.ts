@@ -245,7 +245,17 @@ async function bill<T>(d: BillingDeps, ref: AttemptRef, item: string, name: stri
   );
   await close(store, earlier.rows.map((r) => Reserved.parse(r)), d.trueUp);
   const { id, meter } = await reserve(store, ref, name, key, o, d.limits);
-  const out = await o.call(o.signal ?? new AbortController().signal, key, id);
+  let out: Awaited<ReturnType<typeof o.call>>;
+  try {
+    out = await o.call(o.signal ?? new AbortController().signal, key, id);
+  } catch (err) {
+    // A failure the vendor billed settled its row at what it reported (`noteCall`): the running total follows it.
+    if (meter) {
+      const { rows } = await store.tx((tx) => tx.query("select cost_usd from core.spend where workspace_id = $1 and id = $2 and status = 'settled'", [ws, id]));
+      if (rows[0]) meter.add(z.coerce.number().parse(rows[0].cost_usd) - o.estimateUsd);
+    }
+    throw err;
+  }
   const r = out.receipt;
   // An output that fails its schema still costs money: the receipt settles first, and only a valid output is kept.
   const valid = o.schema.safeParse(out.value);
