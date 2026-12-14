@@ -167,7 +167,21 @@ test("the owner's reassignment of an Intake-filed task becomes a sender rule; th
   expect(await x.q("select 1 from core.task_markers where marker = 'source:slack:C3:1765000000.000100' and task_id <> $1", [id])).toEqual([]);
   // Una's next message, in another thread, is filed for the engineer by the rule, through the kernel's task writer.
   await post(x, "slack", "message", { resource: "C4", id: "C4:1765000001.000100", author: "U7", author_name: "Una", text: "still red" });
-  await settledOn(x, "the rule files the teammate's task", async () => (await x.q("select 1 from core.task_markers where marker = 'source:slack:C4:1765000001.000100'")).length === 1);
+  // The dispatcher files it on its own wake; the minute tick is production's recovery when that wake is skipped, so drive one.
+  const tick = (slot: string) => x.tx((w) => append(w.tx, w.ws, { source: "intake", sourceId: `tick:work:${slot}`, kind: "intake.tick", actor: { kind: "system" }, body: { name: "work", slot } }));
+  await settledOn(x, "the C4 item is routed", async () => (await processed(x, "slack:C4:1765000001.000100"))[0]?.action === "route");
+  await tick("c4");
+  try {
+    await settledOn(x, "the rule files the teammate's task", async () => (await x.q("select 1 from core.task_markers where marker = 'source:slack:C4:1765000001.000100'")).length === 1);
+  } catch (e) {
+    const context = {
+      items: await rows(x, "select id, state, fails, next_at from intake.items where conv = $1", ["slack:C4:1765000001.000100"]),
+      processed: await processed(x, "slack:C4:1765000001.000100"),
+      dispositions: await x.q("select why, at from core.dispositions where workspace_id = $1 order by at desc limit 20", [x.ws]),
+    };
+    console.error("the rule's filing did not settle:", JSON.stringify(context, null, 2));
+    throw new Error(`the rule's filing did not settle: ${JSON.stringify(context)}`, { cause: e });
+  }
   const [filed] = await x.q("select t.body, a.key from core.task_markers m join core.tasks t on t.id = m.task_id join core.agents a on a.id = t.assignee_agent_id where m.marker = 'source:slack:C4:1765000001.000100'");
   expect(filed?.key).toBe("engineer");
   expect(String(filed?.body)).toContain("Intake's owner rule (assign:");
