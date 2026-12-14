@@ -324,6 +324,22 @@ test("app_check renders the declared pages and reads the declared agent paths, s
   reply = () => ({ status: 200, body: "{}" });
   const missed = (await w.ok("app_check", { name: "site" })) as typeof r;
   expect(missed.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}`)).toEqual(["render /audit"]);
+  // The renderer's own deadline sent a declared page it had not finished (its status came, its facts did not): not passed, and
+  // checks it never read are unknown, never "none".
+  w.fake.answer(() => ({ quality: null, error: "the check timed out", pages: [{ path: "/", status: 200, contentType: "text/html", read: true }, { path: "/audit", status: 200, contentType: "text/html" }] }));
+  const cut = (await w.ok("app_check", { name: "site" })) as typeof r & { quality: unknown };
+  expect(cut.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}: ${c.findings.at(-1)?.what}`)).toEqual(["render /audit: not checked: the renderer didn't finish this page"]);
+  expect(cut.quality).toEqual({ state: "unknown", why: "the check timed out" });
+}, 60_000);
+
+test("an exposed app with no health path or declared pages has its front page checked", async () => {
+  const w = await world();
+  await w.q(`update core.apps set decl = decl - 'health' where workspace_id = $1 and name = 'site'`, [w.ws]);
+  w.fake.answer(() => ({ quality: null, pages: [{ path: "/", status: 502 }] }));
+  const r = (await w.ok("app_check", { name: "site" })) as { ok: boolean; checks: { probe: string; path: string; ok: boolean }[] };
+  expect(JSON.parse(w.fake.runs[0]?.input ?? "{}").pages).toEqual([{ path: "/" }]);
+  expect(r.ok).toBe(false);
+  expect(r.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}`)).toEqual(["render /"]);
 }, 60_000);
 
 // The deploy's verdict: health, then the kernel's identity gate on the exact generation before it is routed. A failed verdict brings
