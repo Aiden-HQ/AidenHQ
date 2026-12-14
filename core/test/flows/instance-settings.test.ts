@@ -594,6 +594,16 @@ test("a chain ends at a failed hop, a refused hop, automatic updates turned off,
   expect([offHop.sent.length, o.reviewed.length]).toEqual([0, 0]);
   expect((await offHop.client.state()).night).toMatchObject({ due: false, why: "automatic updates are off" });
 
+  // A request whose run never started (its updater replacement failed) leaves its record over the run before: that run's
+  // success does not carry the request's chain on.
+  const stale = pair({ hops: HOPS, now: DUBAI("04:50") });
+  await loop(stale, { now: DUBAI("04:50") }).l.tick();
+  await stale.api.idle();
+  const staleHop = pair({ fs: stale.fs, hops: HOPS, now: DUBAI("05:10") });
+  await staleHop.settle();
+  await chainStore(DIR, stale.fs).write({ by: "owner", release: H1.release, manifest_sha256: H1.manifest_sha256 });
+  expect((await staleHop.client.state()).night).toMatchObject({ due: false, owner: false, why: "waiting for the night window" });
+
   // A refused hop is told once and never filed or reviewed again; with nothing filed, the chain lapses.
   const refusals = new Set<string>();
   const ref = pair({ hops: HOPS, now: DUBAI("04:50") });

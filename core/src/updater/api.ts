@@ -216,7 +216,7 @@ export function createApi(d: ApiDeps) {
       // The chain this request opens or goes on with: Update now's, the night's (an older kernel's hop of an open chain keeps its
       // kind), or none for a Retry or a forced run. Recorded before a self-update, so the restarted updater carries it on.
       const by = body.data.force === true ? null : body.data.chain === true ? "owner" : body.data.nightly ? ((await chain(await d.store.read())) ?? "night") : null;
-      await d.chain?.write(by ? { by } : null);
+      await d.chain?.write(by ? { by, release: name, manifest_sha256: verified } : null);
       // A newer-format manifest is read only by its own updater: record the approved run, replace it once every request-level check
       // passed, then restart. The new updater carries the record on; a replacement that fails leaves nothing to resume.
       if (self) {

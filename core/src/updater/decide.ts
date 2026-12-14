@@ -338,16 +338,19 @@ export function inHours(now: Date | number, tz: string, h: Hours): boolean {
  * check and the review's budget, short enough that a release published hours later waits for its night. */
 const CHAIN_MS = 2 * 3_600_000;
 
-/** The chain an update opened, `chain.json`: the night's filing, or the owner's Update now (never a Retry, which names one release). */
-export const Chain = z.object({ by: z.enum(["night", "owner"]) });
+/** The chain an update opened, `chain.json`: the night's filing, or the owner's Update now (never a Retry, which names one release),
+ * bound to the run it was written for (`release` and its reviewed manifest). */
+export const Chain = z.object({ by: z.enum(["night", "owner"]), release: z.string(), manifest_sha256: z.string() });
 export type Chain = z.infer<typeof Chain>;
 
-/** The chain still open after the last run: `c` was opened by a kernel-filed run that settled good within `CHAIN_MS` of `now`. The
+/** The chain still open after the last run: `c` was written for that very run (an earlier one's success never stands for a
+ * request whose run did not start), which the kernel filed and which settled good within `CHAIN_MS` of `now`. The
  * next waiting release continues it whatever the hour, so a host several releases behind reaches the newest in one night or one
  * Update now. A failed hop, a hop the kernel did not file (a refusal: the lapse), or a check that finds nothing waiting (the record
  * is cleared) ends it; chain.json and state.json carry it across the restarts each hop causes. */
 export function chainOf(c: Chain | null, s: UpdaterState | null, now: Date): Chain["by"] | null {
   if (!c || s?.phase !== "good" || !s.settled || s.origin !== "kernel" || s.force) return null;
+  if (s.to.release !== c.release || s.manifestSha256 !== c.manifest_sha256) return null;
   return now.getTime() - Date.parse(s.at) <= CHAIN_MS ? c.by : null;
 }
 
