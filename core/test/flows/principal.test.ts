@@ -46,13 +46,14 @@ beforeEach(async () => {
   await s.q("delete from core.ask_audiences where workspace_id = $1", [s.ws]);
   await s.q("delete from core.principal_facts where workspace_id = $1", [s.ws]);
   await s.q("delete from core.settings where workspace_id = $1 and key = 'team_identity'", [s.ws]);
+  await s.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'slack', 'svc', '{}', 'connected') on conflict (workspace_id, name) do update set status = 'connected'", [s.ws]);
   await s.q("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'UOWNER') on conflict (workspace_id, connection) do update set identity = excluded.identity", [s.ws]);
 });
 
 test("a member of the identity org is team", async () => {
   people.UANN = member();
   await refreshPrincipal(deps(), s.ws, who("UANN"));
-  expect(await s.tx((w) => teamIdentity(w.tx, w.ws))).toEqual({ issuer: T1, org: "T1" });
+  expect(await s.tx((w) => teamIdentity(w.tx, w.ws, clock))).toEqual({ issuer: T1, org: "T1" });
   expect(await principal("UANN")).toEqual({ subject: who("UANN"), represents: null, org: "T1", email: "ann@acme.test", team: true, verifiedAt: clock.toISOString(), delegation: null });
 });
 
@@ -126,6 +127,23 @@ test("team holds for exactly TEAM_FRESH after the lookup", () => {
   expect(isTeam({ ...facts, org: null }, { issuer: T1, org: "" }, new Date(0))).toBe(false);
 });
 
+test("the identity org needs a connected source and a current owner record", async () => {
+  people.UANN = member();
+  await refreshPrincipal(deps(), s.ws, who("UANN"));
+  expect((await principal("UANN")).team).toBe(true);
+  // A disconnected source makes no one team.
+  await s.q("update core.connections set status = 'needs_connect' where workspace_id = $1 and name = 'slack'", [s.ws]);
+  expect((await principal("UANN")).team).toBe(false);
+  await s.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack'", [s.ws]);
+  // The owner's own record lapses like anyone's: until it is looked up again, there is no identity org.
+  await s.q("update core.principal_facts set verified_at = $2 where workspace_id = $1 and subject = 'UOWNER'", [s.ws, new Date(clock.getTime() - TEAM_FRESH_MS - 1)]);
+  expect((await principal("UANN")).team).toBe(false);
+  // The owner's latest record decides: a newer one in another namespace replaces an older positive one.
+  await s.q("update core.principal_facts set verified_at = $2 where workspace_id = $1 and subject = 'UOWNER'", [s.ws, clock]);
+  await s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, guest, org, verified_at) values ($1, 'slack:T7', 'UOWNER', true, false, 'T7', $2)", [s.ws, new Date(clock.getTime() + 1000)]);
+  expect(await s.tx((w) => teamIdentity(w.tx, w.ws, new Date(clock.getTime() + 2000)))).toEqual({ issuer: "slack:T7", org: "T7" });
+});
+
 test("mail is anyone", async () => {
   // Mail declares no identity source: nothing is looked up or recorded, and nobody is team.
   await refreshPrincipal(deps(), s.ws, who("ann@acme.test", "google_workspace:me@acme.test"));
@@ -150,7 +168,7 @@ test("no identity source: nobody is team", async () => {
   await refreshPrincipal(deps(), s.ws, who("UANN"));
   // No paired owner on the connection: there is no identity org.
   await s.q("delete from core.connection_owners where workspace_id = $1 and connection = 'slack'", [s.ws]);
-  expect(await s.tx((w) => teamIdentity(w.tx, w.ws))).toBeNull();
+  expect(await s.tx((w) => teamIdentity(w.tx, w.ws, clock))).toBeNull();
   expect((await principal("UANN")).team).toBe(false);
   // A setting naming another connection: not slack's people.
   await s.q("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'UOWNER')", [s.ws]);
@@ -196,6 +214,14 @@ test("audience lists members with their facts", async () => {
   expect(await refreshAudience(d, s.ws, p, a.id)).toBe(false);
   // A connection with no audience tool has none.
   expect(await refreshAudience(deps({ audienceOf: () => undefined }), s.ws, p, a.id)).toBe(false);
+});
+
+test("an audience records facts only for people of the conversation's own namespace", async () => {
+  const p = await s.policy(agent, { conversation: "slack|T1|C3|1.0" });
+  const a = await s.ask(`slack|T1:C3:aud:${Date.now()}`, { policy: p.id });
+  const d = deps({ read: async () => ({ complete: true, members: [{ subject: "UFAR", agent: false, ...member({ ns: "T9" }) }] }) });
+  expect(await refreshAudience(d, s.ws, p, a.id)).toBe(true);
+  expect(await s.q("select 1 from core.principal_facts where workspace_id = $1 and subject = 'UFAR'", [s.ws])).toEqual([]);
 });
 
 test("an audience from a connection that is no identity source records no facts", async () => {

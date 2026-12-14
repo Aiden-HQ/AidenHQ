@@ -4,14 +4,14 @@
 // may do what. Every answer is cached for a short while, so a busy conversation costs one lookup per person.
 import { Refused } from "./args.ts";
 import { recall, remember } from "./cache.ts";
-import { botCall, type Host } from "./live.ts";
-import { isObj, str, type Obj } from "./map.ts";
+import { appApi, botCall, type Host } from "./live.ts";
+import { APP_ENTRY, isObj, str, type Obj } from "./map.ts";
 import { SlackError } from "./source.ts";
 
 /** How long one person's facts are reused: on top of the kernel's own freshness, so a change at Slack shows within both. */
 export const FACTS_TTL_MS = 10 * 60_000;
 /** The most members an audience lists; a larger conversation is reported incomplete (an unlisted member is `anyone`). */
-export const AUDIENCE_MAX = 200;
+const AUDIENCE_MAX = 200;
 
 const USER = /^[UW][A-Z0-9]{2,30}$/;
 type Home = { team: string; org: string };
@@ -51,7 +51,9 @@ async function lookUp(ctx: Host, home: Home, user: string): Promise<Facts> {
   let got: Obj | undefined;
   try {
     const r = await botCall(ctx, "users.info", { user });
-    got = isObj(r.user) ? r.user : undefined;
+    // An answer about anyone but the person asked is no answer.
+    if (!isObj(r.user) || str(r.user.id) !== user) throw new Error(`slack users.info answered for someone other than ${user}`);
+    got = r.user;
   } catch (err) {
     // Only Slack saying it knows no such person is an answer (no member); any other failure is no answer at all.
     if (!(err instanceof SlackError && (err.code === "user_not_found" || err.code === "user_not_visible"))) throw err;
@@ -66,7 +68,7 @@ export async function userIdentity(input: unknown, ctx: Host): Promise<Facts> {
   return lookUp(ctx, await homeOf(ctx), user);
 }
 
-export type AudienceMember = Facts & { subject: string; agent: boolean };
+type AudienceMember = Facts & { subject: string; agent: boolean };
 
 /**
  * `slack_live.conversation_audience`: everyone in a summoned conversation (the kernel's key, `slack|<team>|<channel>|…`), each with
@@ -80,12 +82,20 @@ export async function conversationAudience(input: unknown, ctx: Host): Promise<{
   if (parts[0] !== "slack" || !team || !/^[CGD][A-Z0-9]+$/.test(channel)) throw new Refused("conversation is a summoned Slack conversation's key");
   const home = await homeOf(ctx);
   if (team !== home.team) throw new Refused("only the instance bot's own workspace can say who is in a conversation");
+  // A conversation that came in through an agent's own app may be one only that app's bot is in: it reads the members there.
+  const entry = parts[4] ?? "";
+  const app = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from mod_slack.agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
+  const agent = typeof app?.agent === "string" ? app.agent : undefined;
+  if (entry.startsWith(APP_ENTRY) && !agent) throw new Refused("that conversation's Slack app is no longer connected");
+  const members = (params: Record<string, string>) => (agent ? appApi(ctx, agent, "conversations.members", params) : botCall(ctx, "conversations.members", params));
   const ids: string[] = [];
   let cursor = "";
   let complete = false;
   for (;;) {
-    const page = await botCall(ctx, "conversations.members", { channel, limit: "200", ...(cursor ? { cursor } : {}) });
-    for (const u of Array.isArray(page.members) ? page.members : []) if (typeof u === "string") ids.push(u);
+    const page = await members({ channel, limit: "200", ...(cursor ? { cursor } : {}) });
+    // A page without its list is no answer: a list read as empty would look complete.
+    if (!Array.isArray(page.members)) throw new Error("slack conversations.members answered without members");
+    for (const u of page.members) ids.push(String(u));
     cursor = isObj(page.response_metadata) ? (str(page.response_metadata.next_cursor) ?? "") : "";
     if (ids.length > AUDIENCE_MAX) break;
     if (!cursor) {
@@ -94,12 +104,16 @@ export async function conversationAudience(input: unknown, ctx: Host): Promise<{
     }
   }
   const ours = await ourBots(ctx);
-  const members: AudienceMember[] = [];
+  const listed: AudienceMember[] = [];
   for (const id of ids.slice(0, AUDIENCE_MAX)) {
-    if (!USER.test(id)) continue;
-    members.push({ subject: id, agent: ours.has(id), ...(ours.has(id) ? { member: false, guest: false, org: null, email: null, ns: home.team } : await lookUp(ctx, home, id)) });
+    // Someone the list names in a shape this reads as nobody makes the list incomplete, never shorter.
+    if (!USER.test(id)) {
+      complete = false;
+      continue;
+    }
+    listed.push({ subject: id, agent: ours.has(id), ...(ours.has(id) ? { member: false, guest: false, org: null, email: null, ns: home.team } : await lookUp(ctx, home, id)) });
   }
-  return { members, complete: complete && ids.length <= AUDIENCE_MAX };
+  return { members: listed, complete: complete && ids.length <= AUDIENCE_MAX };
 }
 
 // The instance's own bot and every agent app's bot: the agents in a conversation.

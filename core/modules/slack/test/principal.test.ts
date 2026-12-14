@@ -36,14 +36,16 @@ test("a deleted user, a bot or nobody is no member", () => {
 });
 
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: JSON.stringify(v) });
-function slack(users: Record<string, unknown>, members: string[][] = []) {
+function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { malformed?: boolean } = {}) {
   const calls: string[] = [];
+  const tokens: string[] = [];
   const ctx: Host = {
     http: {
       async fetch(r) {
         const u = new URL(r.url);
         const method = u.pathname.split("/").pop() ?? "";
         calls.push(`${method}${u.searchParams.get("user") ? `:${u.searchParams.get("user")}` : ""}`);
+        tokens.push("secret_key" in r && r.secret_key ? String(r.secret_key) : "bot");
         if (method === "auth.test") return reply({ ok: true, team_id: "T1", user_id: "UBOT" });
         if (method === "users.info") {
           const user = users[u.searchParams.get("user") ?? ""];
@@ -51,15 +53,16 @@ function slack(users: Record<string, unknown>, members: string[][] = []) {
         }
         if (method === "conversations.members") {
           const page = Number(u.searchParams.get("cursor") || 0);
+          if (o.malformed) return reply({ ok: true });
           return reply({ ok: true, members: members[page] ?? [], response_metadata: { next_cursor: members[page + 1] ? String(page + 1) : "" } });
         }
         return reply({ ok: false, error: "unknown_method" });
       },
     },
-    db: { query: async () => ({ rows: [{ bot_user: "UAPP" }], rowCount: 1 }) },
+    db: { query: async (text: string) => ({ rows: [text.includes("app_id") ? { agent: "aria" } : { bot_user: "UAPP" }], rowCount: 1 }) },
     host: async () => ({}),
   };
-  return { ctx, calls };
+  return { ctx, calls, tokens };
 }
 
 test("a lookup is cached for a while, then asked again", async () => {
@@ -80,7 +83,9 @@ test("a lookup is cached for a while, then asked again", async () => {
 });
 
 test("an unknown person is no member, and a failed lookup is no answer", async () => {
-  const s = slack({ UDOWN: "down" });
+  const s = slack({ UDOWN: "down", UODD: person({ id: "USOMEONE" }) });
+  // An answer about someone else is no answer.
+  await expect(userIdentity({ user: "UODD" }, s.ctx)).rejects.toThrow("someone other");
   expect(await userIdentity({ user: "UNOBODY" }, s.ctx)).toMatchObject({ member: false, email: null });
   await expect(userIdentity({ user: "UDOWN" }, s.ctx)).rejects.toThrow("internal_error");
   await expect(userIdentity({ user: "not-an-id" }, s.ctx)).rejects.toThrow("Slack user id");
@@ -100,6 +105,18 @@ test("audience lists members with their facts", async () => {
   // Another workspace's conversation is not the bot's to describe.
   await expect(conversationAudience({ conversation: "slack|T2|C1|1.0" }, s.ctx)).rejects.toThrow("bot's own workspace");
   await expect(conversationAudience({ conversation: "mail|x|y" }, s.ctx)).rejects.toThrow("conversation");
+});
+
+test("an agent app's conversation is read with that app's token; a malformed list is no answer", async () => {
+  const s = slack({ UANN: person() }, [["UANN", "UAPP"]]);
+  const got = await conversationAudience({ conversation: "slack|T1|D1|1.0|slack:app:A1" }, s.ctx);
+  expect(got.members.map((m) => [m.subject, m.agent])).toEqual([["UANN", false], ["UAPP", true]]);
+  expect(s.tokens[s.calls.indexOf("conversations.members")]).toBe("aria");
+  // Facts are still the instance bot's to state.
+  expect(s.tokens[s.calls.indexOf("users.info:UANN")]).toBe("bot");
+  await expect(conversationAudience({ conversation: "slack|T1|C1|1.0" }, slack({}, [], { malformed: true }).ctx)).rejects.toThrow("without members");
+  // A member id this can't read makes the list incomplete.
+  expect((await conversationAudience({ conversation: "slack|T1|C1|1.0" }, slack({ UANN: person() }, [["UANN", "B-odd"]]).ctx)).complete).toBe(false);
 });
 
 test("a conversation larger than the audience lists is incomplete", async () => {

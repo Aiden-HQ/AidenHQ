@@ -13,7 +13,7 @@ export const TEAM_FRESH_MS = 60 * 60_000;
 /** A record older than this is looked up again by the next refresh, well inside `TEAM_FRESH_MS`, so an active conversation never lapses. */
 export const LOOKUP_AFTER_MS = 15 * 60_000;
 
-export type TeamIdentity = { issuer: string; org: string };
+type TeamIdentity = { issuer: string; org: string };
 type FactsRow = { issuer: string; member: boolean; guest: boolean; org: string | null; verified_at: Date };
 
 /** The one team rule: the identity source's issuer, a non-guest member of its org, verified within `TEAM_FRESH_MS`. */
@@ -26,24 +26,28 @@ export function isTeam(facts: FactsRow, identity: TeamIdentity | null, now: Date
 /** The connection an issuer (`<connection>:<namespace>`) belongs to. */
 const connectionOf = (issuer: string): string => issuer.slice(0, Math.max(0, issuer.indexOf(":")));
 
+const Row = z.object({ issuer: z.string(), member: z.boolean(), guest: z.boolean(), org: z.string().nullable(), email: z.string().nullable(), verified_at: z.date() });
+
 /**
- * The identity source: the connection `team_identity` names (unset: the only paired connection with owner facts), with the
- * issuer and org of its paired owner's own facts. Null when none, or when that is ambiguous.
+ * The identity source: the connection `team_identity` names (unset: the only one with a current owner record), with the issuer
+ * and org of its paired owner's latest facts. The connection must still be connected and paired, and the owner's latest facts
+ * fresh and a non-guest member; otherwise, or when that leaves more than one, there is none.
  */
-export async function teamIdentity(tx: Tx, ws: WorkspaceId): Promise<TeamIdentity | null> {
+export async function teamIdentity(tx: Tx, ws: WorkspaceId, now: Date = new Date()): Promise<TeamIdentity | null> {
   const set = (await tx.query("select value #>> '{}' as v from core.settings where workspace_id = $1 and key = 'team_identity'", [ws])).rows[0]?.v;
   const named = typeof set === "string" && set !== "" ? set : null;
   const { rows } = await tx.query(
-    `select distinct f.issuer, f.org from core.connection_owners o
+    `select distinct on (o.connection) f.issuer, f.member, f.guest, f.org, f.verified_at from core.connection_owners o
+       join core.connections c on c.workspace_id = o.workspace_id and c.name = o.connection and c.status in ('connected', 'problem')
        join core.principal_facts f on f.workspace_id = o.workspace_id and f.subject = o.identity and split_part(f.issuer, ':', 1) = o.connection
-      where o.workspace_id = $1 and ($2::text is null or o.connection = $2) and f.member and not f.guest and f.org is not null`,
+      where o.workspace_id = $1 and ($2::text is null or o.connection = $2)
+      order by o.connection, f.verified_at desc`,
     [ws, named],
   );
-  if (rows.length !== 1) return null;
-  return { issuer: String(rows[0]?.issuer), org: String(rows[0]?.org) };
+  const owners = rows.map((r) => Row.omit({ email: true }).parse(r)).filter((f) => f.org !== null && isTeam(f, { issuer: f.issuer, org: f.org }, now));
+  const [one] = owners;
+  return owners.length === 1 && one?.org ? { issuer: one.issuer, org: one.org } : null;
 }
-
-const Row = z.object({ issuer: z.string(), member: z.boolean(), guest: z.boolean(), org: z.string().nullable(), email: z.string().nullable(), verified_at: z.date() });
 
 async function factsOf(tx: Tx, ws: WorkspaceId, who: { issuer: string; id: string }): Promise<z.infer<typeof Row> | undefined> {
   const r = (await tx.query("select issuer, member, guest, org, email, verified_at from core.principal_facts where workspace_id = $1 and issuer = $2 and subject = $3", [ws, who.issuer, who.id])).rows[0];
@@ -53,7 +57,7 @@ async function factsOf(tx: Tx, ws: WorkspaceId, who: { issuer: string; id: strin
 /** Who an event's sender is: the subject from the logged actor, `team` only from the identity source's fresh facts. */
 export async function principalOf(tx: Tx, ws: WorkspaceId, sender: { issuer: string; id: string }, now: Date = new Date()): Promise<Principal> {
   const facts = await factsOf(tx, ws, sender);
-  const team = facts !== undefined && isTeam(facts, await teamIdentity(tx, ws), now);
+  const team = facts !== undefined && isTeam(facts, await teamIdentity(tx, ws, now), now);
   return {
     subject: sender,
     represents: null,
@@ -73,7 +77,10 @@ export async function currentPrincipal(tx: Tx, ws: WorkspaceId, policy: RequestP
   return { ...p, org: fresh.org, email: fresh.email, team: fresh.team, verifiedAt: fresh.verifiedAt };
 }
 
-/** What refreshing needs of the host: the identity tool an attesting connection declares (`<connection>.<tool>`), and a read of it as the owner's call. */
+/**
+ * What refreshing needs of the host: `identityOf`, the identity tool (`<connection>.<tool>`) a connection declares, and only for a
+ * connection that attests (any other answers undefined, so its people are never looked up); `read`, that tool run as the owner's call.
+ */
 export type IdentityDeps = {
   store: Store;
   now(): Date;
@@ -86,7 +93,8 @@ export const IdentityAnswer = z.object({ member: z.boolean(), guest: z.boolean()
 export type IdentityAnswer = z.infer<typeof IdentityAnswer>;
 
 /** Records what the identity source said of one person under `issuer`. A person looked up in another namespace is no member here. */
-export async function recordFacts(tx: Tx, ws: WorkspaceId, who: { issuer: string; id: string }, a: IdentityAnswer, at: Date): Promise<void> {
+export async function recordFacts(tx: Tx, ws: WorkspaceId, f: { who: { issuer: string; id: string }; answer: IdentityAnswer; at: Date }): Promise<void> {
+  const { who, answer: a, at } = f;
   const here = `${connectionOf(who.issuer)}:${a.ns}` === who.issuer;
   const member = here && a.member;
   const email = member && !a.guest && a.email ? a.email.slice(0, 320) : null;
@@ -135,6 +143,6 @@ export async function refreshPrincipal(d: IdentityDeps, ws: WorkspaceId, sender:
     if (!a) continue;
     // The owner is recorded under the namespace they were looked up in: that is the identity org's issuer.
     const issuer = id === owner ? `${connection}:${a.ns}` : sender.issuer;
-    await d.store.tx((tx) => recordFacts(tx, ws, { issuer, id }, a, d.now()));
+    await d.store.tx((tx) => recordFacts(tx, ws, { who: { issuer, id }, answer: a, at: d.now() }));
   }
 }

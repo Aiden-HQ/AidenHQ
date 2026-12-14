@@ -11,7 +11,7 @@ export const UNLISTED = "*";
 
 const Member = IdentityAnswer.extend({ subject: z.string().min(1).max(200), agent: z.boolean() });
 /** The audience tool's answer: the members, and whether that is all of them. */
-export const AudienceAnswer = z.object({ members: z.array(Member).max(1000), complete: z.boolean() });
+const AudienceAnswer = z.object({ members: z.array(Member).max(1000), complete: z.boolean() });
 
 export type AudienceDeps = IdentityDeps & { audienceOf(connection: string): string | undefined };
 
@@ -23,7 +23,7 @@ export async function refreshAudience(d: AudienceDeps, ws: WorkspaceId, policy: 
   const row = await d.store.tx(async (tx) => (await tx.query("select conversation, message from core.asks where workspace_id = $1 and id = $2", [ws, ask])).rows[0]);
   if (!row) return false;
   const conversation = String(row.conversation);
-  const connection = conversation.slice(0, Math.max(0, conversation.indexOf("|")));
+  const [connection = "", ns = ""] = conversation.split("|");
   const tool = connection ? d.audienceOf(connection) : undefined;
   if (!tool) return false;
   // ignore: an audience that can't be read is left missing, and the delivery check refuses on that (fail closed)
@@ -40,7 +40,8 @@ export async function refreshAudience(d: AudienceDeps, ws: WorkspaceId, policy: 
         "insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject, is_agent, fetched_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict (workspace_id, ask_id, issuer, subject) do nothing",
         [ws, policy.id, ask, m.issuer, m.subject, m.agent, at],
       );
-      if (attests && m.facts && !m.agent) await recordFacts(tx, ws, { issuer: m.issuer, id: m.subject }, m.facts, at);
+      // Only a person of the conversation's own namespace: the source never speaks for another workspace's people here.
+      if (attests && m.facts && !m.agent && m.facts.ns === ns) await recordFacts(tx, ws, { who: { issuer: m.issuer, id: m.subject }, answer: m.facts, at });
     }
   });
   return true;
