@@ -1,6 +1,6 @@
 # Code Review: an agent that reviews pull requests
 
-The `code-review` module (`core/modules/code-review`) watches the fleet org's repos (the agents org, `github_fleet_org`, with the default entry below, new repos included) and the repos you list, or reviews one PR on request, and posts one
+The `code-review` module (`core/modules/code-review`) watches the repos `settings.code_review` lists (the fleet org's repos are added to it by themselves, below), or reviews one PR on request, and posts one
 GitHub review per PR head for each combo (engine, model, effort) the moment runs. Each engine is its vendor's own reviewer (Codex's
 `codex exec review`, Claude Code's `/code-review`, Codegenie's `codegenie review`), with no prompt of ours on top (owner, 2026-12-12). A combo may be mandatory: its review then gates the repo's merges (below). It is the only reviewer of app repos (the app CI template has no review job; owner, 2026-12-04) and is separate from the AI reviewer (a
 write-authority gate, not a code reviewer). Nothing runs or spends by itself beyond those repos' PRs. Everything is set up by telling Aiden (or on the board).
@@ -459,11 +459,14 @@ merge gate with the owner's Dismiss. Advanced (rail, collapsed): each watched re
 `code_review_propose`, a read that only proposes: the board shows the change and files it on his Save. Review a
 PR (paste its link; reviewers default to the repo's `on_open` combos, Review again on a review does the same) starts a one-off review; Ask opens the owner's chat with the message ready (`ui/message`). The frame has no navigation, so GitHub addresses are shown as text; titles and findings are shown as plain text, never as links or markup.
 
-## The fleet org is watched by default
+## The fleet org's repos are added by themselves
 
-Every repo of the agents org (`<github_fleet_org>/*`, each user's own) is reviewed with the default entry (`standard` preset, `standard`
-class, no `rules`) with no line in `settings.code_review`; a listed entry for such a repo overrides the default. The module subscribes to
-every github feed event (`resource: "*"`) and takes the fleet's repos from them: a repo an event names is watched from then on and read
-whole first (like a newly listed repo: only its newest open PR and later ones are reviewed). At the feed's start and after a gap it also
-lists the fleet's repos (the github module's list of the org) so a repo created while it was down
-is watched. The org's repos are gated like any other: the github module's merge rule asks the verdict (`review:gate`).
+`settings.code_review` is the one list of reviewed repos. The first time the module sees a repo of the agents org
+(`<github_fleet_org>/*`, each user's own) that the setting doesn't name (a pull request event or the feed's snapshot of it), it
+adds `{ repo }` (the default entry: `standard` preset, `standard` class, no `rules`) to the setting from its own subscriber, before
+it reads that event, so the repo's first PR is reviewed and from then on it is a listed repo the owner tunes or stops like any
+other. Until it is added, the gate answers a PR of such a repo with a wait (`not_started`), never a pass. Stopping a repo (the
+page's "Stop reviewing this repo", or `unwatch`) removes its entry and names it in `off: [owner/name]`, so it is not added again;
+watching it again takes it out of `off`. The save is a module's own subscriber save (`settings.save` outside a tool call: its own
+setting, a base revision, recorded as the system's `via: module`). The org's repos are gated like any other: the github module's
+merge rule asks the verdict (`review:gate`).

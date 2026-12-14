@@ -2,7 +2,7 @@
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
 import { text, type HostApi, isMap, Refused, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
-import { comboEfforts, entryOf, label, readConfig, type Entry } from "./config.ts";
+import { awaitsAdd, comboEfforts, entryOf, label, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID } from "./findings.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
@@ -29,6 +29,8 @@ export async function gate(input: unknown, ctx: HostApi) {
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refused("give the head's sha");
   const cfg = await loadConfig(ctx);
   const entry: Entry | undefined = entryOf(cfg, at.repo);
+  // A repo of the fleet's org is added to the setting on its first event: until then its PR waits for that, never passes unreviewed.
+  if (!entry && awaitsAdd(cfg, at.repo)) return verdict({ watched: true, head, runs: [], open: [] });
   // A pure read: every state change marks its PR for the work pass, so nothing here schedules.
   return verdict(await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors)));
 }

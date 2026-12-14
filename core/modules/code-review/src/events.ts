@@ -2,7 +2,7 @@
 // and a due mark, database work only; the work pass (work.ts) does the reads and host calls.
 import { deliverBatch, isMap, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { entryOf, type Entry } from "./config.ts";
-import { loadConfig } from "./settings.ts";
+import { addFleetRepos, loadConfig } from "./settings.ts";
 import { CONTEXT, isCall, type CallEffect } from "./status.ts";
 import { wake, type Emit } from "./delivery.ts";
 import { forgetUnposted, markDue, type Ref, type Tx } from "./state.ts";
@@ -251,7 +251,7 @@ export async function driftEvent(ctx: HostApi, key: [string, number], row: Recor
 /** The state-only subscription: each snapshot in one transaction, then the work pass asked for when a PR is due. */
 export async function onPrState(input: unknown, ctx: HostApi): Promise<Emit[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  const cfg = await loadConfig(ctx);
+  const cfg = await addFleetRepos(ctx, await loadConfig(ctx), events.flatMap((e) => (isMap(e.body) ? [text(e.body.resource)] : [])));
   await ctx.db.tx(async (tx) => {
     for (const e of events) await onState(tx, cfg, e);
   });
@@ -261,7 +261,8 @@ export async function onPrState(input: unknown, ctx: HostApi): Promise<Emit[]> {
 export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | Emit)[]> {
   const delivered = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   const events = delivered.filter((e) => KINDS.has(e.kind));
-  const cfg = await loadConfig(ctx);
+  // A repo of the fleet's org is added to the setting before its first event is read, so that event is reviewed.
+  const cfg = await addFleetRepos(ctx, await loadConfig(ctx), events.flatMap((e) => (isMap(e.body) ? [text(e.body.resource)] : [])));
   // Database work only: each event records what changed and what is due, and the work pass (`work`) does the reads and host calls.
   const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asWork) : []);
   const out = await deliverBatch(ctx, events, stored, async (e, tx): Promise<Effect[]> => {

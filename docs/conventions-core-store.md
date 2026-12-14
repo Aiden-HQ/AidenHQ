@@ -57,7 +57,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   never their own; a `reply` speaks as the owner only for an attested owner's event. Enforced by:
   `core/test/flows/summon.test.ts`, `core/test/flows/subscribe.test.ts`.
 - **[R:core.settings-revisions]** MUST: a setting, agent field, grant, schedule or module switch changes only through
-  `settings` (`save`, `undo`, the owner's save, a module writer tool's `settings.save`, and the `core.change_settings`,
+  `settings` (`save`, `undo`, the owner's save, a module writer tool's or its own subscriber's `settings.save`, and the `core.change_settings`,
   `core.change_authority` and `core.record_decision` tools for agents). Every save locks each subject's counter in sorted
   order and checks its base before its first write; undo is a new revision, and undoing a change to an inherited value
   makes it inherit again. Defaults are never stored, and the loader writes manifest values only through `seedDefault`.

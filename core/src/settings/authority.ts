@@ -150,6 +150,22 @@ export async function moduleSave(tx: Tx, ws: WorkspaceId, invoke: { module: stri
 }
 
 /**
+ * A module's own code (a subscriber of its, run by the kernel with no agent) saving a setting it declares and lets a writer
+ * tool of its change (`writers` names one besides `owner`). No agent's attempt stands behind it, so it is recorded as the
+ * system's (`via: "module"`) at the lowest authority; the setting's declaring module is its author. It may change what the
+ * owner last set: the module's code is what interprets that setting anyway, and the base revision keeps it from overwriting
+ * a change it didn't read.
+ */
+export async function moduleCodeSave(tx: Tx, ws: WorkspaceId, module: string, changes: Change[], ctx: KindCtx): Promise<Saved | SaveRefusal> {
+  for (const c of changes) {
+    const key = subjectKey(c.subject);
+    const d = c.subject.kind === "setting" ? ctx.catalog.decl(c.subject.key) : undefined;
+    if (!d || d.module !== module || !(d.decl.writers ?? []).some((w) => w !== "owner")) return { ...refuse("not_writer", `${module}'s own code does not write ${key}`), subject: key };
+  }
+  return save(tx, ws, { changes, by: { kind: "system" }, authority: "external", via: "module" }, ctx);
+}
+
+/**
  * The module's own check of its settings (`hook:validate`), before any save opens its transaction. Its errors are the
  * refusal, shown under each field; an unreachable hook lets the value save, as today.
  */

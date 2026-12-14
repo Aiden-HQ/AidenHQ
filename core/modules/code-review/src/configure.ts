@@ -16,16 +16,20 @@ async function plan(input: unknown, ctx: HostApi) {
   if (!watch.length && !unwatch.length) return { empty: true as const };
   const doc = isMap(value) ? value : {};
   let repos = (Array.isArray(doc.repos) ? doc.repos : []).filter(isMap);
+  // A stopped repo stays named in `off`, so the fleet's org's repos are not added again; watching it again takes it out.
+  let off = (Array.isArray(doc.off) ? doc.off : []).filter((r): r is string => typeof r === "string");
   for (const r of unwatch) {
     const name = repoName(r)?.toLowerCase();
     if (name === undefined) throw new Error(`unwatch names repos as owner/name, for example ${REPO_EXAMPLE}`);
     repos = repos.filter((e) => String(e.repo).toLowerCase() !== name);
+    if (!off.some((o) => o.toLowerCase() === name)) off.push(name);
   }
   for (const w of watch) {
     if (!isMap(w) || repoName(w.repo) === undefined) throw new Error(`watch names each repo as { repo: owner/name, … }, for example ${REPO_EXAMPLE}`);
     const extra = Object.keys(w).filter((k) => !WATCH_FIELDS.includes(k));
     if (extra.length) throw new Error(`watch takes ${WATCH_FIELDS.join(", ")}, not ${extra.join(", ")} `);
     const name = repoName(w.repo)!.toLowerCase();
+    off = off.filter((o) => o.toLowerCase() !== name);
     // A field left out keeps the repo's value, or the default for a repo not watched yet.
     const at = repos.findIndex((e) => String(e.repo).toLowerCase() === name);
     const was: Record<string, unknown> = { ...(at >= 0 ? repos[at] : {}) };
@@ -49,7 +53,8 @@ async function plan(input: unknown, ctx: HostApi) {
     if (at >= 0) repos[at] = next;
     else repos.push(next);
   }
-  const next = canonicalSetting({ ...doc, repos }).value;
+  const { off: _off, ...others } = doc;
+  const next = canonicalSetting({ ...others, repos, ...(off.length ? { off } : {}) }).value;
   const bad = readConfig(next).errors;
   if (bad.length) throw new Error(`that wouldn't work: ${bad.join("; ")}`);
   const names = [...watch.flatMap((w) => (isMap(w) ? [`watch ${String(w.repo)}`] : [])), ...unwatch.map((r) => `unwatch ${String(r)}`)];
