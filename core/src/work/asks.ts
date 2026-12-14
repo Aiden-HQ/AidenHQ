@@ -133,7 +133,8 @@ export function askReview(store: Store, ws: WorkspaceId): Review {
   };
 }
 
-type GateOutcome = { pass: true } | { pass: false; field: GateField | "unavailable"; why: string; ask?: string; number?: number; name?: string };
+type Held = { ask: string; number: number; name: string };
+type GateOutcome = ({ pass: true } & Held) | ({ pass: false; field: GateField; why: string } & Held) | { pass: false; field: "unavailable"; why: string };
 /**
  * The usefulness gate on a run's `core.answer`, from host facts only: its policy and ask, the evidence refs that are this policy's
  * (`rel:` its releases; `msg:` an admitted line of it this run was given, one its task's inputs carried up to what the run
@@ -157,9 +158,9 @@ export async function gateAnswer(tx: Tx, ws: WorkspaceId, run: { attempt: string
   );
   // The run's own ask is always one it was given; it shows what was asked, never what answers it.
   const v = gateVerdict({ verdict, refs: new Set([`msg:${ask.message}`, ...found.rows.map((r) => String(r.ref))]), own: `msg:${ask.message}`, thread: await threadSince(tx, ws, at.ask_id) });
-  if (v.pass) return v;
+  const t = z.object({ number: z.coerce.number(), name: z.string() }).parse((await tx.query("select t.number, g.name from core.tasks t join core.agents g on g.workspace_id = t.workspace_id and g.id = $3 where t.workspace_id = $1 and t.id = $2", [ws, run.task, run.agent])).rows[0]);
+  if (v.pass) return { ...v, ask: at.ask_id, ...t };
   await recordDecision(tx, ws, { policy: policy.id, ask: at.ask_id, stage: "gate", outcome: "refused", detail: `${v.field}: ${v.why}` });
   if (v.field === "thread") await tx.query("update core.asks set reply_state = 'dropped' where workspace_id = $1 and id = $2 and reply_state = 'open'", [ws, at.ask_id]);
-  const t = z.object({ number: z.coerce.number(), name: z.string() }).parse((await tx.query("select t.number, g.name from core.tasks t join core.agents g on g.workspace_id = t.workspace_id and g.id = $3 where t.workspace_id = $1 and t.id = $2", [ws, run.task, run.agent])).rows[0]);
   return { ...v, ask: at.ask_id, ...t };
 }

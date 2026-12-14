@@ -9,26 +9,30 @@ import { error, ok, type Handlers } from "../core-kit.ts";
 // goes once the ask has an answer.
 
 // The gate's journaled outcome: passed, refused (`unavailable`: no gated service here), or failed on a field.
-const Gate = z.union([z.object({ pass: z.literal(true) }), z.object({ pass: z.literal(false), field: z.string(), why: z.string(), ask: z.uuid().optional(), number: z.number().optional(), name: z.string().optional() })]);
+const Held = { ask: z.uuid(), number: z.number(), name: z.string() };
+const Gate = z.union([z.object({ pass: z.literal(true), ...Held }), z.object({ pass: z.literal(false), field: z.literal("unavailable"), why: z.string() }), z.object({ pass: z.literal(false), field: z.string(), why: z.string(), ...Held })]);
 
 export const ANSWER_HANDLERS = {
   answer: async ({ a, ws, name }, verdict) => {
     const g = Gate.parse(await a.act(`${name}:gate`, (w) => gateAnswer(w.tx, ws, a, verdict)));
-    if (!g.pass && g.field === "unavailable") return error("unavailable", g.why);
-    if (g.pass) {
-      const sent = await a.conversationReply(name, verdict.text, { gatedReply: true });
-      if (sent === undefined) return error("no_conversation", "this task answers no conversation");
-      if (sent === "held") return ok("not posted yet: the work this task handed out is still open, so the reply waits for it");
-      if (sent.kind === "ok") return ok("posted. End your turn with exactly NO_REPLY: the reply is already in the conversation.");
-      if (sent.kind === "unknown") return ok("sent, but its delivery is unknown: it is never sent again. End your turn with exactly NO_REPLY.");
-      return error(sent.kind === "refused" ? sent.code : "failed", `${sent.kind === "refused" ? sent.why : sent.error}. Nothing was posted; end your turn with exactly NO_REPLY.`);
-    }
-    // A failed gate leaves the task a note and, unless someone answered, the owner one digest line for the ask.
-    await a.act(`${name}:held`, async (w, by) => {
-      await comment(w, a.task, { body: `Reply not posted: ${g.why}.`, by: by.actor, effect: by.effect, attach: true });
-      if (g.field === "thread") return;
-      await recordNotice(w.tx, ws, { source: "core", key: `ask:${g.ask}`, actor: { kind: "system" }, task: a.task, notice: { kind: "info", text: `${g.name} held back a reply on task #${g.number}: ${g.why}.` } });
-    });
-    return ok(`not posted: ${g.why}. Nothing goes to the person. End your turn with exactly NO_REPLY.`);
+    if (!("ask" in g)) return error("unavailable", g.why);
+    // A reply that does not go out leaves the task a note and, while the ask is still unanswered, the owner one digest line.
+    const hold = async (step: string, why: string) => {
+      await a.act(step, async (w, by) => {
+        await comment(w, a.task, { body: `Reply not posted: ${why}.`, by: by.actor, effect: by.effect, attach: true });
+        const state = z.string().parse((await w.tx.query("select reply_state from core.asks where workspace_id = $1 and id = $2", [ws, g.ask])).rows[0]?.reply_state);
+        if (state === "sent" || state === "dropped") return;
+        await recordNotice(w.tx, ws, { source: "core", key: `ask:${g.ask}`, actor: { kind: "system" }, task: a.task, notice: { kind: "info", text: `${g.name} held back a reply on task #${g.number}: ${why}.` } });
+      });
+      return ok(`not posted: ${why}. Nothing goes to the person. End your turn with exactly NO_REPLY.`);
+    };
+    if (!g.pass) return hold(`${name}:held`, g.why);
+    const sent = await a.conversationReply(name, verdict.text, { gatedReply: true });
+    if (sent === undefined) return error("no_conversation", "this task answers no conversation");
+    if (sent === "held") return ok("not posted yet: the work this task handed out is still open, so the reply waits for it");
+    if (sent.kind === "ok") return ok("posted. End your turn with exactly NO_REPLY: the reply is already in the conversation.");
+    if (sent.kind === "unknown") return ok("sent, but its delivery is unknown: it is never sent again. End your turn with exactly NO_REPLY.");
+    // Refused or failed at the send (the thread changed at its claim, the reviewer, the vendor): held like a failed gate.
+    return hold(`${name}:unsent`, sent.kind === "refused" ? "the conversation could not take it" : "its delivery failed");
   },
 } satisfies Partial<Handlers>;

@@ -61,8 +61,8 @@ test("each failing field of the gate holds the reply back, and a deferral citing
   const r = await represented("rep-fields");
   await r.release("f1");
   const g = { ...good, evidence: ["rel:f1"] };
-  expect(await r.gate(g)).toEqual({ pass: true });
-  expect(await r.gate({ ...g, kind: "progress" })).toEqual({ pass: true });
+  expect(await r.gate(g)).toMatchObject({ pass: true });
+  expect(await r.gate({ ...g, kind: "progress" })).toMatchObject({ pass: true });
   const field = async (v: Partial<AnswerVerdict>) => {
     const out = await r.gate({ ...g, ...v });
     return out.pass ? null : out.field;
@@ -78,7 +78,7 @@ test("each failing field of the gate holds the reply back, and a deferral citing
   const deferral = await r.gate({ ...g, kind: "progress", evidence: [`msg:${r.line.id}`], text: "I've asked the owner and will get back to you." });
   expect(deferral).toMatchObject({ pass: false, field: "evidence", why: "it cited nothing beyond the question itself" });
   // The question beside real evidence is fine.
-  expect(await r.gate({ ...g, evidence: [`msg:${r.line.id}`, "rel:f1"] })).toEqual({ pass: true });
+  expect(await r.gate({ ...g, evidence: [`msg:${r.line.id}`, "rel:f1"] })).toMatchObject({ pass: true });
   // A conversation that can no longer be read again is not a quiet one, but nobody is known to have answered: the ask stays open.
   await l.q("update core.asks set first_position = 999999999 where id = $1", [r.ask]);
   expect(await field({})).toBe("unread");
@@ -88,7 +88,7 @@ test("each failing field of the gate holds the reply back, and a deferral citing
 test("the gate reads its evidence and the thread from the host", async () => {
   const r = await represented("rep-evidence");
   await r.release("r1");
-  expect(await r.gate(good)).toEqual({ pass: true });
+  expect(await r.gate(good)).toMatchObject({ pass: true });
   // A made-up release, and a real one of another conversation's policy, both fail.
   expect(await r.gate({ ...good, evidence: ["rel:nope"] })).toMatchObject({ pass: false, field: "evidence" });
   const other = await l.tx((w) => recordPolicy(w.tx, w.ws, { ...r.policy, conversation: "chat|acct|C9|", principal: asker }));
@@ -99,7 +99,7 @@ test("the gate reads its evidence and the thread from the host", async () => {
   const earlierAsk = await askOf(earlier, r.policy.id);
   expect(await r.gate({ ...good, evidence: [`msg:${earlier.id}`] })).toMatchObject({ pass: false, field: "evidence" });
   await l.q("update core.inputs set ask_id = $2 where task_id = $1 and revision = (select min(revision) from core.inputs where task_id = $1)", [r.task, earlierAsk]);
-  expect(await r.gate({ ...good, evidence: [`msg:${earlier.id}`] })).toEqual({ pass: true });
+  expect(await r.gate({ ...good, evidence: [`msg:${earlier.id}`] })).toMatchObject({ pass: true });
   const stranger = await post({ author: "U-other" });
   await askOf(stranger);
   expect(await r.gate({ ...good, evidence: [`msg:${stranger.id}`] })).toMatchObject({ pass: false, field: "evidence" });
@@ -117,7 +117,7 @@ test("a person answering in the thread first holds the reply and settles the ask
   await post({ thread: r.line.id });
   await post({ thread: r.line.id, author: "B1", bot: true });
   await post({ resource: "C2", author: "U-other", thread: r.line.id });
-  expect(await r.gate({ ...good, evidence: ["rel:t1"] })).toEqual({ pass: true });
+  expect(await r.gate({ ...good, evidence: ["rel:t1"] })).toMatchObject({ pass: true });
   await post({ thread: r.line.id, author: "U-owner" });
   expect(await r.gate({ ...good, evidence: ["rel:t1"] })).toMatchObject({ pass: false, field: "thread" });
   expect((await l.q("select reply_state from core.asks where id = $1", [r.ask]))[0]?.reply_state).toBe("dropped");
