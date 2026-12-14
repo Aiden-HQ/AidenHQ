@@ -6,7 +6,7 @@ import { manifestFacts, type ModuleFacts, type Settings, type SettingsPorts } fr
 
 // The settings service bound to the module registry: its catalog reads each loaded manifest (`registrySettingsPorts`),
 // and a module reaches its own settings through `settings.read` (its own keys, plus the core settings it may phrase its
-// answers in) and `settings.save` (a writer tool's change, `moduleSave`'s rules).
+// answers in) and `settings.save` (a writer tool's change, `moduleSave`'s rules; or its own subscriber's, `moduleCodeSave`'s).
 
 // How times read to the owner: any module may read these, settings of its own or none.
 const TIME_CORE: readonly string[] = ["timezone", "time_format"];
@@ -88,7 +88,14 @@ export function bindSettingsHostFns(host: ModuleHost, settings: Settings, ws: Wo
     async (call, args) => {
       const { changes } = Save.parse(args);
       const p = opParts(call.op);
-      if (p?.ns !== "tool") throw new HostRefused("settings.save runs only inside the module's own writer tool");
+      // The module's own subscriber with no agent (a work pass: an event delivery is db-only, so never reaches here): its own code's change, from the revision it read.
+      if (p?.ns === "subscriber" && !call.ref) {
+        if (changes.some((c) => c.base === undefined)) throw new HostRefused("a subscriber's settings.save names the revision it read (base)");
+        const r = await settings.moduleCodeSave(ws, call.module.name, changes.map((c) => ({ subject: { kind: "setting", key: c.key }, value: c.value, base: c.base ?? 0 })));
+        if ("code" in r) throw new HostRefused(`${r.code}: ${r.why}`);
+        return r;
+      }
+      if (p?.ns !== "tool") throw new HostRefused("settings.save runs only inside the module's own writer tool or its own subscriber");
       // A change without a base replaces the revision current now.
       const subjects = changes.map((c) => ({ kind: "setting" as const, key: c.key }));
       const revs = new Map((await settings.read(ws, subjects)).map((r) => [r.key, r.rev]));

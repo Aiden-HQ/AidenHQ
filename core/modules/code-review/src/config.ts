@@ -33,7 +33,7 @@ export type Entry = {
   /** A hash of the repo class and rules: with the author kind, `tierStamp` keys a stored tier. */
   hash: string;
 };
-/** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it. */
+/** `fleet`: the fleet's GitHub org (lower case, or ""): a repo of it the setting doesn't name yet is added to it (`awaitsAdd`). `named`: every repo the setting names, stopped ones (`off`) included. */
 export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[]; notices: string[] };
 
 /** Whether the module reviews a head by itself: a draft only when the entry reviews drafts, a fork only when it reviews forks automatically. */
@@ -51,15 +51,17 @@ export function storedTier(entry: Entry, row: Record<string, unknown> | undefine
   return row?.tier_head === head && row.tier_config === tierStamp(entry, author) ? tierOf(entry, text(row.tier)) : undefined;
 }
 
-/** The repo's entry: the one the setting lists, else the default entry for a repo of the fleet's org, else none (not watched). */
+/** The repo's entry in the setting, or none (not reviewed). */
 export function entryOf(cfg: Config, repo: string): Entry | undefined {
   const name = repo.toLowerCase();
-  const listed = cfg.repos.find((r) => r.repo === name);
-  // A repo the setting names (even with an entry it refuses) is the setting's: only a repo it never names takes the fleet default.
-  if (listed || cfg.named.includes(name) || !cfg.fleet || !name.startsWith(`${cfg.fleet}/`)) return listed;
-  const made = entry({ repo: name });
-  return "error" in made ? undefined : made;
+  return cfg.repos.find((r) => r.repo === name);
 }
+
+/** A repo of the fleet's org the setting doesn't name yet, neither listed nor stopped: the module adds it (settings.ts `addFleetRepos`). */
+export const awaitsAdd = (cfg: Config, repo: string): boolean => {
+  const name = repo.toLowerCase();
+  return Boolean(cfg.fleet) && name.startsWith(`${cfg.fleet}/`) && REPO_NAME.test(name) && !cfg.named.includes(name);
+};
 
 export const DEFAULT_MODEL = "~deepseek/deepseek-flash-latest";
 const TERRA = "~openai/gpt-terra-latest";
@@ -230,6 +232,11 @@ export function readConfig(raw: unknown, fleet = ""): Config {
     else if (twice.has(v.repo)) errors.push(`repos[${i}]: ${v.repo} is listed more than once`);
     else repos.push(v);
   }
+  // `off`: the repos the owner stopped reviewing, kept so the fleet's org's repos are not added again.
+  const off = doc.off ?? [];
+  if (!Array.isArray(off) || !off.every((r): r is string => typeof r === "string" && REPO_NAME.test(r))) errors.push("settings.code_review.off is a list of owner/name");
+  const stopped = Array.isArray(off) ? off.filter((r): r is string => typeof r === "string").map((r) => r.toLowerCase()) : [];
+  for (const r of stopped.filter((r) => names.includes(r))) errors.push(`${r} is both reviewed and stopped`);
   const notices = canonicalSetting(doc).renamed ? [`The reviewer engine "${RENAMED_ENGINE}" is now called "codex"; the setting is read that way. Save the setting to use the new name.`] : [];
-  return { repos, errors, fleet: fleet.toLowerCase(), named: names.filter(Boolean), notices };
+  return { repos, errors, fleet: fleet.toLowerCase(), named: [...names.filter(Boolean), ...stopped], notices };
 }

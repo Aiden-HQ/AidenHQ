@@ -263,8 +263,8 @@
     const e = eff(repo, draft), d = DEF();
     return e.preset !== "standard" || JSON.stringify(e.rules) !== JSON.stringify(ov.default_rules) || e.repo_class !== "standard" || e.drafts !== false || e.forks !== "manual" || e.max_nits !== 5 || e.ignore.length > 0 || ["trivial", "standard", "sensitive"].some((k) => !sameOpen(e.tiers[k], d[k]) || !samePush(e.tiers[k], d[k]));
   };
-  /** A repo with an entry of its own in the setting (or one added here): the fleet's repos are reviewed without one, and can't be stopped. */
-  const explicit = (repo) => !!ov.repos.find((x) => x.repo === repo.toLowerCase())?.listed || Object.keys(pending.watch).some((k) => k.toLowerCase() === repo.toLowerCase());
+  /** A repo in the setting (or one added here). */
+  const explicit = (repo) => ov.repos.some((x) => x.repo === repo.toLowerCase()) || Object.keys(pending.watch).some((k) => k.toLowerCase() === repo.toLowerCase());
   const edit = (repo, fields) => {
     const was = pendingOf(repo), name = Object.keys(pending.watch).find((k) => k.toLowerCase() === repo.toLowerCase()) ?? repo;
     pending.watch[name] = { ...was, ...fields, ...(fields.by_tier ? { by_tier: { ...(was.by_tier ?? {}), ...fields.by_tier } } : {}) };
@@ -290,7 +290,7 @@
   function describe() {
     const out = [];
     for (const repo of Object.keys(pending.watch)) {
-      const isNew = !ov.repos.some((x) => x.repo === repo.toLowerCase() && x.listed);
+      const isNew = !ov.repos.some((x) => x.repo === repo.toLowerCase());
       const e1 = eff(repo, true), e0 = isNew ? { ...eff("\u0000"), tiers: DEF(), rules: ov.default_rules, preset: "standard", repo_class: "standard", drafts: false, forks: "manual", max_nits: 5, ignore: [] } : eff(repo, false);
       const s1 = repo.split("/").pop();
       if (isNew) out.push({ text: `Watch ${repo}.`, sub: "It starts on the defaults." });
@@ -421,7 +421,7 @@
     const body = h("div", { className: "card" }, reviewersSection(repo, e, isDef), rulesSection(repo, e, isDef), ...(isDef ? [] : [optionsSection(repo, e)]));
     if (!isDef) body.append(h("div", { className: "sec stop" },
       own ? h("button", { type: "button", className: "linkish", textContent: "Use the defaults for this repo", onclick: () => edit(repo, { preset: "standard", repo_class: "standard", rules: null, by_tier: Object.fromEntries(TIERS.map(([k]) => [k, null])), drafts: false, forks: "manual", ignore: [], max_nits: 5 }) }) : h("span"),
-      explicit(repo) ? h("button", { type: "button", className: "linkish bad", textContent: "Stop reviewing this repo", onclick: () => { const saved = ov.repos.some((x) => x.repo === repo.toLowerCase() && x.listed); delete pending.watch[repo]; if (saved) pending.unwatch.push(repo); nav("repos"); changed(); } }) : t("span", "soft", "The fleet's own repos are always reviewed.")));
+      h("button", { type: "button", className: "linkish bad", textContent: "Stop reviewing this repo", onclick: () => { const saved = ov.repos.some((x) => x.repo === repo.toLowerCase()); delete pending.watch[repo]; if (saved) pending.unwatch.push(repo); nav("repos"); changed(); } })));
     return [...out, body];
   }
   function reviewersSection(repo, e, ro) {

@@ -517,3 +517,14 @@ test("a PR event logged after the snapshot that marked a drift brings the facts:
   expect(await rows(h, `select head from ${T}.prs where number = 7`)).toEqual([{ head: B }]);
   expect(await rows(h, `select 1 from ${T}.runs where number = 7 and head = '${B}'`)).toHaveLength(1);
 });
+
+test("a fleet-org repo first seen in a snapshot is added and its PR reviewed; one whose tracked PR closed meanwhile closes it", async () => {
+  h = await fresh({ code_review: { repos: [] }, github_fleet_org: "acme" }, FILES);
+  // A row left from before the repo was listed, whose PR closed while nothing watched it.
+  await h.db.owner.pool.query(`insert into ${T}.prs (repo, number, head, base_ref, open) values ($1, 5, $2, 'main', true)`, [REPO, A]);
+  await setLive(h, { 7: { head: A }, 5: { head: A, state: "CLOSED" } });
+  await deliverState(h, [snapshot([pr(7, A)])]);
+  expect((await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0]?.value).toEqual({ repos: [{ repo: REPO }] });
+  expect(await rows(h, `select number, open from ${T}.prs order by number`)).toEqual([{ number: 5, open: false }, { number: 7, open: true }]);
+  expect(await rows(h, `select 1 from ${T}.runs where number = 7 and head = '${A}'`)).toHaveLength(1);
+});

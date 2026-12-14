@@ -1,6 +1,6 @@
 // What the board's page shows: each watched repo, and its open pull requests with the gate's verdict and the findings still open.
 import { isMap, type HostApi } from "@aidenhq/core-sdk";
-import { canonicalSetting, comboEfforts, DEFAULT_MODEL, PRESETS, entryOf, type Entry } from "./config.ts";
+import { canonicalSetting, comboEfforts, DEFAULT_MODEL, PRESETS } from "./config.ts";
 import { DEFAULT_RULES } from "../recipe/tiers.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig, readSetting } from "./settings.ts";
@@ -21,10 +21,7 @@ export async function overview(_input: unknown, ctx: HostApi) {
   const own = (isMap(saved) && Array.isArray(saved.repos) ? saved.repos : []).filter(isMap);
   const out = await ctx.db.tx(async (tx) => {
     const repos = [];
-    // The fleet org's repos with PRs tracked are watched by default, as the subscriber reviews them.
-    const fleet = cfg.fleet ? (await tx.query("select distinct repo from prs where repo like $1 and open order by repo", [`${cfg.fleet}/%`])).rows.flatMap((r) => entryOf(cfg, text(r.repo)) ?? []) : [];
-    const watched: Entry[] = [...cfg.repos, ...fleet.filter((f) => !cfg.repos.some((e) => e.repo === f.repo))];
-    for (const e of watched) {
+    for (const e of cfg.repos) {
       const total = Number((await tx.query("select count(*)::int as n from prs where repo = $1 and open", [e.repo])).rows[0]?.n);
       const { rows } = await tx.query("select number, head, author, draft, fork, tier, tier_why, split_part(coalesce(intent, ''), E'\n', 1) as title from prs where repo = $1 and open order by number desc limit $2", [e.repo, PRS_PER_REPO]);
       const prs = [];
@@ -37,7 +34,7 @@ export async function overview(_input: unknown, ctx: HostApi) {
         const open = (await tx.query("select id, severity, path, line, title from findings where repo = $1 and number = $2 and outcome is null order by (severity = 'important') desc, id", [e.repo, at.number])).rows;
         prs.push({ number: at.number, head: text(r.head), title: text(r.title).slice(0, 200), awaits_fork: e.forks === "manual" && unasked.has(at.number), author: text(r.author), draft: r.draft === true, fork: r.fork === true, tier: text(r.tier) || null, why: text(r.tier_why), verdict: v.verdict, blocked: v.open_important > 0, requires_review: v.requires_review, reasons: v.reasons.map((x) => x.text), findings: open });
       }
-      repos.push({ repo: e.repo, fleet: Boolean(cfg.fleet) && e.repo.startsWith(`${cfg.fleet}/`), listed: cfg.repos.some((x) => x.repo === e.repo), preset: e.preset, repo_class: e.repo_class, drafts: e.drafts, forks: e.forks, rules: e.rules, tiers: e.tiers, ignore: e.ignore, max_nits: e.max_nits, setting: own.find((x) => text(x.repo).toLowerCase() === e.repo) ?? null, total, prs });
+      repos.push({ repo: e.repo, preset: e.preset, repo_class: e.repo_class, drafts: e.drafts, forks: e.forks, rules: e.rules, tiers: e.tiers, ignore: e.ignore, max_nits: e.max_nits, setting: own.find((x) => text(x.repo).toLowerCase() === e.repo) ?? null, total, prs });
     }
     // The week: PRs reviewed, findings reported and spend, over the runs that ended in the last seven days (a carried or repo review is no PR review).
     const week = (await tx.query(

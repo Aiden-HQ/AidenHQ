@@ -1,8 +1,8 @@
 // The work pass, the module's one worker: what the event path and the kernel's word left is done here, with the call's room.
 import { isMap, readTool, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
-import { entryOf, gatesAny, rowAuthorKind, tierStamp } from "./config.ts";
+import { awaitsAdd, entryOf, gatesAny, rowAuthorKind, tierStamp } from "./config.ts";
 import { backoffSecs } from "./coverage.ts";
-import { loadConfig } from "./settings.ts";
+import { addFleetRepos, loadConfig } from "./settings.ts";
 import { LINE, postOwed, unplacedOf } from "./post.ts";
 import { CONTEXT, pendingStatus, statusCall, type CallEffect } from "./status.ts";
 import { DUE, statusFor, storeTail, wake, type Emit } from "./delivery.ts";
@@ -33,7 +33,8 @@ type WorkEffect = Effect | CallEffect | Comment | Emit;
  * room is taken by the next pass, asked for at once.
  */
 async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
-  const cfg = await loadConfig(ctx);
+  // A fleet-org repo an event marked due or left a comment on (events.ts) joins the setting before either is claimed.
+  const cfg = await addFleetRepos(ctx, await loadConfig(ctx), (await ctx.db.query("select repo from due union select lower(body->>'resource') from inbox")).rows.map((r) => text(r.repo)));
   // Pages and spec pieces a pass read before it stopped are resumed from for a while; older ones are dropped.
   await ctx.db.query("delete from pass_cache where at < now() - interval '1 hour'");
   // No room means the next item waits, owed, for the continuation pass.
@@ -110,6 +111,11 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     const key: [string, number] = [text(d.repo), Number(d.number)];
     const row: Record<string, unknown> | undefined = d.has_row === true ? { ...d, author_pos: d.row_author_pos } : undefined;
     return { key, run: async () => {
+      // Its repo couldn't be added to the setting this pass (addFleetRepos said why): the mark waits a minute for the next try.
+      if (awaitsAdd(cfg, key[0])) {
+        await tx.query("update due set ready_at = now() + interval '1 minute' where repo = $1 and number = $2", key);
+        return [];
+      }
       await tx.query("delete from due where repo = $1 and number = $2", key);
       // The heads whose verdict events owe written again (`owe`); a pending state is sent by the pass's own step before this.
       const owed = (await tx.query("update owed_status set verdict = false where repo = $1 and number = $2 and verdict returning head, seq", key)).rows.sort((a, b) => Number(a.seq) - Number(b.seq));
@@ -172,8 +178,13 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     if (!c) return undefined;
     const key: [string] = [text(c.position)];
     return { key, run: async () => {
-      await tx.query("delete from inbox where position = $1", key);
       const repo = isMap(c.body) ? text(c.body.resource).toLowerCase() : "";
+      // Its repo couldn't be added to the setting this pass: the comment waits a minute for the next try.
+      if (awaitsAdd(cfg, repo)) {
+        await tx.query("update inbox set ready_at = now() + interval '1 minute' where position = $1", key);
+        return [];
+      }
+      await tx.query("delete from inbox where position = $1", key);
       return kept(tx, await onComment(ctx, tx, entryOf(cfg, repo), { position: key[0], kind: text(c.kind), body: c.body }, position));
     } };
   }, roomy);

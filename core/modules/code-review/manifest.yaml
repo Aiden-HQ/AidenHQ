@@ -64,7 +64,8 @@ settings:
   # claude-code | codegenie, model, effort, mandatory }: each engine is its vendor's own reviewer. A mandatory combo's review gates the repo's merges: a PR
   # merges only once its mandatory combos reviewed the head and none of their important findings is open (fixed, answered, or
   # dismissed). push_rounds (null: every push) is how many pushes of a PR in a tier get an on_push review; later heads are gated
-  # by the opening review and the findings still open. Read by src/config.ts.
+  # by the opening review and the findings still open. off: [owner/name], the repos stopped (a repo of the fleet's org the setting
+  # doesn't name is added to repos by the module's own subscriber). Read by src/config.ts.
   code_review:
     title: Reviewed repos
     type: object

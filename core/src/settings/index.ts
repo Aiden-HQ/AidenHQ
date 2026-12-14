@@ -2,7 +2,7 @@ import type { UserId, WorkspaceId, AttemptRef } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
 import { lockAutonomy, type Store, type Tx } from "../store/index.ts";
 import type { Route, SendGate } from "../writes/index.ts";
-import { checkSecret, moduleSave, ownerSave, validateSettings } from "./authority.ts";
+import { checkSecret, moduleCodeSave, moduleSave, notCodeWritable, ownerSave, validateSettings } from "./authority.ts";
 import { catalogOf, type ModuleFacts } from "./catalog.ts";
 import { gateOf } from "./decide.ts";
 import { coreTools } from "./executor.ts";
@@ -66,6 +66,11 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
     async moduleSave(ws: WorkspaceId, invoke: { module: string; tool: string; ref?: AttemptRef }, changes: Change[]) {
       const bad = await validateSettings(ws, changes, ctx(ws));
       return bad ?? store.tx((tx) => moduleSave(tx, ws, invoke, changes, ctx(ws)));
+    },
+    async moduleCodeSave(ws: WorkspaceId, module: string, changes: Change[]) {
+      // Refused before any module's validate hook is asked about a key this module may not write.
+      const bad = notCodeWritable(module, changes, catalog(ws)) ?? (await validateSettings(ws, changes, ctx(ws)));
+      return bad ?? store.tx((tx) => moduleCodeSave(tx, ws, module, changes, ctx(ws)));
     },
     // A save whose caller already decided who may make it (an import, a migration); everyone else goes through the above
     // or the `core` tools.

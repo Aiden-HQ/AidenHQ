@@ -1,7 +1,7 @@
 // The event path: each delivered PR event, GitHub's snapshot of the open PRs and a head's verdict change are recorded as the PR's row
 // and a due mark, database work only; the work pass (work.ts) does the reads and host calls.
 import { deliverBatch, isMap, text, z, type HostApi } from "@aidenhq/core-sdk";
-import { entryOf, type Entry } from "./config.ts";
+import { awaitsAdd, entryOf, type Entry } from "./config.ts";
 import { loadConfig } from "./settings.ts";
 import { CONTEXT, isCall, type CallEffect } from "./status.ts";
 import { wake, type Emit } from "./delivery.ts";
@@ -167,7 +167,8 @@ async function onState(tx: Tx, cfg: Awaited<ReturnType<typeof loadConfig>>, raw:
   if (!p.success) throw new Error(`code-review: a github.pr_state it can't read: ${p.error.issues[0]?.message ?? "invalid"}`);
   const repo = p.data.body.resource.toLowerCase();
   const s = p.data.body.data;
-  if (!entryOf(cfg, repo)) return;
+  // A fleet-org repo not added yet is read as a watched one: what drifted is marked due, and the work pass adds the repo first.
+  if (!entryOf(cfg, repo) && !awaitsAdd(cfg, repo)) return;
   const prior = (await tx.query("select position, fingerprint from snapshots where repo = $1 for update", [repo])).rows[0];
   if (prior && BigInt(String(prior.position)) >= BigInt(p.data.position)) return;
   const prs = s.prs.map((pr) => ({ number: pr.number, head: pr.head, base_ref: pr.base_ref, draft: pr.draft, fork: pr.fork, author: pr.author, kind: pr.author_kind, ...authorFacts(pr.author_kind, pr.fork), status: pr.statuses[CONTEXT] ?? null }));
@@ -248,6 +249,20 @@ export async function driftEvent(ctx: HostApi, key: [string, number], row: Recor
   return { event: { position, kind: event, body: { resource: key[0], author: live.author, data } }, authorAt: snapshot ? String(d.author_pos) : String(row?.author_pos ?? 0) };
 }
 
+/**
+ * A PR event of a fleet-org repo the setting doesn't name yet: marked due to be read live, as a snapshot's drift is, and the work pass
+ * adds the repo to the setting before it claims the mark (`addFleetRepos`), so the PR is reviewed from that read.
+ */
+async function markUnlisted(tx: Tx, pr: { repo: string; number: number; author_kind: string }, position: string): Promise<void> {
+  await tx.query(
+    `insert into due (repo, number, drift, drift_pos, author_kind, author_pos) values ($1, $2, true, $3::bigint, nullif($4, ''), case when $4 = '' then null else $3::bigint end)
+     on conflict (repo, number) do update set drift = true, drift_pos = greatest(due.drift_pos, excluded.drift_pos), ready_at = least(due.ready_at, now()),
+       author_kind = case when due.author_pos > excluded.author_pos or excluded.author_pos is null then due.author_kind else excluded.author_kind end,
+       author_pos = greatest(due.author_pos, excluded.author_pos)`,
+    [pr.repo, pr.number, position, pr.author_kind],
+  );
+}
+
 /** The state-only subscription: each snapshot in one transaction, then the work pass asked for when a PR is due. */
 export async function onPrState(input: unknown, ctx: HostApi): Promise<Emit[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
@@ -267,13 +282,19 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
   const out = await deliverBatch(ctx, events, stored, async (e, tx): Promise<Effect[]> => {
     const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
     const entry = entryOf(cfg, repo ?? "");
+    const pr = COMMENTS.has(e.kind) ? undefined : prOf(e.body, e.kind);
+    if (!entry && pr && awaitsAdd(cfg, pr.repo)) {
+      await markUnlisted(tx, { repo: pr.repo, number: pr.number, author_kind: isMap(e.body) && isMap(e.body.data) ? text(e.body.data.author_kind) : "" }, e.position);
+      return [];
+    }
     if (!COMMENTS.has(e.kind)) {
       const clears = await onEvent(tx, entry, e, overtaken(events, e));
       if (clears) await owe(tx, clears.at, { pending: clears.pending });
       return [];
     }
     // A comment on a watched repo is handled by the work pass, in log order: an answer or `aiden review` may read GitHub.
-    if (entry && entry.repo === repo) await tx.query("insert into inbox (position, kind, body) values ($1, $2, $3) on conflict do nothing", [e.position, e.kind, JSON.stringify(e.body)]);
+    // A fleet-org repo not added yet is added by the work pass before it reads the inbox.
+    if ((entry && entry.repo === repo) || (!entry && awaitsAdd(cfg, repo ?? ""))) await tx.query("insert into inbox (position, kind, body) values ($1, $2, $3) on conflict do nothing", [e.position, e.kind, JSON.stringify(e.body)]);
     return [];
   });
   return [...out, ...(await wake(ctx, delivered.at(-1)?.position))];

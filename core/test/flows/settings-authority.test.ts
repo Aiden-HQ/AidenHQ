@@ -317,6 +317,21 @@ test("writer-tool setting changes only through its module, and settings.save nee
   expect(await x.q("select count(*)::int as n from core.revisions")).toEqual([{ n: ROLES.length }]);
 });
 
+test("a module's own code saves only a setting it declares with a writer tool, from the revision it read, even over the owner's value", async () => {
+  const { x } = await open();
+  await x.tool("aria", "aria_configure");
+  await x.addModule(moduleFacts("aria", { writeTools: ["aria.aria_configure"], settings: { aria_working_hours: { title: "hours", type: "string", writers: ["owner", "aria.aria_configure"] }, aria_owner_only: { title: "o", type: "string", writers: ["owner"] } } }), true);
+  await x.addModule(moduleFacts("ship", { writeTools: ["ship.ship_configure"], settings: { ship_paused: { title: "p", type: "boolean", writers: ["ship.ship_configure"] } } }), true);
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [set("aria_working_hours", "8-16")], "board")).toMatchObject({ rev: { "setting:aria_working_hours": 1 } });
+  expect(await x.s.moduleCodeSave(x.ws, "aria", [set("aria_working_hours", "9-17", 1)])).toMatchObject({ rev: { "setting:aria_working_hours": 2 } });
+  expect((await x.q("select by, via, authority from core.revisions order by seq desc limit 1"))[0]).toEqual({ by: { kind: "system" }, via: "module", authority: "external" });
+  // A stale base, another module's setting and one only the owner writes are refused.
+  expect(await x.s.moduleCodeSave(x.ws, "aria", [set("aria_working_hours", "x", 1)])).toMatchObject({ code: "stale_base" });
+  expect(await x.s.moduleCodeSave(x.ws, "aria", [set("ship_paused", true)])).toMatchObject({ code: "not_writer" });
+  expect(await x.s.moduleCodeSave(x.ws, "aria", [set("aria_owner_only", "x")])).toMatchObject({ code: "not_writer" });
+  expect(await x.value("aria_working_hours")).toBe("9-17");
+});
+
 test("the owner undoes an agent's grant widening at once", async () => {
   const { x } = await open();
   const agent = await agentWith(x);
