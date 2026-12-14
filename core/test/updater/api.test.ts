@@ -457,7 +457,7 @@ test("status lists the telemetry capability and the install id; a pushed telemet
   const m = fake({ opts: { telemetry: { env: {}, readFile: () => null } } });
   const api = createApi(m.w.api);
   const status = async () => (await (await api.fetch(new Request("http://updater/status"))).json()) as Record<string, unknown>;
-  expect(await status()).toMatchObject({ capabilities: ["telemetry"], telemetry: null });
+  expect(await status()).toMatchObject({ capabilities: ["telemetry", "chain"], telemetry: null });
   await m.w.telemetry.ensure();
   const id: unknown = JSON.parse(readFileSync(join(m.dir, "telemetry.json"), "utf8")).install_id;
   expect((await status()).telemetry).toMatchObject({ install_id: id, off: false, off_reason: null });

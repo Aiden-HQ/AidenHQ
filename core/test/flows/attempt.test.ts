@@ -871,6 +871,8 @@ test("skip_if_active: a routine's subscription standing task holds its cron slot
     expect(await cronRuns()).toHaveLength(0);
     // Once the standing run ends and answers its input, the next slot files a run of its own.
     gate.resolve();
+    // The run's finish transaction also answers its input; wait for the run to end, or the next slot can still see it live.
+    await w.settled(standing);
     await until(
       "the standing run answers its input",
       async () => {

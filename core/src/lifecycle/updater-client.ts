@@ -29,9 +29,10 @@ const UpdaterStatus = z.object({
   // The release whose last run failed here, and the pull-only retry the night re-files it by: absent from an older updater's answer.
   failed: z.string().nullable().default(null),
   retry: z.object({ release: z.string(), attempts: z.number(), after: z.string() }).nullable().default(null),
-  // Whether the night files the waiting release now, and why not (the updater judges the window, auto-update and the retry record).
-  // Absent from an updater older than the kernel (a dev build keeps the installed one): the night files nothing.
-  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string() }).nullable().default(null),
+  // Whether the updater files the waiting release now, and why not (it judges the window, auto-update, the retry record and the
+  // chain the last hop left open); `owner`: the next hop of the owner's Update now. Absent from an updater older than the kernel
+  // (a dev build keeps the installed one): the night files nothing.
+  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string(), owner: z.boolean().default(false) }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number(), used_by: z.string().nullable().default(null) }),
   alerts: z.array(Alert),
@@ -46,7 +47,7 @@ type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 export type FullClient = UpdaterClient & {
   state(): Promise<UpdaterStatus>;
   check(): Promise<UpdaterStatus>;
-  update(o: { release?: string; force?: boolean; nightly: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
+  update(o: { release?: string; force?: boolean; nightly: boolean; chain?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
   /** The instance pause a platform's operator asks for: the host's `operator` hold (its private API), which stops the kernel once it answered. */
   hold(reason: string): Promise<{ revision: number } | { refused: string }>;
@@ -211,9 +212,10 @@ type UpdateLoopDeps = {
 export const PLATFORM_MANAGED = "this install is updated by its platform";
 
 /**
- * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour it looks for an update; when the
- * updater says the night is due (or on Update now) it has the reviewer read the update and asks for it only when approved. A
- * refused release is told once and not reviewed again.
+ * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour, and as soon as an update has
+ * settled (the kernel it started checks first), it looks for an update; when the updater says it is due (the night, or the next
+ * hop of a chain the last update left open) or on Update now it has the reviewer read the update and asks for it only when
+ * approved. A refused release is told once and not reviewed again.
  */
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
@@ -261,12 +263,14 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     await d.modules?.check(a && typeof api === "string" ? { release: a.release, api } : undefined).catch((e: unknown) => log("error", "update loop", "the module check failed", e));
   }
 
-  async function consider(s: UpdaterStatus, now: boolean, retry?: RefusedUpdate, ownerAsked = false): Promise<string> {
+  // `chain`: the owner's Update now, which goes on hop by hop to the newest release (a Retry stays on its one release).
+  async function consider(s: UpdaterStatus, now: boolean, o: { retry?: RefusedUpdate | undefined; chain?: boolean } = {}): Promise<string> {
+    const { retry } = o;
     const a = retry ?? s.available;
     if (!a) return "nothing available";
     // A retry or Update now names the release itself, so its upgrade mode is not what stands: the owner asked for it. A manual
     // release stays pending on the installer path (the updater refuses it with origin "kernel"), never "started".
-    const asked = Boolean(retry) || ownerAsked;
+    const asked = Boolean(retry);
     if (!retry && "upgrade" in a && a.upgrade === "manual") return `${a.release} is a manual upgrade and stays pending`;
     const digest = retry ? retry.manifestSha256 : (a as { manifest_sha256: string }).manifest_sha256; // as: not a retry, `a` is the updater's Available
     const kernel = retry ? retry.kernel : (a as { kernel: string }).kernel; // as: not a retry, `a` is the updater's Available
@@ -286,7 +290,9 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (!again?.due) return again?.why ?? "waiting for the updater to judge the night";
     }
     // `nightly`: the night's filing uses up a retry when it fails; Update now (`false`) never does.
-    const r = await d.client.update({ release: a.release, nightly: !now && !asked, review: { manifest_sha256: digest, verdict: "approved" } });
+    // An older updater refuses a body field it does not know: `chain` goes only to one that lists it.
+    const chain = o.chain === true && s.capabilities.includes("chain");
+    const r = await d.client.update({ release: a.release, nightly: !now && !asked, ...(chain ? { chain } : {}), review: { manifest_sha256: digest, verdict: "approved" } });
     // The owner's request settled the refusal: Settings offers no Retry for a release the updater has started.
     if ("started" in r) await d.refusals.clear?.(digest);
     return "started" in r ? `updating to ${r.started}` : `the updater did not start ${a.release}: ${r.refused}`;
@@ -303,14 +309,18 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
         void d.problems?.run(s.running, s.running_kernel);
       }
       const t = d.now().getTime();
-      if (!d.platform?.() && t - lastCheck >= HOUR_MS) {
+      // While an update runs nothing can start: the check waits for it to settle, so the next hop of a chain is filed at once.
+      const busy = s.phase !== "none" && !s.settled;
+      if (!d.platform?.() && !busy && t - lastCheck >= HOUR_MS) {
         lastCheck = t;
         // A spent GitHub budget is tried again when it resets, not an hour from now.
         s = await d.client.check().catch(defer);
         // Only a check's answer names the waiting release for sure (the updater keeps it in memory, so a state read after its
         // restart says none): checked here, before the night can take it.
         await nextRelease(s);
-        await consider(s, false).catch(defer);
+        // The owner's Update now goes on to the newest release hop by hop, each hop reviewed on its own as Update now's is.
+        const owner = s.night?.owner === true;
+        await consider(s, owner, { chain: owner }).catch(defer);
       }
     },
     /**
@@ -323,7 +333,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (d.platform?.()) return PLATFORM_MANAGED;
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
-      return d.client.check().then(async (s) => (await nextRelease(s), consider(s, true, current(refusedUpdate, s)))).catch(defer).catch(told);
+      return d.client.check().then(async (s) => (await nextRelease(s), consider(s, true, { retry: current(refusedUpdate, s), chain: true }))).catch(defer).catch(told);
     },
     /**
      * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever
@@ -338,7 +348,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (manifestSha256 && r.manifestSha256 !== manifestSha256) return "that refused update is no longer the newest; reload Settings › Updates and retry it again";
       const s = await d.client.state();
       if (!current(r, s)) return "nothing was refused";
-      return consider(s, true, r).catch(defer).catch(told);
+      return consider(s, true, { retry: r }).catch(defer).catch(told);
     },
   };
 }

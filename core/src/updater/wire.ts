@@ -28,7 +28,7 @@ import { diskUsage, reclaim } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup, type Roots } from "./setup.ts";
-import { Busy, STATE_DIR, cutoverStore, fileStore, type StateStore } from "./state.ts";
+import { Busy, STATE_DIR, chainStore, cutoverStore, fileStore, type StateStore } from "./state.ts";
 import { productTelemetry } from "./telemetry.ts";
 import { hostHealth } from "./telemetry-host.ts";
 import { legacyHost } from "./legacy-host.ts";
@@ -304,6 +304,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     verify: async (release, review) => (release ? verified(release, true, undefined, review?.manifest_sha256) : newest()),
     selfUpdate,
     pendingSelfUpdate: pending,
+    chain: chainStore(dir),
     lock: () =>
       new Promise((resolveLock) => {
         let free!: () => void;

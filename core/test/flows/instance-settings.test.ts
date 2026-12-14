@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileDeploySettled } from "../../src/events/index.ts";
 import { createUpdateLoop, httpCall, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
-import { Refused, createApi, fileStore, type Config } from "../../src/updater/index.ts";
+import { Refused, chainStore, compareCore, createApi, fileStore, type Config } from "../../src/updater/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "../updater/world.ts";
 import { until } from "../until.ts";
@@ -20,21 +20,31 @@ const SHA = h("9");
 const DIR = "/var/lib/aidenhq/updater";
 
 // The kernel's client talking to the real updater API handler in-process (the socket carries the same HTTP).
-function pair(o: { fail?: (c: Config) => boolean; applied?: Config[]; available?: Available | null; updateStarted?: string[]; running?: string; phase?: "good" | "failed"; settled?: boolean; failed?: { last: "pulled" | "prepared"; attempt?: string; at?: string }; retries?: Record<string, { attempts: number; at: string; after: string }> } = {}) {
-  const fs = memFs([]);
+// `hops`: the releases the channel offers in order (each stop, then the newest), each with its own manifest digest; the check offers
+// the first newer than the running one, and an update records its run unsettled, as a real one is until it reopens. `fs`: the
+// host's files from an earlier pair, for an updater (and its kernel) that restarted.
+function pair(o: { fail?: (c: Config) => boolean; applied?: Config[]; available?: Available | null; updateStarted?: string[]; running?: string; phase?: "good" | "failed"; settled?: boolean; failed?: { last: "pulled" | "prepared"; attempt?: string; at?: string }; retries?: Record<string, { attempts: number; at: string; after: string }>; hops?: Available[]; fs?: ReturnType<typeof memFs>; now?: string } = {}) {
+  const fs = o.fs ?? memFs([]);
   const at = o.failed?.attempt ?? "2026-12-06T00:00:00.000Z";
   const current = o.failed
     ? state("failed", { to: TARGET, from: PREVIOUS, why: "pull: connection reset", last: o.failed.last, attempt: at, at: o.failed.at ?? at })
     : state(o.phase ?? "good", { to: o.running ? { ...PREVIOUS, release: o.running } : PREVIOUS, from: null, settled: o.settled ?? true });
-  fs.files.set(`${DIR}/state.json`, JSON.stringify(current));
+  if (!o.fs) fs.files.set(`${DIR}/state.json`, JSON.stringify(current));
   if (o.retries) fs.files.set(`${DIR}/retries.json`, JSON.stringify(o.retries));
   const store = fileStore(DIR, fs);
-  let avail: Available | null = o.available === undefined ? { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } } : o.available;
+  let avail: Available | null = o.hops ? null : o.available === undefined ? { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } } : o.available;
   // The updater judges the night: its clock and the owner's auto-update and timezone as last pushed.
-  const clock = { t: new Date("2026-12-07T03:00:00+04:00") };
+  const clock = { t: new Date(o.now ?? "2026-12-07T03:00:00+04:00") };
+  const hops = o.hops;
+  const offered = async () => {
+    const s = await store.read();
+    const run = s?.phase === "good" ? s.to.release : s?.from?.release;
+    return hops?.find((x) => !run || compareCore(x.release, run) > 0) ?? null;
+  };
   const host = { auto: true };
   const api = createApi({
     store,
+    chain: chainStore(DIR, fs),
     settings: async () => ({ auto_update: host.auto, timezone: "Asia/Dubai" }),
     now: () => clock.t,
     verify: async (release) => {
@@ -46,8 +56,15 @@ function pair(o: { fail?: (c: Config) => boolean; applied?: Config[]; available?
       throw new Error("no updater binary to replace");
     },
     lock: async () => () => undefined,
-    upgrade: async (m) => (o.updateStarted?.push(m.release), state("good", { to: m, from: PREVIOUS, settled: true })),
-    check: async () => avail,
+    upgrade: async (m, r) => {
+      o.updateStarted?.push(m.release);
+      if (!hops) return state("good", { to: m, from: PREVIOUS, settled: true });
+      const from = (await store.read())?.to ?? PREVIOUS;
+      const run = state("good", { to: m, from, manifestSha256: r.sha256, nightly: r.nightly, attempt: clock.t.toISOString(), at: clock.t.toISOString() });
+      await store.write(run);
+      return run;
+    },
+    check: async () => (hops ? (avail = await offered()) : avail),
     available: () => avail,
     config: async (c) => (o.applied?.push(c), o.fail?.(c) ? { revision: c.revision, state: "failed", detail: "the route did not verify" } : { revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
@@ -60,7 +77,12 @@ function pair(o: { fail?: (c: Config) => boolean; applied?: Config[]; available?
     if (method === "POST" && path === "/update") sent.push(body);
     return { status: res.status, body: await res.json() };
   });
-  return { client, store, api, sent, clock, host, set: (a: Available | null) => void (avail = a) };
+  // The run reopened and settled: what the updater writes at its end.
+  const settle = async () => {
+    const s = await store.read();
+    if (s?.phase === "good") await store.write({ ...s, settled: true, at: clock.t.toISOString() });
+  };
+  return { client, store, api, sent, clock, host, fs, settle, set: (a: Available | null) => void (avail = a) };
 }
 
 test("saving auto_update off through the revision API pushes the host config once", async () => {
@@ -496,4 +518,160 @@ test("deploy.settled is one event per release however often it is filed", async 
   const rows = await w.q("select source_id, body from events.log where workspace_id = $1 and kind = 'deploy.settled' order by position", [w.ws]);
   expect(rows.map((r) => r.source_id)).toEqual([`deploy.settled:${PREVIOUS.release}`, "deploy.settled:core-2026.12.20"]);
   expect(rows[0]?.body).toEqual({ release: PREVIOUS.release, product: PREVIOUS.kernel, previous: null, at: "2026-12-07T10:00:00.000Z", repo: PRODUCT_REPO });
+});
+
+// Three releases ahead of the running one: two required stops, then the newest, each with its own manifest.
+const hop = (n: number): Available => {
+  const release = `core-2026.12.${14 + n}`;
+  return { release, kernel: String(n + 3).repeat(40), manifest_sha256: String(n + 3).repeat(64), upgrade: "auto", notes: [], manifest: { release } };
+};
+const [H0, H1, H2] = [hop(0), hop(1), hop(2)];
+const HOPS = [H0, H1, H2];
+const DUBAI = (hm: string) => `2026-12-07T${hm}:00+04:00`;
+
+// One hop: the kernel that filed it is replaced while it runs, so each hop is a new kernel (and, after a self-update, a new
+// updater) over the same host files. The new kernel's first poll comes before the run settles.
+async function nextHop(p: ReturnType<typeof pair>, at: string, o: Parameters<typeof loop>[1] = {}, refusals?: Set<string>) {
+  const q = pair({ fs: p.fs, hops: HOPS, now: at, updateStarted: [] });
+  const x = loop(q, { now: at, ...o }, refusals);
+  await x.l.tick();
+  // Nothing is checked or filed while the run is unsettled: the hour is not spent on a request the updater would refuse busy.
+  expect([q.sent.length, x.reviewed.length]).toEqual([0, 0]);
+  await q.settle();
+  await x.l.tick();
+  await q.api.idle();
+  return { q, x };
+}
+
+test("a host three releases behind reaches the newest in one night: each hop reviewed on its own, the last past 05:00", async () => {
+  const p = pair({ hops: HOPS, now: DUBAI("04:20") });
+  const first = loop(p, { now: DUBAI("04:20") });
+  await first.l.tick();
+  await p.api.idle();
+  expect(p.sent).toMatchObject([{ release: H0.release, nightly: true, review: { manifest_sha256: H0.manifest_sha256 } }]);
+  // The second hop opens inside the window; the third once it has closed: the chain the night started goes on.
+  const second = await nextHop(p, DUBAI("04:45"));
+  const third = await nextHop(p, DUBAI("05:20"));
+  expect([...second.q.sent, ...third.q.sent]).toMatchObject([
+    { release: H1.release, nightly: true, review: { manifest_sha256: H1.manifest_sha256 } },
+    { release: H2.release, nightly: true, review: { manifest_sha256: H2.manifest_sha256 } },
+  ]);
+  expect([...second.x.reviewed, ...third.x.reviewed].map((t) => [t.release, t.manifestSha256, t.ownerRequested ?? false])).toEqual([
+    [H1.release, H1.manifest_sha256, false],
+    [H2.release, H2.manifest_sha256, false],
+  ]);
+  // On the newest: settled, nothing more is offered.
+  const last = pair({ fs: p.fs, hops: HOPS, now: DUBAI("05:50") });
+  await last.settle();
+  const done = loop(last, { now: DUBAI("05:50") });
+  await done.l.tick();
+  expect((await last.client.state()).running).toBe(H2.release);
+  expect(last.sent).toEqual([]);
+});
+
+test("a chain ends at a failed hop, a refused hop, automatic updates turned off, or hours after its last hop", async () => {
+  // A failed hop: the next release waits for its own night (or Update now), even with the night's chain fresh.
+  const failed = pair({ hops: HOPS, now: DUBAI("04:50") });
+  await loop(failed, { now: DUBAI("04:50") }).l.tick();
+  await failed.api.idle();
+  const run = await failed.store.read();
+  if (run?.phase !== "good") throw new Error("the hop did not record its run");
+  await failed.store.write(state("failed", { to: run.to, from: run.from, attempt: run.attempt, why: "prepared: the kernel did not start", last: "prepared", at: new Date(DUBAI("05:05")).toISOString() }));
+  const afterFail = pair({ fs: failed.fs, hops: HOPS, now: DUBAI("05:10") });
+  const f = loop(afterFail, { now: DUBAI("05:10") });
+  await f.l.tick();
+  expect([afterFail.sent.length, f.reviewed.length]).toEqual([0, 0]);
+  expect((await afterFail.client.state()).night).toMatchObject({ due: false, why: "waiting for the night window" });
+
+  // Automatic updates turned off while the chain runs: the next hop waits.
+  const off = pair({ hops: HOPS, now: DUBAI("04:50") });
+  await loop(off, { now: DUBAI("04:50") }).l.tick();
+  await off.api.idle();
+  const offHop = pair({ fs: off.fs, hops: HOPS, now: DUBAI("05:10") });
+  await offHop.settle();
+  const o = loop(offHop, { now: DUBAI("05:10"), auto: false });
+  await o.l.tick();
+  expect([offHop.sent.length, o.reviewed.length]).toEqual([0, 0]);
+  expect((await offHop.client.state()).night).toMatchObject({ due: false, why: "automatic updates are off" });
+  // The owner's push that turned them off ends the chain: turned on again soon after, the next release waits for its night.
+  offHop.host.auto = false;
+  await offHop.api.fetch(new Request("http://updater/config", { method: "PUT", body: JSON.stringify({ revision: "r-off", auto_update: "off", timezone: "Asia/Dubai", exposure: "tailnet", foreign_enabled: [] }) }));
+  offHop.host.auto = true;
+  expect((await offHop.client.state()).night).toMatchObject({ due: false, why: "waiting for the night window" });
+
+  // A check while a hop still runs reads that hop as running and finds nothing newer: the hop's chain is not ended by it.
+  const busy = pair({ hops: [H0], now: DUBAI("04:50") });
+  await loop(busy, { now: DUBAI("04:50") }).l.tick();
+  await busy.api.idle();
+  await busy.client.check();
+  const busyHop = pair({ fs: busy.fs, hops: [H0, H1], now: DUBAI("05:10") });
+  await busyHop.settle();
+  await busyHop.client.check();
+  expect((await busyHop.client.state()).night).toMatchObject({ due: true, why: "continuing the night's updates to the newest release" });
+
+  // A request whose run never started (its updater replacement failed) leaves its record over the run before: that run's
+  // success does not carry the request's chain on.
+  const stale = pair({ hops: HOPS, now: DUBAI("04:50") });
+  await loop(stale, { now: DUBAI("04:50") }).l.tick();
+  await stale.api.idle();
+  const staleHop = pair({ fs: stale.fs, hops: HOPS, now: DUBAI("05:10") });
+  await staleHop.settle();
+  await chainStore(DIR, stale.fs).write({ by: "owner", release: H1.release, manifest_sha256: H1.manifest_sha256 });
+  expect((await staleHop.client.state()).night).toMatchObject({ due: false, owner: false, why: "waiting for the night window" });
+
+  // A refused hop is told once and never filed or reviewed again; with nothing filed, the chain lapses.
+  const refusals = new Set<string>();
+  const ref = pair({ hops: HOPS, now: DUBAI("04:50") });
+  await loop(ref, { now: DUBAI("04:50") }).l.tick();
+  await ref.api.idle();
+  const r = await nextHop(ref, DUBAI("05:10"), { verdict: "reject" }, refusals);
+  expect([r.q.sent.length, r.x.reviewed.length]).toEqual([0, 1]);
+  r.x.clock.t = new Date(DUBAI("06:20"));
+  await r.x.l.tick();
+  expect([r.q.sent.length, r.x.reviewed.length]).toEqual([0, 1]);
+  // Hours after the last hop settled, a newly published release is the next night's, not the chain's.
+  const late = pair({ fs: ref.fs, hops: [H0, H2], now: DUBAI("08:00") });
+  const l = loop(late, { now: DUBAI("08:00") });
+  await l.l.tick();
+  expect([late.sent.length, l.reviewed.length]).toEqual([0, 0]);
+  expect((await late.client.state()).night).toMatchObject({ due: false, why: "waiting for the night window" });
+});
+
+test("Update now takes the whole chain to the newest, whatever the hour and with automatic updates off, across each hop's restart", async () => {
+  const p = pair({ hops: HOPS, now: DUBAI("14:00") });
+  const x = loop(p, { now: DUBAI("14:00"), auto: false });
+  expect(await x.l.updateNow()).toBe(`updating to ${H0.release}`);
+  await p.api.idle();
+  // The restarted updater and kernel carry the owner's request on from the run it recorded: no second Update now.
+  const second = await nextHop(p, DUBAI("14:20"), { auto: false });
+  const third = await nextHop(p, DUBAI("14:40"), { auto: false });
+  expect([...p.sent, ...second.q.sent, ...third.q.sent]).toMatchObject(HOPS.map((h) => ({ release: h.release, nightly: false, chain: true, review: { manifest_sha256: h.manifest_sha256 } })));
+  expect([...x.reviewed, ...second.x.reviewed, ...third.x.reviewed].map((t) => t.manifestSha256)).toEqual(HOPS.map((h) => h.manifest_sha256));
+  // On the newest, the settled kernel's check finds nothing waiting: the chain ends, so a release promoted soon after waits
+  // for the owner (automatic updates are off).
+  const last = pair({ fs: p.fs, hops: HOPS, now: DUBAI("15:00") });
+  await last.settle();
+  const done = loop(last, { now: DUBAI("15:00"), auto: false });
+  await done.l.tick();
+  const later = pair({ fs: p.fs, hops: [...HOPS, hop(3)], now: DUBAI("15:10") });
+  const l = loop(later, { now: DUBAI("15:10"), auto: false });
+  await l.l.tick();
+  expect([(await later.client.state()).running, later.sent.length, l.reviewed.length]).toEqual([H2.release, 0, 0]);
+  expect((await later.client.state()).night).toMatchObject({ due: false, why: "automatic updates are off" });
+});
+
+test("the owner's Retry installs only the release it retries: it opens no chain", async () => {
+  const refusals = new Set<string>([H0.manifest_sha256]);
+  const p = pair({ hops: HOPS, now: DUBAI("14:00") });
+  const x = loop(p, { now: DUBAI("14:00"), auto: false, refused: { release: H0.release, manifestSha256: H0.manifest_sha256, kernel: H0.kernel } }, refusals);
+  await p.client.check();
+  expect(await x.l.retryRefused(H0.manifest_sha256)).toBe(`updating to ${H0.release}`);
+  await p.api.idle();
+  expect(p.sent).toMatchObject([{ release: H0.release, nightly: false }]);
+  expect(p.sent[0]).not.toHaveProperty("chain");
+  const q = pair({ fs: p.fs, hops: HOPS, now: DUBAI("14:20") });
+  await q.settle();
+  const y = loop(q, { now: DUBAI("14:20"), auto: false });
+  await y.l.tick();
+  expect([q.sent.length, y.reviewed.length]).toEqual([0, 0]);
 });

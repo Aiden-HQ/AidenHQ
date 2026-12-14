@@ -5,12 +5,12 @@
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
-import { compareCore, isDev, lastRun, night, runningOf, settled } from "./decide.ts";
+import { chainOf, compareCore, isDev, lastRun, night, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused, SelfUpdateRequired } from "./manifest.ts";
 import type { PendingSelfUpdate, PendingSelfUpdateStore } from "./pending.ts";
 import { Restart, SelfUpdated } from "./run.ts";
-import { Busy, type Alert, type StateStore } from "./state.ts";
+import { Busy, type Alert, type ChainStore, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
 import type { TelemetryHost } from "../kinds/telemetry.ts";
 
@@ -46,6 +46,8 @@ const UpdateBody = z.strictObject({
   force: z.boolean().optional(),
   /** The kernel's night filing (`true`) or the owner's Update now (`false`). */
   nightly: z.boolean(),
+  /** The owner's Update now, which goes on to the newest release (a Retry names only its release): sent to an updater listing `chain`. */
+  chain: z.boolean().optional(),
   review: z.strictObject({ manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/), verdict: z.literal("approved") }),
 });
 const AckBody = z.strictObject({ ids: z.array(z.string()).max(200) });
@@ -65,6 +67,8 @@ export type ApiDeps = {
   selfUpdate(release: string, sha256: string): Promise<never>;
   /** The durable record that carries this approved request across the restart `selfUpdate` causes; absent on a platform-managed host. */
   pendingSelfUpdate?: PendingSelfUpdateStore;
+  /** The update chain the night or Update now opened (`chain.json`); absent on a platform-managed host, which files none. */
+  chain?: ChainStore;
   /** Takes the updater's file lock for a run (null while an update or another updater command holds it); the run frees it when it settles. */
   lock(): Promise<(() => void) | null>;
   /** Runs the upgrade; the caller holds the lock. Resolves when the run settles. */
@@ -108,6 +112,7 @@ export function createApi(d: ApiDeps) {
   // The last push of the owner's host settings and what became of it, so a kernel that lost the reply can read it.
   let lastConfig: ConfigResult | null = null;
   const clock = d.now ?? (() => new Date());
+  const chain = async (s: UpdaterState | null) => chainOf((await d.chain?.read()) ?? null, s, clock());
 
   async function retry(s: UpdaterState | null) {
     // A dev build is not on the release line: nothing is offered or re-filed while it runs.
@@ -145,15 +150,16 @@ export function createApi(d: ApiDeps) {
       // The release whose last run failed here, and the pull-only record (its count and due time) the night re-files it by.
       failed,
       retry: due,
-      // Whether the night files the waiting release now (the kernel reviews it first), and why not.
-      night: night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: available?.release ?? null, failed, retry: due }),
+      // Whether the updater files the waiting release now (the kernel reviews it first), and why not; `owner`: as Update now.
+      night: night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: available?.release ?? null, failed, retry: due, chain: await chain(s) }),
       // How long each phase of the last run took and what a person saw of it (from state.json, so a restart mid-run loses nothing),
       // and what ended it.
       last_run: { ...lastRun(s), ...(refused ? { error: refused } : s?.phase.startsWith("failed") && s.why ? { error: s.why } : {}) },
       disk: { ...(await d.disk()), used_by: d.usedBy?.() ?? null },
       alerts,
       // What this updater takes in a settings push beyond the base shape: the kernel sends `telemetry` only to one that lists it.
-      capabilities: d.telemetry ? ["telemetry"] : [],
+      // `chain`: the kernel says which Update now opens a chain.
+      capabilities: [...(d.telemetry ? ["telemetry"] : []), ...(d.chain ? ["chain"] : [])],
       telemetry: d.telemetry?.host() ?? null,
     };
   }
@@ -163,7 +169,7 @@ export function createApi(d: ApiDeps) {
     const cur = await d.store.read();
     const cfg = await d.settings();
     const rec = (await d.store.retries())[release];
-    return night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release, ...rec } : null });
+    return night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release, ...rec } : null, chain: await chain(cur) });
   }
 
   async function update(req: Request): Promise<Response> {
@@ -207,6 +213,10 @@ export function createApi(d: ApiDeps) {
         const n = await nightDue(name);
         if (!n.due) return stop(refuse(409, "not_due", { why: n.why }));
       }
+      // The chain this request opens or goes on with: Update now's, the night's (an older kernel's hop of an open chain keeps its
+      // kind), or none for a Retry or a forced run. Recorded before a self-update, so the restarted updater carries it on.
+      const by = body.data.force === true ? null : body.data.chain === true ? "owner" : body.data.nightly ? ((await chain(await d.store.read())) ?? "night") : null;
+      await d.chain?.write(by ? { by, release: name, manifest_sha256: verified } : null);
       // A newer-format manifest is read only by its own updater: record the approved run, replace it once every request-level check
       // passed, then restart. The new updater carries the record on; a replacement that fails leaves nothing to resume.
       if (self) {
@@ -253,6 +263,8 @@ export function createApi(d: ApiDeps) {
     try {
       lastConfig = await d.config(body.data);
       await d.lastConfig?.write(lastConfig);
+      // Automatic updates turned off end the night's chain: turned on again, the next release waits for its night.
+      if (!(await d.settings()).auto_update && (await d.chain?.read())?.by === "night") await d.chain?.write(null);
     } finally {
       release();
     }
@@ -289,7 +301,12 @@ export function createApi(d: ApiDeps) {
       try {
         if (req.method === "GET" && pathname === "/status") return json(await status(incidents));
         if (req.method === "POST" && pathname === "/check") {
-          await d.check();
+          // Nothing waiting after a settled run: the chain reached the newest, and a release promoted later waits for its own night
+          // or Update now. A check while a hop still runs reads that hop as running, so it ends nothing.
+          if (!(await d.check())) {
+            const cur = await d.store.read();
+            if (!cur || settled(cur)) await d.chain?.write(null);
+          }
           return json(await status(incidents));
         }
         if (req.method === "POST" && pathname === "/update") return await update(req);

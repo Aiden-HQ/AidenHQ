@@ -5,7 +5,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { CutoverState } from "./decide-cutover.ts";
-import { Retries, UpdaterState, retryAfter } from "./decide.ts";
+import { Chain, Retries, UpdaterState, retryAfter } from "./decide.ts";
 
 export const STATE_DIR = "/var/lib/aidenhq/updater";
 
@@ -101,6 +101,17 @@ export function cutoverStore(dir: string, fs: Fs = nodeFs): CutoverStore {
   return {
     read: async () => readParsed(fs, CutoverState, path),
     write: async (s) => writeAtomic(fs, path, `${JSON.stringify(s, null, 2)}\n`),
+  };
+}
+
+export type ChainStore = { read(): Promise<Chain | null>; write(c: Chain | null): Promise<void> };
+
+/** `chain.json` beside state.json: the update chain the night or Update now opened (decide.ts `chainOf`); none when absent. */
+export function chainStore(dir: string, fs: Fs = nodeFs): ChainStore {
+  const path = join(dir, "chain.json");
+  return {
+    read: async () => readParsed(fs, Chain.nullable(), path),
+    write: async (c) => writeAtomic(fs, path, `${JSON.stringify(c)}\n`),
   };
 }
 
