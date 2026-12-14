@@ -40,6 +40,8 @@ test("a merge never gives a live wait another task's question, and the answer la
   expect((await x.call("POST", "/api/tasks/:id/merge", { params: { id: from }, input: { into: target } })).status).toBe(200);
   const after = await row();
   expect([after.question.text, after.wait]).toEqual(["Which vendor?", before.wait]);
+  const detail = z.object({ waiting: z.object({ questions: z.array(z.object({ question: z.string() })) }) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: target } })).body);
+  expect(detail.waiting.questions.map((q) => q.question)).toEqual(["Which vendor?"]);
 });
 
 test("an agent's recurring task takes the same cron rule as the Board: five fields, aliases and a line that runs", async () => {
