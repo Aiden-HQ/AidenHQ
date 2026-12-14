@@ -125,12 +125,18 @@ function connects(url: string, ms: number): Promise<boolean> {
  * the model). One that never does within `windowMs` is a host firewall or a launcher that is down, not a slow kernel: the run ends
  * at once, never at its deadline.
  */
-export async function listenerReachable(url: string, o: { abort: AbortSignal; windowMs?: number }): Promise<void> {
-  const end = Date.now() + (o.windowMs ?? UNREACHABLE_MS);
-  while (!(await connects(url, Math.max(1, Math.min(5_000, end - Date.now()))))) {
+export async function listenerReachable(url: string, o: { deadline: Date; abort: AbortSignal; windowMs?: number }): Promise<void> {
+  const end = Math.min(Date.now() + (o.windowMs ?? UNREACHABLE_MS), o.deadline.getTime());
+  const stopped = () => {
     if (o.abort.aborted) throw new Error("the run was stopped before it reached the server");
+  };
+  for (;;) {
+    stopped();
+    const ok = await connects(url, Math.max(1, Math.min(5_000, end - Date.now())));
+    stopped();
+    if (ok) return;
     if (Date.now() >= end) throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}`);
-    await new Promise((ok) => setTimeout(ok, 1000));
+    await new Promise((ok) => setTimeout(ok, Math.min(1000, Math.max(0, end - Date.now()))));
   }
 }
 

@@ -302,9 +302,13 @@ test("a listener that never accepts a connection ends the run as unreachable bef
   const closed = Bun.serve({ port: 0, fetch: () => new Response("") });
   const port = closed.port;
   void closed.stop(true);
-  await expect(listenerReachable(`http://127.0.0.1:${port}`, { abort: abort.signal, windowMs: 0 })).rejects.toBeInstanceOf(ListenerUnreachable);
+  const deadline = new Date(Date.now() + 30_000);
+  await expect(listenerReachable(`http://127.0.0.1:${port}`, { deadline, abort: abort.signal, windowMs: 0 })).rejects.toBeInstanceOf(ListenerUnreachable);
   // The kernel's listener accepts, whatever it answers.
-  await listenerReachable(KERNEL, { abort: abort.signal, windowMs: 0 });
+  await listenerReachable(KERNEL, { deadline, abort: abort.signal, windowMs: 20_000 });
+  // A stop ends the wait, never a run that goes on.
+  abort.abort();
+  await expect(listenerReachable(KERNEL, { deadline, abort: abort.signal })).rejects.toThrow("stopped");
 });
 
 test("a stop ends the wait for the run's tools at once, and a pick with no effort gives Codex none", async () => {

@@ -189,7 +189,7 @@ describe("runUpgrade", () => {
     const w = setup();
     const problems: string[] = [];
     const store = { ...w.store, problem: async (check: "box_network", episode: string) => void problems.push(`${check} ${episode}`) };
-    let legs: { leg: "box" | "control"; iface: string }[] = [{ leg: "box", iface: "ahq-core-boxes" }];
+    let legs: { leg: "box" | "control"; iface: string | null }[] = [{ leg: "box", iface: "ahq-core-boxes" }];
     w.host.launcherReach = async () => legs;
     expect(await runUpgrade(w.host, store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
     const [alert] = (await w.store.alerts()).filter((a) => a.id.startsWith("launcher-reach:"));

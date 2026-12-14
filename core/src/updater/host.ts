@@ -814,12 +814,12 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
         { leg: "box" as const, argv: ["docker", "run", "--rm", "--network", BOX_NET.network, "--entrypoint", "bun", image, "-e", call(BOX_NET.boxPort)] },
         { leg: "control" as const, argv: ["docker", "exec", `${PROJECT}-kernel-1`, "bun", "-e", call(BOX_NET.controlPort)] },
       ];
-      const out: { leg: "box" | "control"; iface: string }[] = [];
+      const out: { leg: "box" | "control"; iface: string | null }[] = [];
       const rules = await launcherRules(run);
       for (const { leg, argv } of legs) {
         const r = await run(argv, { timeoutMs: 120_000 });
         const iface = rules.find((x) => x.port === (leg === "box" ? BOX_NET.boxPort : BOX_NET.controlPort))?.iface;
-        if (r.code === 3) out.push({ leg, iface: iface ?? "the kernel's Docker bridge" });
+        if (r.code === 3) out.push({ leg, iface: iface ?? null });
         else if (r.code !== 0) throw new Error(`probing the launcher's ${leg} listener failed (exit ${r.code}): ${reason(r, 300)}`);
       }
       return out;

@@ -6,7 +6,7 @@ import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, interruption, isDev, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
-import { BOX_NET } from "./compose.ts";
+import { BOX_NET, PROJECT } from "./compose.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
@@ -101,7 +101,7 @@ export interface ServerSteps {
   selfReplace(release: string, sha256: string): Promise<void>;
   /** The launcher's listeners that their callers can't reach (a host firewall drops them): `box` from the box network, `control`
    *  from the kernel. Empty when both answer or no launcher runs; throws when the probe itself could not run. */
-  launcherReach?(release: CoreManifest): Promise<{ leg: "box" | "control"; iface: string }[]>;
+  launcherReach?(release: CoreManifest): Promise<{ leg: "box" | "control"; iface: string | null }[]>;
 }
 
 /** The updater replaced its binary: the process exits with EXIT_RESTART and systemd starts the new one, which resumes. */
@@ -179,11 +179,16 @@ async function launcherReach(server: ServerSteps, store: StateStore, s: UpdaterS
     return;
   }
   if (open !== undefined) return;
-  const blocked = legs.map((l) => `from ${LEGS[l.leg].who} (interface ${l.iface}) to ${BOX_NET.gateway} port ${LEGS[l.leg].port}`).join(", and ");
-  const fixes = legs.map((l) => `\`sudo ufw insert 1 allow in on ${l.iface} to ${BOX_NET.gateway} port ${LEGS[l.leg].port} proto tcp\``).join(" and ");
+  const blocked = legs.map((l) => `from ${LEGS[l.leg].who}${l.iface ? ` (interface ${l.iface})` : ""} to ${BOX_NET.gateway} port ${LEGS[l.leg].port}`).join(", and ");
+  // A bridge Docker could not name (its network unreadable) gets no command to paste, only where to find it.
+  const fixes = legs.map((l) =>
+    l.iface
+      ? `\`sudo ufw insert 1 allow in on ${l.iface} to ${BOX_NET.gateway} port ${LEGS[l.leg].port} proto tcp\``
+      : `allow port ${LEGS[l.leg].port} in on the kernel's bridge (br- and the first 12 characters of \`docker network inspect ${PROJECT}_internal -f '{{.Id}}'\`)`,
+  );
   await store.alert(
     `${REACH_CAUSE}:${s.attempt}`,
-    `Agent runs on this server fail: a host firewall drops traffic ${blocked}. AidenHQ allows this in ufw itself, so another firewall, or a ufw deny rule listed before its allow, blocks it. Allow that TCP traffic ahead of any deny (with ufw: ${fixes}); the next update checks again.`,
+    `Agent runs on this server fail: a host firewall drops traffic ${blocked}. AidenHQ allows this in ufw itself, so another firewall, or a ufw deny rule listed before its allow, blocks it. Allow that TCP traffic ahead of any deny (with ufw: ${fixes.join(", and ")}); the next update checks again.`,
     "alert",
     { cause: REACH_CAUSE, episode: s.attempt },
   );
