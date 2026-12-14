@@ -180,8 +180,6 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     const next = [...new Set([...heldSkills(declared.skills, skills), ...extraOf(String(r.key))])];
     if (JSON.stringify(next) !== JSON.stringify(r.skills)) await tx.query("update core.agents set skills = $3 where workspace_id = $1 and key = $2", [ws, String(r.key), next]);
   }
-  // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
-  await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null", [ws, m.name, keys]);
   // `provides: [fleet_ops]`: the module's one agent is the fleet's settler (work/requester.ts); one module provides it.
   const settles = man.provides?.includes("fleet_ops") === true;
   if (settles && keys.length !== 1) refuse(`provides fleet_ops makes the module's one agent the settler: module ${m.name} declares ${keys.length} agents`);
@@ -280,7 +278,7 @@ async function recipeTools(l: Load, man: Manifest, agent: string, routine?: Rout
       for (const t of Array.isArray(g) ? g : []) out.add(`core.${t}`);
       continue;
     }
-    const tools = await toolsOn(l, conn);
+    const tools = await toolsOn(l, conn, true);
     const mine = held(conn);
     if (!tools || !mine.size) {
       if (optional(raw) || !recipe) continue;
@@ -587,8 +585,10 @@ export async function pointEntries(tx: Tx, ws: WorkspaceId, m: LoadedModule, poi
 type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: boolean };
 
 // The tools a connection has now: the manifest of a module of this load that declares it, else the stored rows (the
-// core's own tools, and a connection no loaded module declares); undefined when it has none.
-async function toolsOn({ tx, ws, all }: Load, connection: string): Promise<ToolRow[] | undefined> {
+// core's own tools, and a connection no loaded module declares); undefined when it has none. `dropping`: not the rows of a
+// module of the load that no longer declares the connection (dropUndeclared removes them once it runs), for checks of what
+// the load itself declares; until then the running revision still serves them to everyone else.
+async function toolsOn({ tx, ws, all }: Load, connection: string, dropping = false): Promise<ToolRow[] | undefined> {
   // The manifest is the revision being loaded: its tools are visible before their owner publishes, and a tool it drops
   // is not granted mid-load from the previous revision's rows.
   for (const m of all.values()) {
@@ -597,7 +597,7 @@ async function toolsOn({ tx, ws, all }: Load, connection: string): Promise<ToolR
     const tools = toolsOf(decl);
     return tools.length ? tools.map((t) => ({ tool: t.tool, access: t.access, named: t.named })) : undefined;
   }
-  const { rows } = await tx.query("select tool, access from core.tools where workspace_id = $1 and connection = $2", [ws, connection]);
+  const { rows } = await tx.query("select t.tool, t.access from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2 and not coalesce(c.module = any($3), false)", [ws, connection, dropping ? [...all.keys()] : []]);
   if (!rows.length) return undefined;
   return rows.map((r) => ({ ...z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]) }).parse(r), named: false }));
 }
@@ -608,7 +608,7 @@ export async function uncoveredRequiredConnection(l: Load, m: LoadedModule): Pro
     for (const raw of Object.keys(a.connections ?? {})) {
       if (optional(raw)) continue;
       const connection = bare(raw);
-      if (!(await toolsOn(l, connection))) return `agent ${key} is granted ${connection}, which no loaded module declares (write ${connection}? to grant it only while it is loaded)`;
+      if (!(await toolsOn(l, connection, true))) return `agent ${key} is granted ${connection}, which no loaded module declares (write ${connection}? to grant it only while it is loaded)`;
     }
   }
   return undefined;
@@ -743,7 +743,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     const held = new Map<string, Set<string>>();
     for (const [raw, g] of Object.entries(decl.connections ?? {})) {
       const c = bare(raw);
-      const have = await tools(c);
+      const have = mine ? await toolsOn(l, c, true) : await tools(c);
       if (!have) {
         if (mine && !optional(raw)) refuse(`agent ${a.key} is granted ${c}, which no loaded module declares (write ${c}? to grant it only while it is loaded)`);
         continue;
@@ -858,7 +858,7 @@ async function checkSkillTools(l: Load, key: string, a: AgentDecl, skills: Skill
   );
   const reach = new Set(rows.map((r) => String(r.t)));
   const loaded = new Map<string, boolean>();
-  for (const conn of Object.keys(a.connections ?? {}).filter(optional).map(bare)) loaded.set(conn, (await toolsOn(l, conn)) !== undefined);
+  for (const conn of Object.keys(a.connections ?? {}).filter(optional).map(bare)) loaded.set(conn, (await toolsOn(l, conn, true)) !== undefined);
   const awaited = (conn: string) => loaded.get(conn) === false;
   for (const id of heldSkills(a.skills, skills)) {
     const file = skills.get(id)?.file;

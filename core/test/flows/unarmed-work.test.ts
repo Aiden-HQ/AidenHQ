@@ -1,10 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
 import { block, close, comment, createTask, retry, Selector, startScheduler, stop, unarmedSql, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
 
 import { PolicyRefused } from "../../src/policy/index.ts";
+import { fileVault } from "../file-vault.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -501,4 +505,24 @@ test("a digest appended while the settler's run is active files the next generat
   expect(String(all[0]?.body)).not.toContain("second stalled routine");
   expect(String(all[1]?.body)).toContain("second stalled routine");
   await until("the settler's runs finish", async () => (await w.q("select 1 from core.attempts where task_id = any($1::uuid[]) and state = 'running'", [all.map((d) => d.id)])).length === 0);
+}, 30_000);
+
+test("a module that said it holds no waits does not hold up a report while its worker can't answer", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-waitless-"));
+  mkdirSync(join(root, "idle", "src"), { recursive: true });
+  writeFileSync(join(root, "idle", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: idle\ntitle: Idle\ndescription: A module that holds no waits.\nworker: { entry: src/main.ts }\nconnections:\n  idle:\n    transport: { kind: worker }\n    tools: { read: [spin] }\n");
+  writeFileSync(join(root, "idle", "src", "main.ts"), "export default { tools: { idle: { spin: () => { for (;;); } } } };\n");
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-waitless-vault-")));
+  await vault.put("agent_token_key", "k".repeat(48));
+  w = await world({ modules: { dirs: { official: root }, runDir: mkdtempSync(join(tmpdir(), "ahq-waitless-run-")), vault, livenessMs: 60_000, credentials: { headers: async () => undefined } } });
+  const host = w.core.modules;
+  if (!host) throw new Error("the world has no module host");
+  const f = await family();
+  const child = async () => w.settled(await w.tx((x) => createTask(x, { title: "kid", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner" })));
+  await child();
+  await until("the requester is told", async () => (await told(f.parent, f.ptask)).length === 1);
+  // Its worker's event loop held by a tool that never returns: it answers nothing until the host stops it.
+  void host.workers.invoke("idle", "tool:idle.spin", {}, 60_000);
+  await child();
+  await until("the requester is told again", async () => (await told(f.parent, f.ptask)).length === 2, 5_000);
 }, 30_000);

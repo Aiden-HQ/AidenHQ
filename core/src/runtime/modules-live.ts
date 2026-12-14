@@ -18,16 +18,28 @@ export async function startModuleConvergence(store: Store, host: ModuleHost, cha
   let closed = false;
   // Modules started or stopped whose subscriptions and sources are not updated yet: kept until `changed` succeeds.
   const owed = new Set<string>();
-  // Back off while a module keeps failing (an unreachable repository), so an outage is not hammered every 2 s.
+  // Back off while a module keeps failing (an unreachable repository), so an outage is not hammered every 2 s. One retry is
+  // pending at a time: a settings notice or the scheduler's kick during an outage runs a pass, never another chain of retries.
   let failures = 0;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   const pass = async () => {
     if (closed) return;
     const r = await host.converge();
     for (const n of r.changed) owed.add(n);
     // A module that failed (another kernel process publishing it at the same moment) is tried again shortly.
     if (r.retry) {
-      setTimeout(() => void kick(), backoff(failures++, { firstMs: RETRY_MS, maxMs: RETRY_MAX_MS })).unref();
-    } else failures = 0;
+      if (!retry) {
+        retry = setTimeout(() => {
+          retry = undefined;
+          void kick();
+        }, backoff(failures++, { firstMs: RETRY_MS, maxMs: RETRY_MAX_MS }));
+        retry.unref();
+      }
+    } else {
+      failures = 0;
+      clearTimeout(retry);
+      retry = undefined;
+    }
     if (!owed.size) return;
     const names = [...owed];
     await changed(names);
@@ -43,6 +55,7 @@ export async function startModuleConvergence(store: Store, host: ModuleHost, cha
     kick,
     async close() {
       closed = true;
+      clearTimeout(retry);
       await sub.close();
       await lane.close();
     },

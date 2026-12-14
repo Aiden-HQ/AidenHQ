@@ -1,4 +1,4 @@
-// Once a cutover is final the updater removes what legacy left behind (`LegacyHost.leftovers`): its runtime and scratch data at once,
+// Once a cutover is final the updater removes what legacy left behind (`legacyLeftovers`): its runtime and scratch data at once,
 // and the stores a rollback to legacy would need once the rollback window ends. The list is resolved once and recorded in
 // legacy-reclaim.json beside cutover.json, with each item's size measured before anything goes, so each stage runs once, a crash
 // resumes it, and the owner's notice still carries the sizes. Only listed paths under the legacy user's home or checkout are removed,

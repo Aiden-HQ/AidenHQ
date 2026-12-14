@@ -11,7 +11,7 @@ export { renderCompose, type Exposure } from "./compose.ts"; // test seam: the r
 export { renderCaddy } from "./caddy.ts"; // test seam: updater tests render Caddyfiles directly
 export { restorableRoles, ROLES_SQL } from "./host.ts";
 export { dockerHost, exec } from "./host.ts"; // test seam: real-Docker worker-boundary test and the updater tests drive the host and exec directly
-export { Config, createApi, type ConfigResult } from "./api.ts";
+export { Config, RestartUnknown, createApi, type ConfigResult } from "./api.ts";
 export { type Available } from "./api.ts"; // test seam: updater API tests name the availability port
 export { install } from "./install.ts";
 export { SelfUpdated, wire } from "./wire.ts";
