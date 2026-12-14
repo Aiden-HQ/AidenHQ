@@ -224,12 +224,15 @@ async function onDrive(q: Query, e: Delivered): Promise<Out[]> {
   const announced = str(b.revision);
   // Only a revision newer than the one already announced is news, and it is owed only while newer than what was read.
   await q(
-    `insert into files (file_id, account, title, listed_at, listed_revision, next_at) values ($1, $2, $3, $4, $5, '-infinity')
+    `insert into files (file_id, account, title, listed_at, listed_revision, announced_at, next_at) values ($1, $2, $3, $4, $5, clock_timestamp(), '-infinity')
      on conflict (file_id) do update set account = coalesce(excluded.account, files.account), title = excluded.title,
        listed_at = greatest(files.listed_at, excluded.listed_at),
        listed_revision = case when excluded.listed_revision is null then files.listed_revision
          when files.listed_revision is null or revision_newer(excluded.listed_revision, files.listed_revision) then excluded.listed_revision
          else files.listed_revision end,
+       announced_at = case when excluded.listed_revision is not null
+           and (files.listed_revision is null or revision_newer(excluded.listed_revision, files.listed_revision))
+         then excluded.announced_at else files.announced_at end,
        next_at = case when excluded.listed_revision is not null
            and (files.listed_revision is null or revision_newer(excluded.listed_revision, files.listed_revision))
            and (files.read_revision is null or revision_newer(excluded.listed_revision, files.read_revision))

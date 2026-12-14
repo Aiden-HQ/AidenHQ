@@ -2,7 +2,9 @@
 -- announcement named, and the revision drive_read_file last returned.
 alter table files
   add column if not exists listed_revision text,
-  add column if not exists read_revision text;
+  add column if not exists read_revision text,
+  -- When the newest announcement was recorded: a read confirms a mixed-domain announcement only if it started after this.
+  add column if not exists announced_at timestamptz;
 
 -- Whether two revisions can be ordered: a Drive version and a modified time are different domains, so a mix is unknown.
 create or replace function revision_comparable(listed text, read text) returns boolean
@@ -39,6 +41,7 @@ with latest as (
 update files f
 set read_revision = latest.version,
     listed_revision = latest.version,
+    announced_at = f.read_at,
     next_at = null,
     claim = null,
     claim_until = null
@@ -49,9 +52,7 @@ where latest.file_id = f.file_id
   and (f.listed_at is null or f.listed_at <= f.read_at);
 
 update files
-set read_revision = null,
-    listed_revision = null,
-    next_at = '-infinity',
+set next_at = '-infinity',
     claim = null,
     claim_until = null
 where read_at is not null

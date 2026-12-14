@@ -227,6 +227,10 @@ async function readDrive(ctx: HostApi, fileId: string, account?: string): Promis
 async function register(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ file_id: string; account?: string }>(input);
   const { cfg, name } = await owner(ctx);
+  // The read's start orders it against an announcement that lands while it runs: only a read that began after the
+  // announcement can confirm a revision in another domain.
+  const { rows: started } = await ctx.db.query("select clock_timestamp() as at");
+  const readStartedAt = started[0]?.at;
   let doc: Awaited<ReturnType<typeof readDrive>>;
   try {
     // The account that announced it may have lost access since: Drive's own answer for any other connected account stands.
@@ -274,15 +278,15 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
          listed_revision = case
            when files.listed_revision is null then null
            when revision_comparable(files.listed_revision, excluded.read_revision) then files.listed_revision
-           when files.read_revision is not null and files.read_revision = excluded.read_revision then excluded.read_revision
+           when files.read_revision = excluded.read_revision and files.announced_at < $6::timestamptz then excluded.read_revision
            else files.listed_revision end,
          next_at = case
            when files.listed_revision is null then null
            when revision_comparable(files.listed_revision, excluded.read_revision)
              then case when revision_newer(files.listed_revision, excluded.read_revision) then '-infinity'::timestamptz else null end
-           when files.read_revision is not null and files.read_revision = excluded.read_revision then null
+           when files.read_revision = excluded.read_revision and files.announced_at < $6::timestamptz then null
            else '-infinity'::timestamptz end`,
-      [a.file_id, doc.account ?? a.account ?? null, title, modified, readRevision],
+      [a.file_id, doc.account ?? a.account ?? null, title, modified, readRevision, readStartedAt],
     );
     const { rows } = await q("select * from sources where file_id = $1 and content_hash = $2", [a.file_id, hash]);
     const s = sourceOf(rows[0] ?? {});

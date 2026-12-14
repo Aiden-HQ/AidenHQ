@@ -190,6 +190,18 @@ test("an announcement in another revision domain gets one confirming read before
   expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files")).toEqual([{ next_at: null, listed_revision: "r1", read_revision: "r1" }]);
 }, 90_000);
 
+test("a mixed-domain announcement that landed after the read began is not confirmed by that read", async () => {
+  h = await fresh("mixed-in-flight");
+  // The read began before the version was announced, so it may have read content older than the announcement.
+  await store(h, "insert into mod_meetings.files (file_id, title, listed_at, read_at, listed_revision, read_revision, announced_at, next_at) values ('doc-inflight','Launch review - Transcript','2026-12-07T06:50:00Z','2026-12-07T07:00:00Z','9','r1', now() + interval '1 hour', '-infinity')");
+  await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-inflight" } }]);
+  expect(await store(h, "select next_at < now() as due, listed_revision, read_revision from mod_meetings.files where file_id = 'doc-inflight'")).toEqual([{ due: true, listed_revision: "9", read_revision: "r1" }]);
+  // A read that starts after the announcement confirms it and settles the file at what it read.
+  await store(h, "update mod_meetings.files set announced_at = now() - interval '1 second' where file_id = 'doc-inflight'");
+  await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-inflight" } }]);
+  expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files where file_id = 'doc-inflight'")).toEqual([{ next_at: null, listed_revision: "r1", read_revision: "r1" }]);
+}, 90_000);
+
 test("an announced file no run registers is re-claimed after its backoff, not at the next lease", async () => {
   h = await fresh("file-backoff");
   const announced = { position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at: "2026-12-07T06:50:00Z", body: { id: "doc-1", object: "doc-1", text: "Launch review - Transcript", revision: "r1", data: { file_id: "doc-1", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: "2026-12-07T06:50:00Z" } } };
