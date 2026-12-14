@@ -141,6 +141,62 @@ test("one close stamped twice is one event", async () => {
   expect(closes[0]?.id).toBe(`${s.repo}#1:closed:${prClosed}`);
 });
 
+test("a pull request closed and reopened between polls says both, in order, and a close a few seconds before a later merge is its own close", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  const stamp = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const issue = { number: 1, pull_request: {}, html_url: "https://github.com/o/r/pull/1" };
+  const [c1, r1] = [stamp(s.clock.now - 30_000), stamp(s.clock.now - 20_000)];
+  // The PR is open in the list again: only the issue events (newest first) know it closed and reopened.
+  s.gh.set(`/repos/${s.repo}/pulls/1`, { ...pr(1), state: "open" });
+  s.gh.set(`/repos/${s.repo}/issues/events`, [
+    { id: 32, event: "reopened", created_at: r1, actor: { login: "dev" }, issue },
+    { id: 31, event: "closed", created_at: c1, actor: { login: "dev" }, issue },
+  ]);
+  const both = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened");
+  expect(both.map((e) => e.kind)).toEqual(["pull_request.closed", "pull_request.reopened"]);
+  // A reopen the diff announced itself (the list showed the PR gone, then back) is not announced again by its event.
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass()).filter((e) => e.kind === "pull_request.reopened")).toEqual([]);
+  // Closed, reopened, then merged 4 seconds after the first close: two closes, the earlier one never the merge; the reopen is not announced for a PR that has left that state.
+  s.clock.now += 60_000;
+  const base = s.clock.now;
+  const [a, b, c] = [stamp(base - 40_000), stamp(base - 38_000), stamp(base - 36_000)];
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  s.gh.set(`/repos/${s.repo}/pulls/1`, { ...pr(1), state: "closed", merged_at: c, merge_commit_sha: "f".repeat(40), closed_at: c });
+  s.gh.set(`/repos/${s.repo}/issues/events`, [
+    { id: 35, event: "closed", created_at: c, actor: { login: "dev" }, issue },
+    { id: 34, event: "reopened", created_at: b, actor: { login: "dev" }, issue },
+    { id: 33, event: "closed", created_at: a, actor: { login: "dev" }, issue },
+  ]);
+  const later = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened");
+  // In order: the earlier close, then the merge as the PR's last word.
+  expect(later.map((e) => e.id)).toEqual([`${s.repo}#1:closed:${a}`, `${s.repo}#1:merged:${"f".repeat(40)}`]);
+  expect(later.find((e) => e.id.includes(":closed:"))?.data).toMatchObject({ merged: false });
+});
+
+test("a close the open list showed and a reopen the events show after it are said in that order, and the PR ends open", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  const stamp = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const issue = { number: 1, pull_request: {}, html_url: "https://github.com/o/r/pull/1" };
+  // The list is read without the PR; the PR is open again by the time its events are read.
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  let reads = 0;
+  s.gh.serve(`/repos/${s.repo}/pulls/1`, () => ({ ...pr(1), state: ++reads === 1 ? "closed" : "open", merged_at: null, closed_at: stamp(s.clock.now - 20_000) }));
+  s.gh.set(`/repos/${s.repo}/issues/events`, [{ id: 42, event: "reopened", created_at: stamp(s.clock.now - 10_000), actor: { login: "dev" }, issue }]);
+  const said = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened").map((e) => e.kind);
+  expect(said).toEqual(["pull_request.closed", "pull_request.reopened"]);
+});
+
 test("the feed's events match the legacy feed's on three reads of one repo", async () => {
   const s = setup(REPO);
   const golden: { id: string }[][] = JSON.parse(readFileSync(new URL("./tapes/feed.legacy.json", import.meta.url), "utf8"));

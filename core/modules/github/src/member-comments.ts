@@ -76,19 +76,23 @@ export async function openMemberComments(gh: GitHub, ctx: HostApi, owner: string
   const { threads, comments } = await readAll(gh, owner, name, number, since);
   const ignored = new Set((ask.ignore ?? []).map((l) => l.toLowerCase()));
   const member = (c: Comment) => c.author?.__typename === "User" && !ignored.has(c.author.login.toLowerCase()) && MEMBERS.has(String(c.authorAssociation ?? "").toUpperCase());
+  // A signed reply posted as the installed App is the install's own answer (GraphQL names a bot without its `[bot]` suffix).
+  const bare = (login: string) => login.toLowerCase().replace(/\[bot\]$/, "");
+  const app = [...threads.flatMap((t) => t.last.nodes), ...comments].some((c) => c.author?.__typename === "Bot") ? (await gh.appIdentity())?.login : undefined;
+  const replies = (c: Comment) => member(c) || (app !== undefined && c.author?.__typename === "Bot" && bare(c.author.login) === bare(app));
   const items: OpenItem[] = [];
   for (const t of threads) {
     const first = t.comments.nodes[0];
     if (t.isResolved || !first) continue;
     // The latest reply a member wrote decides (an outsider's reply neither answers nor reopens a thread). Answered: it is a
     // reply, not the opening comment itself (which code review signs too), and it is signed.
-    const latest = [...t.last.nodes].reverse().find(member) ?? first;
+    const latest = [...t.last.nodes].reverse().find(replies) ?? first;
     if (latest.fullDatabaseId !== first.fullDatabaseId && signed(latest.body ?? "")) continue;
     if (!member(first)) continue;
     items.push({ id: `thread:${t.id}:${latest.fullDatabaseId}`, kind: "thread", author: first.author?.login ?? "", ...(t.path ? { path: t.path } : {}), ...(t.line ? { line: t.line } : {}) });
   }
   // A member's signed comment answers the comments whose ids it cites (one reply may answer a batch), never the others.
-  const answers = comments.filter((c) => signed(c.body ?? "") && !REPORT_MARK.test(c.body ?? "") && member(c)).map((c) => ({ at: instant(c.createdAt), body: c.body ?? "" }));
+  const answers = comments.filter((c) => signed(c.body ?? "") && !REPORT_MARK.test(c.body ?? "") && replies(c)).map((c) => ({ at: instant(c.createdAt), body: c.body ?? "" }));
   for (const c of comments) {
     const body = c.body ?? "";
     const at = instant(c.createdAt);

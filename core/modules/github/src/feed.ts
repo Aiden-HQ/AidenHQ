@@ -134,13 +134,21 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   };
   /** GitHub stamps one close twice, a second or so apart: a close within CLOSE_SLACK of one already announced for that number is the same close. */
   const CLOSE_SLACK = 5_000;
+  /** When each PR was reopened (the issue events this pass reads, and the reopens announced earlier): two closes with a reopen between them are two closes. */
+  const reopenAt = new Map<number, number[]>();
+  const noteReopen = (n: number, at: number) => reopenAt.set(n, [...(reopenAt.get(n) ?? []), at]);
+  for (const k of Object.keys(rs.sent)) {
+    const m = /^reopen:(\d+):(.+)$/.exec(k);
+    if (m && Number.isFinite(Date.parse(m[2] ?? ""))) noteReopen(Number(m[1]), Date.parse(m[2] ?? ""));
+  }
+  const reopenedBetween = (n: number, a: number, b: number) => a !== b && (reopenAt.get(n) ?? []).some((r) => r >= Math.min(a, b) && r <= Math.max(a, b));
   const closeSeen = (n: number, at: string) => {
     const when = Date.parse(at);
     for (const k of Object.keys(rs.sent)) {
       const m = /^close:(\d+):(.+)$/.exec(k);
       if (!m || Number(m[1]) !== n) continue;
       const seen = Date.parse(m[2] ?? "");
-      if (Number.isFinite(seen) && Math.abs(seen - when) <= CLOSE_SLACK) return true;
+      if (Number.isFinite(seen) && Math.abs(seen - when) <= CLOSE_SLACK && !reopenedBetween(n, seen, when)) return true;
     }
     return false;
   };
@@ -324,6 +332,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   const open = await snapshot(rs.pages, `/repos/${repo}/pulls?state=open`, { map: prOf, schema: Pr });
   const was = rs.prs;
   const now_: Record<string, Pr> = {};
+  const final = new Map<number, () => void>();
   const emitClosed = (p: Pr, g: unknown) => {
     const at = closeStamp(dig(g, "closed_at"), isoZ(t));
     // One close an issue event announced first (its list page was stale) is not announced again.
@@ -332,7 +341,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     rs.closed = [...rs.closed, p.n].slice(-200);
     if (seen) return;
     const gg = { merged_at: dig(g, "merged_at"), merge_commit_sha: dig(g, "merge_commit_sha"), closed_at: at };
-    emit(closed(p, { ...(typeof g === "object" && g !== null ? g : {}), closed_at: at }, closedId(p.n, gg)));
+    // Said after the issue events below, which may hold earlier closes of the same PR: the final close is the last word.
+    final.set(p.n, () => emit(closed(p, { ...(typeof g === "object" && g !== null ? g : {}), closed_at: at }, closedId(p.n, gg))));
   };
   for (const p of open) {
     const before = was[String(p.n)];
@@ -438,7 +448,9 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
 
   // 3. Issue events (newest first by nature).
   const eventsPath = `/repos/${repo}/issues/events`;
-  for (const e of await creations("issue events", eventsPath)) {
+  const issueEvents = await creations("issue events", eventsPath);
+  for (const e of issueEvents) if (str(dig(e, "event")) === "reopened" && dig(e, "issue", "pull_request")) noteReopen(Number(dig(e, "issue", "number")), Date.parse(closeStamp(dig(e, "created_at"), "")));
+  for (const e of issueEvents) {
     const id = str(dig(e, "id"));
     if (!fresh(`ev:${id}`, dig(e, "created_at"))) continue;
     const pr = Boolean(dig(e, "issue", "pull_request"));
@@ -460,7 +472,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
       // event only when its own close time is this event's, within GitHub's few-second skew. Otherwise this is a historical
       // close, which was not a merge.
       const bodyAt = closeStamp(dig(body, "closed_at"), "");
-      const same = !!bodyAt && Math.abs(Date.parse(bodyAt) - Date.parse(at)) <= CLOSE_SLACK;
+      const same = !!bodyAt && Math.abs(Date.parse(bodyAt) - Date.parse(at)) <= CLOSE_SLACK && !reopenedBetween(n, Date.parse(bodyAt), Date.parse(at));
       const known = rs.prs[String(n)];
       if (!rs.sent[seenKey] && !closeSeen(n, at) && (g || known)) {
         const p = g ? prOf(body) : known;
@@ -481,12 +493,45 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
           rs.closed = [...rs.closed, p.n].slice(-200);
         }
       }
+    } else if (event === "reopened" && pr) {
+      // A PR closed and reopened between two polls stays in the open list, so the diff above never sees the reopen: this event is
+      // the only word of it. Announced only while the feed holds the PR as closed (the diff announces one it saw come back).
+      const at = closeStamp(dig(e, "created_at"), isoZ(t));
+      const seenKey = `reopen:${n}:${at}`;
+      if (!rs.sent[seenKey] && !rs.closed.includes(n)) rs.sent[seenKey] = t;
+      else if (!rs.sent[seenKey]) {
+        const g = await get(`/repos/${repo}/pulls/${n}`);
+        const p = g ? prOf(g.body) : undefined;
+        const j = p && !p.author_kind ? await judge(p.author, p.association, p.signed === true, prReceipt(p)) : undefined;
+        if (j?.pending) {
+          delete rs.sent[`ev:${id}`];
+          hold(str(dig(e, "created_at")), eventsPath);
+          continue;
+        }
+        rs.sent[seenKey] = t;
+        // Announced only while the PR is open now: one closed again since has its final close announced already, and a reopen
+        // arriving after it would put the PR back in a state it has left.
+        if (p && str(dig(g?.body, "state")) === "open") {
+          if (j) {
+            p.author_kind = j.kind;
+            p.kind_sure = j.sure;
+          }
+          // A close the list showed earlier in this pass comes before a reopen the events show after it.
+          final.get(n)?.();
+          final.delete(n);
+          emit({ ...pull(p), id: `${repo}#${n}:reopened:${at}`, kind: "pull_request.reopened", data: record(p) });
+          rs.closed = rs.closed.filter((x) => x !== n);
+          rs.prs[String(n)] = p;
+        }
+      }
     } else if (!pr && (event === "closed" || event === "reopened")) {
       // A pull request's close and reopen are `pull_request.*` events (the open-list diff and the branch above): an `issues.*` one for
       // its number would be read as an issue's, which the issue reads refuse for ever.
       emit({ ...base, kind: `issues.${event}`, data: { number: n, actor, state_reason: dig(e, "state_reason") ? short(dig(e, "state_reason")) : null, ...(event === "closed" ? { closed_at: str(dig(e, "created_at")) } : {}) } });
     }
   }
+
+  for (const say of final.values()) say();
 
   // 4, 5. Comments: conversation and inline review comments (an edit emits nothing).
   const numberIn = (url: unknown) => Number(str(url).split("/").pop());

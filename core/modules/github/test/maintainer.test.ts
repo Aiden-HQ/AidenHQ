@@ -127,7 +127,7 @@ test("github_label_events says whether the number is a pull request's", async ()
   serve(g, { timeline: [labeled("agent-build", "owner")], issue: issue({ pr: true }), permission: { status: 200, body: { permission: "admin", role_name: "admin" } } });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { pull_request: true, events: [{ label: "agent-build", trusted: false }] } });
   serve(g, { timeline: [], issue: issue({ labels: [] }) });
-  expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { pull_request: false } });
+  expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { pull_request: false, state: "open" } });
 });
 
 // An App identity that can't be read is an error, never trust or distrust; agent-build and pull requests decide without asking it.
@@ -303,4 +303,53 @@ test("an open issue is fleet-filed only when it is a product-bug report this ins
   // Another install's report (2), text that only names the instance without the report's marker (3), and a copy of this
   // install's report opened by a stranger (4) never count.
   expect(await read()).toEqual([[1, true], [2, false], [3, false], [4, false]]);
+});
+
+test("a cited thread's member word is found past the first 100 comments and in a submitted review of a pull request", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: [] });
+  const plain = g.vendor.state.answer;
+  const hundred = (assoc: string) => Array.from({ length: 100 }, () => ({ author_association: assoc }));
+  g.vendor.state.answer = (r, n) => {
+    const p = path(r);
+    const page = new URLSearchParams(r.path.split("?")[1] ?? "").get("page");
+    if (p === "/repos/acme/api/issues/3") return { status: 200, body: { author_association: "NONE" } };
+    if (p === "/repos/acme/api/issues/3/comments") return { status: 200, body: page === "2" ? [{ author_association: "MEMBER" }] : hundred("NONE") };
+    if (p === "/repos/acme/api/issues/4") return { status: 200, body: { author_association: "NONE", pull_request: {} } };
+    if (p === "/repos/acme/api/issues/4/comments") return { status: 200, body: [{ author_association: "NONE" }] };
+    if (p === "/repos/acme/api/pulls/4/reviews") return { status: 200, body: [{ author_association: "MEMBER", state: "PENDING" }, { author_association: "OWNER", state: "APPROVED" }] };
+    if (p === "/repos/acme/api/issues/5") return { status: 200, body: { author_association: "NONE", pull_request: {} } };
+    if (p === "/repos/acme/api/issues/5/comments") return { status: 200, body: [] };
+    if (p === "/repos/acme/api/pulls/5/reviews") return { status: 200, body: [{ author_association: "MEMBER", state: "PENDING" }] };
+    return plain(r, n);
+  };
+  expect(await decide(g, { decision_ref: "acme/api#3" })).toMatchObject({ kind: "ok" });
+  expect(await decide(g, { decision_ref: "acme/api#4" })).toMatchObject({ kind: "ok" });
+  expect(await decide(g, { decision_ref: "acme/api#5" })).toMatchObject({ kind: "refused", why: expect.stringContaining("no word of a member") });
+});
+
+test("a review is rechecked right before it is sent: a pull request retargeted or moved after preparation gets nothing posted", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  const OLD = "a".repeat(40);
+  // The first read (preparation) matches; every later one (the send-time recheck) says the PR has moved on.
+  const serveReview = (after: { head: string; base: string }) => {
+    let reads = 0;
+    g!.vendor.state.answer = (r) => {
+      const p = path(r);
+      if (p === "/repos/acme/api/pulls/7" && r.method === "GET") return { status: 200, body: { state: "open", ...(++reads === 1 ? { head: { sha: OLD }, base: { ref: "main" } } : { head: { sha: after.head }, base: { ref: after.base } }) } };
+      if (p === "/repos/acme/api/pulls/7/reviews" && r.method === "POST") return { status: 200, body: { id: 1 } };
+      return { status: 200, body: {} };
+    };
+  };
+  const review = () => g!.call("github_pr_review", { repo: "acme/api", number: 7, event: "comment", body: "Looks fine.", commit_id: OLD, base: "main" });
+  serveReview({ head: "b".repeat(40), base: "main" });
+  expect(await review()).not.toMatchObject({ kind: "ok" });
+  serveReview({ head: OLD, base: "release" });
+  expect(await review()).not.toMatchObject({ kind: "ok" });
+  expect(writes(g)).toEqual([]);
+  serveReview({ head: OLD, base: "main" });
+  expect(await review()).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/pulls/7/reviews"]);
 });

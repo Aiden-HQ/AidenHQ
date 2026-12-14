@@ -9,20 +9,25 @@ import type { Cfg } from "./settings.ts";
 
 /** A PR's rounds failing this many times in a row make Ship degraded. */
 const FAILING_TRIES = 5;
-let refusal: string | undefined;
+const refusal = new Map<string, string>();
 
-/** Tells the kernel Ship's health and its stuck PRs. Paused, nothing is worked or observed, so nothing is told. Never fails the
- *  delivery it follows: a report the kernel refuses (or a read that fails) is logged once per reason. */
+/** Tells the kernel Ship's health and its stuck PRs, each on its own: a refusal of one never holds back the other. Paused, nothing is
+ *  worked or observed, so nothing is told. Never fails the delivery it follows: a report the kernel refuses (or a read that fails)
+ *  is logged once per reason, and the next delivery tells it again. */
 export async function reportHealth(ctx: HostApi, cfg: Cfg): Promise<void> {
   if (cfg.paused) return;
+  await tell("health", async () => { await ctx.host("module.health", await state(ctx, cfg)); });
+  await tell("stuck PRs", () => stuckPrs(ctx, cfg));
+}
+
+async function tell(what: string, run: () => Promise<void>): Promise<void> {
   try {
-    await ctx.host("module.health", await state(ctx, cfg));
-    await stuckPrs(ctx, cfg);
-    refusal = undefined;
+    await run();
+    refusal.delete(what);
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
-    if (why !== refusal) console.error(`ship: its health could not be told: ${why}`);
-    refusal = why;
+    if (why !== refusal.get(what)) console.error(`ship: its ${what} could not be told: ${why}`);
+    refusal.set(what, why);
   }
 }
 

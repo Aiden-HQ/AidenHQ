@@ -503,6 +503,7 @@ connections:
             /state: [open, closed]
             /state_reason: [completed, not_planned]
       github_pr_review:
+        recheck: true
         signs: [body, "comments[].body"]
         verify:
           format: json
