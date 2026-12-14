@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileDeploySettled } from "../../src/events/index.ts";
 import { createUpdateLoop, httpCall, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
-import { Refused, compareCore, createApi, fileStore, type Config } from "../../src/updater/index.ts";
+import { Refused, chainStore, compareCore, createApi, fileStore, type Config } from "../../src/updater/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "../updater/world.ts";
 import { until } from "../until.ts";
@@ -44,6 +44,7 @@ function pair(o: { fail?: (c: Config) => boolean; applied?: Config[]; available?
   const host = { auto: true };
   const api = createApi({
     store,
+    chain: chainStore(DIR, fs),
     settings: async () => ({ auto_update: host.auto, timezone: "Asia/Dubai" }),
     now: () => clock.t,
     verify: async (release) => {
@@ -619,11 +620,33 @@ test("Update now takes the whole chain to the newest, whatever the hour and with
   // The restarted updater and kernel carry the owner's request on from the run it recorded: no second Update now.
   const second = await nextHop(p, DUBAI("14:20"), { auto: false });
   const third = await nextHop(p, DUBAI("14:40"), { auto: false });
-  expect([...p.sent, ...second.q.sent, ...third.q.sent]).toMatchObject(HOPS.map((h) => ({ release: h.release, nightly: false, review: { manifest_sha256: h.manifest_sha256 } })));
+  expect([...p.sent, ...second.q.sent, ...third.q.sent]).toMatchObject(HOPS.map((h) => ({ release: h.release, nightly: false, chain: true, review: { manifest_sha256: h.manifest_sha256 } })));
   expect([...x.reviewed, ...second.x.reviewed, ...third.x.reviewed].map((t) => t.manifestSha256)).toEqual(HOPS.map((h) => h.manifest_sha256));
-  // On the newest, settled: the chain has nothing left to file.
-  await third.q.settle();
-  third.x.clock.t = new Date(DUBAI("15:45"));
-  await third.x.l.tick();
-  expect([(await third.q.client.state()).running, third.q.sent.length]).toEqual([H2.release, 1]);
+  // On the newest, the settled kernel's check finds nothing waiting: the chain ends, so a release promoted soon after waits
+  // for the owner (automatic updates are off).
+  const last = pair({ fs: p.fs, hops: HOPS, now: DUBAI("15:00") });
+  await last.settle();
+  const done = loop(last, { now: DUBAI("15:00"), auto: false });
+  await done.l.tick();
+  const later = pair({ fs: p.fs, hops: [...HOPS, hop(3)], now: DUBAI("15:10") });
+  const l = loop(later, { now: DUBAI("15:10"), auto: false });
+  await l.l.tick();
+  expect([(await later.client.state()).running, later.sent.length, l.reviewed.length]).toEqual([H2.release, 0, 0]);
+  expect((await later.client.state()).night).toMatchObject({ due: false, why: "automatic updates are off" });
+});
+
+test("the owner's Retry installs only the release it retries: it opens no chain", async () => {
+  const refusals = new Set<string>([H0.manifest_sha256]);
+  const p = pair({ hops: HOPS, now: DUBAI("14:00") });
+  const x = loop(p, { now: DUBAI("14:00"), auto: false, refused: { release: H0.release, manifestSha256: H0.manifest_sha256, kernel: H0.kernel } }, refusals);
+  await p.client.check();
+  expect(await x.l.retryRefused(H0.manifest_sha256)).toBe(`updating to ${H0.release}`);
+  await p.api.idle();
+  expect(p.sent).toMatchObject([{ release: H0.release, nightly: false }]);
+  expect(p.sent[0]).not.toHaveProperty("chain");
+  const q = pair({ fs: p.fs, hops: HOPS, now: DUBAI("14:20") });
+  await q.settle();
+  const y = loop(q, { now: DUBAI("14:20"), auto: false });
+  await y.l.tick();
+  expect([q.sent.length, y.reviewed.length]).toEqual([0, 0]);
 });

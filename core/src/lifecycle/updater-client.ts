@@ -47,7 +47,7 @@ type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 export type FullClient = UpdaterClient & {
   state(): Promise<UpdaterStatus>;
   check(): Promise<UpdaterStatus>;
-  update(o: { release?: string; force?: boolean; nightly: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
+  update(o: { release?: string; force?: boolean; nightly: boolean; chain?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
   /** The instance pause a platform's operator asks for: the host's `operator` hold (its private API), which stops the kernel once it answered. */
   hold(reason: string): Promise<{ revision: number } | { refused: string }>;
@@ -263,12 +263,14 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     await d.modules?.check(a && typeof api === "string" ? { release: a.release, api } : undefined).catch((e: unknown) => log("error", "update loop", "the module check failed", e));
   }
 
-  async function consider(s: UpdaterStatus, now: boolean, retry?: RefusedUpdate, ownerAsked = false): Promise<string> {
+  // `chain`: the owner's Update now, which goes on hop by hop to the newest release (a Retry stays on its one release).
+  async function consider(s: UpdaterStatus, now: boolean, o: { retry?: RefusedUpdate | undefined; chain?: boolean } = {}): Promise<string> {
+    const { retry } = o;
     const a = retry ?? s.available;
     if (!a) return "nothing available";
     // A retry or Update now names the release itself, so its upgrade mode is not what stands: the owner asked for it. A manual
     // release stays pending on the installer path (the updater refuses it with origin "kernel"), never "started".
-    const asked = Boolean(retry) || ownerAsked;
+    const asked = Boolean(retry);
     if (!retry && "upgrade" in a && a.upgrade === "manual") return `${a.release} is a manual upgrade and stays pending; it needs the installer path`;
     const digest = retry ? retry.manifestSha256 : (a as { manifest_sha256: string }).manifest_sha256; // as: not a retry, `a` is the updater's Available
     const kernel = retry ? retry.kernel : (a as { kernel: string }).kernel; // as: not a retry, `a` is the updater's Available
@@ -288,7 +290,9 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (!again?.due) return again?.why ?? "waiting for the updater to judge the night";
     }
     // `nightly`: the night's filing uses up a retry when it fails; Update now (`false`) never does.
-    const r = await d.client.update({ release: a.release, nightly: !now && !asked, review: { manifest_sha256: digest, verdict: "approved" } });
+    // An older updater refuses a body field it does not know: `chain` goes only to one that lists it.
+    const chain = o.chain === true && s.capabilities.includes("chain");
+    const r = await d.client.update({ release: a.release, nightly: !now && !asked, ...(chain ? { chain } : {}), review: { manifest_sha256: digest, verdict: "approved" } });
     // The owner's request settled the refusal: Settings offers no Retry for a release the updater has started.
     if ("started" in r) await d.refusals.clear?.(digest);
     return "started" in r ? `updating to ${r.started}` : `the updater did not start ${a.release}: ${r.refused}`;
@@ -315,7 +319,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
         // restart says none): checked here, before the night can take it.
         await nextRelease(s);
         // The owner's Update now goes on to the newest release hop by hop, each hop reviewed on its own as Update now's is.
-        await consider(s, s.night?.owner === true).catch(defer);
+        const owner = s.night?.owner === true;
+        await consider(s, owner, { chain: owner }).catch(defer);
       }
     },
     /**
@@ -328,7 +333,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (d.platform?.()) return PLATFORM_MANAGED;
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
-      return d.client.check().then(async (s) => (await nextRelease(s), consider(s, true, current(refusedUpdate, s)))).catch(defer).catch(told);
+      return d.client.check().then(async (s) => (await nextRelease(s), consider(s, true, { retry: current(refusedUpdate, s), chain: true }))).catch(defer).catch(told);
     },
     /**
      * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever
@@ -343,7 +348,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (manifestSha256 && r.manifestSha256 !== manifestSha256) return "that refused update is no longer the newest; reload Settings › Updates and retry it again";
       const s = await d.client.state();
       if (!current(r, s)) return "nothing was refused";
-      return consider(s, true, r).catch(defer).catch(told);
+      return consider(s, true, { retry: r }).catch(defer).catch(told);
     },
   };
 }

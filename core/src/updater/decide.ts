@@ -338,14 +338,17 @@ export function inHours(now: Date | number, tz: string, h: Hours): boolean {
  * check and the review's budget, short enough that a release published hours later waits for its night. */
 const CHAIN_MS = 2 * 3_600_000;
 
-/** The chain the last run leaves open: the night's filing or the owner's Update now (each hop is the kernel's reviewed `/update`)
- * that settled good within `CHAIN_MS` of `now`. The next waiting release continues it whatever the hour, so a host several
- * releases behind reaches the newest in one night or one Update now. A failure, a hop the kernel did not file (a refusal) or
- * the lapse ends it; state.json carries it across the restarts each hop causes. */
-export function chainOf(s: UpdaterState | null, now: Date): "night" | "owner" | null {
-  if (s?.phase !== "good" || !s.settled || s.origin !== "kernel" || s.force) return null;
-  if (!(now.getTime() - Date.parse(s.at) <= CHAIN_MS)) return null;
-  return s.nightly ? "night" : "owner";
+/** The chain an update opened, `chain.json`: the night's filing, or the owner's Update now (never a Retry, which names one release). */
+export const Chain = z.object({ by: z.enum(["night", "owner"]) });
+export type Chain = z.infer<typeof Chain>;
+
+/** The chain still open after the last run: `c` was opened by a kernel-filed run that settled good within `CHAIN_MS` of `now`. The
+ * next waiting release continues it whatever the hour, so a host several releases behind reaches the newest in one night or one
+ * Update now. A failed hop, a hop the kernel did not file (a refusal: the lapse), or a check that finds nothing waiting (the record
+ * is cleared) ends it; chain.json and state.json carry it across the restarts each hop causes. */
+export function chainOf(c: Chain | null, s: UpdaterState | null, now: Date): Chain["by"] | null {
+  if (!c || s?.phase !== "good" || !s.settled || s.origin !== "kernel" || s.force) return null;
+  return now.getTime() - Date.parse(s.at) <= CHAIN_MS ? c.by : null;
 }
 
 /** Whether the updater files an update now (`/status.night`), and why not: the owner's auto-update and timezone as last pushed, the
