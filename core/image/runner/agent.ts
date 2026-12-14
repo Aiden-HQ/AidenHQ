@@ -126,17 +126,20 @@ function connects(url: string, ms: number): Promise<boolean> {
  * at once, never at its deadline.
  */
 export async function listenerReachable(url: string, o: { deadline: Date; abort: AbortSignal; windowMs?: number }): Promise<void> {
-  const end = Math.min(Date.now() + (o.windowMs ?? UNREACHABLE_MS), o.deadline.getTime());
-  const stopped = () => {
+  const window = Date.now() + (o.windowMs ?? UNREACHABLE_MS);
+  const deadline = o.deadline.getTime();
+  // A stop or the run's own deadline ends the wait as what it is; only the window running out is the listener's.
+  const ended = () => {
     if (o.abort.aborted) throw new Error("the run was stopped before it reached the server");
+    if (Date.now() >= deadline) throw new Error("the run's deadline passed before it reached the server");
   };
   for (;;) {
-    stopped();
-    const ok = await connects(url, Math.max(1, Math.min(5_000, end - Date.now())));
-    stopped();
+    ended();
+    const ok = await connects(url, Math.max(1, Math.min(5_000, window - Date.now(), deadline - Date.now())));
+    ended();
     if (ok) return;
-    if (Date.now() >= end) throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}`);
-    await new Promise((ok) => setTimeout(ok, Math.min(1000, Math.max(0, end - Date.now()))));
+    if (Date.now() >= window) throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}`);
+    await new Promise((ok) => setTimeout(ok, Math.max(0, Math.min(1000, window - Date.now(), deadline - Date.now()))));
   }
 }
 

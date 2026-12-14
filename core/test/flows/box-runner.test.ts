@@ -306,6 +306,8 @@ test("a listener that never accepts a connection ends the run as unreachable bef
   await expect(listenerReachable(`http://127.0.0.1:${port}`, { deadline, abort: abort.signal, windowMs: 0 })).rejects.toBeInstanceOf(ListenerUnreachable);
   // The kernel's listener accepts, whatever it answers.
   await listenerReachable(KERNEL, { deadline, abort: abort.signal, windowMs: 20_000 });
+  // The run's own deadline is not the listener's fault.
+  await expect(listenerReachable(`http://127.0.0.1:${port}`, { deadline: new Date(Date.now() - 1), abort: abort.signal, windowMs: 0 })).rejects.toThrow("deadline passed");
   // A stop ends the wait, never a run that goes on.
   abort.abort();
   await expect(listenerReachable(KERNEL, { deadline, abort: abort.signal })).rejects.toThrow("stopped");
