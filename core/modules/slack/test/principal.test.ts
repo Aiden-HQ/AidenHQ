@@ -64,7 +64,7 @@ function slack(users: Record<string, unknown>, members: unknown[][] = [], o: { m
           const user = users[u.searchParams.get("user") ?? ""];
           return reply(user === undefined ? { ok: false, error: "user_not_found" } : user === "down" ? { ok: false, error: "internal_error" } : { ok: true, user });
         }
-        if (method === "conversations.info") return reply({ ok: true, channel: { id: u.searchParams.get("channel"), is_channel: true, is_private: false, ...o.channel } });
+        if (method === "conversations.info") return reply({ ok: true, channel: { id: u.searchParams.get("channel"), is_channel: true, is_private: false, is_ext_shared: false, is_pending_ext_shared: false, ...o.channel } });
         if (method === "conversations.members") {
           const page = Number(u.searchParams.get("cursor") || 0);
           if (o.malformed) return reply({ ok: true });
@@ -197,6 +197,9 @@ test("only a conversation nobody outside it can read is whole", async () => {
   expect(open).toMatchObject({ complete: true, whole: false });
   // A private channel's members are its readers.
   expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN", "UBOT"]], { channel: { is_private: true } }).ctx)).toMatchObject({ whole: true });
+  // A private channel shared with another organisation (or about to be) may be public on their side.
+  expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN"]], { channel: { is_private: true, is_ext_shared: true } }).ctx)).toMatchObject({ whole: false });
+  expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN"]], { channel: { is_private: true, is_pending_ext_shared: undefined } }).ctx)).toMatchObject({ whole: false });
   // A conversation Slack won't describe, or describes as another one, is not.
   expect(await conversationAudience({ conversation: "slack|T1|G1|1.0" }, slack({ UANN: person() }, [["UANN"]], { channel: { is_private: true, id: "G2" } }).ctx)).toMatchObject({ whole: false });
   // The owner's own DM is whole.

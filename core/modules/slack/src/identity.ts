@@ -129,7 +129,10 @@ async function memberIds(ctx: Host, channel: string, entry: string): Promise<{ i
   // channel, or one Slack won't describe, is not.
   // ignore: a conversation Slack won't describe is read as open, never as closed
   const info = await api("conversations.info", { channel }).then((r) => r.channel, () => undefined);
-  const closed = isObj(info) && info.id === channel && (info.is_im === true || info.is_mpim === true || info.is_private === true);
+  // A Slack Connect channel may be private here and public in another workspace that shares it: only one Slack says is shared
+  // with no one (nor about to be) counts.
+  const unshared = isObj(info) && info.is_ext_shared === false && info.is_pending_ext_shared === false;
+  const closed = isObj(info) && info.id === channel && (info.is_im === true || info.is_mpim === true || (info.is_private === true && unshared));
   const ids: string[] = [];
   let cursor = "";
   for (;;) {
