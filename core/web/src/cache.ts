@@ -8,6 +8,7 @@ import { QueryClient, hydrate, notifyManager, useQuery as useTanstackQuery } fro
 import { persistQueryClientSubscribe } from "@tanstack/react-query-persist-client";
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
 import { useCallback, useRef, useSyncExternalStore } from "react";
+import { dropDraftFiles } from "./drafts";
 import { isRecord } from "./util";
 import type { EventName } from "./events";
 
@@ -187,6 +188,7 @@ function dropDrafts() {
     if (s) for (let i = s.length - 1; i >= 0; i--) if (s.key(i)?.startsWith(DRAFT_PREFIX) || s.key(i) === DRAFT_OWNER) s.removeItem(s.key(i)!);
   // ignore: no storage: nothing to clear
   } catch {}
+  dropDraftFiles();
 }
 
 /** Explicit sign-out: the cache and every unsent chat draft go (an expired session keeps the drafts for the same account's return). */

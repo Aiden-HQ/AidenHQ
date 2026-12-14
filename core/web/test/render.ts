@@ -6,6 +6,7 @@ import { afterEach, vi } from "bun:test";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
+import { dropDraftFiles } from "../src/drafts";
 import { listen, resetEventsForTest } from "../src/events";
 import { resetSignedOutForTest } from "../src/kernel";
 import { dismissToast, toastsNow } from "../src/toast";
@@ -118,6 +119,7 @@ function reset() {
   resetSignedOutForTest();
   for (const t of toastsNow()) dismissToast(t.id);
   clearCache();
+  dropDraftFiles();
   localStorage.clear();
 }
 afterEach(reset);

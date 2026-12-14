@@ -2,7 +2,8 @@
 // makes the chat (with Aiden, one per task); after that it is a chat like any other, kept with the task and listed on it.
 import { useRef, useState } from "react";
 import { Conversation, PendingBubble, useMates, type Pending } from "./ChatPane";
-import { Composer, UnconfirmedSend, carryDraft, dropDraft } from "./Composer";
+import { Composer, UnconfirmedSend } from "./Composer";
+import { carryDraft, dropDraft } from "./drafts";
 import { HttpStatusError } from "./kernel";
 import { chatApi } from "./kernel-chat";
 import type { IssueView } from "./kernel-tasks";

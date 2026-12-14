@@ -231,6 +231,31 @@ describe("selecting a task while Ask Aiden is open", () => {
     expect(askShown(el)).toBeNull();
     expect(el.querySelector(".tp-page")).not.toBeNull();
   });
+
+  it("keeps unsent attachments when selecting a task or following a task link closes Ask Aiden", async () => {
+    const { el } = await mountTasks();
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
+    const close = async () => {
+      await act(async () => void el.querySelector("#ask-aiden .ui-side.leaving")!.dispatchEvent(new Event("animationend", { bubbles: true })));
+      await settle();
+      expect(el.querySelector("#ask-aiden .ui-side")).toBeNull();
+    };
+    await act(async () => row(el).click());
+    await settle();
+    await close();
+    await key("j", { metaKey: true });
+    await settle();
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
+    await act(async () => void (location.hash = "#/t/WOR-1"));
+    await settle();
+    await close();
+    await key("j", { metaKey: true });
+    await settle();
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
+  });
 });
 
 describe("sending", () => {
