@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AgentActivity } from "./AgentActivity";
 import { AgentChatTab } from "./AgentChat";
 import { AgentHandbook } from "./AgentHandbook";
+import { AgentServices } from "./AgentServices";
 import { AgentSettings } from "./AgentSettings";
 import { usdFine as usd } from "./format";
 import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage as AgentView, type BehindRow, type Scorecard } from "./kernel-agents";
@@ -99,6 +100,7 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
         <div className="agp-grid">
         <div className="agp-main">
           {page.behind.length > 0 && <Behind rows={page.behind} onDone={reload} />}
+          {page.services && <AgentServices key={`${page.services.rev}:${JSON.stringify(page.services.rows)}`} agentKey={agentKey} name={p.name} card={page.services} live={live} />}
           {needs.length > 0 && <Section title="Needs you" count={needTotal}><NeedRows rows={needs} /></Section>}
           {open.length > 0 && <Section title="Open tasks" count={open.length}><Rows rows={open} /></Section>}
           {waiting.length > 0 && <Section title="Waiting" count={waiting.length}><Rows rows={waiting} /></Section>}

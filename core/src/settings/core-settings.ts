@@ -277,6 +277,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: {},
     authority: true,
   },
+  agent_offers: {
+    title: "Agent services",
+    doc: "What the owner narrowed of the services an agent offers people outside the team: `{ <agent key>: { <service>: { on?: false to switch it off, to?: team | anyone, uses?: { <connection.tool>: off | team | anyone } } } }`. A module declares each service and its widest audience; this only narrows it, and a value wider than the module is refused. Saving ends the conversations that service is already giving. The agent's page edits it.",
+    type: "object",
+    default: {},
+    writers: ["owner"],
+  },
   push_decide: {
     title: "Phone approvals",
     doc: "What Approve and Reject on a phone notification may decide: all; standard (everything but changes to settings, modules and agents); none (the notification only opens the card). A paired device deciding any other way is held to it too.",

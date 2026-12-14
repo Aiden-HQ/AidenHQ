@@ -5,6 +5,8 @@ import { api, type C, type Of } from "./kernel";
 export type RosterAgent = Of<typeof C.RosterAgent>;
 export type BehindRow = Of<typeof C.BehindRow>;
 export type AgentPage = Of<typeof C.AgentPage>;
+export type AgentServices = Of<typeof C.AgentServices>;
+export type ServiceRow = Of<typeof C.ServiceRow>;
 export type Chats = Of<typeof C.Chats>;
 export type TaskRef = Of<typeof C.TaskRef>;
 export type CostLedger = Of<typeof C.CostLedger>;
