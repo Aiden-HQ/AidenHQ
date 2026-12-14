@@ -403,7 +403,7 @@ const pause = (ms: number, signal: AbortSignal) =>
 type Inspect = () => { generation: string | undefined; lost: string[]; failure: string | undefined };
 type Out = { res: Response; inspect?: Inspect } | { retry: { afterMs?: number | undefined } } | { reask: true };
 
-export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void> }, d: GatewayDeps): Promise<Response> {
+export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void>; spendLimit?(message: string): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   // A terminal answer is also told to the run (its box's state), so the run's recovery reads the typed outcome rather than text.
   const refuse = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}) => (await call.failed?.(kind, message).catch((e: unknown) => log("error", "sandbox gateway", "recording a call's outcome failed", e)), typed(kind, message, extra));
@@ -504,7 +504,12 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   // One upstream call, billed as its own child of the envelope.
   async function attempt(avoid: readonly string[] = [], quiet = false, firstMs = d.firstTokenMs ?? FIRST_TOKEN_MS): Promise<Out> {
     const child = await chargeChild(d.store, env, usd, model, d.limits);
-    if ("kind" in child) return { res: error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why) };
+    if ("kind" in child) {
+      // The install's own spend limit is stamped on the box's run state so its run parks at the shared outcome. The
+      // provider's quota 402 never reaches here: it is an upstream answer, never chargeChild's refusal.
+      if (child.code === "spend_limit") await call.spendLimit?.(child.why).catch((e: unknown) => log("error", "sandbox gateway", "recording a call's outcome failed", e));
+      return { res: error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why) };
+    }
     const c: SpendRow = { ws: env.ws, id: child.id, child: true };
     if (provider === "openrouter" ? !key : !plan) {
       await d.store.tx((tx) => releaseUnstarted(tx, c));

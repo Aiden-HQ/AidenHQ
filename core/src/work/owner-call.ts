@@ -39,21 +39,39 @@ export const needSubject = (connection: string, need?: string): string => `conne
 export const spendLimitNotice = (number: number, agent: string): string =>
   `Task #${number}: ${agent.slice(0, 80)}'s run was refused: the install's spend limit is reached (raise it in Settings to go on)`;
 
+/** The subject every install spend-limit owner page carries, with the effective day and month limits appended. */
+const SPEND_LIMIT_SUBJECT = "spend-limit";
+
 /**
- * The owner page a run refused at the install's spend limit records: once per attempt, under a key of its own, so a later
- * failure of the same attempt is still told (its own key is `requester:failed:<attempt>`).
+ * The owner page a run refused at the install's spend limit records: once per install-limit episode, across every
+ * producer (an attempt ending refused, a box's gateway refusal, and a tool's refused call), so a burst of refusals pages
+ * once. A later episode after a successful model call or a limit change is told again; the episode key includes that
+ * boundary, and `recordNotice`'s event key makes concurrent producers one notice.
  */
 export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskId; agent: AgentId; attempt: AttemptId }): Promise<void> {
+  const { rows: episodeRows } = await tx.query(
+    `select coalesce((select value #>> '{}' from core.settings where workspace_id = $1 and key = 'spend_day_usd'), 'default') as day,
+            coalesce((select value #>> '{}' from core.settings where workspace_id = $1 and key = 'spend_month_usd'), 'default') as month,
+            (select max(at) from core.spend where workspace_id = $1 and (outcome = 'ok' or (outcome is null and status = 'settled' and cost_usd > 0))) as ok_at,
+            (select max(r.at) from core.revisions r join core.revision_changes c on c.workspace_id = r.workspace_id and c.revision_id = r.id
+              where r.workspace_id = $1 and c.subject_key in ('setting:spend_day_usd', 'setting:spend_month_usd')) as changed_at`,
+    [ws],
+  );
+  const episode = z.object({ day: z.string(), month: z.string(), ok_at: z.date().nullable(), changed_at: z.date().nullable() }).parse(episodeRows[0]);
+  const limits = `${episode.day}:${episode.month}`.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
+  const at = new Date(Math.max(episode.ok_at?.getTime() ?? 0, episode.changed_at?.getTime() ?? 0));
+  const subject = `${SPEND_LIMIT_SUBJECT}:${limits}`;
+  if (await pagedSince(tx, ws, [subject], at)) return;
   const { rows } = await tx.query(
     "select (select number from core.tasks where workspace_id = $1 and id = $2) as number, (select name from core.agents where workspace_id = $1 and id = $3) as agent",
     [ws, run.task, run.agent],
   );
   await recordNotice(tx, ws, {
     source: "core",
-    key: `spend-limit:${run.attempt}`,
+    key: `spend-limit:${at.getTime()}:${limits}`,
     actor: { kind: "agent", agent: run.agent, attempt: run.attempt },
     task: run.task,
-    notice: { kind: "alert", text: spendLimitNotice(Number(rows[0]?.number), String(rows[0]?.agent ?? "its agent")) },
+    notice: { kind: "alert", subject, text: spendLimitNotice(Number(rows[0]?.number), String(rows[0]?.agent ?? "its agent")) },
   });
 }
 /**

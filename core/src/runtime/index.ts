@@ -27,7 +27,7 @@ import { applySchema, recordConnection, accountsHandler, connectAccount, disconn
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { askReview, askSeams, attemptHandler, boxAttempt, close, incidentPort, resumeCapped, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { askReview, askSeams, attemptHandler, boxAttempt, close, incidentPort, resumeCapped, resumeInstallLimit, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -784,6 +784,8 @@ export async function startCore(
         await reconcileSpend(store, deps.trueUp);
         // A task refused at its cap runs again once the spend the cap counts is back under it.
         await resumeCapped(store, work, limits).catch((err: unknown) => log("error", "spend", "resuming tasks held at their cap failed", err));
+        // A task refused at the install's spend limit runs again on the same item once there is room under it.
+        await resumeInstallLimit(store, work, limits).catch((err: unknown) => log("error", "spend", "resuming tasks held at the install's spend limit failed", err));
         void estimates.run().catch((err: unknown) => log("error", "spend", "settling estimated calls failed", err));
         await modulesLive?.kick();
         await w.reconcileSends();

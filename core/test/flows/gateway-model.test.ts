@@ -147,6 +147,19 @@ const rows: Row[] = [
         { status: "settled", cost: 0, generation_id: "gen-402c" },
       ],
     },
+    // The vendor's quota 402 is never the install's own spend refusal.
+    then: async (w) => expect((await runState(w))?.spendLimit).toBeUndefined(),
+  },
+  {
+    title: "the install's own spend refusal is 402 spend_limit and stamped on the box's run state",
+    asks: [
+      async (w) => {
+        await w.db.owner.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'limit', 'limit', 1, 'settled', 0, 100, 'sandbox')", [w.ws]));
+      },
+      { body: { model: MODEL, input: "a", stream: true }, status: 402, error: { code: 402, type: "spend_limit", message: expect.stringContaining("spend limit") } },
+    ],
+    upstream: 0,
+    runState: { spendLimit: { message: expect.stringContaining("spend limit") } },
   },
   {
     title: "a 502 and a 503 that name no generation are asked again by the gateway, honouring Retry-After; each try is its own recorded row",

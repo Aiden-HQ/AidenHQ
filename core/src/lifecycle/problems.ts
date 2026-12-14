@@ -149,17 +149,23 @@ async function stuckSchedules(q: Q, ws: WorkspaceId, now: Date): Promise<Problem
 /** Five or more failed or refused runs of one kind in one module since the release opened; an end the machinery made is no run's failure. */
 async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[]> {
   const rows = await q(
-    `select a.module, m.tier, t.state, t.why, count(*)::int as n from core.attempts t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.agent_id
+    `select a.module, m.tier, t.state, t.why, t.outcome->>'code' as outcome_code, count(*)::int as n from core.attempts t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.agent_id
        left join core.modules m on m.workspace_id = t.workspace_id and m.name = a.module
-      where t.workspace_id = $1 and (t.state = 'refused' or ${AGENT_FAILED("t")}) and t.started_at >= $2 group by 1, 2, 3, 4`,
+      where t.workspace_id = $1 and (t.state = 'refused' or ${AGENT_FAILED("t")}) and t.started_at >= $2 group by 1, 2, 3, 4, 5`,
     [ws, opened],
   );
   const counts = new Map<string, { module: string; official: boolean; code: string; n: number }>();
   for (const r of rows) {
     const why = String(r.why ?? "");
-    // A refusal's why is the kernel's own code; a task-cap stop is the setting working, not a defect; the rest of a failure's
-    // text is not told, only that the harness or the run failed.
-    const code = r.state === "refused" ? (/^[a-z][a-z_]{2,40}$/.test(why) ? why : "refused") : why.startsWith(CAP_REFUSAL) ? "task_limit" : /^harness_failed\b/.test(why) ? "harness_failed" : "failed";
+    const outcome = String(r.outcome_code ?? "");
+    // A refusal's why is the kernel's own code; a spend-cap stop is the setting working, not a defect; the rest of a
+    // failure's text is not told, only that the harness or the run failed.
+    const code = r.state === "refused"
+      ? (/^[a-z][a-z_]{2,40}$/.test(why) ? why : "refused")
+      : outcome === "spend_limit" || outcome === "task_limit" ? outcome
+      : why.startsWith(CAP_REFUSAL) ? "task_limit"
+      : /^harness_failed\b/.test(why) ? "harness_failed"
+      : "failed";
     if (NOT_A_DEFECT.has(code) || why === "stopped by the owner") continue;
     const official = r.tier === "official";
     // Counted per real module; a local or third-party one is named only by its tier once it passes the threshold.

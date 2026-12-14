@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { refuse, WorkspaceId, type AttemptRef, type Refusal, type RequestPolicy, FAILED, OPEN_TASK, STANDING } from "../kinds/index.ts";
+import { refuse, WorkspaceId, type AttemptRef, type Refusal, type RequestPolicy, FAILED, OPEN_TASK, PARKED, STANDING } from "../kinds/index.ts";
 import { afterCommit, type Store, type Tx, lockSpendKey } from "../store/index.ts";
 import { outsideBudget, outsideShare } from "./limits.ts";
 import { policyFor } from "./request.ts";
@@ -686,4 +686,28 @@ export async function cappedTasks(tx: Tx, ws: WorkspaceId, o: { now: Date; timez
     [ws, o.now, o.timezone, CAP_REFUSAL, envelopeStepUsd, o.cap],
   );
   return rows.map((r) => z.object({ task: z.string(), agent: z.string() }).parse(r));
+}
+
+/**
+ * The open tasks whose pending item parked after the latest attempt ended at the install's own spend limit, when the
+ * install's day and month limits have room for a next step. One row per task; a running or owed item is left
+ * alone (`PARKED` requires no newer revision and no live run).
+ */
+export async function installLimitTasks(tx: Tx, ws: WorkspaceId, limits: Limits): Promise<{ agent: string; task: string; item: string; fails: number; endedAt: Date }[]> {
+  const { rows } = await tx.query(
+    `select distinct on (t.id) t.id as task, p.agent_id as agent, p.item, p.fails, l.ended_at as "endedAt"
+     from core.tasks t
+     join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+     join lateral (
+       select a.outcome, a.ended_at from core.attempts a
+       where a.workspace_id = t.workspace_id and a.task_id = t.id
+       order by a.started_at desc, a.id desc limit 1
+     ) l on l.outcome->>'code' = 'spend_limit'
+     where t.workspace_id = $1 and ${OPEN_TASK("t")} and t.merged_into is null
+       and ${PARKED("p")} and p.item is not null
+     order by t.id, l.ended_at desc, p.item`,
+    [ws],
+  );
+  if (!rows.length || !fits(await totalsFor(tx, limits, CENT), CENT, limits)) return [];
+  return rows.map((r) => z.object({ task: z.string(), agent: z.string(), item: z.string(), fails: z.number(), endedAt: z.date() }).parse(r));
 }
