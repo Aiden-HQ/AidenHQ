@@ -7,7 +7,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, close, dropParked, enqueue, conversationChat, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, startScheduler, syncModuleSubscriptions, syncRoutineSubscription, HandlerBreach, HandlerRetry } from "../../src/work/index.ts";
+import { assign, close, createTask, dropParked, enqueue, conversationChat, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, startScheduler, syncModuleSubscriptions, syncRoutineSubscription, HandlerBreach, HandlerRetry } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { matches } from "@aidenhq/core-sdk";
 import { world, type Delivered } from "../fixture.ts";
@@ -19,6 +19,7 @@ import { channelChat } from "../chat-fixture.ts";
 setDefaultTimeout(30_000);
 const CONN = "attesting";
 type Subs = Parameters<typeof syncModuleSubscriptions>[3];
+const latch = () => Promise.withResolvers<void>();
 const PUSHED = { connection: "core", resource: "*" as const, kind: ["code.pushed"] };
 
 type Handle = (events: Delivered[], handler?: string, module?: string) => Promise<unknown>;
@@ -1121,6 +1122,110 @@ test("an event routine wakes its agent with the matching events", () =>
     expect(await marks(batched)).toEqual([true]);
   }));
 
+test("an event delivered as a routine's slot fires starts one run, not two", () =>
+  run(async (s) => {
+    const slot = new Date(Math.floor((Date.now() + 3_600_000) / 60_000) * 60_000);
+    const r = await routine(s, "biller", "billing.invoices", { cron: "0 * * * *", slot });
+    await s.w.q("update core.schedules set task_template = task_template || '{\"concurrency\":\"skip_if_active\"}' where id = $1", [r.sched]);
+    // A standing task with nothing owed, so the slot's active check is false until the event arrives.
+    const standing = await s.w.tx((x) =>
+      createTask(x, { title: "routine biller", body: "events", assignee: { agent: r.agent }, by: { kind: "schedule", schedule: r.sched, standing: true }, authority: "owner", quiet: true }),
+    );
+    await s.w.q("update core.subscriptions set task_id = $1 where routine = 'billing.invoices'", [standing]);
+    // Two slots of the agent, so the two runs a broken delivery starts are both live at once.
+    await s.w.q("update core.agents set max_parallel = 2 where id = $1", [r.agent]);
+
+    // Hold every run so the slot's active check and the delivery's arm stay observable.
+    const running = latch();
+    s.w.bodies.set(r.agent, async () => {
+      await running.promise;
+      return {};
+    });
+
+    // Hold the standing task's row: the delivery reads the slot's due time, then waits in `routineTask` to re-read the task.
+    const blocker = await s.w.db.owner.pool.connect();
+    let held = false;
+    const release = async () => {
+      if (held) return;
+      held = true;
+      await blocker.query("rollback").catch(() => undefined);
+      blocker.release();
+    };
+    let scheduler: ReturnType<typeof startScheduler> | undefined;
+    try {
+      await blocker.query("begin");
+      await blocker.query("select 1 from core.tasks where id = $1 for update", [standing]);
+      await s.send({ id: "i1", text: "new invoice attached" });
+      const deliveries = s.w.core.pass();
+      await until(
+        "the delivery waits on the standing task",
+        async () =>
+          ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%for share%' limit 1")).rowCount ?? 0) > 0,
+        5_000,
+      );
+      // The delivery has read the slot's due time: the slot can fire before it arms the standing task.
+      scheduler = startScheduler(s.w.core.store, { engine: s.w.core.engine, now: () => slot, attests: () => false }, { ticks: false });
+      // The fixed delivery holds the routine lock, so the slot defers to a later pass; before the fix the slot files while the delivery waits.
+      await scheduler.pass();
+      // The delivery applies the event at the slot's time: an event read before the slot fired would spawn beside it.
+      s.w.clock.frozenAt = slot.getTime();
+      await release();
+      await deliveries;
+      // The deferred slot runs: the armed standing task makes it skip (a slot the fix already filed has advanced past it).
+      await scheduler.pass();
+      const open = await s.w.q("select id from core.tasks where workspace_id = $1 and title = 'routine biller' and status = 'open'", [s.w.ws]);
+      const live = await s.w.q("select p.task_id from core.pending p where p.workspace_id = $1 and p.agent_id = $2 and p.live_run is not null", [s.w.ws, r.agent]);
+      running.resolve();
+      await s.w.settled(standing);
+      expect(live).toHaveLength(1);
+      expect(open).toHaveLength(1);
+      expect(await s.w.events("schedule.skipped")).toHaveLength(1);
+    } finally {
+      await release();
+      running.resolve();
+      await scheduler?.close();
+    }
+  }));
+
+test("a module batch that enqueues to a routine's task and comments on it locks the task before the subscription", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    const task = await standing(s, r);
+    await s.subscribe("watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]);
+    // One batch: an input for the routine's standing task, and a comment on it. `hello` misses the routine's own filter,
+    // so only the module batch touches the task.
+    s.ref.handle = async (events) =>
+      events.flatMap((e) => [
+        { kind: "enqueue", position: e.position, agent: "biller", routine: "billing.invoices", body: { look: "invoice" } },
+        { kind: "comment", position: e.position, task, body: "the batch saw it" },
+      ]);
+    const routineSub = await r.sub();
+    // A module refresh holds the standing task first (`stampStandingModule`), then writes its subscription: the order the
+    // batch must take too, or the two deadlock.
+    const blocker = await s.w.db.owner.pool.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query("select 1 from core.tasks where id = $1 for no key update", [task]);
+      await s.send({ id: "m1", text: "hello" });
+      const passing = s.w.core.pass();
+      await until(
+        "the batch waits on the standing task",
+        async () =>
+          ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%for no key update%' limit 1")).rowCount ?? 0) > 0,
+        5_000,
+      );
+      // Its subscription write would deadlock against a batch that locked the subscription before the task.
+      await blocker.query("update core.subscriptions set position = position where id = $1", [routineSub]);
+      await blocker.query("commit");
+      await passing;
+      expect(await s.w.q("select 1 from core.comments where task_id = $1 and body = 'the batch saw it'", [task])).toHaveLength(1);
+      expect(await s.w.q("select 1 from core.inputs where task_id = $1 and body->'body'->>'look' = 'invoice'", [task])).toHaveLength(1);
+    } finally {
+      await blocker.query("rollback").catch(() => undefined);
+      blocker.release();
+    }
+  }));
+
 test("a renamed routine carries its open standing task to the successor instead of filing a second", () =>
   run(async (s) => {
     const r = await routine(s, "biller", "billing.invoices");
@@ -1517,7 +1622,8 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
     s.handled.length = 0;
     await s.w.tx((x) => close(x, t, "done", s.w.owner));
     await drained(s, sub!);
-    const seen = s.handled.flat().filter((e) => e.kind === "task.done");
+    // A deferred batch (the routine busy with a delivery or slot) hands its events again; its effects commit once, by key.
+    const seen = [...new Map(s.handled.flat().filter((e) => e.kind === "task.done").map((e) => [e.position, e])).values()];
     expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
     const done = { number: n, data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] };
     expect(seen[0]?.body).toEqual(done);
