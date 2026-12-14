@@ -4,7 +4,7 @@ import { append } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS, log } from "../kinds/index.ts";
 import type { SkipCode } from "../kinds/telemetry.ts";
 import { lowest } from "../policy/index.ts";
-import { lockDeclarations, lockRoutine, type Store, type Tx } from "../store/index.ts";
+import { lockDeclarations, tryLockRoutine, type Store, type Tx } from "../store/index.ts";
 import { dayIn, lastSlot, nextSlot, zoneOr } from "../schedule/index.ts";
 import { end, ONE_RUN, parkUnclaimed } from "./attempt.ts";
 import { serialPass, singleFlight, steps, within } from "../proc/index.ts";
@@ -375,7 +375,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         // `skip_if_active`: while an earlier run of the routine is still going, its slots pass with one event saying why.
         const skipping = files && (s.task_template.concurrency === "skip_if_active" || s.task_template.concurrency === "coalesce_if_active");
         // One claim at a time across the routine's cron lines (sibling rows, other schedulers): the check and the filing are one step.
-        if (skipping) await lockRoutine(w.tx, w.ws, s.module ?? "", s.key ?? "");
+        // A slot whose routine a delivery is working defers to a later pass, so one blocked routine never holds up the rest.
+        if (skipping && !(await tryLockRoutine(w.tx, w.ws, s.module ?? "", s.key ?? ""))) return;
         let running = skipping && (await active(w, s.id));
         const dropped: Date[] = [];
         while (slot && slot <= now) {

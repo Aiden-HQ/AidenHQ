@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   lockAgentsRead, lockAppRole, lockAppSchema, lockFiling, lockAppsReconcile, lockAppThread, lockAutonomy, lockBlockers, lockChat, lockDeclarations, lockHostRevisions, lockIncident, lockKeyWraps, lockMemory, lockNotice, lockNotifyBrake,
-  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockRoutine, lockSetupLink, lockSigninPage, lockSpendKey, lockSummon, lockTeam, lockVolume, tryLockVolume,
+  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockRoutine, lockSetupLink, lockSigninPage, lockSpendKey, lockSummon, lockTeam, lockVolume, tryLockRoutine, tryLockVolume,
 } from "../../src/store/index.ts";
 import { AgentId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { withDb } from "../harness.ts";
@@ -88,6 +88,23 @@ test("lockAutonomy shared admits other readers and refuses a save, exclusive ref
       await probe.query("rollback");
       await holder.query("rollback");
     }
+  } finally {
+    await probe.query("rollback");
+    await holder.query("rollback");
+    holder.release();
+    probe.release();
+  }
+});
+
+test("tryLockRoutine takes a free routine and finds a slot's line holding it", async () => {
+  const holder = await db.store.pool.connect();
+  const probe = await db.store.pool.connect();
+  try {
+    await holder.query("begin");
+    await lockRoutine(holder, W, "mod", "daily#2");
+    await probe.query("begin");
+    expect(await tryLockRoutine(probe, W, "mod", "daily")).toBe(false);
+    expect(await tryLockRoutine(probe, W, "mod", "other")).toBe(true);
   } finally {
     await probe.query("rollback");
     await holder.query("rollback");

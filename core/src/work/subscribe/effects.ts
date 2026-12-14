@@ -10,7 +10,7 @@ import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFo
 import { claimEffect, recordEffect } from "../../engine/index.ts";
 import { unarmedSql } from "../unarmed-sql.ts";
 import { lowest } from "../../policy/index.ts";
-import { agentByKey, ROUTINE_COLS, RoutineRow, routineInput, routineTask, subscriptionDisposition } from "./routines.ts";
+import { agentByKey, lockedStandingSchedule, ROUTINE_COLS, RoutineRow, routineInput, routineTask, subscriptionDisposition, tryLockRoutineFor } from "./routines.ts";
 import { ownerId } from "../../identity/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -69,6 +69,9 @@ class Prelocked {
     this.#ids.add(task);
   }
 }
+/** A batch that met a routine a slot was filing: nothing is applied and it runs again on a later pass. */
+export class EffectDeferred extends Error {}
+
 async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: ApplyCtx): Promise<{ locked: Prelocked; keyed: Map<string, TaskId[]> }> {
   const ids = new Set<string>();
   const keyed = new Map<string, TaskId[]>();
@@ -81,6 +84,15 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
       for (const id of hit) ids.add(id);
     }
     if (e.kind === "comment_marked" || e.kind === "close_marked") for (const id of await markedOpen(w, e.markers)) ids.add(id);
+  }
+  // An enqueue to a routine's standing task takes that subscription row and its routine lock before any task row or
+  // numbering lock: the order event delivery takes, so a slot's filing never waits on numbering this batch holds. The
+  // try keeps a slot's brief filing from holding up every module's effect commit; a busy routine runs this batch again.
+  for (const { effect: e } of effects) {
+    if (e.kind !== "enqueue" || e.task) continue;
+    const agent = await agentByKey(w, e.agent);
+    const schedule = agent ? await lockedStandingSchedule(w, agent, e.routine ?? null) : undefined;
+    if (schedule && !(await tryLockRoutineFor(w.tx, w.ws, schedule))) throw new EffectDeferred("a routine's slot is filing");
   }
   ids.delete("");
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [w.ws, [...ids].sort()]);

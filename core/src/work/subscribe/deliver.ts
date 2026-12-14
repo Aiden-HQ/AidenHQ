@@ -10,8 +10,8 @@ import { serialLane, serialPass } from "../../proc/index.ts";
 import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "@aidenhq/core-sdk";
 import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
-import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
-import { AGENT_COLS, AgentSub, behind, routineInput, ROUTINE_DUE, ROUTINE_HELD, ROUTINE_TOOLS, routineTask, subscriptionDisposition, withinWindow } from "./routines.ts";
+import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, EffectDeferred, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
+import { AGENT_COLS, AgentSub, behind, lockRoutineFor, routineInput, routineTask, subscriptionDisposition, tryLockRoutineFor, withinWindow } from "./routines.ts";
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -314,17 +314,27 @@ function readGate(tx: Tx, ws: WorkspaceId, gate: ModuleGate, who: Reader, named:
 /**
  * An agent subscription's row under its lock, with the live pass's guards: `gone` when there is no row (or, with `skip`,
  * another pass holds it), `off` when it is not active or its fixed standing task belongs to another agent now (nothing is
- * queued for a former assignee; the share lock orders this against a reassignment). The live pass reads the row in the
- * statement that locks it, so a publish since the listing is seen; one that waits on the lock (`wait`) reads it again in
- * a fresh statement, so the schedule columns are as current as the row.
+ * queued for a former assignee; the share lock orders this against a reassignment). The row is locked before the schedule
+ * that decides its due time is read, and the routine's lock is taken before the due time itself, so a slot that committed
+ * first is seen. A live pass (`skip`) tries that lock without waiting and returns `busy` when a slot holds it, so one
+ * routine's filing never holds up delivery to the rest.
  */
-async function lockedAgentSub(w: W, id: string, lock: "skip" | "wait"): Promise<z.infer<typeof AgentSub> | "gone" | "off"> {
+async function lockedAgentSub(w: W, id: string, lock: "skip" | "wait"): Promise<z.infer<typeof AgentSub> | "gone" | "off" | "busy"> {
   const read = `select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`;
-  let row: unknown;
-  if (lock === "skip") row = (await w.tx.query(`${read} for update of s skip locked`, [w.ws, id])).rows[0];
-  else if ((await w.tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 for update", [w.ws, id])).rowCount) row = (await w.tx.query(read, [w.ws, id])).rows[0];
-  if (!row) return "gone";
-  const s = AgentSub.parse(row);
+  const locked = await w.tx.query(
+    `select s.schedule_id from core.subscriptions s where s.workspace_id = $1 and s.id = $2 for update of s${lock === "skip" ? " skip locked" : ""}`,
+    [w.ws, id],
+  );
+  if (!locked.rowCount) return "gone";
+  // The lock key is the schedule row's own module and key (never the routine's text): a slot's `#2` line locks the same
+  // routine as its base row.
+  const schedule = z.string().nullable().parse(locked.rows[0]?.schedule_id);
+  if (schedule) {
+    if (lock === "skip") {
+      if (!(await tryLockRoutineFor(w.tx, w.ws, schedule))) return "busy";
+    } else await lockRoutineFor(w.tx, w.ws, schedule);
+  }
+  const s = AgentSub.parse((await w.tx.query(read, [w.ws, id])).rows[0]);
   if (s.state !== "active") return "off";
   if (!s.routine && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [w.ws, s.task_id, s.agent_id])).rowCount) return "off";
   return s;
@@ -630,6 +640,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       }));
       return moved && batch.full;
     } catch (err) {
+      // A routine a slot is filing runs the batch again on a later pass, with no try counted.
+      if (err instanceof EffectDeferred) return false;
       // An effect the database refuses as data (class 22) or integrity (class 23) fails the same way every time: it counts
       // as the handler's failure, so the batch shrinks and the event is poisoned; anything else is retried as is.
       const code = z.object({ code: z.string() }).safeParse(err);
@@ -780,7 +792,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     // that commits its effects, with that transaction's `tx`.
     replay: async (ws: WorkspaceId, sub: string, at: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]): Promise<void | Refusal> => {
       const [by, still] = rest;
-      const row = await store.pool.query(`select s.*, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
+      const row = await store.pool.query("select s.* from core.subscriptions s where s.workspace_id = $1 and s.id = $2", [ws, sub]);
       const kind = z.enum(["agent", "module", "router"]).safeParse(row.rows[0]?.owner_kind);
       if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
       if (at > z.coerce.bigint().parse(row.rows[0]?.position)) return refuse("not_reached", "the subscription has not reached that event yet");
@@ -809,6 +821,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
           const w: W = { ...deps, tx, ws };
           const s = await lockedAgentSub(w, sub, "wait");
           if (s === "gone") return refuse("unknown_subscription", "no such subscription");
+          if (s === "busy") return refuse("busy", "the routine's slot is filing; replay it again");
           if (s === "off" || s.held) return refuse("not_deliverable", "this subscription is not handed that event");
           const conn = connectionOf(e);
           const kindOk = !s.kinds.length || s.kinds.includes(e.kind);
@@ -859,6 +872,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
           );
           if (atClaim) return atClaim;
         } catch (err) {
+          if (err instanceof EffectDeferred) return refuse("busy", "a routine's slot is filing; replay it again");
           // An effect the database refuses as data (class 22) or integrity (class 23) fails the same way every time: the
           // event stays set aside, as a handler failure does, rather than throwing out of the write that filed this replay.
           // Anything else is retried as is.
