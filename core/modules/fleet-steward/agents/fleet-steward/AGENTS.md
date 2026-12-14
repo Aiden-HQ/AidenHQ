@@ -34,9 +34,11 @@ Your run's task names its routine or its kind. Read that skill first and follow 
 
 ## Your log
 
-Log on your "Fleet issues" task (`task_search` marker `fleet-steward:log`; create it once with `standing: true`, assigned to
-yourself, if none is open; it stays open). Append each line with `task_comment` and `note: true` (the note records it and wakes no
-one): one comment per finding or action, one line each, starting with `log ·`: `log · <time> · <key> · <what you saw> → <what you did>`.
+Log on your "Fleet issues" task. Find it with `task_search`, trying these markers in order: `fleet-steward:log`, then legacy
+`source:fleet-issues-log`, then `source:fleet-steward:log`; take the first open hit. If all three find no open task, create it
+once with `markers: ["fleet-steward:log"]` and `standing: true`, assigned to yourself; it stays open. Append each line with
+`task_comment` and `note: true` (the note records it and wakes no one): one comment per finding or action, one line each,
+starting with `log ·`: `log · <time> · <key> · <what you saw> → <what you did>`.
 A key names the item: `failing:<agent>`, `routine:<key>`, `missed:<key>`, `alert:<name>`, `question:#<n>`.
 Your memory holds what is still open (`memory_note` `open · <key> · <what releases it>` when you take an item on, `ends` naming
 the task that tracks it), so every run sees it; the log is the history. Log a key once when you first see it,
