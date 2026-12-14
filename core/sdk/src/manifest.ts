@@ -382,7 +382,8 @@ const Connection = z
       .optional(),
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
-    // A read tool that answers `{ member, guest, org, email }` for a vendor user id (product-only).
+    // With `attests`: a read tool (`tool`, or `connection.tool` of another connection of this module) that answers
+    // `{ member, guest, org, email }` for a vendor user id (product-only).
     identity: text.optional(),
     // Per tool, what an outside asker's agent may be offered (official and local modules).
     outside: z.record(z.string(), OutsideCapability).optional(),
@@ -458,7 +459,7 @@ const Connection = z
       if (t !== undefined && (c.attests !== true || (t.indexOf(".") <= 0 && !read.includes(t)))) fail([k], `${k} ${t} must be a read tool of an attesting connection`);
     }
     for (const t of c.tools.egress ?? []) if (!read.includes(t)) fail(["tools", "egress"], `egress tool ${t} must be a read tool`);
-    if (c.identity !== undefined && !read.includes(c.identity)) fail(["identity"], `identity ${c.identity} must be a read tool`);
+    if (c.identity !== undefined && (c.attests !== true || (c.identity.indexOf(".") <= 0 && !read.includes(c.identity)))) fail(["identity"], `identity ${c.identity} must be a read tool of an attesting connection`);
     for (const [t, cap] of Object.entries(c.outside ?? {})) {
       if (!read.includes(t) && !write.includes(t) && !destructive.includes(t)) {
         fail(["outside", t], `outside.${t} must name a tool of this connection`);
@@ -1216,7 +1217,7 @@ export const Manifest = z.strictObject({
     }
   }
   for (const [name, c] of Object.entries(m.connections ?? {}))
-    for (const k of ["pair_link", "pair_stalled"] as const) {
+    for (const k of ["pair_link", "pair_stalled", "identity"] as const) {
       const ref = c[k] === undefined ? undefined : toolRef(m, c[k]);
       if (ref && !ref.connection?.tools.read.includes(ref.tool)) fail(["connections", name, k], `${k} ${c[k]} must be a read tool of one of this module's connections`);
     }

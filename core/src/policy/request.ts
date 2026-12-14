@@ -170,6 +170,7 @@ export async function requestStep(
   const facts = ToolFacts.parse(row.rows[0] ?? { visibility: null, egress: false, outside: null });
   const bound = isBound(policy);
   const refused = requestRule({
+    agent: ref.agent,
     policy: bound ? { ...policy, principal: await currentPrincipal(tx, ref.ws, policy) } : policy,
     call: { connection: call.connection, tool: call.tool, account: "default", args: call.args, destination: null, ask: at?.ask_id ?? null, boundReply: false, gated: false, capabilityVersion: facts.outside?.version ?? null, scope: call.scope ? await call.scope() : { ownTask: false, agentChild: false } },
     audience: bound ? await audienceFacts(tx, ref.ws, policy) : null,

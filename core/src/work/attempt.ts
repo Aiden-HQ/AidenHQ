@@ -543,13 +543,13 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // A first leg the owner approved, then refused for reach: the route goes on to its second leg, as it would have at once.
       const sent = await raw(name, call);
       if (!unreached(sent)) return sent;
-      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable(), pin: z.string().nullable(), gated: z.boolean() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via, rules->>'pin' as pin, coalesce((rules->>'gated')::boolean, false) as gated from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
+      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable(), pin: z.string().nullable(), gated: z.boolean(), destination: z.string().nullable() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via, rules->>'pin' as pin, rules->>'destination' as destination, coalesce((rules->>'gated')::boolean, false) as gated from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
       const route = w.via ? await routeOf(legOf(w.via)) : null;
       if (!w.via || route?.first !== `${w.connection}.${w.tool}`) return sent;
       // The account pinned when the call was made, recorded with its first leg; none recorded sends nothing.
       if (w.pin === null || w.pin === "none") return sent;
       // The stored arguments carry the signature already; signing them again leaves them as they are.
-      return raw(`${name}:owner`, { ...legOf(route.then), args: w.args, via: w.via, ...(w.pin.startsWith("=") ? { account: w.pin.slice(1) } : {}), detachDecision: true, ...(w.gated ? { gatedReply: true as const } : {}) });
+      return raw(`${name}:owner`, { ...legOf(route.then), args: w.args, via: w.via, ...(w.pin.startsWith("=") ? { account: w.pin.slice(1) } : {}), detachDecision: true, ...(w.gated ? { gatedReply: true as const } : {}), ...(w.destination ? { destination: w.destination } : {}) });
     }
     if (call.via !== undefined) return raw(name, call);
     const route = await routeOf(call);
@@ -561,7 +561,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     const pinned = await pin(`${name}:account`, then.connection, named);
     const bind = pinned.startsWith("=") ? { account: pinned.slice(1) } : {};
     const leg = (step: string, at: { connection: string; tool: string }, o: { account?: string; reuse?: true; pin?: string; op?: string } = {}) =>
-      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...o, ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}), ...(call.gatedReply ? { gatedReply: true as const } : {}) });
+      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...o, ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}), ...(call.gatedReply ? { gatedReply: true as const } : {}), ...(call.destination ? { destination: call.destination } : {}) });
     // The first leg records the pin, so a resume after the owner's approval sends its second leg as this same account.
     const first = (step: string, reuse?: true) => leg(reuse ? `${step}:history` : step, legOf(route.first), { pin: pinned, ...(reuse ? { reuse, op: step } : {}) });
     const second = (step: string, p = pinned) => (p === "none" ? Promise.resolve<ToolResult>({ kind: "refused", code: "no_account", why: `${then.connection} had no account to send as when this call was made` }) : leg(step, then, p.startsWith("=") ? { account: p.slice(1) } : {}));
@@ -628,7 +628,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
       // The kernel's delivery (retarget, pacing) reads the raw outcome; the run gets the final one as its release gives it.
-      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => legs(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text, ...(bound ? { preview: false } : {}) }, account: on.account, ...(on.chat ? { detachDecision: true } : {}), ...(o?.gatedReply ? { gatedReply: true as const } : {}) });
+      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => legs(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text, ...(bound ? { preview: false } : {}) }, account: on.account, destination: on.conversation, ...(on.chat ? { detachDecision: true } : {}), ...(o?.gatedReply ? { gatedReply: true as const } : {}) });
       // The source's app answers where it can post; where it could not reach the conversation (`unreached`), the owner's own account does.
       let sent = to.first ? await send(name, to.first) : undefined;
       let last = name;

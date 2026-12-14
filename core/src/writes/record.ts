@@ -29,7 +29,7 @@ type WriteDeps = {
   // Read at each write: a module turned on live brings its channel's tools.
   systemTools?: () => readonly { connection?: string; tool: string }[];
   // `effect`, `account`, `gated` and `write` (the stored write a claim rechecks) are the request step's host facts.
-  authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string; args?: unknown; via?: string; account?: string; effect?: string; gated?: boolean; write?: { policy: string | null; ask: string | null; capabilityVersion: number | null } }): Promise<Authorized | Refused>;
+  authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string; args?: unknown; via?: string; account?: string; destination?: string | null; effect?: string; gated?: boolean; write?: { policy: string | null; ask: string | null; capabilityVersion: number | null } }): Promise<Authorized | Refused>;
   // A module's own call outside an attempt, as its `calls.as` agent (E8).
   authorizeAgent?(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string; of?: string[] }, call: { connection: string; tool: string; effect?: string }, authority: Authority): Promise<Authorized | Refused>;
   // The signature template, per workspace (settings binds it to `agent_signature`).
@@ -84,7 +84,7 @@ const WriteRow = z.object({
   outcome: z.unknown(),
   updated_at: z.date(),
   wait_task: TaskId.nullable(),
-  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional() }).nullable(),
+  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional() }).nullable(),
   unreached: z.boolean(),
   policy_id: z.uuid().nullable(),
   ask_id: z.uuid().nullable(),
@@ -128,7 +128,7 @@ type Request = { kind: "request"; call: ToolCall; account: string | undefined; a
 // `via`: the routed tool whose grant authorized this leg (`ToolCall.via`): the claim and a resume authorize through it again.
 // `pin`: on a route's first leg, its second leg's account as the call pinned it, so a resume sends as that account.
 // `boundReply`: the summoned task's own reply, which owns its ask's one reply; `gated`: recorded by `core.answer` after its gate.
-type Rules = { access: string; review: string; rule?: string | undefined; signs: string | null; via?: string | undefined; pin?: string | undefined; boundReply?: true | undefined; gated?: true | undefined; discloses?: true | undefined };
+type Rules = { access: string; review: string; rule?: string | undefined; signs: string | null; via?: string | undefined; pin?: string | undefined; boundReply?: true | undefined; gated?: true | undefined; discloses?: true | undefined; destination?: string | undefined };
 const ruleOf = (r: Rules) => r.rule ?? "ai";
 const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && ruleOf(a) === ruleOf(b) && a.signs === b.signs && a.via === b.via;
 // An earlier epoch's write that stands for its call: one still settling, delivered or unknown, or a route's first leg the vendor
@@ -315,7 +315,7 @@ function actorOf(o: Owner): Actor {
 }
 
 // What a write is rechecked as at claim: the stored request under its stored policy and ask, never the run's word.
-const storedCall = (w: WriteRow) => ({ connection: w.connection, tool: w.tool, args: w.args, account: w.account ?? "default", effect: w.effect_key, gated: w.rules?.gated === true, write: { policy: w.policy_id, ask: w.ask_id, capabilityVersion: w.capability_version } });
+const storedCall = (w: WriteRow) => ({ connection: w.connection, tool: w.tool, args: w.args, account: w.account ?? "default", effect: w.effect_key, gated: w.rules?.gated === true, destination: w.rules?.destination ?? null, write: { policy: w.policy_id, ask: w.ask_id, capabilityVersion: w.capability_version } });
 const noCard = { kind: "refused" as const, code: "review_refused", why: "work for someone other than the owner is never held for the owner's decision" };
 
 /** How a refusal that is the owner's own decision on a write (rejected, expired, cancelled) begins its words. */
@@ -436,7 +436,7 @@ export function createWrites(d: WriteDeps) {
         r.digest,
         key,
         owner.kind === "attempt" || owner.kind === "module" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
-        rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs, ...(rules.via ? { via: rules.via } : {}), ...(rules.pin ? { pin: rules.pin } : {}), ...(rules.boundReply ? { boundReply: true } : {}), ...(rules.gated ? { gated: true } : {}) }) : null,
+        rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs, ...(rules.via ? { via: rules.via } : {}), ...(rules.pin ? { pin: rules.pin } : {}), ...(rules.boundReply ? { boundReply: true } : {}), ...(rules.gated ? { gated: true } : {}), ...(rules.destination ? { destination: rules.destination } : {}) }) : null,
         r.signed ? JSON.stringify(r.signed) : null,
         prov.policy,
         prov.ask,
@@ -614,7 +614,7 @@ export function createWrites(d: WriteDeps) {
           if (!sameRules(now, v)) return changed();
           // A write that discloses beyond the workspace under a background policy is reviewed whatever the autonomy says.
           const route: Route = now.discloses ? "review" : d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
-          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(call.op ?? name), r, { ...v, ...(call.pin ? { pin: call.pin } : {}), ...(call.gatedReply ? { gated: true as const } : {}) }, raw === undefined ? undefined : { ...raw, ...(call.reuse ? { reuse: true as const } : {}) });
+          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(call.op ?? name), r, { ...v, ...(call.pin ? { pin: call.pin } : {}), ...(call.gatedReply ? { gated: true as const } : {}), ...(call.destination ? { destination: call.destination } : {}) }, raw === undefined ? undefined : { ...raw, ...(call.reuse ? { reuse: true as const } : {}) });
           return out.kind === "write" ? { ...out, route } : out;
         });
         return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs, ...(v.via ? { via: v.via } : {}) } : rec;

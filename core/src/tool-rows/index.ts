@@ -38,5 +38,5 @@ export const isWebTool = (n: string): n is WebTool => Object.hasOwn(WEB_TOOLS, n
 /** The web tools' rows for every workspace (written at each start), so a default grant or a recipe names them like any connection's. */
 export function webToolRows(): ToolRow[] {
   // Both fetch arbitrary addresses (egress), and a research offer may use them, released into its conversation.
-  return Object.entries(WEB_TOOLS).map(([n, t]) => ({ connection: WEB, tool: n, access: "read", needsOwner: false, description: t.text, schema: inputSchema(t.schema), fenced: true, review: "none", egress: true, outside: { version: 1, max: "team", credential: "service", release: "conversation", consequential: false, transitions: [], args: { type: "object" }, releases: "What the public web says, with its links.", result: { type: "object" } } }));
+  return Object.entries(WEB_TOOLS).map(([n, t]) => ({ connection: WEB, tool: n, access: "read", needsOwner: false, description: t.text, schema: inputSchema(t.schema), fenced: true, review: "none", egress: true, outside: { version: 1, max: "team", credential: "service", release: "conversation", consequential: false, transitions: [], args: { type: "object" }, releases: "What the public web says, with its links.", result: { type: "string" } } }));
 }

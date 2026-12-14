@@ -33,7 +33,8 @@ export type Capability = z.infer<typeof Capability>;
 const OfferShape = { name: z.string().min(1), version: z.number().int().positive() };
 const Gate = z.enum(["none", "useful"]);
 const Context = z.enum(["conversation", "asker"]);
-export const EligibleOffer = z.object({ ...OfferShape, when: z.enum(["addressed", "owner_addressed"]), brief: z.string(), gate: Gate, context: Context, uses: z.array(Capability) });
+// `to`: the offer's admission ceiling, the narrower of the module's `to` and the owner's.
+export const EligibleOffer = z.object({ ...OfferShape, when: z.enum(["addressed", "owner_addressed"]), to: Tier, brief: z.string(), gate: Gate, context: Context, uses: z.array(Capability) });
 export type EligibleOffer = z.infer<typeof EligibleOffer>;
 
 export const POLICY_KINDS = ["service", "represent", "background"] as const;
@@ -114,7 +115,10 @@ export type Delivery = { ok: true } | { ok: false; why: string };
  * team member looked up again) and `audience` is the conversation's: the lowest tier among its members, and whether it is a
  * verified one-to-one with the principal.
  */
+const RunAgent = z.uuid().brand<"AgentId">();
 export type RequestFacts = {
+  // The run's agent, so a bound policy is honoured only for its own agent (branded as kinds' AgentId).
+  agent: z.infer<typeof RunAgent>;
   policy: RequestPolicy | null;
   call: PolicyCall;
   audience: { floor: Tier; oneToOne: boolean } | null;

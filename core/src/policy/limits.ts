@@ -15,8 +15,8 @@ export async function admitLimits(_tx: Tx, _ws: WorkspaceId, _who: { sender: str
 export async function reserveCall(_tx: Tx, _ws: WorkspaceId, _policy: RequestPolicy, _call: { effect: string; attempt: string | null }): Promise<number> {
   return 0;
 }
-/** The shared outsider spend share, under `lockOutsideSpend`, for a reservation of `usd` attributed to `policy`. */
-export async function outsideBudget(_tx: Tx, _ws: WorkspaceId, _policy: RequestPolicy, _usd: number): Promise<LimitVerdict> {
+/** The shared outsider spend share, under `lockOutsideSpend`, for what a reservation attributed to `policy` adds to the day and month totals. */
+export async function outsideBudget(_tx: Tx, _ws: WorkspaceId, _policy: RequestPolicy, _delta: { day: number; month: number }): Promise<LimitVerdict> {
   return OK;
 }
 /** A bound attempt's start: install-wide and per-principal concurrency. */

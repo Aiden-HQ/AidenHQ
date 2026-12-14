@@ -227,7 +227,7 @@ describe("manifest", () => {
       "connections.<name>.channel": ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       "connections.<name>.attests: true": ["attests: true", { connections: { demo: conn({ attests: true }) } }],
       "connections.<name>.app": ["connections.demo.app", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, app: { target: "/repos/([^/]+/[^/]+)/.*", routes: [{ path: "/repos/[^/]+/[^/]+/issues", permission: "issues" }] } }) } }],
-      "connections.<name>.identity": ["connections.demo.identity", { connections: { demo: conn({ identity: "list" }) } }],
+      "connections.<name>.identity": ["connections.demo.identity", { connections: { demo: conn({ attests: true, identity: "list" }) } }],
       "connections.<name>.tools.egress": ["tools.egress", { connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], egress: ["list"] } }) } }],
       provides: ["provides", { provides: ["fleet_ops"] }],
       publish_scope: ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
@@ -339,6 +339,11 @@ describe("dotted tool references", () => {
     ["pair_link bot.peek", refs({ attests: true, pair_link: "bot.peek" }), null],
     ["pair_stalled a write", refs({ attests: true, pair_stalled: "bot.react" }), "connections.demo.pair_stalled: pair_stalled bot.react must be a read tool of one of this module's connections"],
     ["pair_link no connection", refs({ attests: true, pair_link: "ghost.peek" }), "connections.demo.pair_link: pair_link ghost.peek must be a read tool of one of this module's connections"],
+    ["identity bot.peek", refs({ attests: true, identity: "bot.peek" }), null],
+    ["audience bot.peek", summon({ audience: "bot.peek" }), null],
+    ["audience bot.react", summon({ audience: "bot.react" }), "sources.demo.summon.audience: bot.react is not a read tool of a connection of this module"],
+    ["identity bot.react", refs({ attests: true, identity: "bot.react" }), "connections.demo.identity: identity bot.react must be a read tool of one of this module's connections"],
+    ["identity not attesting", refs({ identity: "bot.peek" }), "connections.demo.identity: identity bot.peek must be a read tool of an attesting connection"],
     ["react bare, unchecked", summon({ react: "nope" }), null],
     ["react bot.react", summon({ react: "bot.react" }), null],
     ["react a read", summon({ react: "bot.peek" }), "sources.demo.summon.react: bot.peek is not a write tool of a connection of this module"],
@@ -526,7 +531,7 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(visibility("third-party")).toBe("external");
   });
   test("identity and tools.egress are product-only", () => {
-    const m = base({ connections: { demo: conn({ identity: "list", tools: { read: ["list"], write: ["post"], destructive: [], egress: ["list"] } }) } });
+    const m = base({ connections: { demo: conn({ attests: true, identity: "list", tools: { read: ["list"], write: ["post"], destructive: [], egress: ["list"] } }) } });
     expect(errorsOf(m, "official")).toEqual([]);
     for (const tier of ["local", "third-party"] as const) {
       expect(errorsOf(m, tier).join()).toContain("connections.demo.identity is on the product-only list");
@@ -534,7 +539,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     }
     expect(PRODUCT_ONLY).toContain("connections.<name>.identity");
     expect(PRODUCT_ONLY).toContain("connections.<name>.tools.egress");
-    expect(errorsOf(base({ connections: { demo: conn({ identity: "post" }) } })).join()).toContain("identity post must be a read tool");
+    expect(errorsOf(base({ connections: { demo: conn({ attests: true, identity: "post" }) } })).join()).toContain("identity post must be a read tool of an attesting connection");
+    expect(errorsOf(base({ connections: { demo: conn({ identity: "list" }) } })).join()).toContain("identity list must be a read tool of an attesting connection");
   });
   test("a manifest without the new keys parses as before", () => {
     const r = parseManifest(base(), "third-party");

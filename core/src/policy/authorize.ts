@@ -111,7 +111,7 @@ async function routeFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, via: string, 
 // the caller carries, the agent enabled and spend, read the same way as `authorize` and decided by the same `check`.
 // The agent must be the module's own (the kernel's binding, never the manifest's word), so no module borrows another's grants.
 // `of`: the source positions the call is for; their policy (an outsider's message's) is applied like an attempt's.
-export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string; of?: string[] }, call: { connection: string; tool: string; args?: unknown; account?: string; effect?: string }, authority: Authority, limits: Limits): Promise<(Authorized & { agent: AgentId }) | Refused> {
+export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string; of?: string[] }, call: { connection: string; tool: string; args?: unknown; account?: string; destination?: string | null; effect?: string }, authority: Authority, limits: Limits): Promise<(Authorized & { agent: AgentId }) | Refused> {
   const { rows } = await tx.query("select id, enabled, module from core.agents where workspace_id = $1 and key = $2 for share", [ws, by.agent]);
   if (!rows[0]) return { kind: "refused", code: "not_granted", why: `no agent ${by.agent} to make this module's calls` };
   if (rows[0].module !== by.module) return { kind: "refused", code: "not_granted", why: `agent ${by.agent} is not module ${by.module}'s own agent` };
