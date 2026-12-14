@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { argsDigest } from "@aidenhq/core-sdk";
 import { AttemptId, TaskId, WorkspaceId, type AgentId, type AttemptRef, type Capability, type RequestFacts, type RequestPolicy, type ToolOutside } from "../../src/kinds/index.ts";
 import { actionOf, BOUND_CALLS, boundRule, normalizedArgs, releaseResult, requestStep } from "../../src/policy/index.ts";
@@ -9,10 +12,39 @@ import { servicesWorld, USES, type ServicesWorld } from "../services-world.ts";
 // conversation everyone in it may see. Every result it receives is checked against the capability's declared shape and
 // recorded as a release under a stable id.
 
+// A local module whose capability write has an argument hook and a plan, each of which answers with the `outside` it was given.
+const PEER = `protocol: 2
+version: 1.0.0
+core: ^3.6.0
+name: peer
+title: Peer
+description: A capability whose argument hook and plan report what the host passed them.
+worker: { entry: src/main.ts }
+connections:
+  peer:
+    transport: { kind: http, base: "https://peer.invalid", auth: { kind: none } }
+    tools: { write: [hold] }
+    sends: { hold: { none: "holds a time", verify: { format: json } } }
+    outside:
+      hold: { version: 1, max: anyone, credential: owner, release: conversation, args: { type: object }, releases: "A held time.", result: { type: object } }
+`;
+const PEER_MAIN = `import { defineModule } from "@aidenhq/core-sdk";
+const seen = (ctx) => "outside=" + JSON.stringify(ctx.call.outside?.capability ?? null);
+export default defineModule({
+  hooks: { args: async (input, ctx) => (input.args?.probe === "hook" ? { refuse: seen(ctx) } : {}) },
+  plans: { peer: { hold: async (_args, ctx) => { throw new Error(seen(ctx)); } } },
+});
+`;
+
 let s: ServicesWorld;
 let agent: AgentId;
 beforeAll(async () => {
-  s = await servicesWorld();
+  const local = mkdtempSync(join(tmpdir(), "ahq-peer-"));
+  mkdirSync(join(local, "peer", "src"), { recursive: true });
+  writeFileSync(join(local, "peer", "manifest.yaml"), PEER);
+  writeFileSync(join(local, "peer", "src", "main.ts"), PEER_MAIN);
+  s = await servicesWorld({ dirs: { local } });
+  await s.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'peer'", [s.ws]);
   agent = await s.helper();
 }, 60_000);
 afterAll(async () => {
@@ -68,6 +100,13 @@ test("prepared arguments outside the capability's own are refused", async () => 
     expect(await step(ref, "svc", "slots", { day: "monday" })).toMatchObject({ kind: "allow" });
     expect(await step(ref, "svc", "slots", { day: "monday", calendar: "someone-else" })).toMatchObject({ kind: "refused", code: "outside_bounds" });
     expect(await step(ref, "svc", "slots", {})).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    // An argument the schema leaves open but does not declare is never sent, so it is refused; a declared default fills nothing.
+    await setOutside("slots", { args: { type: "object", properties: { day: { type: "string", default: "monday" } }, required: ["day"] } });
+    expect(await step(ref, "svc", "slots", { day: "monday", calendar: "someone-else" })).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    expect(await step(ref, "svc", "slots", {})).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    // Arguments declared through a reference or a composition cannot be bound, so nothing passes them.
+    await setOutside("slots", { args: { anyOf: [{ type: "object" }] } });
+    expect(await step(ref, "svc", "slots", { day: "monday" })).toMatchObject({ kind: "refused", code: "outside_bounds" });
   } finally {
     await setOutside("slots", { args: { type: "object" } });
   }
@@ -88,6 +127,9 @@ test("a worker's result is released only in its declared shape, under a stable r
     await setOutside("slots", { result: { type: "object", properties: { input: { type: "object" } }, additionalProperties: false } });
     expect(await read({ day: "tuesday" }, "e-2")).toMatchObject({ kind: "refused", code: "outside_bounds" });
     expect(await s.q("select 1 from core.request_releases where policy_id = $1", [p.id])).toHaveLength(1);
+    // A shape the kernel cannot project (a composition) releases nothing.
+    await setOutside("slots", { result: { anyOf: [{ type: "object" }] } });
+    expect(await read({ day: "wednesday" }, "e-3")).toMatchObject({ kind: "refused", code: "outside_bounds" });
   } finally {
     await setOutside("slots", { result: { type: "object" } });
   }
@@ -116,6 +158,25 @@ test("a consequential call binds its transition, resource and normalized argumen
   expect(actionOf({ ...o, transitions: ["book"] }, { event: "e1" })).toEqual({ resource: JSON.stringify({ event: "e1" }), transition: "book" });
 });
 
+test("a capability's argument hook and plan see the call's outside facts, and the hook's arguments are checked again", async () => {
+  const p = await s.policy(agent, { conversation: "bound|6" });
+  const ref = await boundRun(p);
+  const hold = { connection: "peer", tool: "hold" };
+  const facts = 'outside={"name":"peer.hold","version":1}';
+  expect(await s.host.tools.prepare(ref, { ...hold, ws: WorkspaceId.parse(s.ws), args: { probe: "hook" } })).toMatchObject({ kind: "refused", why: facts });
+  expect(await s.host.tools.render?.(ref, { ...hold, args: {} })).toMatchObject({ kind: "refused", why: expect.stringContaining(facts) });
+  // Unbound, neither sees any.
+  const plain = { ...ref, attempt: AttemptId.parse("run-unbound") };
+  expect(await s.host.tools.prepare(plain, { ...hold, ws: WorkspaceId.parse(s.ws), args: { probe: "hook" } })).toMatchObject({ kind: "refused", why: "outside=null" });
+  // A read whose module answers it refuses in its own words: the bound run reads only the kernel's.
+  await s.q("update core.tools set outside = $2 where workspace_id = $1 and connection = 'svc' and tool = 'peek'", [s.ws, JSON.stringify({ version: 1, max: "anyone", credential: "owner", release: "conversation", consequential: false, transitions: [], args: { type: "object", properties: { day: { type: "string" } } }, releases: "x", result: { type: "object" } })]);
+  try {
+    expect(await s.host.tools.read(ref, { connection: "svc", tool: "peek", args: { day: "monday", extra: 1 } })).toMatchObject({ kind: "refused", code: "outside_bounds" });
+  } finally {
+    await s.q("update core.tools set outside = null where workspace_id = $1 and connection = 'svc' and tool = 'peek'", [s.ws]);
+  }
+}, 60_000);
+
 // The decisions a flow cannot reach until admission, the audience and the limits are real (L4, L5, L7, L8).
 test("the bound rule's table", () => {
   const slots = USES[0]!;
@@ -126,6 +187,7 @@ test("the bound rule's table", () => {
     const cap = o.cap ?? book;
     const [connection, tool] = cap.name.split(".") as [string, string];
     return {
+      agent,
       policy: { ...policy, ...o.policy },
       call: { connection, tool, account: "default", args: {}, destination: null, ask: "a1", boundReply: false, gated: false, capabilityVersion: cap.version, scope: { ownTask: false, agentChild: false }, ...o.call },
       audience: o.audience === undefined ? { floor: "team", oneToOne: true } : o.audience,
@@ -175,6 +237,8 @@ test("the bound rule's table", () => {
   expect(core("task_create", { call: { scope: { ownTask: false, agentChild: true } }, policy: { depth: 1 } })).toBe("not_offered");
   expect(core("task_block", { call: { scope: { ownTask: false, agentChild: true } } })).toBe("allow");
   expect(core("notify")).toBe("not_offered");
+  // A policy is honoured only for its own agent.
+  expect(code({ ...facts({ cap: slots }), agent: crypto.randomUUID() as AgentId })).toBe("policy_mismatch");
   // Revoked beats everything.
   expect(code(facts({ policy: { revoked: true } }))).toBe("request_revoked");
 });

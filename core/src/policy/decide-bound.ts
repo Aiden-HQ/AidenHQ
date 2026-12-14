@@ -21,6 +21,7 @@ export function boundRule(c: RequestFacts): RequestRefusal | undefined {
   const p = c.policy;
   if (!p) return undefined;
   if (p.revoked) return { code: "request_revoked", why: "this conversation's service was switched off or narrowed" };
+  if (p.agent !== c.agent) return { code: "policy_mismatch", why: "this conversation's service belongs to another agent" };
   if (c.callsReserved > BOUND_CALLS) return { code: "request_limit", why: `this run has made its ${BOUND_CALLS} tool calls` };
   if (c.call.destination !== null && c.call.destination !== p.conversation) return bounds("this goes somewhere other than the conversation the service is for");
   if (c.call.boundReply) {
@@ -56,7 +57,18 @@ function capabilityRule(c: RequestFacts, use: Capability, o: ToolOutside): Reque
   if (!admits(use.tier, c.audience?.floor ?? "anyone")) return bounds(`${use.name} is only for the owner's team, and someone else can read this conversation`);
   if ((use.release === "requester_only" || o.release === "requester_only") && !c.audience?.oneToOne) return bounds(`${use.name} answers only in a one-to-one conversation with the person asking`);
   if ((use.consequential || o.consequential) && c.call.ask === null) return bounds(`${use.name} changes something, so it answers one request, and this run has none`);
-  if (!schemaOf(o.args)?.safeParse(c.call.args).success) return bounds(`the arguments are not ones ${use.name} accepts`);
+  const bad = argsRefusal(o, c.call.args);
+  return bad ? bounds(`${use.name}: ${bad}`) : undefined;
+}
+
+/**
+ * Why prepared arguments are not ones the capability accepts: outside its `args` schema, or carrying anything it does not
+ * declare (what the action digest binds is all that is sent). Checked again after the module's own argument hook.
+ */
+export function argsRefusal(o: ToolOutside, args: unknown): string | undefined {
+  if (!schemaOf(o.args)?.safeParse(args).success) return "the arguments are not ones it accepts";
+  const n = normalizedArgs(o, args);
+  if (n === UNENFORCEABLE || canonical(n) !== canonical(args ?? null)) return "the arguments carry something it does not declare";
   return undefined;
 }
 
@@ -67,7 +79,7 @@ export function schemaOf(schema: Record<string, unknown>): z.ZodType | null {
   let s = SCHEMAS.get(key);
   if (s === undefined) {
     try {
-      s = z.fromJSONSchema(schema);
+      s = z.fromJSONSchema(z.record(z.string(), z.unknown()).parse(noDefaults(schema)));
     } catch {
       s = null;
     }
@@ -77,18 +89,36 @@ export function schemaOf(schema: Record<string, unknown>): z.ZodType | null {
   return s;
 }
 
+// A `default` would let a value missing a required field pass (zod fills it in, and every caller checks the original).
+const noDefaults = (v: unknown): unknown => (Array.isArray(v) ? v.map(noDefaults) : isMap(v) ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "default").map(([k, x]) => [k, noDefaults(x)])) : v);
+const canonical = (v: unknown): string => JSON.stringify(sorted(v));
+const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : isMap(v) ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, sorted(v[k])])) : v);
+
+/** A schema the projection cannot follow (a reference or a composition decides which fields exist): nothing passes it. */
+export const UNENFORCEABLE: unique symbol = Symbol("unenforceable");
+const COMPOSED = ["$ref", "$dynamicRef", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "patternProperties", "dependentSchemas", "unevaluatedProperties"];
+
 /**
  * A value as the schema names it: an object keeps only the properties the schema declares (all of them when it declares
  * none), an array each item as `items` names it. What the action digest binds, and all a result releases.
  */
 export function project(schema: unknown, v: unknown): unknown {
   if (!isMap(schema)) return v;
-  if (Array.isArray(v)) return v.map((x) => project(schema.items, x));
+  if (COMPOSED.some((k) => k in schema)) return UNENFORCEABLE;
+  if (Array.isArray(v)) {
+    const items = v.map((x) => project(schema.items, x));
+    return items.includes(UNENFORCEABLE) ? UNENFORCEABLE : items;
+  }
   if (!isMap(v)) return v;
   const props = isMap(schema.properties) ? schema.properties : null;
   if (props === null) return v;
   const out: Record<string, unknown> = {};
-  for (const k of Object.keys(props).sort()) if (Object.hasOwn(v, k) && v[k] !== undefined) out[k] = project(props[k], v[k]);
+  for (const k of Object.keys(props).sort()) {
+    if (!Object.hasOwn(v, k) || v[k] === undefined) continue;
+    const x = project(props[k], v[k]);
+    if (x === UNENFORCEABLE) return UNENFORCEABLE;
+    out[k] = x;
+  }
   return out;
 }
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -100,6 +130,7 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
  */
 export function actionOf(o: ToolOutside, args: unknown): { resource: string; transition: string } | { refused: string } {
   const n = normalizedArgs(o, args);
+  if (n === UNENFORCEABLE) return { refused: "its arguments are declared in a form the kernel cannot bind" };
   const named = isMap(n) ? n.transition : undefined;
   const transition = named === undefined ? (o.transitions.length === 1 ? o.transitions[0] : undefined) : named;
   if (typeof transition !== "string" || !o.transitions.includes(transition)) return { refused: "the call names no transition this capability declares" };

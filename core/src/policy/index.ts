@@ -7,7 +7,8 @@ export { spendMeter } from "./meter.ts";
 export { outsideOf, policyFor, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
 export { boundStart } from "./limits.ts";
 export { releaseResult } from "./release.ts";
-export { actionOf, BOUND_CALLS, boundRule, normalizedArgs } from "./decide-bound.ts"; // boundRule, BOUND_CALLS: test seam for the cases a flow reaches only after L4, L5, L7 and L8
+export { actionOf, argsRefusal, normalizedArgs } from "./decide-bound.ts";
+export { BOUND_CALLS, boundRule } from "./decide-bound.ts"; // test seam: the bound rule's cases a flow reaches only once admission, audience and limits are real
 // The request policy's contracts whose callers land with their lanes (admission, offers, identity, audience, limits); the
 // services fixture drives them today.
 export { recordAsk, recordDecision, recordPolicy, type NewPolicy } from "./request.ts"; // test seam: Lane 0 contract; admission (L8) records asks and policies

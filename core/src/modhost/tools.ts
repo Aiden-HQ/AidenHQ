@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { canonicalJson, signedPaths, toolsOf, type Connection, type Outside } from "@aidenhq/core-sdk";
-import { outsideOf, releaseResult } from "../policy/index.ts";
+import { argsRefusal, outsideOf, releaseResult } from "../policy/index.ts";
 import { z } from "zod";
-import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, OWNER_REPOS_SETTING, ownerListed, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
+import { type AttemptRef, errText, ToolOutside, GOAL_ARG, inputValidator, isMap, OWNER_REPOS_SETTING, ownerListed, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
 import { keyedSerial } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
@@ -206,12 +206,16 @@ export function createToolHost(d: Deps): ToolHost {
   const over = (b: Bounds | undefined) => Boolean(b && (b.signal.aborted || Date.now() >= b.deadline));
   const cancelled = (): Refusal => refuse("cancelled", "the calling module's call ended");
 
-  const prepareIn = async (ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }, b?: Bounds): Promise<Prepared | Refusal> => {
+  // A bound run's capability call: its host-derived `outside` facts, or none (unbound, or no capability).
+  const outsideFor = async (ref: AttemptRef | undefined, c: { connection: string; tool: string }): Promise<Outside | undefined> => (ref && ref.ws === d.ws ? (await d.store.tx((tx) => outsideOf(tx, ref, c)))?.outside : undefined);
+  // `outside`: given by a caller that already derived it (null: none); else derived here, so the module's argument hook sees it.
+  const prepareIn = async (ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }, b?: Bounds, given?: Outside | null): Promise<Prepared | Refusal> => {
     if (c.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
+    const outside = given === undefined ? await outsideFor(ref, c) : (given ?? undefined);
     const o = owner(c.connection);
     if (!o) return refuse("unavailable", `no loaded module serves ${c.connection}`);
     const { rows } = await d.store.pool.query(
-      `select t.sends, t.input_schema, t.drift, n.status from core.tools t join core.connections n on n.workspace_id = t.workspace_id and n.name = t.connection
+      `select t.sends, t.input_schema, t.drift, t.outside, n.status from core.tools t join core.connections n on n.workspace_id = t.workspace_id and n.name = t.connection
        where t.workspace_id = $1 and t.connection = $2 and t.tool = $3`,
       [d.ws, c.connection, c.tool],
     );
@@ -281,6 +285,7 @@ export function createToolHost(d: Deps): ToolHost {
       const r = await d.workers.invoke(o.m.name, "hook:args", { connection: c.connection, tool: c.tool, args, ...(account ? { account } : {}) }, left(b, c.connection), {
         ...(ref ? { ref } : {}),
         bound: { connection: c.connection, account: account ?? "default" },
+        ...(outside ? { outside } : {}),
         ...(b ? { signal: b.signal } : {}),
       });
       if ("ok" in r) {
@@ -299,6 +304,12 @@ export function createToolHost(d: Deps): ToolHost {
     }
     // Its account is the hook's to name: with none, nothing is sent (an entry that happens to be called `default` is not the default).
     if (mapped && account === undefined) return refuse("no_account", `${c.connection}'s account is named by its module from who is asking, and it named none`);
+    // A capability call goes out only with arguments its capability accepts, as the module's hook left them.
+    if (outside) {
+      const declared = ToolOutside.safeParse(rows[0].outside);
+      const bad = declared.success ? argsRefusal(declared.data, args) : "it declares no capability";
+      if (bad) return refuse("outside_bounds", `${c.connection}.${c.tool}: ${bad}`);
+    }
     return { args, ...(account ? { account } : {}) };
   };
 
@@ -369,8 +380,10 @@ export function createToolHost(d: Deps): ToolHost {
   const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
     const facts = ref && ref.ws === d.ws ? await d.store.tx((tx) => outsideOf(tx, ref, c)) : null;
     const out = await readRaw(ref, c, b, by, facts?.outside);
-    // A refusal is the kernel's own words; a vendor's failure and its answer both go through the release.
-    if (!facts || !ref || (out.kind !== "ok" && out.kind !== "failed")) return out;
+    if (!facts || !ref) return out;
+    // A refusal may carry the module's or the vendor's words: the run reads only the kernel's.
+    if (out.kind === "refused") return out.code === "outside_bounds" ? out : refuse("capability_refused", `${facts.outside.capability.name} refused the call`);
+    if (out.kind !== "ok" && out.kind !== "failed") return out;
     const effect = c.effect ?? `read:${ref.attempt}:${c.connection}.${c.tool}:${createHash("sha256").update(canonicalJson(c.args ?? null)).digest("hex")}`;
     const r = await d.store.tx((tx) => releaseResult(tx, d.ws, { policy: facts.policy, attempt: ref.attempt, capability: facts.outside.capability, effect }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
     return r.ok ? { kind: "ok", result: r.result } : refuse(r.code, r.why);
@@ -378,7 +391,7 @@ export function createToolHost(d: Deps): ToolHost {
   // The transport call, then the module's `hook:result`, then the cap.
   const readRaw = async (ref: AttemptRef | undefined, c: ToolCall, b: Bounds | undefined, by: CallBy | undefined, outside: Outside | undefined): Promise<ToolResult> => {
     if (ref && ref.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
-    const p = await prepareIn(ref, { ...c, ws: d.ws }, b);
+    const p = await prepareIn(ref, { ...c, ws: d.ws }, b, outside ?? null);
     if ("kind" in p) return p;
     const o = owner(c.connection);
     if (!o) return refuse("unavailable", `no loaded module serves ${c.connection}`);
@@ -461,7 +474,8 @@ export function createToolHost(d: Deps): ToolHost {
       if (typeof raw === "string") return refuse("plan_failed", raw);
       planned = raw;
     } else {
-      const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
+      const outside = await outsideFor(ref, c);
+      const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" }, ...(outside ? { outside } : {}) });
       if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
       planned = r.value;
     }
