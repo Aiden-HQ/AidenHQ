@@ -9,8 +9,8 @@ import { AGENT_ENDED, OPEN_TASK, OWED, PARKED, TaskId } from "../kinds/index.ts"
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
-// Every list holds at most LIMIT rows, oldest first, and says when it was cut (`more`), so a missing row means recovered only
-// on a list that was not cut.
+// Every list holds at most LIMIT rows and says when it was cut (`more`), so a missing row means recovered only on a list that
+// was not cut. Lists are oldest first, except `dead_events`, which is newest first by each group's newest occurrence.
 
 /** Work owed to an agent that the scheduler could start but has not, this long after it came due. */
 const QUEUED_MS = HOUR;
