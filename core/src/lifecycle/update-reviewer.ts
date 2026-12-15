@@ -15,6 +15,142 @@ const Verdict = z.object({
   findings: z.array(z.object({ issue: z.string(), quote: z.string() })).default([]),
 });
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+const MIGRATIONS_HEADING = "## Data deletions in the release's new migrations (computed by code from the diff)";
+const MIGRATION_SQL = /^core\/(?:migrations|modules\/[^/]+\/migrations)\/(?:[^/]+\/)*[^/]+\.sql$/;
+const DATA_DELETION = /^(?:delete\s+from|truncate|drop\s+table)\b/i;
+
+function migrationPath(line: string): string | undefined {
+  const raw = line.slice(4).split("\t", 1)[0]?.replace(/\r$/, "") ?? "";
+  const unquoted = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
+  if (!unquoted.startsWith("b/")) return undefined;
+  const path = unquoted.slice(2);
+  return MIGRATION_SQL.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..") ? path : undefined;
+}
+
+function sqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = "";
+  let i = 0;
+  let quote: "'" | '"' | undefined;
+  let backslash = false;
+  let dollar = "";
+  while (i < sql.length) {
+    if (quote) {
+      const c = sql.charAt(i);
+      if (backslash && c === "\\" && i + 1 < sql.length) {
+        current += c + sql.charAt(i + 1);
+        i += 2;
+        continue;
+      }
+      current += c;
+      if (c === quote) {
+        if (sql.charAt(i + 1) === quote) {
+          current += quote;
+          i += 2;
+          continue;
+        }
+        quote = undefined;
+        backslash = false;
+      }
+      i++;
+      continue;
+    }
+    if (dollar) {
+      if (sql.startsWith(dollar, i)) {
+        current += dollar;
+        i += dollar.length;
+        dollar = "";
+        continue;
+      }
+      current += sql.charAt(i);
+      i++;
+      continue;
+    }
+    const c = sql.charAt(i);
+    if (c === "'" || c === '"') {
+      quote = c;
+      backslash = c === "'" && i > 0 && (sql.charAt(i - 1) === "E" || sql.charAt(i - 1) === "e") && (i === 1 || !/[A-Za-z0-9_$]/.test(sql.charAt(i - 2)));
+      current += c;
+      i++;
+      continue;
+    }
+    if (c === "$") {
+      const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+      if (tag) {
+        dollar = tag[0];
+        current += dollar;
+        i += dollar.length;
+        continue;
+      }
+    }
+    if (sql.startsWith("--", i)) {
+      while (i < sql.length && sql.charAt(i) !== "\n") i++;
+      current += " ";
+      continue;
+    }
+    if (sql.startsWith("/*", i)) {
+      let depth = 0;
+      do {
+        if (sql.startsWith("/*", i)) {
+          depth++;
+          i += 2;
+        } else if (sql.startsWith("*/", i)) {
+          depth--;
+          i += 2;
+        } else i++;
+      } while (depth > 0 && i < sql.length);
+      current += " ";
+      continue;
+    }
+    if (c === ";") {
+      statements.push(current + c);
+      current = "";
+      i++;
+      continue;
+    }
+    current += c;
+    i++;
+  }
+  if (current.trim()) statements.push(current);
+  return statements;
+}
+
+function migrationDeletions(diff: string): { path: string; statements: string[] }[] {
+  const found = new Map<string, string[]>();
+  let path: string | undefined;
+  let inHunk = false;
+  let added: string[] = [];
+  const flush = () => {
+    if (!path) return;
+    const statements = sqlStatements(added.join("\n")).map(squash).filter((statement) => DATA_DELETION.test(statement));
+    if (statements.length) found.set(path, [...(found.get(path) ?? []), ...statements]);
+  };
+  for (const raw of diff.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line.startsWith("diff --git ")) {
+      flush();
+      path = undefined;
+      inHunk = false;
+      added = [];
+    } else if (!inHunk && line.startsWith("+++ ")) {
+      path = migrationPath(line);
+      added = [];
+    } else if (!inHunk && line.startsWith("@@")) {
+      inHunk = true;
+    } else if (inHunk && path && line.startsWith("+")) {
+      added.push(line.slice(1));
+    }
+  }
+  flush();
+  return [...found].map(([path, statements]) => ({ path, statements }));
+}
+
+function migrationSection(unreadable: boolean, diff: string): string {
+  if (unreadable) return `${MIGRATIONS_HEADING}\n\n(unknown: the release diff could not be read)`;
+  const files = migrationDeletions(diff);
+  if (!files.length) return `${MIGRATIONS_HEADING}\n\n(none)`;
+  return `${MIGRATIONS_HEADING}\n\n${files.map(({ path, statements }) => `${path}:\n${statements.map((statement) => `- ${statement}`).join("\n")}`).join("\n\n")}`;
+}
 
 type UpdateReviewerDeps = {
   /** The reviewer's instructions (prompts/reviewer.md). */
@@ -58,6 +194,7 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
       unreadable = true;
       diff = `(the source change could not be read: ${errText(e)}; judge the manifest alone)`;
     }
+    const deletions = migrationSection(unreadable, diff);
     const reason = t.ownerRequested ? "the owner asked for this update (Retry or Update now): their own request, reviewed for malice only." : "an official update, reviewed for malice only.";
     const card = `CARD (code's own account of this action)\naction: install the AidenHQ update ${t.release} from ${t.running.release}\nrunning kernel: ${t.running.kernel}\ncandidate kernel: ${t.kernel}\nmanifest sha256: ${t.manifestSha256}\ncompare: ${t.compareUrl}\nreason: ${reason}`;
     const manifest = t.manifest ? JSON.stringify(t.manifest, null, 1) : "";
@@ -76,8 +213,8 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
       // Out of time: the parts left unread make the whole unread (a Retry keeps its refusal), never an approval it didn't earn.
       if (remaining() <= 0) { failed = true; break; }
       const label = parts.length > 1 ? `part ${n + 1} of ${parts.length}` : "whole";
-      const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n## The change (${label})\n\n${fence(shown, "diff")}`;
-      const v = await judge(d, input, squash(`${card}\n${manifest}\n${shown}`), bounded);
+      const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n${deletions}\n\n## The change (${label})\n\n${fence(shown, "diff")}`;
+      const v = await judge(d, input, squash(`${card}\n${manifest}\n${deletions}\n${shown}`), bounded);
       // A rejection stops at once; an escalation is kept while the remaining parts are still read (a later part may reject).
       if (v.decision === "reject") return v;
       if (v.decision === "escalate") escalated ??= v;
