@@ -579,14 +579,22 @@ export function createToolHost(d: Deps): ToolHost {
     await reportStatus(tx, d.ws, name, { status: was.status, problem, ...(got.rows[0].unbound === true ? { unbound: true as const } : {}), lines: lines.length ? lines : null, keepSuccess: true });
   }
 
+  // A list read against a revision the registry has replaced (or a connection it no longer resolves the same way) is discarded.
+  const currentRevision = (name: string, r: ResolvedConnection): boolean => {
+    const now = d.registry.connection(name);
+    return now !== undefined && now.module === r.module && now.transport === r.transport;
+  };
+
   async function refreshOne(name: string, r: ResolvedConnection, o: { live: boolean; deadline?: number }): Promise<void> {
     const { module: m, decl: c } = r;
     const { live, deadline } = o;
     const vendor = c.transport.kind === "mcp";
+    const adapter = c.transport.kind === "adapter";
     // A worker's list is local module code, not a vendor: read it in the non-live pass so its schemas land before start
     // returns. That pass is bounded by `deadline`; a list it could not read leaves the tools unavailable until a refresh.
     const startupLeft = !live && c.transport.kind === "worker" && deadline !== undefined ? Math.min(timeoutOf(name), deadline - Date.now()) : undefined;
     const got = (live || c.transport.kind === "worker") && (startupLeft === undefined || startupLeft > 0) ? await listOf(name, r, startupLeft) : undefined;
+    if (!currentRevision(name, r)) return;
     const listedNow = Array.isArray(got) ? got : undefined;
     const noList = got === "no_list";
     await d.store.tx(async (tx) => {
@@ -595,6 +603,7 @@ export function createToolHost(d: Deps): ToolHost {
       // At start the vendor's last complete list is checked against today's manifest before anything is served.
       const listed = listedNow ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
       const heldRows = await tx.query("select tool, drift, input_schema from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
+      if (!currentRevision(name, r)) return;
       const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
       const stored = new Map(heldRows.rows.map((r): [string, unknown] => [String(r.tool), r.input_schema]));
       if (listed) {
@@ -620,15 +629,16 @@ export function createToolHost(d: Deps): ToolHost {
             const own = isMap(props.account) ? Object.fromEntries(Object.entries(props.account).filter(([k]) => k !== "x-aidenhq")) : props.account;
             schema = { ...schema, properties: { ...props, account: vendorOwn ? own : SELECTOR } };
           }
-          // A vendor's last schema stands while it lists none; a worker's complete list is the whole truth, and a tool it
-          // lists with no schema takes the catalog's default.
-          const current = vendor ? (schema ?? stored.get(t.tool)) : (schema ?? { type: "object" });
+          // A vendor's or adapter's last schema stands while it lists none; a worker's complete list is the whole truth, and
+          // a tool it lists with no schema takes the catalog's default.
+          const current = vendor || adapter ? (schema ?? stored.get(t.tool)) : (schema ?? { type: "object" });
           // A tool a model can't call (its name, or a schema that can't be read) is unavailable, with the reason.
           const off = why ?? toolUnavailable(name, t.tool, current);
           rows.push({ tool: t.tool, drift: off ?? null, description: [lead, up?.description].filter(Boolean).join("\n\n"), schema: JSON.stringify(current ?? { type: "object" }) });
         }
         // One statement for the connection's tools, not one per tool.
         if (rows.length) {
+          if (!currentRevision(name, r)) return;
           await tx.query(
             `update core.tools t set drift = r.drift, description = r.description, input_schema = r.schema::jsonb
                from unnest($3::text[], $4::text[], $5::text[], $6::text[]) as r(tool, drift, description, schema)
@@ -652,6 +662,7 @@ export function createToolHost(d: Deps): ToolHost {
           if (off || !vendor) flagged.push({ tool: t.tool, drift: off ?? null });
         }
         if (flagged.length) {
+          if (!currentRevision(name, r)) return;
           await tx.query(
             "update core.tools t set drift = r.drift from unnest($3::text[], $4::text[]) as r(tool, drift) where t.workspace_id = $1 and t.connection = $2 and t.tool = r.tool",
             [d.ws, name, flagged.map((f) => f.tool), flagged.map((f) => f.drift)],
@@ -675,6 +686,7 @@ export function createToolHost(d: Deps): ToolHost {
     });
   // Adapter lists can wait on a container that is not up; run them outside the serialized pass so they never delay
   // module publication or other connections' lists.
+  const adapterPending = new Set<Promise<void>>();
   const adapterRuns = (live: boolean, only: { module?: string; connection?: string }): Promise<void>[] => {
     if (!live || only.module !== undefined) return [];
     const runs: Promise<void>[] = [];
@@ -683,11 +695,12 @@ export function createToolHost(d: Deps): ToolHost {
         if (c.transport.kind !== "adapter" || (only.connection !== undefined && name !== only.connection)) continue;
         const r = d.registry.connection(name);
         if (!r) continue;
-        runs.push(
-          lane(name, () => refreshOne(name, r, { live })).catch((err: unknown) => {
-            log("error", "modhost", `refreshing ${name}'s tools failed`, err);
-          }),
-        );
+        const run = lane(name, () => refreshOne(name, r, { live })).catch((err: unknown) => {
+          log("error", "modhost", `refreshing ${name}'s tools failed`, err);
+        });
+        adapterPending.add(run);
+        void run.then(() => adapterPending.delete(run));
+        runs.push(run);
       }
     }
     return runs;
@@ -741,7 +754,8 @@ export function createToolHost(d: Deps): ToolHost {
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await serial(PASSES, async () => undefined);
+      // No adapter run starts after `stopped`; waiting for both lanes keeps dependencies open until every list settles.
+      await Promise.allSettled([serial(PASSES, async () => undefined), ...adapterPending]);
     },
   };
 }
