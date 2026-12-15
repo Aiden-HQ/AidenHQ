@@ -37,7 +37,7 @@ const SPEND_FLOOR_USD = 10;
 /** Ended outcomes (a refused effect or source item) are listed this long; open ones (poison, a gap) until resolved. */
 const DROPPED_MS = 7 * DAY;
 
-/** A module subscription with events waiting this long of kernel uptime is behind. */
+/** A module subscription with events waiting this long of delivery uptime is behind. */
 const LAG_MS = 10 * MIN;
 /** The most log events one waiting count reads, so a stale cursor cannot walk the whole log on every poll. */
 const WAITING_SCAN = 50_000;
@@ -200,18 +200,64 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
   return out;
 }
 
-/** The kernel's boot from its heartbeat, when the row records a boot at or before `now`; a future boot has no uptime to measure. */
-async function kernelBoot(tx: Tx, ws: string, now: Date): Promise<Date | null> {
-  const boot = z.object({ boot: z.date() }).safeParse((await tx.query("select boot from core.kernel_heartbeat where workspace_id = $1", [ws])).rows[0]);
-  return boot.success && boot.data.boot <= now ? boot.data.boot : null;
+/** The delivery uptime clock: it starts when the kernel's writers opened, less the host sleeps the heartbeat recorded. */
+type KernelClock = {
+  /** When the delivery clock started: the writers' opening time, else the boot an older kernel recorded. */
+  start: Date;
+  /** Host sleeps detected by the heartbeat, each ending at the beat that saw it. */
+  suspends: { at: Date; ms: number }[];
+};
+
+/** The kernel's delivery clock from its heartbeat, or null when there is none or it starts after `now` (no time to measure). */
+async function deliveryClock(tx: Tx, ws: string, now: Date): Promise<KernelClock | null> {
+  const row = z
+    .object({ boot: z.coerce.date(), writers_at: z.coerce.date().nullable(), suspends: z.array(z.object({ at: z.coerce.date(), ms: z.coerce.number() })) })
+    .safeParse(
+      (
+        await tx.query(
+          `select boot, writers_at,
+             coalesce((select jsonb_agg(jsonb_build_object('at', e->>'at', 'ms', coalesce((e->>'ms')::bigint, 0)) order by (e->>'at')::timestamptz)
+                       from jsonb_array_elements(events) e
+                       where e->>'kind' = 'suspend' and (e->>'at')::timestamptz <= $2), '[]'::jsonb) as suspends
+           from core.kernel_heartbeat where workspace_id = $1`,
+          [ws, now],
+        )
+      ).rows[0],
+    );
+  if (!row.success) return null;
+  const start = row.data.writers_at ?? row.data.boot;
+  if (start > now) return null;
+  return { start, suspends: row.data.suspends };
+}
+
+/** Host sleep time inside [from, to] from the heartbeat's suspend marks (`[at - ms, at]` is the sleep each beat saw). */
+function suspendedMs(suspends: KernelClock["suspends"], from: number, to: number): number {
+  let ms = 0;
+  for (const s of suspends) {
+    const end = Math.min(s.at.getTime(), to);
+    const start = Math.max(s.at.getTime() - s.ms, from);
+    if (end > start) ms += end - start;
+  }
+  return ms;
 }
 
 /**
- * The `feedLag` rule: an active subscription with events waiting over ten minutes of kernel uptime, and a subscription
- * retention overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event clamped to `boot`,
- * or when the gap was filed.
+ * Wall time `since` has waited on the delivery clock: waiting before the clock started (a downtime backlog or a held
+ * kernel) and host sleeps since do not count. `since` is the matching effective start (`now - elapsed`), not arrival.
  */
-function feedLag(readers: ModuleReader[], t: number, boot: Date | null): FeedLag[] {
+function deliveryWait(clock: KernelClock, since: Date, now: Date): { elapsed: number; since: Date } {
+  const from = Math.max(since.getTime(), clock.start.getTime());
+  const elapsed = Math.max(0, now.getTime() - from - suspendedMs(clock.suspends, from, now.getTime()));
+  return { elapsed, since: new Date(now.getTime() - elapsed) };
+}
+
+/**
+ * The `feedLag` rule: an active subscription with events waiting over ten minutes of delivery uptime, and a subscription
+ * retention overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event clamped to the
+ * clock's start and shifted past host sleeps, or when the gap was filed.
+ */
+function feedLag(readers: ModuleReader[], t: number, clock: KernelClock | null): FeedLag[] {
+  const now = new Date(t);
   const out: FeedLag[] = [];
   for (const r of readers) {
     if (r.state === "behind") out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.behindSince ?? r.oldest ?? new Date(t) });
@@ -220,10 +266,9 @@ function feedLag(readers: ModuleReader[], t: number, boot: Date | null): FeedLag
       // subscription has left events unread even when none of the checked ones matched yet.
       const since = r.oldest ?? (r.scan === "cut" ? r.cutSince : null);
       if (!since || (r.waiting === 0 && r.scan !== "cut")) continue;
-      // Waiting before this kernel booted did not happen on its clock: the wait begins at whichever is later.
-      const start = boot !== null && boot.getTime() > since.getTime() ? boot : since;
-      if (t - start.getTime() <= LAG_MS) continue;
-      out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, ...(r.scan === "cut" ? { scan: r.scan } : {}), since: start });
+      const wait = clock ? deliveryWait(clock, since, now) : { elapsed: t - since.getTime(), since };
+      if (wait.elapsed <= LAG_MS) continue;
+      out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, ...(r.scan === "cut" ? { scan: r.scan } : {}), since: wait.since });
     }
   }
   return out.sort((a, b) => a.since.getTime() - b.since.getTime());
@@ -266,11 +311,12 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
     of(r.module).why.push(`${r.handler} set aside ${r.count} event(s) it failed three times (replay them once fixed: the Board's Replay, or the settler's fleet_operate replay_events); the newest: ${r.why}`);
   }
   const head = await routed(tx, ws);
-  const boot = await kernelBoot(tx, ws, now);
+  const clock = await deliveryClock(tx, ws, now);
   const cutoff = new Date(now.getTime() - LAG_MS);
-  // While the kernel is younger than the lag bound no active subscription can lag yet, but one with an event older than
-  // the bound is still unread: recovery cannot be told, so mark its module unknown without scanning its backlog.
-  if (boot !== null && boot >= cutoff) {
+  // While the delivery clock is younger than the lag bound no active subscription can lag yet, but one with an event older
+  // than the bound is still unread: recovery cannot be told, so mark its module unknown without scanning its backlog.
+  const scanActive = clock === null || deliveryWait(clock, clock.start, now).elapsed > LAG_MS;
+  if (!scanActive) {
     const waiting = await tx.query(
       `select distinct s.module from core.subscriptions s
        where s.workspace_id = $1 and s.owner_kind = 'module' and s.state = 'active' and s.position < $2
@@ -281,14 +327,14 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
   }
   const old = await tx.query(
     `select s.id from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' and (s.state = 'behind' or (s.state = 'active' and s.position < $2
-       and ($4::timestamptz is null or $4 < $3)
+       and $4
        and exists (select 1 from events.log e where e.workspace_id = s.workspace_id and e.position > s.position and e.position <= $2 and e.at < $3)))`,
-    [ws, head.toString(), cutoff, boot],
+    [ws, head.toString(), cutoff, scanActive],
   );
   const ids = old.rows.map((r) => z.string().parse(r.id));
   if (!ids.length) return out;
   const readers = await moduleReaders(tx, ws, gate, ids);
-  const lagging = new Map(feedLag(readers, now.getTime(), boot).map((r) => [r.subscription, r]));
+  const lagging = new Map(feedLag(readers, now.getTime(), clock).map((r) => [r.subscription, r]));
   for (const r of readers) {
     const [, module = "", handler = ""] = r.reader.split(":");
     if (r.state === "behind") of(module).why.push(`${handler} stopped behind a retention gap (since ${(r.behindSince ?? now).toISOString()}): resync it on the Board`);
@@ -439,7 +485,7 @@ function spendSpike(byDay: Map<string, number>, now: Date) {
 
 export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: ModuleGate & WorklistPorts } = {}): Promise<DetectorLists> {
   const before = (ms: number) => new Date(now.getTime() - ms);
-  const boot = await kernelBoot(tx, ws, now);
+  const clock = await deliveryClock(tx, ws, now);
   const ended = async (sinceMs: number, limit: number) =>
     (
       await tx.query(
@@ -596,7 +642,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     unanswered_chats: cut(unanswered),
     dead_events: cut(dead),
     routine_lag: cut(routineLag),
-    feed_lag: cut(feedLag(await moduleReaders(tx, ws, o.gate), now.getTime(), boot)),
+    feed_lag: cut(feedLag(await moduleReaders(tx, ws, o.gate), now.getTime(), clock)),
     stale_worklist: cut(await staleWorklist(o.gate ?? {}, now)),
     spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },
   };

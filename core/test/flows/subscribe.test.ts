@@ -841,7 +841,7 @@ test("a module with an event waiting over ten minutes gets one incident naming i
     expect(await incidentOf(s, "watcher")).toHaveLength(0);
   }));
 
-test("a backlog queued while the kernel was down waits ten minutes of uptime before one incident and closes once drained", () =>
+test("a backlog queued while the kernel was down or held waits ten minutes of delivery uptime before one incident and closes once drained", () =>
   run(async (s) => {
     const sub = await s.sub();
     const now = Date.now();
@@ -857,21 +857,23 @@ test("a backlog queued while the kernel was down waits ten minutes of uptime bef
     await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w1" }), at: new Date(now - 15 * 60_000) }));
     const draining = s.w.core.pass();
     await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
-    const boot = new Date(now - 5 * 60_000);
+    // Booted 25 minutes ago but held behind the reopen gate until 5 minutes ago: only the 5 minutes since writers opened count.
+    const boot = new Date(now - 25 * 60_000);
+    const opened = new Date(now - 5 * 60_000);
     await s.w.q(
-      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, '[]'::jsonb)
-       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
-      [s.w.ws, new Date(now), boot, 5 * 60_000],
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at) values ($1, $2, $3, $4, '[]'::jsonb, $5)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events, writers_at = excluded.writers_at`,
+      [s.w.ws, new Date(now), boot, 20 * 60_000, opened],
     );
-    // Five minutes of uptime: the fifteen minutes before the boot do not count, so no incident opens.
+    // Five minutes since writers opened: the twenty minutes before they did do not count, so no incident opens.
     await s.w.core.subscriptions.health();
     expect(await incidentOf(s, "watcher")).toHaveLength(0);
-    // Six minutes later: eleven minutes of uptime with the event still waiting, so one incident opens and names the boot as its wait start.
+    // Six minutes later: eleven minutes of delivery uptime with the event still waiting, so one incident opens naming writers' open.
     s.w.clock.frozenAt = now + 6 * 60_000;
     await s.w.core.subscriptions.health();
     const [open] = await incidentOf(s, "watcher");
     expect(open?.body).toContain("on_chat has 1 event(s) waiting");
-    expect(open?.body).toContain(`waiting since ${boot.toISOString()}`);
+    expect(open?.body).toContain(`waiting since ${opened.toISOString()}`);
     held.resolve();
     await draining;
     // Drained, but quiet for less than ten minutes since the incident opened.
@@ -899,8 +901,8 @@ test("a restart does not resolve an open lag incident while its backlog only wai
     await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
     const heartbeat = (at: Date, boot: Date) =>
       s.w.q(
-        `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, '[]'::jsonb)
-         on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
+        `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at) values ($1, $2, $3, $4, '[]'::jsonb, $3)
+         on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events, writers_at = excluded.writers_at`,
         [s.w.ws, at, boot, at.getTime() - boot.getTime()],
       );
     // Twelve minutes of uptime with the event waiting: one incident opens.
@@ -919,6 +921,45 @@ test("a restart does not resolve an open lag incident while its backlog only wai
     s.w.clock.frozenAt = restart + 11 * 60_000;
     await s.w.core.subscriptions.health();
     expect(await incidentOf(s, "watcher")).toHaveLength(0);
+  }));
+
+test("a host suspend while an event waits does not count as delivery uptime", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const now = Date.now();
+    s.w.clock.frozenAt = now;
+    const held = Promise.withResolvers<void>();
+    s.ref.handle = async (events) => {
+      if (ids(events).includes("w1")) await held.promise;
+      return [];
+    };
+    await s.send({ id: "w0" });
+    await drained(s, sub);
+    // Arrived a minute before a twenty-minute host sleep, so only a minute of delivery uptime passed on resume.
+    const opened = new Date(now - 30 * 60_000);
+    await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w1" }), at: new Date(now - 21 * 60_000) }));
+    const draining = s.w.core.pass();
+    await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    const sleep = { at: new Date(now).toISOString(), kind: "suspend", ms: 20 * 60_000 };
+    const beat = (at: Date) =>
+      s.w.q(
+        `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at) values ($1, $2, $3, 0, $4::jsonb, $5)
+         on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events, writers_at = excluded.writers_at`,
+        [s.w.ws, at, opened, JSON.stringify([sleep]), opened],
+      );
+    await beat(new Date(now));
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(0);
+    // Ten minutes of uptime later: one incident opens, reporting the wait from after the sleep.
+    const later = new Date(now + 10 * 60_000);
+    s.w.clock.frozenAt = later.getTime();
+    await beat(later);
+    await s.w.core.subscriptions.health();
+    const [open] = await incidentOf(s, "watcher");
+    expect(open?.body).toContain("on_chat has 1 event(s) waiting");
+    expect(open?.body).toContain(`waiting since ${new Date(later.getTime() - 11 * 60_000).toISOString()}`);
+    held.resolve();
+    await draining;
   }));
 
 // Replay of set-aside events: by the owner on the Board, and by the settler through fleet_operate.

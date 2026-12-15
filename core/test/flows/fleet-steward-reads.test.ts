@@ -396,7 +396,7 @@ test("fleet_status feed_lag finds a match past the scan bound and marks a cut sc
   expect(lists.feed_lag.items).toEqual([expect.objectContaining({ reader: "module:watcher:needle", waiting: 50_000, state: "active", scan: "cut", since: new Date(now.getTime() - 20 * 60_000) })]);
 }, 30_000);
 
-test("fleet_status feed_lag counts waiting only since the kernel booted, keeps retention gaps immediate, and keeps the old rule without a heartbeat", async () => {
+test("fleet_status feed_lag counts waiting on the delivery clock: writers open later than boot, host sleeps excluded, and stale heartbeats capped", async () => {
   // Held: no scheduler writes its own heartbeat over the fixture's.
   w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
   await w.tx((x) =>
@@ -412,30 +412,46 @@ test("fleet_status feed_lag counts waiting only since the kernel booted, keeps r
   const behind = String((await w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_behind'"))[0]?.id);
   await w.q("update core.subscriptions set state = 'behind' where id = $1", [behind]);
   await w.q("insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, at) values ($1, 'subscription', $2, 'window_expired', 'retention removed events this subscription had not read', $3)", [w.ws, `subscription:${behind}`, new Date(now.getTime() - 30 * 60_000)]);
-  const beat = (boot: Date) =>
+  const beat = (o: { at?: Date; boot: Date; writers?: Date | null; suspends?: { at: Date; ms: number }[] }) =>
     w!.q(
-      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, 0, '[]'::jsonb)
-       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
-      [w!.ws, now, boot],
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at) values ($1, $2, $3, 0, $4::jsonb, $5)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events, writers_at = excluded.writers_at`,
+      [w!.ws, o.at ?? now, o.boot, JSON.stringify((o.suspends ?? []).map((s) => ({ at: s.at.toISOString(), kind: "suspend", ms: s.ms }))), o.writers === undefined ? o.boot : o.writers],
     );
   const behindRow = { subscription: expect.any(String), reader: "module:watcher:on_behind", connection: "github", position: expect.any(String), waiting: 0, state: "behind" as const, since: new Date(now.getTime() - 30 * 60_000) };
   const oldRow = (since: Date) => ({ subscription: expect.any(String), reader: "module:watcher:on_old", connection: "github", position: expect.any(String), waiting: 1, state: "active" as const, since });
   // No heartbeat row: the old wall-clock rule lists the 15-minute-old event.
   let s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
   expect(s.feed_lag.items).toEqual([behindRow, oldRow(old)]);
-  // Booted five minutes ago: the wait counts only five minutes of uptime, so the active backlog is quiet while the retention gap stays listed.
-  const boot = new Date(now.getTime() - 5 * 60_000);
-  await beat(boot);
+  // A heartbeat row from an older kernel (no writers_at) falls back to its recorded boot.
+  await beat({ boot: new Date(now.getTime() - 5 * 60_000), writers: null });
   s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
   expect(s.feed_lag.items).toEqual([behindRow]);
-  // More than ten minutes of uptime: the backlog raises, its wait and `since` counted from boot.
-  await beat(new Date(now.getTime() - 11 * 60_000));
+  await beat({ boot: new Date(now.getTime() - 11 * 60_000), writers: null });
   s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
   expect(s.feed_lag.items).toEqual([behindRow, oldRow(new Date(now.getTime() - 11 * 60_000))]);
-  // A heartbeat from after the read (a clock set back): no uptime to measure, so the old rule applies.
-  await beat(new Date(now.getTime() + 5 * 60_000));
+  // Booted 25 minutes ago but held behind the reopen gate until 5 minutes ago: only the time since writers opened counts.
+  await beat({ boot: new Date(now.getTime() - 25 * 60_000), writers: new Date(now.getTime() - 5 * 60_000) });
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([behindRow]);
+  await beat({ boot: new Date(now.getTime() - 25 * 60_000), writers: new Date(now.getTime() - 11 * 60_000) });
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([behindRow, oldRow(new Date(now.getTime() - 11 * 60_000))]);
+  // A heartbeat from after the read (a clock set back): no time to measure, so the old rule applies.
+  await beat({ boot: new Date(now.getTime() + 5 * 60_000) });
   s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
   expect(s.feed_lag.items).toEqual([behindRow, oldRow(old)]);
+  // Two host sleeps between arrival (15 minutes ago) and now leave 7 minutes of delivery uptime: quiet.
+  const open = new Date(now.getTime() - 25 * 60_000);
+  const sleeps = [{ at: new Date(now.getTime() - 12 * 60_000), ms: 3 * 60_000 }, { at: now, ms: 5 * 60_000 }];
+  await beat({ boot: open, writers: open, suspends: sleeps });
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([behindRow]);
+  // Four minutes of uptime later: 11 minutes of delivery uptime, reported from the shifted start.
+  const later = new Date(now.getTime() + 4 * 60_000);
+  await beat({ at: later, boot: open, writers: open, suspends: sleeps });
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, later));
+  expect(s.feed_lag.items).toEqual([behindRow, oldRow(new Date(later.getTime() - 11 * 60_000))]);
 }, 30_000);
 
 test("fleet_status's reject_loops: 5 refusals of one tool on a task, quiet an hour, with nothing let through or said since; review_stalls: a write with the reviewer over 15 minutes", async () => {
