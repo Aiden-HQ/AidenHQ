@@ -12,6 +12,7 @@ import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import type { Vault } from "./moddb.ts";
+import { ListPage, type Listed } from "./tool-list.ts";
 
 /** Where a connection's adapter listens; the updater places adapters in phase 7, tests and the dev host pass their own. */
 export type AdapterAt = { service: string; url: string };
@@ -51,6 +52,8 @@ type AdapterClient = Executor & {
   status: NonNullable<Executor["status"]>;
   /** One read tool of an adapter connection, over MCP with the adapter's own bearer; an adapter that cannot be reached is a failure, never a retry. */
   read(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>;
+  /** The adapter's complete tools/list, or undefined when it can't be had whole; never a partial list. */
+  list(connection: string, timeoutMs?: number): Promise<Listed[] | undefined>;
   /** The files an adapter for `service` is given (phase 7 mounts them read-only); created at first use. */
   keys(service: string): { publicKey: string; bearer: string };
 };
@@ -65,6 +68,10 @@ const READ_MS = 30_000;
 const PAIR_READ_MS = 15_000;
 const PAIR_START_MS = 60_000;
 const SETTLE_POLL_MS = 1_000;
+
+function adapterTransport(url: string, bearer: string): StreamableHTTPClientTransport {
+  return new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization: `Bearer ${bearer}` } } });
+}
 
 const WriteRow = z.object({
   connection: z.string(),
@@ -88,7 +95,7 @@ const mcpCall: AdapterCall = async (c) => {
   const client = new Client({ name: "aidenhq-kernel", version: "1" });
   // Opening the session is bounded by the same deadline; it sends no tool call, so a failure here sent nothing.
   try {
-    await within(client.connect(new StreamableHTTPClientTransport(new URL(c.url), { requestInit: { headers: { authorization: `Bearer ${c.bearer}` } } })), c.timeoutMs, () => {
+    await within(client.connect(adapterTransport(c.url, c.bearer)), c.timeoutMs, () => {
       throw new Error("timed out opening the session");
     });
   } catch (err) {
@@ -214,6 +221,37 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     return rows[0] === undefined ? undefined : WriteRow.parse(rows[0]);
   }
 
+  // The adapter's complete tools/list, page by page (at most 50), with the adapter's own bearer. Any failure returns
+  // undefined, so an unreachable or partial list never reaches the catalog.
+  async function list(connection: string, timeoutMs = READ_MS): Promise<Listed[] | undefined> {
+    const at = o.locate(connection);
+    if (!at) return undefined;
+    const deadline = now() + timeoutMs;
+    if (deadline <= now()) return undefined;
+    const client = new Client({ name: "aidenhq-kernel", version: "1" });
+    try {
+      await within(client.connect(adapterTransport(at.url, bearer(at.service))), deadline - now(), () => {
+        throw new Error("timed out opening the session");
+      });
+      const tools: Listed[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; ; page++) {
+        if (page >= 50) return undefined;
+        const left = deadline - now();
+        if (left <= 0) return undefined;
+        const result = await client.request({ method: "tools/list", params: cursor ? { cursor } : {} }, ListPage, { timeout: left });
+        tools.push(...result.tools);
+        cursor = result.nextCursor;
+        if (!cursor) return tools;
+      }
+    } catch {
+      return undefined;
+    } finally {
+      // ignore: closing the session cannot change the list's outcome
+      await client.close().catch(() => undefined);
+    }
+  }
+
   // One pairing call. The adapter's tool error is words made for the owner; a call that could not be made says so.
   async function pairCall<T>(connection: string, tool: string, args: Record<string, unknown>, answer: z.ZodType<T>, timeoutMs: number): Promise<T | Refusal> {
     const at = o.locate(connection);
@@ -251,6 +289,8 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       const r = await call({ url: at.url, bearer: bearer(at.service), tool, args, timeoutMs: timeout ?? READ_MS });
       return "result" in r ? { ok: true, result: r.result } : { ok: false, error: r.error };
     },
+
+    list,
 
     async execute(w) {
       const p = await prepare(w).catch((err: unknown) => ({ error: `the send could not be prepared: ${errText(err)}` }));

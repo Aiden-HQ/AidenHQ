@@ -228,13 +228,38 @@ export const modelToolName = (connection: string, tool: string) => `${connection
 
 // One converted validator per distinct schema text, so a schema is compiled once however often its tool is called.
 const validators = new Map<string, z.ZodType | { unreadable: string }>();
+// JSON Schema patterns are ECMA-262 regexes; Zod 4 compiles them without `u`, so unicode property escapes match literal text.
+function unicodePatterns(value: unknown, seen = new WeakSet<object>()): void {
+  if (value === null || typeof value !== "object" || value instanceof RegExp || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) unicodePatterns(item, seen);
+    return;
+  }
+  if (!isMap(value)) return;
+  const zod = value._zod;
+  const def = isMap(zod) && isMap(zod.def) ? zod.def : undefined;
+  if (def && def.check === "string_format" && def.format === "regex" && def.pattern instanceof RegExp) {
+    const pattern = def.pattern;
+    if (!pattern.flags.includes("u")) {
+      try {
+        def.pattern = new RegExp(pattern.source, `${pattern.flags}u`);
+      } catch {
+        // A legacy pattern that is valid only without `u` keeps its original regex.
+      }
+    }
+  }
+  for (const item of Object.values(value)) unicodePatterns(item, seen);
+}
 /** The validator for a tool's JSON input schema, or why it cannot be read. The loop and the module host share it. */
 export function inputValidator(schema: Record<string, unknown>): z.ZodType | { unreadable: string } {
   const key = JSON.stringify(schema);
   let v = validators.get(key);
   if (v === undefined) {
     try {
-      v = z.fromJSONSchema(schema);
+      const compiled = z.fromJSONSchema(schema);
+      unicodePatterns(compiled);
+      v = compiled;
     } catch (err) {
       v = { unreadable: `its input schema cannot be read (${err instanceof Error ? err.message.slice(0, 200) : "unreadable"})` };
     }

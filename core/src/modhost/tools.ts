@@ -18,6 +18,7 @@ import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-chec
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { reportStatus, STATUS_COLS, StatusRow } from "./status.ts";
+import { Listed, ListPage } from "./tool-list.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
 import type { CallBy, InvokeResult, LiveCall, Workers } from "./workers.ts";
 
@@ -54,12 +55,12 @@ type ToolHost = {
   // instead of asking vendors, so a start applies a known drift before it serves anything.
   // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
   // `connection`: that one connection's list.
-  refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
+  refresh(o?: { live?: boolean; module?: string; connection?: string }): Promise<void>;
   /** `refresh({ live: true, module })` whose failure rejects, for a publication that must not report ready on an old catalog. */
   refreshStrict(module: string): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; ownerRepos?: () => string[]; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; ownerRepos?: () => string[]; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }>; adapterList?: (connection: string, timeoutMs?: number) => Promise<Listed[] | undefined> };
 
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
 /** A result an agent is handed, at most MAX_RESULT bytes: over it, the notice that the call ran. */
@@ -71,15 +72,6 @@ export const servedBy = (registry: Pick<Registry, "connection">, connection: str
 export const capBytes = <T>(v: T, c: { connection: string; tool: string }): T | string => (sizeOf(v) > MAX_RESULT ? oversized(c.connection, c.tool, sizeOf(v)) : v);
 const RenderRow = z.object({ signs: z.string().nullable(), sends: z.object({ verify: Verify.optional() }).loose().nullable() });
 const ToolRow = z.object({ sends: z.object({ refuse: z.string().optional() }).nullable(), input_schema: z.unknown() });
-// An upstream tool as tools/list gives it, and as a worker's `hook:tools` declares its own.
-const Listed = z.object({
-  name: z.string(),
-  description: z.string().optional(),
-  inputSchema: z.unknown().optional(),
-  annotations: z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional() }).loose().optional(),
-});
-type Listed = z.infer<typeof Listed>;
-const ListPage = z.object({ tools: z.array(z.unknown()), nextCursor: z.string().optional() });
 const Declared = z.record(z.string(), z.record(z.string(), z.object({ description: z.string().optional(), input_schema: z.unknown().optional() })));
 
 // What a read that gave no answer says, in the vendor's or the kernel's words.
@@ -188,12 +180,7 @@ export async function listAll(mcp: Pick<Mcp, "request">, connection: string): Pr
     const r = await mcp.request(connection, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
     const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
     if (!p?.success) return undefined;
-    // One unreadable entry makes the whole list unusable, never a shorter one.
-    for (const t of p.data.tools) {
-      const l = Listed.safeParse(t);
-      if (!l.success) return undefined;
-      tools.push(l.data);
-    }
+    tools.push(...p.data.tools);
     cursor = p.data.nextCursor;
     if (!cursor) return tools;
   }
@@ -550,8 +537,8 @@ export function createToolHost(d: Deps): ToolHost {
     }
   };
 
-  // One connection's tool list: the vendor's complete tools/list for MCP, or the worker's `hook:tools` for code
-  // connections. Undefined when it can't be had whole, so a partial list never counts as the vendor's.
+  // One connection's tool list: the vendor's complete tools/list for MCP, the adapter's complete tools/list, or the
+  // worker's `hook:tools` for code connections. Undefined when it can't be had whole, so a partial list never counts.
   async function listOf(name: string, { module: m, decl: c, raw }: ResolvedConnection, timeoutMs?: number): Promise<Listed[] | "no_list" | undefined> {
     if (c.transport.kind === "mcp") {
       const tools = await listAll(d.mcp, name);
@@ -560,7 +547,8 @@ export function createToolHost(d: Deps): ToolHost {
       return tools.filter((t) => !deny?.test(t.name));
     }
     if (raw) return RAW_TOOLS;
-    if (!m.bundle || c.transport.kind === "adapter") return undefined;
+    if (c.transport.kind === "adapter") return d.adapterList?.(name, timeoutMs);
+    if (!m.bundle) return undefined;
     const r = await d.workers.invoke(m.name, "hook:tools", {}, timeoutMs ?? timeoutOf(name), {});
     // The hook is optional: a module with none keeps its stored schemas, and that is not a list that failed to load.
     if ("error" in r && r.error === "no_handler") return "no_list";
@@ -591,14 +579,22 @@ export function createToolHost(d: Deps): ToolHost {
     await reportStatus(tx, d.ws, name, { status: was.status, problem, ...(got.rows[0].unbound === true ? { unbound: true as const } : {}), lines: lines.length ? lines : null, keepSuccess: true });
   }
 
+  // A list read against a revision the registry has replaced (or a connection it no longer resolves the same way) is discarded.
+  const currentRevision = (name: string, r: ResolvedConnection): boolean => {
+    const now = d.registry.connection(name);
+    return now !== undefined && now.module === r.module && now.transport === r.transport;
+  };
+
   async function refreshOne(name: string, r: ResolvedConnection, o: { live: boolean; deadline?: number }): Promise<void> {
     const { module: m, decl: c } = r;
     const { live, deadline } = o;
     const vendor = c.transport.kind === "mcp";
+    const adapter = c.transport.kind === "adapter";
     // A worker's list is local module code, not a vendor: read it in the non-live pass so its schemas land before start
     // returns. That pass is bounded by `deadline`; a list it could not read leaves the tools unavailable until a refresh.
     const startupLeft = !live && c.transport.kind === "worker" && deadline !== undefined ? Math.min(timeoutOf(name), deadline - Date.now()) : undefined;
     const got = (live || c.transport.kind === "worker") && (startupLeft === undefined || startupLeft > 0) ? await listOf(name, r, startupLeft) : undefined;
+    if (!currentRevision(name, r)) return;
     const listedNow = Array.isArray(got) ? got : undefined;
     const noList = got === "no_list";
     await d.store.tx(async (tx) => {
@@ -607,6 +603,7 @@ export function createToolHost(d: Deps): ToolHost {
       // At start the vendor's last complete list is checked against today's manifest before anything is served.
       const listed = listedNow ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
       const heldRows = await tx.query("select tool, drift, input_schema from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
+      if (!currentRevision(name, r)) return;
       const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
       const stored = new Map(heldRows.rows.map((r): [string, unknown] => [String(r.tool), r.input_schema]));
       if (listed) {
@@ -632,15 +629,16 @@ export function createToolHost(d: Deps): ToolHost {
             const own = isMap(props.account) ? Object.fromEntries(Object.entries(props.account).filter(([k]) => k !== "x-aidenhq")) : props.account;
             schema = { ...schema, properties: { ...props, account: vendorOwn ? own : SELECTOR } };
           }
-          // A vendor's last schema stands while it lists none; a worker's complete list is the whole truth, and a tool it
-          // lists with no schema takes the catalog's default.
-          const current = vendor ? (schema ?? stored.get(t.tool)) : (schema ?? { type: "object" });
+          // A vendor's or adapter's last schema stands while it lists none; a worker's complete list is the whole truth, and
+          // a tool it lists with no schema takes the catalog's default.
+          const current = vendor || adapter ? (schema ?? stored.get(t.tool)) : (schema ?? { type: "object" });
           // A tool a model can't call (its name, or a schema that can't be read) is unavailable, with the reason.
           const off = why ?? toolUnavailable(name, t.tool, current);
           rows.push({ tool: t.tool, drift: off ?? null, description: [lead, up?.description].filter(Boolean).join("\n\n"), schema: JSON.stringify(current ?? { type: "object" }) });
         }
         // One statement for the connection's tools, not one per tool.
         if (rows.length) {
+          if (!currentRevision(name, r)) return;
           await tx.query(
             `update core.tools t set drift = r.drift, description = r.description, input_schema = r.schema::jsonb
                from unnest($3::text[], $4::text[], $5::text[], $6::text[]) as r(tool, drift, description, schema)
@@ -664,6 +662,7 @@ export function createToolHost(d: Deps): ToolHost {
           if (off || !vendor) flagged.push({ tool: t.tool, drift: off ?? null });
         }
         if (flagged.length) {
+          if (!currentRevision(name, r)) return;
           await tx.query(
             "update core.tools t set drift = r.drift from unnest($3::text[], $4::text[]) as r(tool, drift) where t.workspace_id = $1 and t.connection = $2 and t.tool = r.tool",
             [d.ws, name, flagged.map((f) => f.tool), flagged.map((f) => f.drift)],
@@ -685,11 +684,36 @@ export function createToolHost(d: Deps): ToolHost {
     serial(PASSES, async () => {
       if (!stopped) await pass(true, { module }, true);
     });
-  const refresh = (o: { live: boolean; module?: string; connection?: string } = { live: true }): Promise<void> => {
-    if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(o.live, { connection: o.connection }).catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err));
-    return serial(PASSES, async () => {
-      if (!stopped) await pass(o.live, o.module === undefined ? {} : { module: o.module });
-    }).catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err));
+  // Adapter lists can wait on a container that is not up; run them outside the serialized pass so they never delay
+  // module publication or other connections' lists.
+  const adapterPending = new Set<Promise<void>>();
+  const adapterRuns = (live: boolean, only: { module?: string; connection?: string }): Promise<void>[] => {
+    if (!live || only.module !== undefined) return [];
+    const runs: Promise<void>[] = [];
+    for (const m of d.registry.modules.values()) {
+      for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
+        if (c.transport.kind !== "adapter" || (only.connection !== undefined && name !== only.connection)) continue;
+        const r = d.registry.connection(name);
+        if (!r) continue;
+        const run = lane(name, () => refreshOne(name, r, { live })).catch((err: unknown) => {
+          log("error", "modhost", `refreshing ${name}'s tools failed`, err);
+        });
+        adapterPending.add(run);
+        void run.then(() => adapterPending.delete(run));
+        runs.push(run);
+      }
+    }
+    return runs;
+  };
+  const refresh = (o: { live?: boolean; module?: string; connection?: string } = {}): Promise<void> => {
+    const live = o.live ?? true;
+    if (stopped) return Promise.resolve();
+    const only = { ...(o.module === undefined ? {} : { module: o.module }), ...(o.connection === undefined ? {} : { connection: o.connection }) };
+    const adapters = adapterRuns(live, only);
+    const run = o.connection !== undefined ? pass(live, only) : serial(PASSES, async () => {
+      if (!stopped) await pass(live, only);
+    });
+    return Promise.all([run.catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err)), ...adapters]).then(() => undefined);
   };
   async function pass(live: boolean, only: { module?: string; connection?: string } = {}, strict = false): Promise<void> {
     // The startup pass waits on worker hooks before prepared: bound it, so a broken module's hook cannot hold the kernel
@@ -700,6 +724,7 @@ export function createToolHost(d: Deps): ToolHost {
       if (only.module !== undefined && m.name !== only.module) continue;
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
         if (only.connection !== undefined && name !== only.connection) continue;
+        if (live && c.transport.kind === "adapter") continue;
         // Only the connections whose tools the revision's worker lists; vendors' lists stay on the background refresh.
         if (only.module !== undefined && (c.transport.kind === "mcp" || c.transport.kind === "adapter")) continue;
         const r = d.registry.connection(name);
@@ -729,7 +754,8 @@ export function createToolHost(d: Deps): ToolHost {
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await serial(PASSES, async () => undefined);
+      // No adapter run starts after `stopped`; waiting for both lanes keeps dependencies open until every list settles.
+      await Promise.allSettled([serial(PASSES, async () => undefined), ...adapterPending]);
     },
   };
 }
