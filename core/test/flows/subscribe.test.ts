@@ -28,13 +28,13 @@ async function setup(o: { review?: ReviewHook; workMs?: number } = {}) {
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
   // `writeMs`: how long each write takes the vendor.
-  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> }; writeMs: number } = { handle: async () => [], calls: { tools: {} }, writeMs: 0 };
+  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> }; writeMs: number; outcome?: Awaited<ReturnType<Executor["execute"]>> } = { handle: async () => [], calls: { tools: {} }, writeMs: 0 };
   const executor: Executor = {
     execute: async (c) => {
       // sleep: a slow vendor is the behaviour under test.
       if (ref.writeMs) await new Promise((r) => setTimeout(r, ref.writeMs));
       sent.push({ tool: c.tool, args: c.args });
-      return { outcome: "delivered", result: { ok: true } };
+      return ref.outcome ?? { outcome: "delivered", result: { ok: true } };
     },
   };
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
@@ -497,6 +497,21 @@ test("a call that names a ref comes back to its module as one call.outcome recei
     await s.w.q("update core.subscriptions set position = 0 where id = $1", [sub]);
     await drained(s, sub);
     expect(await receipts()).toHaveLength(2);
+  }));
+
+test("an unknown named call keeps its refused disposition unless its module retries it", () =>
+  run(async (s) => {
+    await s.writer(["post"]);
+    const sub = await s.ownSub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: {}, ref: "run-1" }));
+    // The watcher does not retry an unknown outcome: the lost call stays a refused effect for operators to see.
+    s.ref.outcome = { outcome: "unknown", why: "the answer was lost" };
+    await s.emitOwn("d1");
+    await drained(s, sub);
+    expect(await s.refused()).toEqual([`watcher.on_due: ${CONN} post delivery unknown`]);
+    // Its module still hears how its call ended, as a `call.outcome` receipt.
+    const outcomes = (await s.w.q("select body from events.log where kind = 'call.outcome'")).map((r) => r.body);
+    expect(outcomes).toEqual([expect.objectContaining({ ref: "run-1", connection: CONN, tool: "post", outcome: "unknown" })]);
   }));
 
 test("a named call still being sent holds its batch with no try counted, and its outcome comes once the write settles", () =>

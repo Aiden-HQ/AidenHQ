@@ -7,7 +7,7 @@ import { checkSummary, checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECK
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
-import { publicTerms, signedClean } from "./product.ts";
+import { proveProductIssue, publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
 import { RateLimitedRead } from "./rate.ts";
 import { sweepable, sweepView } from "./sweep.ts";
@@ -1065,9 +1065,10 @@ export type Proof = { state: "delivered"; result: unknown } | { state: "failed" 
  * What a write whose answer was lost did (`hook:status`).
  * - An open: the PR open from its branch into its repository whose body carries this write's own mark.
  * - A merge: the PR merged at its head with this write's own mark in its merge commit.
+ * - A product issue report: this write's signed report on the issue or comment its plan names, or on one found by fingerprint.
  * Anything else (not there yet, merged by anyone else, a commit that can't be read) is unknown; any other write has no proof.
  */
-export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<Proof> {
+export async function proveWrite(tool: string, args: unknown, rendered: unknown, c: Ctx): Promise<Proof> {
   if (tool === "pr_open") {
     const a = Opened.safeParse(args);
     // The mark appended last is this write's, whatever an earlier description copied in carries.
@@ -1077,6 +1078,10 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
     const pr = (await branchRef(c.gh, owner, name, a.data.head))?.associatedPullRequests.nodes[0];
     const ours = pr && pr.baseRepository.nameWithOwner.toLowerCase() === `${owner}/${name}`.toLowerCase() && pr.body.includes(mark);
     return ours ? { state: "delivered", result: { number: pr.number, html_url: pr.url } } : { state: "unknown" };
+  }
+  if (tool === "github_product_issue") {
+    const proof = await proveProductIssue(args, rendered, c);
+    return proof ? { state: "delivered", result: proof } : { state: "unknown" };
   }
   if (tool !== "pr_merge") return { state: "unsupported" };
   const a = mergeInput.safeParse(args);

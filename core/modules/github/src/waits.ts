@@ -2,6 +2,7 @@ import { deliverBatch, z, type HostApi } from "@aidenhq/core-sdk";
 import { parseRef, ref, Refused, splitRepo, type GitHub } from "./client.ts";
 import { feedWatches } from "./source-op.ts";
 import { read, type Ctx, type Read } from "./tool.ts";
+import { onProblemOutcome } from "./upgrade.ts";
 
 // `github_wait`: the task waits for a pull request or issue to close (a merge is a close), for a commit to reach the default
 // branch, or (`until: "deployed"`) for the live deploy to carry a commit or a merged pull request. The feed event that ends it (a
@@ -162,7 +163,17 @@ const Ev = z.object({
   position: z.string(),
   kind: z.string(),
   at: z.string().optional(),
-  body: z.object({ resource: z.string(), data: z.object({ number: z.number().int().optional(), merged: z.boolean().optional(), change: z.string().optional(), state_reason: z.string().nullable().optional(), closed_at: z.string().optional(), after: z.string().optional(), commits: z.array(z.string()).optional() }).loose().optional() }).loose(),
+  body: z
+    .object({
+      resource: z.string().optional(),
+      data: z.object({ number: z.number().int().optional(), merged: z.boolean().optional(), change: z.string().optional(), state_reason: z.string().nullable().optional(), closed_at: z.string().optional(), after: z.string().optional(), commits: z.array(z.string()).optional() }).loose().optional(),
+      position: z.string().optional(),
+      ref: z.string().optional(),
+      connection: z.string().optional(),
+      tool: z.string().optional(),
+      outcome: z.string().optional(),
+    })
+    .loose(),
 });
 const Deploy = z.object({
   position: z.string(),
@@ -187,25 +198,31 @@ async function wakeFlipped(q: Query, position: string, repo: string, flipped: Re
  * them; a push of the default branch (the feed's, which lists its commits) ends the commit waits on any commit it brought. */
 export function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
   return deliverBatch(ctx, eventsOf(input, Ev), stored, async (e, { query: q }) => {
+    if (e.kind === "call.outcome") {
+      await onProblemOutcome(q, e.body);
+      return [];
+    }
+    const resource = e.body.resource;
+    if (resource === undefined) return [];
     const d = e.body.data;
     const closes = e.kind === "pull_request.closed" || e.kind === "issues.closed" || (e.kind === "codehost.pr_changed" && (d?.change === "merged" || d?.change === "closed"));
     const effects: Effect[] = [];
     if (closes && d?.number !== undefined) {
-      const repo = e.body.resource.toLowerCase();
+      const repo = resource.toLowerCase();
       const pr = e.kind !== "issues.closed";
       const merged = e.kind === "pull_request.closed" ? d.merged === true : d.change === "merged";
       // A close the feed delivers late, from before a wait was armed (the item reopened meanwhile), is not that wait's end.
       // GitHub's times are whole seconds, so a close in the second a wait was armed counts; with no close time, the event's logged time.
       const when = [d.closed_at, e.at].map((t) => (t && !Number.isNaN(Date.parse(t)) ? new Date(t) : null)).find((t) => t !== null) ?? null;
       const rows = (await q("delete from task_waits where repo = $1 and number = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, d.number, when])).rows;
-      for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: said(e.body.resource, d.number, { merged, reason: d.state_reason, pr }), wake: true });
+      for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: said(resource, d.number, { merged, reason: d.state_reason, pr }), wake: true });
       // A pull request waited on for its deploy: a merge makes the next settled deploy worth asking about (no comment: the deploy wakes it); a close without one ends it.
       if (pr && merged) {
         const flipped = (await q("update task_deploy_waits set ready = true where repo = $1 and ref = $2 and not ready and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task, ref", [repo, `#${d.number}`, when])).rows;
-        effects.push(...(await wakeFlipped(q, e.position, e.body.resource, flipped)));
+        effects.push(...(await wakeFlipped(q, e.position, resource, flipped)));
       } else if (pr) {
         const gone = (await q("delete from task_deploy_waits where repo = $1 and ref = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, `#${d.number}`, when])).rows;
-        for (const r of gone) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: `${said(e.body.resource, d.number, { merged, reason: d.state_reason, pr })} No deploy will carry it.`, wake: true });
+        for (const r of gone) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: `${said(resource, d.number, { merged, reason: d.state_reason, pr })} No deploy will carry it.`, wake: true });
       }
     }
     // Only the feed's push (the default branch's move, which lists the commits it brought) lands a commit there: an auto-deploying
@@ -213,11 +230,11 @@ export function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
     if (e.kind === "push" && d?.after && d.commits !== undefined) {
       // Any move that brought it ends the wait, whenever the feed logged it: a commit on the default branch stays there.
       const brought = [...new Set([...(d.commits ?? []), d.after].map((c) => c.toLowerCase()))];
-      const rows = (await q("delete from task_sha_waits w where repo = $1 and exists (select 1 from unnest($2::text[]) c where c like w.sha || '%') returning task, sha", [e.body.resource.toLowerCase(), brought])).rows;
-      for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: landed(e.body.resource, String(r.sha)), wake: true });
+      const rows = (await q("delete from task_sha_waits w where repo = $1 and exists (select 1 from unnest($2::text[]) c where c like w.sha || '%') returning task, sha", [resource.toLowerCase(), brought])).rows;
+      for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: landed(resource, String(r.sha)), wake: true });
       // A commit waited on for its deploy is now on the default branch: the next settled deploy is worth asking about.
-      const flipped = (await q("update task_deploy_waits w set ready = true where repo = $1 and not ready and ref not like '#%' and exists (select 1 from unnest($2::text[]) c where c like w.ref || '%') returning task, ref", [e.body.resource.toLowerCase(), brought])).rows;
-      effects.push(...(await wakeFlipped(q, e.position, e.body.resource, flipped)));
+      const flipped = (await q("update task_deploy_waits w set ready = true where repo = $1 and not ready and ref not like '#%' and exists (select 1 from unnest($2::text[]) c where c like w.ref || '%') returning task, ref", [resource.toLowerCase(), brought])).rows;
+      effects.push(...(await wakeFlipped(q, e.position, resource, flipped)));
     }
     return effects;
   });
