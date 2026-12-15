@@ -219,7 +219,9 @@ const storedCandidate = (e: StoredEvent) => ({
 });
 
 // A stored match decision pointing at an occurrence, without going through the matcher (a legacy wrong match).
-const seedStaleMatch = async (x: HostWorld, sourceId: string, e: StoredEvent) => {
+const seedStaleMatch = async (x: HostWorld, sourceId: string, e: StoredEvent, opts: { candidates?: StoredEvent[]; decidedBy?: "matcher" | "owner" } = {}) => {
+  const candidates = opts.candidates ?? [e];
+  const decidedBy = opts.decidedBy ?? "matcher";
   await x.db.owner.tx(async (t) => {
     await t.query(
       `insert into mod_meetings.meetings (id, title, start_at, end_at, attendees, dated) values ($1, $2, $3, $4, '[]', true)
@@ -227,9 +229,9 @@ const seedStaleMatch = async (x: HostWorld, sourceId: string, e: StoredEvent) =>
       [e.id, e.title, e.start, e.end],
     );
     await t.query(
-      `insert into mod_meetings.decisions (source_id, status, score, event_id, candidates, explanation, decided_by) values ($1, 'matched', 80, $2, $3, 'stale stored match', 'matcher')
+      `insert into mod_meetings.decisions (source_id, status, score, event_id, candidates, explanation, decided_by) values ($1, 'matched', 80, $2, $3, 'stale stored match', $4)
        on conflict (source_id) do update set status = excluded.status, score = excluded.score, event_id = excluded.event_id, candidates = excluded.candidates, explanation = excluded.explanation, decided_by = excluded.decided_by`,
-      [sourceId, e.id, JSON.stringify([storedCandidate(e)])],
+      [sourceId, e.id, JSON.stringify(candidates.map(storedCandidate)), decidedBy],
     );
     await t.query("delete from mod_meetings.meeting_sources where source_id = $1", [sourceId]);
     await t.query("insert into mod_meetings.meeting_sources (meeting_id, source_id) values ($1, $2) on conflict do nothing", [e.id, sourceId]);
@@ -498,6 +500,95 @@ test("valid stored matches keep short-circuiting for a late attachment, a late t
   await run(h, [{ tool: "meeting_resolve", args: { source_id: String(c?.source_id), choice: "pick 1" } }]);
   const [cm2] = await run(h, [{ tool: "meeting_match", args: { source_id: String(c?.source_id), calendar_status: "ok", events: [lastWeek, EVENT] } }]);
   expect(cm2).toMatchObject({ status: "matched", event_id: "evt-1" });
+}, 90_000);
+
+test("a first-time unattached document saved the day after its occurrence stays matched and can publish", async () => {
+  h = await fresh();
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-unattached-late" } }]);
+  const id = String(d?.source_id);
+  const event = cal({ id: "evt-unattached", title: "Cascade session", start: "2026-12-06T10:57:00Z", end: "2026-12-06T11:57:00Z" });
+  const hints = { title_guesses: ["Cascade session"], people: ["Dana Example"] };
+  const [matched] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [event], hints } }]);
+  expect(matched).toMatchObject({ status: "matched", event_id: "evt-unattached" });
+  // The next scan sends it to publish, not back to matching, and re-checking keeps the match with or without the calendar.
+  const [scan, again, noCalendar] = await run(h, [
+    { tool: "meetings_scan", args: {} },
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [event], hints } },
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "unavailable", events: [] } },
+  ]);
+  expect(((scan?.work ?? []) as Dict[]).find((w) => w.source_id === id)?.next_step).toMatch(/meeting_publish/);
+  expect(again).toMatchObject({ status: "matched", event_id: "evt-unattached" });
+  expect(noCalendar).toMatchObject({ status: "matched", event_id: "evt-unattached" });
+}, 90_000);
+
+test("an unattached candidate saved the day after its occurrence can be resolved from review", async () => {
+  h = await fresh();
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-unattached-review" } }]);
+  const id = String(d?.source_id);
+  const event = cal({ id: "evt-sync", title: "Cascade sync", start: "2026-12-06T10:57:00Z", end: "2026-12-06T11:57:00Z" });
+  const hints = { title_guesses: ["Cascade session"], people: [] };
+  const [review] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [event], hints } }]);
+  expect(review).toMatchObject({ status: "needs_review" });
+  const [resolved] = await run(h, [{ tool: "meeting_resolve", args: { source_id: id, choice: "pick 1" } }]);
+  expect(resolved).toMatchObject({ status: "matched", event_id: "evt-sync" });
+  const [pub] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } }]);
+  expect(pub).toMatchObject({ meeting_id: "evt-sync", state: "published" });
+}, 90_000);
+
+test("a stale carried match with no stored candidates stays pending when the calendar is unavailable again", async () => {
+  h = await fresh();
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(d?.source_id);
+  const stale = cal({ id: "evt-stale", title: "Launch review", start: "2026-12-06T06:00:00Z", end: "2026-12-06T06:45:00Z" });
+  await seedStaleMatch(h, id, stale, { candidates: [] });
+  const [first] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "unavailable", events: [] } }]);
+  expect(first).toMatchObject({ status: "pending" });
+  expect(await store(h, `select status, event_id from mod_meetings.decisions where source_id = '${id}'`)).toEqual([{ status: "unmatched", event_id: null }]);
+  // Retrying without the calendar must not revive the unlinked matched decision.
+  const [retry] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "unavailable", events: [] } }]);
+  expect(retry).toMatchObject({ status: "pending" });
+  expect(retry?.event_id).toBeUndefined();
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${id}'`)).toEqual([]);
+  // With the calendar back, a fitting event links and matches.
+  const [matched] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [cal(EVENT)] } }]);
+  expect(matched).toMatchObject({ status: "matched", event_id: "evt-1" });
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${id}'`)).toEqual([{ meeting_id: "evt-1" }]);
+}, 90_000);
+
+test("a stale owner match waits when the calendar is unavailable and returns to owner review, never auto-matching elsewhere", async () => {
+  h = await fresh();
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(d?.source_id);
+  const stale = cal({ id: "evt-stale", title: "Launch review", start: "2026-12-06T06:00:00Z", end: "2026-12-06T06:45:00Z" });
+  await seedStaleMatch(h, id, stale, { decidedBy: "owner" });
+  const [pending] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "unavailable", events: [] } }]);
+  expect(pending).toMatchObject({ status: "pending" });
+  expect(await store(h, `select status, event_id, decided_by from mod_meetings.decisions where source_id = '${id}'`)).toEqual([{ status: "needs_review", event_id: null, decided_by: "owner" }]);
+  const [retry] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "unavailable", events: [] } }]);
+  expect(retry).toMatchObject({ status: "pending" });
+  // A decisive scoring match still goes to the owner, because the earlier owner choice has not been confirmed for this calendar.
+  const [review] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [cal(EVENT)] } }]);
+  expect(review).toMatchObject({ status: "needs_review" });
+  expect(review?.event_id).toBeUndefined();
+  expect(((review?.candidates ?? []) as Dict[])[0]).toMatchObject({ event_id: "evt-1" });
+  const [resolved] = await run(h, [{ tool: "meeting_resolve", args: { source_id: id, choice: "pick 1" } }]);
+  expect(resolved).toMatchObject({ status: "matched", event_id: "evt-1" });
+}, 90_000);
+
+test("a running document whose stale title matched a later occurrence carries a correction to that occurrence", async () => {
+  h = await fresh();
+  const [v1] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-running-fix" } }]);
+  const first = String(v1?.source_id);
+  const early = cal({ id: "evt-running-early", title: "Cascade session", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z" });
+  const later = cal({ id: "evt-running-later", title: "Cascade session", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z" });
+  const hints = { title_guesses: ["Cascade session"], people: ["Dana Example"] };
+  const [matched] = await run(h, [{ tool: "meeting_match", args: { source_id: first, calendar_status: "ok", events: [early, later], hints } }]);
+  expect(matched).toMatchObject({ status: "matched", event_id: "evt-running-later" });
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-running-fix" } }]);
+  expect(String(v2?.source_id)).not.toBe(first);
+  // The correction is edited during the later occurrence: the stale title must not stop it carrying without the calendar.
+  const [carried] = await run(h, [{ tool: "meeting_match", args: { source_id: String(v2?.source_id), calendar_status: "unavailable", events: [], hints } }]);
+  expect(carried).toMatchObject({ status: "matched", event_id: "evt-running-later" });
 }, 90_000);
 
 for (const row of LEDGER_ROWS) {

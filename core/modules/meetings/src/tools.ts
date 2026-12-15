@@ -84,7 +84,8 @@ const occurrenceOf = (start: string, end: string, e?: CalendarEvent): Occurrence
 /**
  * Whether a source revision's own date/time evidence still fits an occurrence, using the rules `editOccurrences` applies:
  * a transcript is fixed to the occurrence its title date and start name; a running document with a stale title follows
- * its edit time; a first-ever late attachment keeps the occurrence its title and start name.
+ * its edit time; a first write saved within the lag keeps its titled occurrence even unattached, and a first-ever late
+ * attachment keeps a non-recurring occurrence its title and start name.
  */
 function occurrenceDateFit(s: Source, e: OccurrenceFit, cfg: MatchConfig): { valid: boolean; title: boolean; start: boolean; startMs: number; endMs: number } {
   const startMs = Date.parse(e.start);
@@ -124,9 +125,12 @@ function occurrenceFitsSource(s: Source, e: OccurrenceFit, cfg: MatchConfig): bo
   if (editDate !== s.hints.date_hint) {
     if (editFits) return true;
     if (!f.title || !f.start) return false;
+    const withinLag = editMs - f.endMs <= FIRST_WRITE_MAX_LAG_MS;
     // A carried occurrence has only its meeting row's times, so its attachment is unknown rather than absent.
-    if (e.attachments === undefined) return editMs - f.endMs <= FIRST_WRITE_MAX_LAG_MS;
-    return attached && (editMs - f.endMs <= FIRST_WRITE_MAX_LAG_MS || e.series_id === undefined);
+    if (e.attachments === undefined) return withinLag;
+    // A first write saved within the lag keeps its titled occurrence even unattached; beyond the lag only a first-ever
+    // attachment of a non-recurring occurrence does.
+    return withinLag || (attached && e.series_id === undefined);
   }
   return f.title && f.start && (editFits || editMs - f.endMs <= FIRST_WRITE_MAX_LAG_MS);
 }
@@ -430,10 +434,20 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const pinnedFits = !pinned || decisionFits(s, prior, cfg, { stored: storedOccurrence(prior, priorLinked), ...(a.calendar_status === "ok" ? { offered: a.events } : {}) });
     // The owner's choice, and a match already made, stand for this revision only while their occurrence still fits it.
     if (pinned && pinnedFits) return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
-    const staleDecision = pinned && !pinnedFits;
+    const staleDecision = pinned && !pinnedFits ? prior : undefined;
     // Without the calendar, a stale match waits for it; drop the stale link so the old occurrence cannot be published meanwhile.
     if (staleDecision && a.calendar_status === "unavailable") {
       await unlink(q, s.id);
+      // Invalidate the stored decision in the same transaction: a retry must answer pending, never matched without a link.
+      const staleTitle = staleDecision.candidates.find((c) => c.event_id === staleDecision.event_id)?.title ?? priorLinked?.title;
+      await saveDecision(q, {
+        source_id: s.id,
+        status: staleDecision.decided_by === "owner" ? "needs_review" : "unmatched",
+        score: staleDecision.score,
+        candidates: staleDecision.candidates,
+        explanation: `The stored match${staleTitle ? ` to "${staleTitle}"` : ""} no longer fits this revision and the calendar is unavailable; it will re-score when the calendar returns.`,
+        decided_by: staleDecision.decided_by,
+      });
       await setStatus(q, s.id, "pending", "calendar unavailable; retry later", true);
       return { source_id: s.id, status: "pending", note: "Calendar unavailable: not guessing. The source stays pending." };
     }
@@ -441,12 +455,15 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     // match carries forward however long after the meeting it is edited. A running document carries only while the edit fits.
     const transcript = meetDocKind(s.title) === "occurrence";
     const carry = staleDecision || awaitingOwner ? undefined : transcript ? await priorMeeting(q, s) : await carried(q, s);
-    const carryFits = carry === undefined || occurrenceTitleFits(s, occurrenceOf(carry.start, carry.end), cfg);
+    const edit = Date.parse(s.modified_at);
+    const fitsEdit = (e: { start: string; end: string }) => fitsWindow(edit, Date.parse(e.start), Date.parse(e.end));
+    // A transcript's title names its occurrence; a running document may keep an earlier occurrence's title, so its edit decides.
+    const carryFits =
+      carry === undefined ||
+      (transcript ? occurrenceTitleFits(s, occurrenceOf(carry.start, carry.end), cfg) : fitsEdit(carry) || occurrenceFitsSource(s, occurrenceOf(carry.start, carry.end), cfg));
     // The document moved on, and goes to scoring, when the edit time fits another offered occurrence that is the same meeting's
     // next one (its series or title), or that is any meeting at all while the edit no longer fits this one: a file reused for
     // the next day's meeting never rewrites the note already published from it. Otherwise the revision carries forward.
-    const edit = Date.parse(s.modified_at);
-    const fitsEdit = (e: { start: string; end: string }) => fitsWindow(edit, Date.parse(e.start), Date.parse(e.end));
     const sameMeeting = (e: CalendarEvent) => (carry?.series_id !== undefined && e.series_id === carry.series_id) || e.title.trim().toLowerCase() === carry?.title.trim().toLowerCase();
     const moved = !transcript && carry && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
     // Without the calendar, only a revision whose edit still fits that meeting carries; a transcript's correction
@@ -482,7 +499,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     let chosen = d.chosen ? events.get(d.chosen.event_id) : undefined;
     // A stale owner choice that re-scores back to the owner's event stays theirs; any other result goes to the owner for
     // review, never an automatic match under a different event.
-    const ownerChoice = staleDecision && prior?.decided_by === "owner" ? prior.event_id : undefined;
+    const ownerChoice = staleDecision?.decided_by === "owner" ? staleDecision.event_id : undefined;
     let ownerKept = false;
     let ownerReview = false;
     if (ownerChoice !== undefined && d.status === "matched" && d.chosen?.event_id === ownerChoice && chosen && eventFitsSource(s, chosen, cfg)) {
@@ -495,7 +512,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     }
     const finalEventId = d.status === "matched" && chosen ? chosen.id : undefined;
     // If re-scoring leaves the stale occurrence, drop only this source's link to it.
-    if (staleDecision && prior?.event_id !== undefined && finalEventId !== prior.event_id) await unlink(q, s.id);
+    if (staleDecision && staleDecision.event_id !== undefined && finalEventId !== staleDecision.event_id) await unlink(q, s.id);
     const explanation = ownerKept && prior ? prior.explanation : d.explanation;
     await saveDecision(q, { source_id: s.id, status: d.status, score: d.score, ...(finalEventId ? { event_id: finalEventId } : {}), candidates, explanation, decided_by: ownerKept || ownerReview ? "owner" : "matcher" });
     const empty = !hasUsableText(s.content);
