@@ -238,6 +238,41 @@ export async function retryTrial(w: W, module: string, agents: AgentId[]): Promi
   return filed;
 }
 
+/** This process's start on the kernel's wall clock: the monotonic clock's uptime backs it out of `now`. */
+function kernelStart(now: Date): Date {
+  return new Date(now.getTime() - process.uptime() * 1000);
+}
+
+/**
+ * Writes the kernel's heartbeat row: one per workspace at most a minute apart (`unconditional` writes at kernel start
+ * regardless), with `boot` and `uptime_ms` for suspend/restart evidence and two hours of `events` for a gap read late.
+ */
+async function writeKernelHeartbeat(store: Store, now: Date, boot: Date, o: { unconditional?: boolean } = {}): Promise<void> {
+  const uptime = Math.round(process.uptime() * 1000);
+  await store.pool.query(
+    `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events)
+     select w.id, $1::timestamptz, $2::timestamptz, $3::bigint, jsonb_build_array(jsonb_build_object('at', $1::timestamptz, 'kind', 'boot'))
+     from core.workspaces w
+     on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms,
+       events = (
+         with kept as (select e from jsonb_array_elements(core.kernel_heartbeat.events) e where (e->>'at')::timestamptz > excluded.at - interval '2 hours'),
+              added as (select jsonb_build_object('at', excluded.at, 'kind', 'boot') as e
+                        -- A restart is the one thing that sends the monotonic clock back down: process.uptime() is
+                        -- CLOCK_MONOTONIC and does not move while the host sleeps, so a sleep never drops it.
+                        where excluded.uptime_ms < core.kernel_heartbeat.uptime_ms
+                        union all
+                        -- A sleep (or a clock the host set back) moves boot forward by the time the monotonic clock did
+                        -- not see; wall time outrunning uptime by more than clock jitter is that same fact.
+                        select jsonb_build_object('at', excluded.at, 'kind', 'suspend')
+                        where excluded.boot > core.kernel_heartbeat.boot + interval '1 minute'
+                           or (excluded.at - core.kernel_heartbeat.at) - make_interval(secs => ((excluded.uptime_ms - core.kernel_heartbeat.uptime_ms) / 1000.0)::double precision) > interval '2 minutes')
+         select coalesce(jsonb_agg(e order by e->>'at'), '[]'::jsonb) from (select e from kept union all select e from added) u
+       )
+     ${o.unconditional ? "" : "where core.kernel_heartbeat.at < excluded.at - interval '1 minute'"}`,
+    [now, boot, uptime],
+  );
+}
+
 // `due` adds another module's due pass to this one loop (the source runner's spawns), and `retain` its hourly retention.
 export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolean; backstopMs?: number; owner?: Store; reconcile?: () => Promise<void>; due?: () => Promise<void>; retain?: () => Promise<void> } = {}) {
   const inWs: InWs = (ws, fn) =>
@@ -261,33 +296,15 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   // The kernel's own liveness, one row per workspace at most a minute apart: `boot` and `uptime_ms` let a fleet read see a
   // suspend (wall time grew while monotonic time did not) or a restart past the gap it is explaining. The two hours of
   // `events` keep that evidence for a gap the Steward reads late, after a later restart moved `boot` on.
-  const boot = new Date(deps.now().getTime() - process.uptime() * 1000);
+  const boot = kernelStart(deps.now());
+  // Resolves once this process's boot is recorded (unconditionally on the first pass): delivery health's first look waits on
+  // it, so a backlog queued while the kernel was down is not read against uptime the kernel never had.
+  let booted: (recorded: boolean) => void = () => undefined;
+  const ready = new Promise<boolean>((resolve) => (booted = resolve));
+  let bootRecorded = false;
   const beat = async () => {
     if (!minutely.beat()) return;
-    const now = deps.now();
-    const uptime = Math.round(process.uptime() * 1000);
-    await store.pool.query(
-      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events)
-       select w.id, $1::timestamptz, $2::timestamptz, $3::bigint, jsonb_build_array(jsonb_build_object('at', $1::timestamptz, 'kind', 'boot'))
-       from core.workspaces w
-       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms,
-         events = (
-           with kept as (select e from jsonb_array_elements(core.kernel_heartbeat.events) e where (e->>'at')::timestamptz > excluded.at - interval '2 hours'),
-                added as (select jsonb_build_object('at', excluded.at, 'kind', 'boot') as e
-                          -- A restart is the one thing that sends the monotonic clock back down: process.uptime() is
-                          -- CLOCK_MONOTONIC and does not move while the host sleeps, so a sleep never drops it.
-                          where excluded.uptime_ms < core.kernel_heartbeat.uptime_ms
-                          union all
-                          -- A sleep (or a clock the host set back) moves boot forward by the time the monotonic clock did
-                          -- not see; wall time outrunning uptime by more than clock jitter is that same fact.
-                          select jsonb_build_object('at', excluded.at, 'kind', 'suspend')
-                          where excluded.boot > core.kernel_heartbeat.boot + interval '1 minute'
-                             or (excluded.at - core.kernel_heartbeat.at) - make_interval(secs => ((excluded.uptime_ms - core.kernel_heartbeat.uptime_ms) / 1000.0)::double precision) > interval '2 minutes')
-           select coalesce(jsonb_agg(e order by e->>'at'), '[]'::jsonb) from (select e from kept union all select e from added) u
-         )
-       where core.kernel_heartbeat.at < excluded.at - interval '1 minute'`,
-      [now, boot, uptime],
-    );
+    await writeKernelHeartbeat(store, deps.now(), boot);
   };
 
   const due = async () => {
@@ -476,6 +493,18 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   const loop = serialPass(
     "scheduler",
     async () => {
+      // The first write records this boot regardless of the minutely spacing; a bounded step keeps a slow write from
+      // holding the rest of the pass, and the next pass retries it until it lands.
+      if (
+        !bootRecorded &&
+        (await step("boot", STEP_MS, async () => {
+          await writeKernelHeartbeat(store, deps.now(), boot, { unconditional: true });
+          return true;
+        }))
+      ) {
+        bootRecorded = true;
+        booted(true);
+      }
       await step("wakes", STEP_MS, () => wakes());
       await step("due", STEP_MS, () => due());
       if (!unarming.busy) void unarming.run(hourly.net()).catch((err: unknown) => log("error", "scheduler", "the unarmed checks failed", err));
@@ -499,8 +528,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     ticks,
     retention,
     stale,
+    booted: ready,
     async close() {
       await Promise.all([loop.close(), routines.close()]);
+      if (!bootRecorded) booted(false);
       await reconciling.idle();
       await unarming.idle();
     },

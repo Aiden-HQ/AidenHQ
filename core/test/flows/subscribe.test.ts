@@ -841,6 +841,86 @@ test("a module with an event waiting over ten minutes gets one incident naming i
     expect(await incidentOf(s, "watcher")).toHaveLength(0);
   }));
 
+test("a backlog queued while the kernel was down waits ten minutes of uptime before one incident and closes once drained", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const now = Date.now();
+    s.w.clock.frozenAt = now;
+    const held = Promise.withResolvers<void>();
+    s.ref.handle = async (events) => {
+      if (ids(events).includes("w1")) await held.promise;
+      return [];
+    };
+    await s.send({ id: "w0" });
+    await drained(s, sub);
+    // Queued fifteen minutes ago, while the kernel was down; held waiting now.
+    await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w1" }), at: new Date(now - 15 * 60_000) }));
+    const draining = s.w.core.pass();
+    await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    const boot = new Date(now - 5 * 60_000);
+    await s.w.q(
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, '[]'::jsonb)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
+      [s.w.ws, new Date(now), boot, 5 * 60_000],
+    );
+    // Five minutes of uptime: the fifteen minutes before the boot do not count, so no incident opens.
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(0);
+    // Six minutes later: eleven minutes of uptime with the event still waiting, so one incident opens and names the boot as its wait start.
+    s.w.clock.frozenAt = now + 6 * 60_000;
+    await s.w.core.subscriptions.health();
+    const [open] = await incidentOf(s, "watcher");
+    expect(open?.body).toContain("on_chat has 1 event(s) waiting");
+    expect(open?.body).toContain(`waiting since ${boot.toISOString()}`);
+    held.resolve();
+    await draining;
+    // Drained, but quiet for less than ten minutes since the incident opened.
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    s.w.clock.frozenAt = now + 6 * 60_000 + 11 * 60_000;
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(0);
+  }));
+
+test("a restart does not resolve an open lag incident while its backlog only waits on the new kernel's uptime", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const now = Date.now();
+    s.w.clock.frozenAt = now;
+    const held = Promise.withResolvers<void>();
+    s.ref.handle = async (events) => {
+      if (ids(events).includes("w1")) await held.promise;
+      return [];
+    };
+    await s.send({ id: "w0" });
+    await drained(s, sub);
+    await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w1" }), at: new Date(now - 20 * 60_000) }));
+    const draining = s.w.core.pass();
+    await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    const heartbeat = (at: Date, boot: Date) =>
+      s.w.q(
+        `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, '[]'::jsonb)
+         on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
+        [s.w.ws, at, boot, at.getTime() - boot.getTime()],
+      );
+    // Twelve minutes of uptime with the event waiting: one incident opens.
+    await heartbeat(new Date(now), new Date(now - 12 * 60_000));
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    // The kernel restarts and the backlog still waits, but this kernel has only been up four minutes: the incident stays open.
+    const restart = now + 14 * 60_000;
+    s.w.clock.frozenAt = restart;
+    await heartbeat(new Date(restart), new Date(restart - 4 * 60_000));
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    // Drained, and quiet for ten minutes since the incident opened: it closes.
+    held.resolve();
+    await draining;
+    s.w.clock.frozenAt = restart + 11 * 60_000;
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(0);
+  }));
+
 // Replay of set-aside events: by the owner on the Board, and by the settler through fleet_operate.
 
 // The watcher's subscription with `ids` set aside: the handler fails until `fixed()`.

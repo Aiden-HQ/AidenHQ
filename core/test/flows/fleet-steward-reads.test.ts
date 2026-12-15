@@ -396,6 +396,48 @@ test("fleet_status feed_lag finds a match past the scan bound and marks a cut sc
   expect(lists.feed_lag.items).toEqual([expect.objectContaining({ reader: "module:watcher:needle", waiting: 50_000, state: "active", scan: "cut", since: new Date(now.getTime() - 20 * 60_000) })]);
 }, 30_000);
 
+test("fleet_status feed_lag counts waiting only since the kernel booted, keeps retention gaps immediate, and keeps the old rule without a heartbeat", async () => {
+  // Held: no scheduler writes its own heartbeat over the fixture's.
+  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
+  await w.tx((x) =>
+    syncModuleSubscriptions(x.tx, x.ws, "watcher", [
+      { handler: "on_old", filter: { connection: "github", resource: ["old"], kind: ["pull_request.opened"] } },
+      { handler: "on_behind", filter: { connection: "github", resource: ["behind"], kind: ["pull_request.opened"] } },
+    ]),
+  );
+  const now = new Date("2026-12-10T04:30:00Z");
+  const old = new Date(now.getTime() - 15 * 60_000);
+  await w.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: "old-1", kind: "pull_request.opened", actor: { kind: "connector", connection: "github", externalId: "u", attestedOwner: false }, body: { resource: "old", id: "old-1" }, at: old }));
+  // Retention took events this subscription never read: it stopped, and the row stays until a resync.
+  const behind = String((await w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_behind'"))[0]?.id);
+  await w.q("update core.subscriptions set state = 'behind' where id = $1", [behind]);
+  await w.q("insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, at) values ($1, 'subscription', $2, 'window_expired', 'retention removed events this subscription had not read', $3)", [w.ws, `subscription:${behind}`, new Date(now.getTime() - 30 * 60_000)]);
+  const beat = (boot: Date) =>
+    w!.q(
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, 0, '[]'::jsonb)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
+      [w!.ws, now, boot],
+    );
+  const behindRow = { subscription: expect.any(String), reader: "module:watcher:on_behind", connection: "github", position: expect.any(String), waiting: 0, state: "behind" as const, since: new Date(now.getTime() - 30 * 60_000) };
+  const oldRow = (since: Date) => ({ subscription: expect.any(String), reader: "module:watcher:on_old", connection: "github", position: expect.any(String), waiting: 1, state: "active" as const, since });
+  // No heartbeat row: the old wall-clock rule lists the 15-minute-old event.
+  let s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([behindRow, oldRow(old)]);
+  // Booted five minutes ago: the wait counts only five minutes of uptime, so the active backlog is quiet while the retention gap stays listed.
+  const boot = new Date(now.getTime() - 5 * 60_000);
+  await beat(boot);
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([behindRow]);
+  // More than ten minutes of uptime: the backlog raises, its wait and `since` counted from boot.
+  await beat(new Date(now.getTime() - 11 * 60_000));
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([behindRow, oldRow(new Date(now.getTime() - 11 * 60_000))]);
+  // A heartbeat from after the read (a clock set back): no uptime to measure, so the old rule applies.
+  await beat(new Date(now.getTime() + 5 * 60_000));
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([behindRow, oldRow(old)]);
+}, 30_000);
+
 test("fleet_status's reject_loops: 5 refusals of one tool on a task, quiet an hour, with nothing let through or said since; review_stalls: a write with the reviewer over 15 minutes", async () => {
   w = await world();
   const b = await w.agent("b");

@@ -23,8 +23,14 @@ type DeliveryView = {
  * settler gets it and the owner is never paged), naming what is wrong and its slowest recent handler. It closes only when a full
  * look finds the module's subscriptions caught up, nothing set aside, and no broken delivery for ten minutes.
  */
-export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: WorkspaceId; gate: ModuleGate; delivery: DeliveryView; everyMs?: number }) {
+export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: WorkspaceId; gate: ModuleGate; delivery: DeliveryView; ready: Promise<boolean>; everyMs?: number }) {
+  let closed = false;
+  let wake: () => void = () => undefined;
+  const stop = new Promise<false>((resolve) => (wake = () => resolve(false)));
   const check = async () => {
+    // This kernel's boot must be on record before the first look, so a backlog queued while the kernel was down is not
+    // counted as lag against uptime the kernel never had; a close before it lands cancels the wait.
+    if (closed || !(await Promise.race([o.ready, stop]))) return;
     const now = deps.now();
     const trouble = await store.tx((tx) => deliveryTrouble(tx, o.ws, now, o.gate));
     const open = new Map((await store.tx((tx) => openIncidents({ tx, ws: o.ws }, DELIVERY))).filter((i) => i.cause.startsWith(MODULE)).map((i) => [i.cause.slice(MODULE.length), i]));
@@ -59,5 +65,12 @@ export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: Works
     }
   };
   const loop = serialPass("delivery health", check, o.everyMs ?? 60_000);
-  return { check: loop.run, close: loop.close };
+  return {
+    check: loop.run,
+    async close() {
+      closed = true;
+      wake();
+      await loop.close();
+    },
+  };
 }
