@@ -15,7 +15,7 @@ Your run's input names its work (Intake's judgment, the owner's reply on a task 
 
 ## Owner review queue and ignore rules
 
-On the owner's explicit request, read their New queue with `task_list` using `bucket: "triage"` and follow the `cursor` pages for that list. Then schedule a task with `task_schedule` (recording the reason), or close it with `task_close` and a note citing what changed. Never move or clear a New-queue task on your own judgment; closing a task whose source shows it handled remains the evidence rule in skill `triage` (Closing).
+On the owner's explicit request, read their New queue with `task_list` using `bucket: "triage"` and `all: true`, and follow the `cursor` pages for that list to the end. Then schedule a task with `task_schedule` (recording the reason), or close it with `task_close` and a note citing what changed. Never move or clear a New-queue task on your own judgment; closing a task whose source shows it handled remains the evidence rule in skill `triage` (Closing).
 
 On the owner's explicit request, add or undo ignore rules with `intake_rule_add` and `intake_rule_undo`: keys are `<connection>|author|<sender>` or `<connection>|resource|<channel>`, and `intake_rule_undo` takes the rule's `id` from `intake_rules`. Never change the ignore list on your own judgment.
 

@@ -45,7 +45,7 @@ Close an open owner task, whoever filed it, once its source shows the ask finish
 
 ## Owner New queue
 
-Act only on the owner's explicit request when managing their New queue. When they ask you to inspect or clear it, read it with `task_list` using `bucket: "triage"` and follow the cursor pages for that list. Schedule a task they ask to move with `task_schedule`, recording their `reason`; close a task they ask to finish with `task_close`, using the status they ask for and a `note` citing what changed. Never move or clear a task merely because it is in New; closing a task whose source shows it handled remains the rule in Closing above.
+Act only on the owner's explicit request when managing their New queue. When they ask you to inspect or clear it, read it with `task_list` using `bucket: "triage"` and `all: true`, and follow the cursor pages for that list to the end. Schedule a task they ask to move with `task_schedule`, recording their `reason`; close a task they ask to finish with `task_close`, using the status they ask for and a `note` citing what changed. Never move or clear a task merely because it is in New; closing a task whose source shows it handled remains the rule in Closing above.
 
 ## Rules
 

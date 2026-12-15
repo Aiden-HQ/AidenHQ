@@ -11,7 +11,7 @@ import { BUCKETS, taskBucketSql } from "../../work/index.ts";
 // Reading tasks: the team, the task list, one task with its comments and runs, a run's logs and a search. Each read is the
 // call's journaled step, so a replay sees the same answer.
 
-// `task_list`: each page holds up to `limit` tasks (default 100, at most 200) in about 4,000 characters, whole tasks; the cursor continues to the end.
+// `task_list`: the list holds `limit` tasks (default 100, at most 200), read in pages of about 4,000 characters, whole tasks; with `all: true`, `limit` caps each page and the cursor continues to the end.
 const LIST_DEFAULT = 100;
 const LIST_PAGE_CHARS = 4_000;
 const BucketRow = z.enum(BUCKETS);
@@ -68,12 +68,13 @@ export const TASK_READS = {
     return ok(z.array(z.object({ key: z.string(), name: z.string(), description: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}${r.description ? ` (${r.description})` : ""}`).join("\n") || "No agents.");
   },
   task_list: async ({ e, a, ws, read }, p) => {
-    // Newest first by number, which never changes: a cursor is the last number served and the page size to use next.
-    const at = p.cursor === undefined ? null : /^(\d{1,15})\.(\d{1,3})$/.exec(p.cursor);
+    // Newest first by number, which never changes: a cursor is the last number served and the rest of the list (or the page size with `all`).
+    const at = p.cursor === undefined ? null : /^(\d{1,15})\.(\d{1,3})(\.all)?$/.exec(p.cursor);
     if (p.cursor !== undefined && !at) return error("bad_cursor", "cursor is not one from a task_list `more` note: pass it back unchanged, or leave it out to read the list from its top");
     const before = at ? Number(at[1]) : null;
-    const pageSize = at ? Number(at[2]) : (p.limit ?? LIST_DEFAULT);
-    if (pageSize < 1 || pageSize > LIST_LIMIT_MAX) return error("bad_cursor", "cursor is not one from a task_list `more` note: pass it back unchanged, or leave it out to read the list from its top");
+    const all = at?.[3] !== undefined || p.all === true;
+    const left = at ? Number(at[2]) : (p.limit ?? LIST_DEFAULT);
+    if (left < 1 || left > LIST_LIMIT_MAX) return error("bad_cursor", "cursor is not one from a task_list `more` note: pass it back unchanged, or leave it out to read the list from its top");
     const zone = zoneOr(e.facts().timezone);
     const today = dayIn(zone, e.now());
     const rows = await read(async (tx) => {
@@ -93,14 +94,14 @@ export const TASK_READS = {
            and ($11::text is null or ${taskBucketSql("t", "$10")} = $11)
            and ($8::bigint is null or t.number < $8)
          order by t.number desc limit $9`,
-        [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null, before, pageSize + 1, today, p.bucket ?? null],
+        [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null, before, left + 1, today, p.bucket ?? null],
       );
       return rows.map((raw) => {
         const r = ListRow.parse(raw);
         return { number: r.number, title: r.title, status: r.status, bucket: r.bucket, assignee: r.assignee, filer: r.filer, created: dayIn(zone, r.created_at), due: r.due_at ? r.due_at.toISOString() : null };
       });
     });
-    const inList = rows.slice(0, pageSize);
+    const inList = rows.slice(0, left);
     const page: string[] = [];
     let size = 0;
     for (const r of inList) {
@@ -110,14 +111,18 @@ export const TASK_READS = {
       page.push(line);
     }
     if (!page.length) return ok("No tasks.");
-    // More inside the page's tasks: the character page ended early. The limit reached with more behind it: say so too.
-    const last = inList[page.length - 1]?.number;
-    const note =
-      rows.length <= page.length
-        ? ""
-        : page.length < inList.length
-          ? `\n\nMore: call again with cursor ${last}.${pageSize} for the next page.`
-          : `\n\nThe page reached its limit of ${pageSize} tasks with more behind it: call again with cursor ${last}.${pageSize} for the next page.`;
+    const rest = left - page.length;
+    // More inside the limit: the cursor. The limit reached with more behind it: say so, so a short list is not taken for the whole.
+    // With `all`: every page with more behind names the cursor, so following it reads the whole list past the limit.
+    const note = all
+      ? rows.length > page.length
+        ? `\n\nMore: call again with cursor ${inList[page.length - 1]?.number}.${left}.all for the next page.`
+        : ""
+      : page.length < inList.length
+        ? `\n\nMore: call again with cursor ${inList[page.length - 1]?.number}.${rest} for the next page.`
+        : rows.length > left
+          ? `\n\nThe list holds more than its limit: pass a larger \`limit\` (at most ${LIST_LIMIT_MAX}) or a \`label\` to narrow it.`
+          : "";
     return ok(page.join("\n") + note);
   },
   task_get: async ({ e, a, ws, read }, p) => {

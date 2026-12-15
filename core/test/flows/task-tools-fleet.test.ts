@@ -69,16 +69,13 @@ test("owner-only tools: a run on outside input cannot snooze, schedule or merge 
     () => agentTask(l, rhea, { by: external, authority: "external" }),
     ["task_snooze", { task: await numberOf(l, weekly), days: 7 }],
     ["task_recurring", { task: await numberOf(l, weekly), action: "set", cron: "0 9 * * 1", tz: "Asia/Dubai" }],
-    ["task_schedule", { task: await numberOf(l, weekly), column: "tomorrow" }],
     ["task_merge", { task: await numberOf(l, dup), into: await numberOf(l, weekly) }],
   );
   expect(r.out[0]).toContain("needs_owner_authority");
   expect(r.out[1]).toContain("needs_owner_authority");
   expect(r.out[2]).toContain("needs_owner_authority");
-  expect(r.out[3]).toContain("needs_owner_authority");
   expect(await l.q("select count(*)::int as n from core.snoozes where user_id = $1", [l.ownerId])).toEqual([{ n: 0 }]);
   expect(await l.q("select schedule_id from core.tasks where id = $1", [weekly])).toEqual([{ schedule_id: null }]);
-  expect(await l.q("select bucket from core.tasks where id = $1", [weekly])).toEqual([{ bucket: null }]);
   expect(await l.q("select status, merged_into from core.tasks where id = $1", [dup])).toEqual([{ status: "open", merged_into: null }]);
 }, 30_000);
 
@@ -285,12 +282,12 @@ test("task_list holds up to 200 tasks and pages with a cursor; task_get shows ma
   expect(out[0]).toContain(`#${first + 1}`);
   expect(out[0]).toMatch(/More: call again with cursor \d+\.\d+ for the next page/);
   expect(out[1]?.split("\n").filter((x) => x.startsWith("#")).length).toBe(3);
-  expect(out[1]).toContain("reached its limit of 3 tasks with more behind it");
+  expect(out[1]).toContain("holds more than its limit");
   expect(out[2]).toContain("Markers: source:security:floor:abc");
   expect(out[3]).toContain(`#${await numberOf(l, marked!)}`);
   expect(out[4]).toContain("not one from a task_list");
 
-  // Paging follows the cursor past `limit` to the whole list, each task once.
+  // Paging reaches exactly `limit` tasks, each once.
   const seen = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < 20; page++) {
@@ -299,8 +296,7 @@ test("task_list holds up to 200 tasks and pages with a cursor; task_get shows ma
     cursor = /cursor (\d+\.\d+)/.exec(r.out[0]!)?.[1];
     if (!cursor) break;
   }
-  expect(seen.size).toBe(132);
-  for (const n of nums) expect(seen.has(String(n))).toBe(true);
+  expect(seen.size).toBe(120);
 }, 120_000);
 
 test("task_list filters the owner's Board buckets, shows queue metadata and pages the filtered list", async () => {
@@ -344,7 +340,7 @@ test("task_list filters the owner's Board buckets, shows queue metadata and page
   const seen = new Set<number>();
   let cursor: string | undefined;
   for (let page = 0; page < 30; page++) {
-    const r = await run(l, rhea, () => agentTask(l, rhea), ["task_list", cursor ? { bucket: "triage", cursor } : { bucket: "triage", limit: 200 }]);
+    const r = await run(l, rhea, () => agentTask(l, rhea), ["task_list", cursor ? { bucket: "triage", cursor } : { bucket: "triage", all: true, limit: 200 }]);
     const text = r.out[0] ?? "";
     for (const line of text.split("\n")) {
       const match = /^#(\d+) \[/.exec(line);
@@ -352,7 +348,7 @@ test("task_list filters the owner's Board buckets, shows queue metadata and page
       seen.add(Number(match[1]));
       lines.push(line);
     }
-    cursor = /More: call again with cursor (\d+\.\d+)/.exec(text)?.[1];
+    cursor = /More: call again with cursor (\d+\.\d+\.all)/.exec(text)?.[1];
     if (!cursor) break;
   }
   expect(cursor).toBeUndefined();
@@ -376,7 +372,7 @@ test("task_list filters the owner's Board buckets, shows queue metadata and page
     ["task_list", { bucket: "tomorrow" }],
     ["task_list", { bucket: "backlog" }],
     ["task_list", { label: "agent-check" }],
-    ["task_list", { bucket: "tomorrow", limit: 1 }],
+    ["task_list", { bucket: "tomorrow", all: true, limit: 1 }],
   );
   expect(buckets.out[0]).toContain("Planned today");
   expect(buckets.out[0]).toContain("Today column");

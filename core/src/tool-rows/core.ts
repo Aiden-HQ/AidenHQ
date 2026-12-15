@@ -46,7 +46,7 @@ export const ADVISOR_CALLS = 5;
 export const ADVISOR_BRIEF_MIN = 40;
 // Items per fan-out: bounds the combined reply (this many results of the loop's FANOUT_RESULT_MAX), which re-enters the run's context whole.
 const FANOUT_ITEMS = 25;
-// `task_list`: each page holds up to `limit` tasks (default 100, at most 200); the cursor continues to the end.
+// `task_list`: the list holds `limit` tasks (default 100, at most 200), read in pages; with `all: true`, `limit` caps each page and the cursor continues to the end.
 export const LIST_LIMIT_MAX = 200;
 // A page of a task's file and its heading stay inside one fenced tool result (TOOL_RESULT_MAX).
 export const READ_CHUNK = 12_000;
@@ -127,13 +127,14 @@ export const CORE_DECLS = {
   },
   task_list: {
     access: "read", fenced: true,
-    text: "Open tasks, newest first: `mine` for those assigned to you, `due` for your own reminders and checks still to come, `label` for those carrying a label, and `bucket` for the owner's tasks in that Board column (`triage` is New, including tasks with no column set; an elapsed planned date counts as `today`). `done_since` (a UTC instant) lists the tasks done since then instead. Each line shows the task's bucket (`none` for an agent task), assignee (`owner` or the agent's key), filer (the filing module, else its creator: owner, agent key, system or schedule), and created date. `limit` (default 100, at most 200) is how many tasks one page holds; a page that ends early, or reaches its limit with more behind it, names the `cursor` to pass back (with the same filters) for the next page, so following the cursor reaches the whole list.",
-    // `bucket`: owner-held tasks in that Board column (unset is triage, elapsed plan_on is today). `done_since`: tasks closed as done since that UTC instant, instead of open ones. `limit`: the size of one page; `cursor`: the `more` note's, opaque.
+    text: "Open tasks, newest first: `mine` for those assigned to you, `due` for your own reminders and checks still to come, `label` for those carrying a label, and `bucket` for the owner's tasks in that Board column (`triage` is New, including tasks with no column set; an elapsed planned date counts as `today`). `done_since` (a UTC instant) lists the tasks done since then instead. Each line shows the task's bucket (`none` for an agent task), assignee (`owner` or the agent's key), filer (the filing module, else its creator: owner, agent key, system or schedule), and created date. `limit` (default 100, at most 200) is how many tasks the whole list holds; it comes in pages, and a page that ends early names the `cursor` to pass back (with the same filters) for the next. `all: true` reads the whole matching list instead: `limit` caps each page and every page with more behind names the `cursor` to pass back to read the next, past the whole-list limit.",
+    // `bucket`: owner-held tasks in that Board column (unset is triage, elapsed plan_on is today). `done_since`: tasks closed as done since that UTC instant, instead of open ones. `limit`: the size of the whole list (or of one page with `all: true`); `cursor`: the `more` note's, opaque.
     schema: z.object({
       mine: z.boolean().optional(),
       due: z.boolean().optional(),
       label: z.string().min(1).max(60).optional(),
       bucket: z.enum(BUCKETS).optional(),
+      all: z.boolean().optional(),
       done_since: z.iso.datetime({ offset: true }).optional(),
       limit: z.number().int().min(1).max(LIST_LIMIT_MAX).optional(),
       cursor: z.string().max(40).optional(),
@@ -233,7 +234,7 @@ export const CORE_DECLS = {
   },
   task_schedule: {
     access: "write", fenced: false,
-    text: "On the owner's request, move one of their tasks to the top of a board column (today, tomorrow, later, backlog, triage; default today), or with a `date` (YYYY-MM-DD) bring it back to Today that day (it waits in `column`, default later, until then), with a one-line `reason` the task shows. `clear: true` removes its column and date. Refused unless the run has owner authority.",
+    text: "Move one of the owner's tasks to the top of a board column (today, tomorrow, later, backlog, triage; default today), or with a `date` (YYYY-MM-DD) bring it back to Today that day (it waits in `column`, default later, until then), with a one-line `reason` the task shows. Allowed while the task is still unsorted, on a task you filed, or when the owner asked you to; a routine run held to a tool scope needs the owner's own authority. `clear: true` removes its column and date.",
     schema: z.object({ task: Num, column: z.enum(BUCKETS).optional(), date: Day.optional(), reason: z.string().max(300).optional(), clear: z.boolean().optional() }),
   },
   task_files: {
