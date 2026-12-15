@@ -182,13 +182,56 @@ test("the migration-deletions section says (none) and ignores deletions outside 
   }
 });
 
-test("an oversized migration-deletions list is reported as unknown", async () => {
+test("a long migration-deletion statement is abbreviated but stays declared", async () => {
   const huge = `delete from rows where id in (${"1,".repeat(11_000)}0);`;
   const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), addedMigration("core/migrations/0005_huge.sql", [huge]));
   await r(target);
   const section = sectionOf(asked[0]!);
-  expect(section).toContain("unknown");
-  expect(section).not.toContain("delete from rows");
+  expect(section).toContain("core/migrations/0005_huge.sql");
+  expect(section).toContain("- delete from rows where id in (1,1,");
+  expect(section).toContain("…(cut ");
+  expect(section).not.toContain("unknown");
+});
+
+test("a migration-deletions list past the bound keeps every file's declaration in the part that shows it", async () => {
+  const block = (path: string) =>
+    addedMigration(path, Array.from({ length: 100 }, (_, i) => `delete from rows_${i} where id in (${"1,".repeat(60)}0);`));
+  const first = block("core/migrations/0006_first.sql");
+  const second = block("core/migrations/0007_second.sql");
+  const filler = "+// ordinary line\n".repeat(10_000);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), first + filler + second);
+  await r(target);
+  expect(asked.length).toBe(2);
+  expect(sectionOf(asked[0]!)).toContain("core/migrations/0006_first.sql");
+  expect(sectionOf(asked[0]!)).toContain("- delete from rows_0 ");
+  expect(sectionOf(asked[1]!)).toContain("core/migrations/0007_second.sql");
+  expect(sectionOf(asked[1]!)).toContain("- delete from rows_99 ");
+});
+
+test("dropped columns and schemas are declared, while dropped constraints are not", async () => {
+  const diff = addedMigration("core/migrations/0008_drops.sql", [
+    "alter table core.connections drop column accounts;",
+    "alter table core.connections drop constraint connections_accounts_check;",
+    "drop schema if exists retired cascade;",
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("- alter table core.connections drop column accounts;");
+  expect(section).toContain("- drop schema if exists retired cascade;");
+  expect(section).not.toContain("drop constraint");
+});
+
+test("single-quoted procedural bodies declare their deletions", async () => {
+  const diff = addedMigration("core/migrations/0009_single_quoted.sql", [
+    "create function purge_old() returns void language plpgsql as 'begin delete from old_rows where id = 1; end';",
+    "do 'begin truncate stale_events; end';",
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("- delete from old_rows where id = 1;");
+  expect(section).toContain("- truncate stale_events;");
 });
 
 test("the migration-deletions section is in every part of a long diff and stays quotable", async () => {

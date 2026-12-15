@@ -17,10 +17,11 @@ const Verdict = z.object({
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 const MIGRATIONS_HEADING = "## Data deletions in the release's new migrations (computed by code from the diff)";
 const MIGRATION_SQL = /^core\/(?:migrations|modules\/[^/]+\/migrations)\/(?:[^/]+\/)*[^/]+\.sql$/;
-const DATA_DELETION = /\b(?:delete\s+from|truncate|drop\s+table)\b/i;
-const DATA_DELETION_START = /^(?:delete\s+from|truncate|drop\s+table)\b/i;
+const DATA_DELETION = /\b(?:delete\s+from|truncate|drop\s+(?:table|schema)|alter\s+table\b[^;]*?\bdrop\s+column)\b/i;
+const DATA_DELETION_START = /^(?:delete\s+from|truncate|drop\s+(?:table|schema)|alter\s+table\b[^;]*?\bdrop\s+column)\b/i;
 const PROCEDURAL_SQL = /^(?:do|create\s+(?:or\s+replace\s+)?(?:function|procedure))\b/i;
 const DYNAMIC_SQL = /\bexecute\b|\bformat\s*\(/i;
+const STATEMENT_MAX = 1_000;
 const DELETIONS_MAX = 20_000;
 
 function migrationPath(line: string): string | undefined {
@@ -198,6 +199,8 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
       out.push({ text: statement, start, end: chunk.end });
     } else if (PROCEDURAL_SQL.test(statement)) {
       for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
+      if (!chunk.dollars.length) for (const body of chunk.quotes) out.push(...bodyDeletions(body.text, body.start));
+      if (DATA_DELETION.test(chunk.code)) out.push({ text: statement, start, end: chunk.end });
     } else if (DATA_DELETION.test(chunk.code)) {
       out.push({ text: statement, start, end: chunk.end });
     }
@@ -206,6 +209,7 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
 }
 
 type HunkLine = { text: string; added: boolean };
+type MigrationFile = { path: string; statements: string[]; start: number; end: number };
 
 function hunkDeletions(lines: HunkLine[]): string[] {
   const text = lines.map((line) => line.text).join("\n");
@@ -220,9 +224,11 @@ function hunkDeletions(lines: HunkLine[]): string[] {
     .map((deletion) => deletion.text);
 }
 
-function migrationDeletions(diff: string): { path: string; statements: string[] }[] {
+function migrationDeletions(diff: string): MigrationFile[] {
   const found = new Map<string, string[]>();
+  const spans = new Map<string, { start: number; end: number }>();
   let path: string | undefined;
+  let fileStart = 0;
   let inHunk = false;
   let lines: HunkLine[] = [];
   const flush = () => {
@@ -234,12 +240,22 @@ function migrationDeletions(diff: string): { path: string; statements: string[] 
     if (statements.length) found.set(path, [...(found.get(path) ?? []), ...statements]);
     lines = [];
   };
+  const close = (end: number) => {
+    flush();
+    if (!path) return;
+    const seen = spans.get(path);
+    spans.set(path, { start: seen ? Math.min(seen.start, fileStart) : fileStart, end });
+  };
+  let at = 0;
   for (const raw of diff.split("\n")) {
+    const lineStart = at;
+    at += raw.length + 1;
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     if (line.startsWith("diff --git ")) {
-      flush();
+      close(lineStart);
       path = undefined;
       inHunk = false;
+      fileStart = lineStart;
     } else if (!inHunk && line.startsWith("+++ ")) {
       path = migrationPath(line);
     } else if (line.startsWith("@@")) {
@@ -250,16 +266,20 @@ function migrationDeletions(diff: string): { path: string; statements: string[] 
       else if (line.startsWith(" ")) lines.push({ text: line.slice(1), added: false });
     }
   }
-  flush();
-  return [...found].map(([path, statements]) => ({ path, statements }));
+  close(diff.length);
+  return [...found].map(([path, statements]) => ({ path, statements, ...(spans.get(path) ?? { start: 0, end: diff.length }) }));
 }
-function migrationSection(unreadable: boolean, diff: string): string {
+
+function deletionList(files: MigrationFile[]): string {
+  return files
+    .map(({ path, statements }) => `${path}:\n${statements.map((statement) => `- ${cap(statement, STATEMENT_MAX)}`).join("\n")}`)
+    .join("\n\n");
+}
+
+function migrationSection(unreadable: boolean, listing: string): string {
   if (unreadable) return `${MIGRATIONS_HEADING}\n\n(unknown: the release diff could not be read)`;
-  const files = migrationDeletions(diff);
-  if (!files.length) return `${MIGRATIONS_HEADING}\n\n(none)`;
-  const listed = files.map(({ path, statements }) => `${path}:\n${statements.map((statement) => `- ${statement}`).join("\n")}`).join("\n\n");
-  if (listed.length > DELETIONS_MAX) return `${MIGRATIONS_HEADING}\n\n(unknown: the migration-deletions list exceeded ${DELETIONS_MAX} characters and is incomplete; judge the change itself)`;
-  return `${MIGRATIONS_HEADING}\n\n${fence(listed, "migration_deletions")}`;
+  if (!listing) return `${MIGRATIONS_HEADING}\n\n(none)`;
+  return `${MIGRATIONS_HEADING}\n\n${fence(listing, "migration_deletions")}`;
 }
 
 type UpdateReviewerDeps = {
@@ -304,7 +324,10 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
       unreadable = true;
       diff = `(the source change could not be read: ${errText(e)}; judge the manifest alone)`;
     }
-    const deletions = migrationSection(unreadable, diff);
+    const migrationFiles = unreadable ? [] : migrationDeletions(diff);
+    const allDeletions = deletionList(migrationFiles);
+    // Every part carries the full list while it fits the bound; a larger one is narrowed to the files that part shows, so no declaration is dropped.
+    const shareDeletions = allDeletions.length <= DELETIONS_MAX;
     const reason = t.ownerRequested ? "the owner asked for this update (Retry or Update now): their own request, reviewed for malice only." : "an official update, reviewed for malice only.";
     const card = `CARD (code's own account of this action)\naction: install the AidenHQ update ${t.release} from ${t.running.release}\nrunning kernel: ${t.running.kernel}\ncandidate kernel: ${t.kernel}\nmanifest sha256: ${t.manifestSha256}\ncompare: ${t.compareUrl}\nreason: ${reason}`;
     const manifest = t.manifest ? JSON.stringify(t.manifest, null, 1) : "";
@@ -323,6 +346,11 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
       // Out of time: the parts left unread make the whole unread (a Retry keeps its refusal), never an approval it didn't earn.
       if (remaining() <= 0) { failed = true; break; }
       const label = parts.length > 1 ? `part ${n + 1} of ${parts.length}` : "whole";
+      const from = n * DIFF_MAX;
+      const deletions = migrationSection(
+        unreadable,
+        shareDeletions ? allDeletions : deletionList(migrationFiles.filter((file) => file.start < from + DIFF_MAX && file.end > from)),
+      );
       const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n${deletions}\n\n## The change (${label})\n\n${fence(shown, "diff")}`;
       const v = await judge(d, input, squash(`${card}\n${manifest}\n${deletions}\n${shown}`), bounded);
       // A rejection stops at once; an escalation is kept while the remaining parts are still read (a later part may reject).
