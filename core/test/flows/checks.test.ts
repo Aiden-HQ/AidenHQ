@@ -15,6 +15,7 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 const SIGNER = "receipt-signer-for-tests";
 const HEAD = "a".repeat(40);
 const TIP = "b".repeat(40);
+const DEV_TIP = "c".repeat(40);
 
 let h: HostWorld;
 const files = new Map<string, Uint8Array>();
@@ -51,6 +52,7 @@ async function check(module: string, run: string, o: { running?: boolean } = {})
 }
 
 describe("the checks.* host functions", () => {
+  const lookups: { defaultBranch: number; tips: string[] } = { defaultBranch: 0, tips: [] };
   beforeAll(async () => {
     const official = mkdtempSync(join(tmpdir(), "ahq-checks-"));
     const local = mkdtempSync(join(tmpdir(), "ahq-checks-local-"));
@@ -60,8 +62,29 @@ describe("the checks.* host functions", () => {
     h = await hostWorld({ dirs: { official, local }, livenessMs: 10_000 });
     for (const m of ["keeper", "outsider", "localscan"]) if (!h.host.registry.modules.has(m)) throw new Error(`${m} did not load: ${h.host.registry.refused.get(m) ?? "absent"}`);
     const store = h.core.store, limits = h.core.settings.limits;
-    const reach: CodeHost = { reachable: async (r) => r !== "acme/gone", as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => `https://example.test/${r}.git`, openPulls: async () => [] };
-    const git = { fetch: async () => ({ head: TIP, defaultBranch: "trunk" }), resolve: async (_repo: string, ref: string) => (ref === "trunk" || ref === "dev" ? TIP : undefined) };
+    const reach: CodeHost = {
+      reachable: async (r) => r !== "acme/gone",
+      as: async () => ({ token: "", as: "app" }),
+      defaultBranch: async () => {
+        lookups.defaultBranch += 1;
+        return "trunk";
+      },
+      token: async () => ({ token: "", expiresAt: new Date(8.64e15) }),
+      remote: (r) => `https://example.test/${r}.git`,
+      openPulls: async () => [],
+    };
+    const git = {
+      remoteTip: async (_repo: string, branch: string) => {
+        lookups.tips.push(branch);
+        return branch === "trunk" ? TIP : branch === "dev" ? DEV_TIP : null;
+      },
+      fetch: async () => {
+        throw new Error("checks.heads must not call git.fetch");
+      },
+      resolve: async () => {
+        throw new Error("checks.heads must not call git.resolve");
+      },
+    };
     bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: (r) => r === "acme/notes", git, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: (id) => keptRead(id) } });
   });
   afterAll(async () => {
@@ -70,6 +93,8 @@ describe("the checks.* host functions", () => {
   beforeEach(async () => {
     files.clear();
     keptRead = async (id) => files.get(id);
+    lookups.defaultBranch = 0;
+    lookups.tips.length = 0;
     await h.core.store.pool.query("delete from core.sandboxes where workspace_id = $1", [h.ws]);
     await h.core.store.pool.query("delete from core.staged_files where workspace_id = $1", [h.ws]);
     await h.core.store.pool.query("delete from core.apps where workspace_id = $1", [h.ws]);
@@ -78,11 +103,21 @@ describe("the checks.* host functions", () => {
   // `checks.heads` and `checks.app_repos`: what a module that starts checks at the current head reads: each repo's branch tip
   // (a repo the code host cannot reach answers its own error, the others still answer) and the repos the install's apps build from.
 
-  test("heads are each repo's branch tip, with an unreachable repo's own error; app repos are the enabled apps' with a repo", async () => {
-    expect(await tool("keeper", "heads", { repos: [{ repo: "acme/api" }, { repo: "acme/api", branch: "dev" }, { repo: "acme/api", branch: "nope" }, { repo: "acme/gone" }] })).toEqual({
+  test("heads are each repo's branch tip with duplicate lookups shared, and an unreachable repo's own error; app repos are the enabled apps' with a repo", async () => {
+    expect(await tool("keeper", "heads", { repos: [{ repo: "acme/api" }, { repo: "acme/api" }, { repo: "acme/api", branch: "trunk" }, { repo: "acme/api", branch: "dev" }, { repo: "acme/api", branch: "nope" }, { repo: "acme/gone" }] })).toEqual({
       ok: true,
-      value: [{ repo: "acme/api", sha: TIP }, { repo: "acme/api", sha: TIP, branch: "dev" }, { repo: "acme/api", error: "acme/api has no branch nope", branch: "nope" }, { repo: "acme/gone", error: "acme/gone is not a repository this install's checks may read" }],
+      value: [
+        { repo: "acme/api", sha: TIP },
+        { repo: "acme/api", sha: TIP },
+        { repo: "acme/api", sha: TIP, branch: "trunk" },
+        { repo: "acme/api", sha: DEV_TIP, branch: "dev" },
+        { repo: "acme/api", error: "acme/api has no branch nope", branch: "nope" },
+        { repo: "acme/gone", error: "acme/gone is not a repository this install's checks may read" },
+      ],
     });
+    expect(lookups.defaultBranch).toBe(1);
+    expect(lookups.tips).toHaveLength(3);
+    expect([...lookups.tips].sort()).toEqual(["dev", "nope", "trunk"]);
     const apps = [["notes", { repo: "acme/notes", branch: "dev" }, true], ["own", { own_repo: "acme/own" }, true], ["bare", {}, true], ["off", { repo: "acme/off" }, false]] as const;
     for (const [name, decl, enabled] of apps) await h.core.store.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, enabled) values ($1, $2, 'keeper', 'owner', $3, $4)", [h.ws, name, JSON.stringify(decl), enabled]);
     expect(await tool("keeper", "apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "dev" }, { app: "own", repo: "acme/own", branch: "main" }] });

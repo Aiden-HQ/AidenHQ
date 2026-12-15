@@ -54,6 +54,63 @@ test("the App's credential where it is installed; the owner's sign-in where it i
   expect(await none.as("acme/api", "read", { owner: true })).toMatchObject({ as: "anonymous" });
 });
 
+test("concurrent credentials for one repository share one installation lookup and one token mint", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const asked: string[] = [];
+  const fetchImpl = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      asked.push(`${init?.method ?? "GET"} ${url.pathname}`);
+      await gate;
+      if (url.pathname === "/repos/acme/api/installation") return Response.json({ id: 7, permissions: { contents: "read", pull_requests: "read" } });
+      if (url.pathname === "/repos/acme/web/installation") return Response.json({ id: 7, permissions: { contents: "read", pull_requests: "read" } });
+      if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    },
+    { preconnect: () => undefined },
+  );
+  const h = githubCodeHost((n) => ({ "github-app/app_id": "12345", "github-app/key.pem": KEY } as Record<string, string>)[n], { api: "https://api.test", fetchImpl });
+  const same = Promise.all([h.as("acme/api", "read"), h.as("acme/api", "read"), h.as("acme/api", "read")]);
+  const distinct = Promise.all([h.as("acme/web", "read"), h.as("acme/api", "pulls")]);
+  release();
+  for (const r of await same) expect(r).toEqual({ token: "app-token", as: "app" });
+  for (const r of await distinct) expect(r).toEqual({ token: "app-token", as: "app" });
+  // One installation read and one mint for acme/api's read; acme/web and acme/api's pulls are separate scopes.
+  expect(asked.filter((a) => a === "GET /repos/acme/api/installation")).toHaveLength(1);
+  expect(asked.filter((a) => a === "GET /repos/acme/web/installation")).toHaveLength(1);
+  expect(asked.filter((a) => a === "POST /app/installations/7/access_tokens")).toHaveLength(3);
+  // The settled cache serves the next call with no further requests.
+  expect(await h.as("acme/api", "read")).toEqual({ token: "app-token", as: "app" });
+  expect(asked).toHaveLength(5);
+});
+
+test("a failed token mint is shared by concurrent callers and retried on the next ask", async () => {
+  let fail = true;
+  let mints = 0;
+  const fetchImpl = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/repos/acme/api/installation") return Response.json({ id: 7, permissions: { contents: "read" } });
+      if (url.pathname === "/app/installations/7/access_tokens") {
+        mints += 1;
+        return fail
+          ? Response.json({ message: "abuse protection" }, { status: 422 })
+          : Response.json({ token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+      }
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    },
+    { preconnect: () => undefined },
+  );
+  const h = githubCodeHost((n) => ({ "github-app/app_id": "12345", "github-app/key.pem": KEY } as Record<string, string>)[n], { api: "https://api.test", fetchImpl });
+  const failed = await Promise.allSettled([h.as("acme/api", "read"), h.as("acme/api", "read")]);
+  for (const r of failed) expect(r.status === "rejected" ? String(r.reason) : "").toContain("GitHub said 422");
+  expect(mints).toBe(1);
+  fail = false;
+  expect(await h.as("acme/api", "read")).toEqual({ token: "app-token", as: "app" });
+  expect(mints).toBe(2);
+});
+
 test("the credential a box may be handed is the App's alone, never the owner's sign-in", async () => {
   const h = host(github({}), { owner: "owner-token" });
   // Not installed: `token` refuses rather than hand out the sign-in, which only the kernel's own git and API calls use.

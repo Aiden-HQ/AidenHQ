@@ -64,7 +64,7 @@ function recipeOf(m: LoadedModule, name: string): { decl: CheckRecipe; dir: stri
 
 const declaresChecks = (m: { manifest: { checks?: unknown } }) => m.manifest.checks !== undefined;
 
-export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; listed(repo: string): boolean; git?: Pick<GitCache, "fetch" | "resolve"> }): void {
+export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; listed(repo: string): boolean; git?: Pick<GitCache, "remoteTip"> }): void {
   host.registerHostFn(
     "checks.run",
     RunArgs,
@@ -107,12 +107,32 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       const listed = call.module.tier === "official" ? () => true : d.listed;
       const git = d.git;
       if (!git) throw new HostRefused("this install has no code host cache to read heads from");
+      // Duplicate heads (several apps on one repo/branch) share one remote lookup; each reply still has its own HEAD_MS bound.
+      const pendingBranches = new Map<string, Promise<string>>();
+      const pendingTips = new Map<string, Promise<string | null>>();
+      const defaultBranchOf = (repo: string): Promise<string> => {
+        let pending = pendingBranches.get(repo);
+        if (!pending) {
+          pending = d.codeHost.defaultBranch(repo);
+          pendingBranches.set(repo, pending);
+        }
+        return pending;
+      };
+      const tipOf = (repo: string, branch: string): Promise<string | null> => {
+        const key = JSON.stringify([repo, branch]);
+        let pending = pendingTips.get(key);
+        if (!pending) {
+          pending = git.remoteTip(repo, branch);
+          pendingTips.set(key, pending);
+        }
+        return pending;
+      };
       const headOf = async (repo: string, branch: string | undefined): Promise<{ repo: string; sha?: string; error?: string }> => {
         try {
           if (!(await repoScope(repo, { codeHost: d.codeHost, listed }))) return { repo, error: `${repo} is not a repository this install's checks may read` };
-          const got = await git.fetch(repo);
-          const sha = await git.resolve(repo, branch ?? got.defaultBranch);
-          return sha ? { repo, sha } : { repo, error: `${repo} has no branch ${branch ?? got.defaultBranch}` };
+          const branchName = branch ?? (await defaultBranchOf(repo));
+          const sha = await tipOf(repo, branchName);
+          return sha ? { repo, sha } : { repo, error: `${repo} has no branch ${branchName}` };
         } catch (e) {
           return { repo, error: errText(e).slice(0, 300) };
         }
