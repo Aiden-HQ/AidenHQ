@@ -318,11 +318,33 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.equal(skillFindings("(none yet, still reading)", (p) => p), undefined);
   assert.equal(skillFindings("I could not read the target.", (p) => p), undefined, "anything else is no review");
   assert.deepEqual(skillFindings("a.js:2 — Important — Off by one.", (p) => p)?.findings.map((f) => f.severity), ["important"], "its words in any case");
+  // The real low-effort shapes: tilde lines and ranges, parenthetical context, bold/bullet/prose intros, severity-first and file-only locations.
+  const captured: { line: string; want: [string, string, number, number | undefined, string] }[] = [
+    { line: "- core/src/loop/tools/fleet.ts:~112 — nit — Deadline path sets `after` only when `last !== undefined`...", want: ["nit", "core/src/loop/tools/fleet.ts", 112, undefined, "Deadline path sets `after` only when `last !== undefined`..."] },
+    { line: "core/src/loop/tools/fleet.ts:~55-66 — important — The new `.passthrough()` keeps the `after` cursor on `unarmed`...", want: ["important", "core/src/loop/tools/fleet.ts", 55, 66, "The new `.passthrough()` keeps the `after` cursor on `unarmed`..."] },
+    { line: "- `core/src/modhost/tools.ts:~610-668` — nit — ...", want: ["nit", "core/src/modhost/tools.ts", 610, 668, "..."] },
+    { line: "- core/src/loop/tools/fleet.ts (waits batch, `within(waits(c.task).catch(() => true), ...)`) — nit — ...", want: ["nit", "core/src/loop/tools/fleet.ts", 1, undefined, "(waits batch, `within(waits(c.task).catch(() => true), ...)`) ..."] },
+    { line: "core/src/modhost/status.ts:183 (clearHangProblem `prior`) — important: the restore never carries a vendor outage...", want: ["important", "core/src/modhost/status.ts", 183, undefined, "(clearHangProblem `prior`) the restore never carries a vendor outage..."] },
+    { line: "**Findings**  - `core/src/loop/tools/fleet.ts` (`fleet_status` handler, `read()` no-waits path ...) — important — `after` ...", want: ["important", "core/src/loop/tools/fleet.ts", 1, undefined, "(`fleet_status` handler, `read()` no-waits path ...) `after` ..."] },
+    { line: "important: core/src/loop/tools/task-ops.ts:~70-73 (`task_schedule`): the owner-only gate was dropped...", want: ["important", "core/src/loop/tools/task-ops.ts", 70, 73, "(`task_schedule`) the owner-only gate was dropped..."] },
+    { line: "Findings for `33c7ad1..HEAD` (test files excluded). I read the full diff, with one pass for bugs only.  core/src/loop/tools/fleet.ts:~105 — nit — ...", want: ["nit", "core/src/loop/tools/fleet.ts", 105, undefined, "..."] },
+  ];
+  for (const { line, want } of captured) {
+    assert.deepEqual(skillFindings(line, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.end_line, f.why]), [want], `captured shape parses: ${line}`);
+  }
+  assert.deepEqual(skillFindings("src/range.ts:55-66 — important — Both ends matter.", (p) => p)?.findings.map((f) => [f.path, f.line, f.end_line]), [["src/range.ts", 55, 66]], "a colon range maps its start and end");
+  assert.deepEqual(skillFindings("src/range.ts:66-55 — nit — Backwards range.", (p) => p)?.findings.map((f) => [f.line, f.end_line]), [[66, undefined]], "a reversed range is not a real range");
+  assert.deepEqual(skillFindings("- Makefile — nit — Update the target.", (p) => p)?.findings.map((f) => [f.path, f.line]), [["Makefile", 1]], "an extensionless file-only location defaults to line 1");
+  assert.deepEqual(skillFindings("See core/src/loop.ts. — nit — Fix it.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["core/src/loop.ts", 1, "Fix it."]], "sentence punctuation after a bare file path is not part of it");
+  assert.deepEqual(skillFindings("- core/src/foo.ts (note `a ) b`) — nit — Fix it.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["core/src/foo.ts", 1, "(note `a ) b`) Fix it."]], "parenthesis-shaped text inside a code span stays in the context");
+  assert.equal(skillFindings("- core/src/foo.ts (unclosed — nit — Fix it.", (p) => p), undefined, "an unclosed annotation does not invent a finding");
+  assert.equal(skillFindings("I read `src/a.ts:12` and found nothing worth reporting.", (p) => p), undefined, "a backticked path:line in prose is not a finding");
+  assert.deepEqual(skillFindings("b.js:4 - Important: a second one", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "b.js", 4, "a second one"]], "the colon form after a dash is a finding");
   // A malformed located finding no longer discards the readable one, and the answer is marked incomplete.
-  const mixed = skillFindings("a.js:2 — important — Off by one.\nb.js:4 - Important: a second one", (p) => p);
+  const mixed = skillFindings("a.js:2 — important — Off by one.\nb.js:4 — important —", (p) => p);
   assert.deepEqual(mixed?.findings.map((f) => [f.path, f.line]), [["a.js", 2]], "a line it can't read is kept beside the findings it can read");
   assert.equal(mixed?.incomplete, "1 unreadable finding in Claude Code's answer", "the unreadable one is said, never a complete review");
-  assert.equal(skillFindings("b.js:4 - Important: a second one", (p) => p), undefined, "a malformed finding alone still fails the run, so it can be retried");
+  assert.equal(skillFindings("b.js:4 — important —\nThis prose must not become its text.", (p) => p), undefined, "a malformed finding alone still fails the run, so it can be retried and never swallows the lines below");
   const prose = skillFindings("a.js:2 — important — Off by one.\nThe bug touches b.js:4 and c.js:6, but this is prose.", (p) => p);
   assert.equal(prose?.incomplete, undefined, "prose that mentions a location is not an unreadable finding");
   assert.equal(prose?.findings.length, 1);
