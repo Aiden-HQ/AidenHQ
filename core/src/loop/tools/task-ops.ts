@@ -34,7 +34,6 @@ export async function askAndWait(w: W, by: { actor: Actor; authority: Authority;
   await waitOn(w, t.id, { kind: "reply", wait, requester });
 }
 const closed = (t: Info) => t.status === "done" || t.status === "cancelled";
-const filedBy = (t: Info, agent: AgentId) => t.created_by.kind === "agent" && t.created_by.agent === agent;
 
 // The owner's words posted as theirs on `to`, once per comment and place.
 async function deliver(w: W, words: { id: string; author: Actor; body: string; operator: boolean }, d: { to: TaskId; note: string; item: string }): Promise<Refusal | undefined> {
@@ -63,14 +62,12 @@ export const TASK_OPS = {
       }),
     );
   }),
-  task_schedule: task(async ({ a, ws, act }, p) => {
+  task_schedule: task(async ({ ws, ownerAct }, p) => {
     return answer(
-      act(async (w, by) => {
+      ownerAct(async (w, by) => {
         const t = await infoByNumber(w.tx, ws, p.task);
         if (!t) return refused("unknown_task", `no task #${p.task}`);
         if (!t.owner_held || closed(t)) return refused("owner_task_only", "only an open task the owner holds goes on their board");
-        // The owner's own moves win: an agent places a task only while it is unsorted, when it filed it, or on their word.
-        if (!(t.bucket === null || t.bucket === "triage" || filedBy(t, a.agent) || by.authority === "owner")) return refused("owner_placed", "the owner placed this task; move it only when they ask");
         // A date brings it back to Today that day (the Board reads an elapsed planned day as Today); meanwhile it waits in
         // `column` (Later by default). It goes on top of its column.
         const bucket = p.column ?? (p.date ? "later" : "today");
