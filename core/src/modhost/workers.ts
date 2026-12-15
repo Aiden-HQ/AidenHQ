@@ -608,6 +608,8 @@ export function startWorkers(d: WorkersDeps): Workers {
             else if (p.cur && workers.get(p.slot) === p.cur) workers.delete(p.slot);
             if (p.cur) void drain(p.cur);
           }
+          // An admitted revision's worker answered its readiness: a module carrying its hang mark clears it now.
+          for (const m of pass.values()) if (ok(m) && m.bundle && byModule.get(m.name)) d.answered(m.name, Date.now());
           for (const m of pass.values()) if (ok(m) && !m.bundle) byModule.delete(m.name);
         },
         abort: async () => {

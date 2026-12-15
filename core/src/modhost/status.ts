@@ -4,7 +4,7 @@ import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Reason } from "../kinds/telemetry.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { afterCommit, type Store, type Tx } from "../store/index.ts";
 import { needSubject } from "../work/index.ts";
 import { transportStatus, type ResolvedConnection } from "./connection.ts";
 
@@ -12,6 +12,8 @@ import { transportStatus, type ResolvedConnection } from "./connection.ts";
 // connection's status in `core.connections`; every surface reads that row.
 
 export type Status = "connected" | "needs_connect" | "problem" | "disabled";
+/** The problem a module's connections carry while its worker keeps hanging. */
+export const HANGING_PROBLEM = "keeps hanging";
 // `key`: a need's own name (`reportNeed`), so raising and clearing it touches only its line.
 const StatusLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional(), key: z.string().optional() });
 /** One saved account as a connection's status lists it: `core.connection_account_list` derives it from the account rows. */
@@ -19,7 +21,7 @@ export const StatusAccount = z.object({ id: z.string(), label: z.string(), state
 type Line = z.infer<typeof StatusLine>;
 
 /** `lines`/`account` left out keep what the row holds; null clears. "Expired" is `needs_connect` once it had worked. */
-type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true; /** A `problem` that is the vendor not answering: `outage_since` keeps when it began; any other report clears it. */ outage?: true; /** Signed out because the vendor refused the sign-in app (its client id or secret): kept by a later `needs_connect` report. */ appRefused?: true; /** Why it moved, when the caller knows better than the report's own flags (`reasonOf`). */ reason?: Reason };
+type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** Restoring a saved row after a hang: keep its original success marks instead of recording a new one. */ connectedAt?: Date | null; lastOkAt?: Date | null; /** Restoring a saved row after a hang: keep when a vendor outage began. */ outageSince?: Date; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true; /** A `problem` that is the vendor not answering: `outage_since` keeps when it began; any other report clears it. */ outage?: true; /** Signed out because the vendor refused the sign-in app (its client id or secret): kept by a later `needs_connect` report. */ appRefused?: true; /** Why it moved, when the caller knows better than the report's own flags (`reasonOf`). */ reason?: Reason };
 
 export const StatusRow = z.object({
   status: z.enum(["connected", "needs_connect", "problem", "disabled"]),
@@ -32,7 +34,7 @@ export const StatusRow = z.object({
   app_refused: z.boolean(),
 });
 export const STATUS_COLS = "status, problem, account, lines, connected_at, last_ok_at, outage_since, app_refused";
-const HangRow = z.object({ name: z.string(), account: z.string().nullable() });
+const HangRow = z.object({ name: z.string(), account: z.string().nullable(), connected_at: z.date().nullable(), last_ok_at: z.date().nullable() });
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 // The instant each connection was explicitly signed out: `forget` clears the row's own timestamps, so this is what an
 // observation begun before the sign-out is compared with. A disconnected row is never restored by a check still in flight.
@@ -109,13 +111,15 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
     lines: s.lines === undefined ? was.lines : s.lines,
   };
   // A lines-only write keeps both marks; an outage keeps the instant it began; a refused app stays marked while the row stays signed out.
-  const outageSince = s.keepSuccess ? was.outage_since : s.status === "problem" && s.outage ? (was.outage_since ?? new Date(observedAt ?? at.getTime())) : null;
+  const outageSince = s.keepSuccess ? was.outage_since : s.status === "problem" && s.outage ? (was.outage_since ?? s.outageSince ?? new Date(observedAt ?? at.getTime())) : null;
   const appRefused = s.keepSuccess ? was.app_refused : s.appRefused === true || (s.status === "needs_connect" && was.status === "needs_connect" && was.app_refused && !s.forget);
   const changed = Boolean(s.forget && (was.last_ok_at || was.connected_at)) || next.status !== was.status || next.problem !== was.problem || next.account !== was.account || !same(next.lines, was.lines) || (outageSince === null) !== (was.outage_since === null) || appRefused !== was.app_refused;
-  const connectedAt = s.forget ? null : s.status === "connected" ? (s.keepSuccess ? was.connected_at : was.status === "connected" && was.connected_at ? was.connected_at : at) : was.connected_at;
+  const connectedAt = s.forget ? null : s.status === "connected" ? (s.connectedAt !== undefined ? s.connectedAt : s.keepSuccess ? was.connected_at : was.status === "connected" && was.connected_at ? was.connected_at : at) : was.connected_at;
   // A connected report never moves the newest success backwards, and a line-only one does not move it at all.
-  const lastOk = s.forget ? null : s.status === "connected" ? (s.keepSuccess ? was.last_ok_at : was.last_ok_at && at < was.last_ok_at ? was.last_ok_at : at) : was.last_ok_at;
+  const lastOk = s.forget ? null : s.status === "connected" ? (s.lastOkAt !== undefined ? s.lastOkAt : s.keepSuccess ? was.last_ok_at : was.last_ok_at && at < was.last_ok_at ? was.last_ok_at : at) : was.last_ok_at;
   if (!changed && same(lastOk, was.last_ok_at)) return { changed: false };
+  // A fresh hang mark starts with no observations from an earlier episode; the readings survive a restore until its transaction commits.
+  if (!(was.status === "problem" && was.problem === HANGING_PROBLEM) && next.status === "problem" && next.problem === HANGING_PROBLEM) afterCommit(tx, () => hangReadings.delete(`${ws}/${connection}`));
   await tx.query(
     "update core.connections set status = $3, problem = $4, account = $5, lines = $6, connected_at = $7, last_ok_at = $8, unbound = $9, outage_since = $10, app_refused = $11 where workspace_id = $1 and name = $2",
     [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), connectedAt, lastOk, s.unbound === true, outageSince, appRefused],
@@ -140,7 +144,7 @@ export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string
 /** Marks a module's connected connections `keeps hanging`: a row already needing a connection, disabled or showing its own problem keeps that state. All its rows are locked before the first event. */
 export async function markHangProblem(tx: Tx, ws: WorkspaceId, module: string, observedAt: number): Promise<void> {
   const { rows } = await tx.query(`select name from core.connections where workspace_id = $1 and module = $2 and status = 'connected' order by name collate "C" for update`, [ws, module]);
-  for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), { status: "problem", problem: "keeps hanging", observedAt });
+  for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), { status: "problem", problem: HANGING_PROBLEM, observedAt });
 }
 
 /**
@@ -158,11 +162,11 @@ export async function clearHangProblem(
   observedAt: number,
 ): Promise<void> {
   const { rows } = await store.pool.query(
-    "select name, account from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' order by name",
-    [ws, module],
+    "select name, account, connected_at, last_ok_at from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = $3 order by name",
+    [ws, module, HANGING_PROBLEM],
   );
   if (!rows.length) return;
-  const next = new Map<string, "connected" | "needs_connect">();
+  const next = new Map<string, StatusReport>();
   for (const r of rows) {
     const row = HangRow.parse(r);
     const c = source.connection(row.name);
@@ -176,20 +180,27 @@ export async function clearHangProblem(
         : c.auth.kind === "secret_map" || initial.status === "needs_connect"
           ? (await source.accounts(row.name)).length > 0
           : true;
-    next.set(row.name, saved ? "connected" : "needs_connect");
+    const status = saved ? ("connected" as const) : ("needs_connect" as const);
+    const prior: StatusReport = {
+      status,
+      ...(saved && row.connected_at ? { connectedAt: row.connected_at } : {}),
+      ...(saved && row.last_ok_at ? { lastOkAt: row.last_ok_at } : {}),
+    };
+    next.set(row.name, reconciledStatus(ws, row.name, prior));
   }
   if (!next.size) return;
   await store.tx(async (tx) => {
     const { rows: held } = await tx.query(
-      `select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' and name = any($3) order by name collate "C" for update`,
-      [ws, module, [...next.keys()]],
+      `select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = $3 and name = any($4) order by name collate "C" for update`,
+      [ws, module, HANGING_PROBLEM, [...next.keys()]],
     );
     for (const r of held) {
       const connection = z.string().parse(r.name);
-      const status = next.get(connection);
-      if (status) await reportStatus(tx, ws, connection, { status, observedAt });
+      const report = next.get(connection);
+      if (report) await reportStatus(tx, ws, connection, { ...report, observedAt: report.observedAt ?? observedAt });
     }
   });
+  forgetHangReadings(ws, next.keys());
 }
 
 /**
@@ -230,28 +241,93 @@ export async function markSignedOut(tx: Tx, ws: WorkspaceId, id: string, callSta
 export type Health = "ok" | "unavailable";
 /** How long a vendor may be unavailable before the owner hears of it, once a day from then on. */
 export const OUTAGE_NOTICE_MS = 24 * 3_600_000;
+// Vendor observations made while a connection carries a module's hanging mark: the mark hides the connection's own state
+// until the module answers, so the observations are kept and replayed through `stepHealth` on restore.
+type HangReading = { health: Health; observedAt: number; why: string; at: number };
+const hangReadings = new Map<string, HangReading[]>();
+type HealthBase = { status: Status; outage_since: Date | null };
+type FailureStreak = { n: number; at: number };
+
+/** One vendor exchange's effect on a connection's outage state, in observation order. */
+function stepHealth(base: HealthBase, failures: FailureStreak | undefined, h: { health: Health; observedAt: number; why: string; at?: number }): { report?: StatusReport; failures: FailureStreak | undefined } {
+  if (h.health === "ok") {
+    return {
+      ...(base.status === "problem" && base.outage_since ? { report: { status: "connected", observedAt: h.observedAt, ...(h.at === undefined ? {} : { at: new Date(h.at) }) } } : {}),
+      failures: undefined,
+    };
+  }
+  if (base.status !== "connected") return { failures };
+  // Two reports of one exchange (a 401 and its failed refresh) share a start time: only a strictly later start is another exchange.
+  if (failures && h.observedAt <= failures.at) return { failures };
+  const next = { n: (failures?.n ?? 0) + 1, at: h.observedAt };
+  if (next.n < OUTAGE_AFTER_FAILURES) return { failures: next };
+  return { report: { status: "problem", problem: h.why, outage: true, observedAt: h.observedAt }, failures: next };
+}
+
+/** The saved state when a module answers, with the vendor observations made during the hang applied in order. */
+function reconciledStatus(ws: WorkspaceId, connection: string, prior: StatusReport): StatusReport {
+  const readings = hangReadings.get(`${ws}/${connection}`);
+  if (!readings?.length) return prior;
+  const latestObservedAt = readings.reduce((latest, h) => Math.max(latest, h.observedAt), 0);
+  let state: HealthBase & { problem: string | null } = {
+    status: prior.status,
+    problem: prior.problem ?? null,
+    outage_since: prior.outage === true && prior.outageSince ? prior.outageSince : null,
+  };
+  let failures: FailureStreak | undefined;
+  let answeredAt: number | undefined;
+  for (const h of readings) {
+    const step = stepHealth(state, failures, h);
+    failures = step.failures;
+    if (!step.report) continue;
+    if (step.report.status === "connected") {
+      state = { status: "connected", problem: null, outage_since: null };
+      answeredAt = h.at;
+    } else if (step.report.status === "problem") {
+      state = { status: "problem", problem: step.report.problem ?? null, outage_since: new Date(h.observedAt) };
+    }
+  }
+  const priorOutage = prior.outage === true && prior.outageSince ? prior.outageSince.getTime() : null;
+  const stateOutage = state.outage_since ? state.outage_since.getTime() : null;
+  if (state.status !== prior.status || stateOutage !== priorOutage) {
+    const at = Math.max(Date.now(), latestObservedAt);
+    if (state.status === "connected") return { status: "connected", ...(answeredAt === undefined ? {} : { at: new Date(answeredAt) }), observedAt: at };
+    if (state.status === "problem" && state.outage_since) return { status: "problem", problem: state.problem, outage: true, outageSince: state.outage_since, observedAt: at };
+  }
+  return prior;
+}
+
+/** Drops the vendor observations kept for connections whose hang restore committed. */
+function forgetHangReadings(ws: WorkspaceId, connections: Iterable<string>): void {
+  for (const connection of connections) hangReadings.delete(`${ws}/${connection}`);
+}
 
 /**
  * A vendor exchange's health, applied under the row's lock in observation order. Only the outage moves: `unavailable` opens
  * one on a connected row (keeping when it began) once `OUTAGE_AFTER_FAILURES` in a row found no answer, `ok` clears one and resets the count. A sign-out, an owner's `disabled` and a problem the
  * module raised are never touched. An exchange that changes nothing still counts as the newest observation, so an older
- * failure that lands after it changes nothing either.
+ * failure that lands after it changes nothing either. While a connection carries its module's hanging mark, the mark stays
+ * and the observations are kept to replay when the module answers.
  */
 export async function reportHealth(tx: Tx, ws: WorkspaceId, connection: string, h: { health: Health; observedAt: number; why: string }): Promise<{ changed: boolean }> {
-  const got = await tx.query("select status, outage_since from core.connections where workspace_id = $1 and name = $2 for update", [ws, connection]);
-  const row = got.rows[0] === undefined ? undefined : StatusRow.pick({ status: true, outage_since: true }).parse(got.rows[0]);
+  const got = await tx.query("select status, problem, outage_since from core.connections where workspace_id = $1 and name = $2 for update", [ws, connection]);
+  const row = got.rows[0] === undefined ? undefined : StatusRow.pick({ status: true, problem: true, outage_since: true }).parse(got.rows[0]);
   if (!row || !ordered(ws, connection, h.observedAt, h.health === "ok")) return { changed: false };
   const key = `${ws}/${connection}`;
-  if (h.health === "ok") unavailableStreak.delete(key);
-  else if (row.status === "connected") {
-    // Two reports of one exchange (a 401 and its failed refresh) share a start time: only a strictly later start is another exchange.
-    const was = unavailableStreak.get(key);
-    if (!was || h.observedAt > was.at) unavailableStreak.set(key, { n: (was?.n ?? 0) + 1, at: h.observedAt });
+  if (row.status === "problem" && row.problem === HANGING_PROBLEM) {
+    const reading = { ...h, at: Date.now() };
+    afterCommit(tx, () => {
+      const readings = hangReadings.get(key) ?? [];
+      readings.push(reading);
+      hangReadings.set(key, readings);
+    });
+    return { changed: false };
   }
-  const r =
-    h.health === "ok"
-      ? row.status === "problem" && row.outage_since ? await reportStatus(tx, ws, connection, { status: "connected", observedAt: h.observedAt }) : { changed: false }
-      : row.status === "connected" && (unavailableStreak.get(key)?.n ?? 0) >= OUTAGE_AFTER_FAILURES ? await reportStatus(tx, ws, connection, { status: "problem", problem: h.why, outage: true, observedAt: h.observedAt }) : { changed: false };
+  const step = stepHealth(row, unavailableStreak.get(key), h);
+  if (step.failures) unavailableStreak.set(key, step.failures);
+  else unavailableStreak.delete(key);
+  if (!step.report) return { changed: false };
+  const r = await reportStatus(tx, ws, connection, step.report);
   return "kind" in r ? { changed: false } : r;
 }
 

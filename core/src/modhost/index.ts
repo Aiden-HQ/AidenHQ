@@ -81,6 +81,7 @@ export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETT
 export { mountSignin, probeAuthorized, type Signin } from "./signin.ts";
 export { type Pairing } from "./owner-code.ts";
 export { markSignedOut, OUTAGE_NOTICE_MS, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status } from "./status.ts";
+export { reportHealth } from "./status.ts"; // test seam: a flow test reports a vendor answer while a module is hung
 export { loadSkills, type SkillIndex } from "./skills.ts";
 export { HostRefused, type InvokeResult, type LiveCall } from "./workers.ts";
 

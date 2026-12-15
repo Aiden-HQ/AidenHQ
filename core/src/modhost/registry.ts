@@ -18,7 +18,7 @@ export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
-import { reportModuleStatus, reportStatus } from "./status.ts";
+import { HANGING_PROBLEM, reportModuleStatus, reportStatus } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
 import { dropParked, parkSubscriptions } from "../work/index.ts";
 
@@ -285,15 +285,17 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
         `insert into core.connections (workspace_id, name, module, transport, status, problem, optional) values ($1, $2, $3, $4, $5, $6, $7)
          on conflict (workspace_id, name) do update set transport = excluded.transport, optional = excluded.optional
          where core.connections.module = excluded.module
-         returning (xmax = 0) as created, status, outage_since is not null as outage`,
+         returning (xmax = 0) as created, status, problem, outage_since is not null as outage`,
         [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem, c.optional === true],
       );
       if (!up.rowCount) throw new Taken(name);
       // A problem the loader set (a refusal, hanging) clears with this revision's own status; one this revision has
       // reports it, and an owner's `disabled` stays (reportStatus keeps it). A vendor outage is not the module's: it stays,
-      // with when it began, until the vendor answers.
+      // with when it began, until the vendor answers. A module that still has worker code keeps its hanging mark until
+      // the admitted revision answers and clears it with the connection's saved state.
+      const keepHang = m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
       const outage = up.rows[0]?.outage === true && state.status !== "problem";
-      if (!outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
+      if (!keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
       // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
       if (up.rows[0]?.created === true) {
         await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
