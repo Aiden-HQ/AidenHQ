@@ -43,7 +43,7 @@ import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { moduleSecrets, type ModuleSecrets, type SecretCheck } from "./module-secrets.ts";
 export { moduleSecretName, pasteableSecrets, readModuleSecret } from "./module-secrets.ts";
-import { clearHangProblem, reportModuleStatus, reportStatus } from "./status.ts";
+import { clearHangProblem, markHangProblem, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 import { errText, log } from "../kinds/index.ts";
@@ -733,12 +733,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     hung: (module, kills, at) => {
       if (kills < HUNG_KILLS) return;
       void moduleStatus(module, () =>
-        store.tx((tx) => reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging", observedAt: at })),
+        store.tx((tx) => markHangProblem(tx, o.ws, module, at)),
       ).catch((err: unknown) => log("error", "modhost", "recording a hanging module failed", err));
     },
     answered: (module, at) => {
       void moduleStatus(module, () =>
-        clearHangProblem(store, o.ws, module, { connection: (name) => registry.connection(name), accounts: (name) => creds.accounts(name) }, at),
+        clearHangProblem(store, o.ws, module, { connection: (name) => registry.connection(name) }, at),
       ).catch((err: unknown) => log("error", "modhost", "clearing a hanging module's status failed", err));
     },
   });

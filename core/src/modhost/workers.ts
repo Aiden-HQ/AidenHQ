@@ -1,4 +1,4 @@
-import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerRequest, type Bound, type Outside } from "@aidenhq/core-sdk";
+import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerNotice, WorkerRequest, type Bound, type Outside } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -116,6 +116,8 @@ type Worker = {
   next: number;
   // Modules whose calls timed out since this generation started: suspects if the worker is then killed for hanging.
   stuck: Set<string>;
+  // The call whose module code the worker last said it was running: a silence kill is blamed on it.
+  executing: CallId | undefined;
 };
 
 const HUNG_WINDOW_MS = 5 * 60_000;
@@ -226,6 +228,18 @@ export function startWorkers(d: WorkersDeps): Workers {
       });
       return;
     }
+    const notice = WorkerNotice.safeParse(msg);
+    if (notice.success) {
+      if (w.conn !== conn) return;
+      const { call, running } = notice.data.params;
+      if (!running) {
+        if (w.executing === call) w.executing = undefined;
+        return;
+      }
+      const c = live.get(call);
+      w.executing = c && c.worker === w.key && c.gen === w.gen && !c.ended ? call : undefined;
+      return;
+    }
     const res = Response.safeParse(msg);
     if (res.success && typeof res.data.id === "number") {
       const f = w.waiting.get(res.data.id);
@@ -238,9 +252,13 @@ export function startWorkers(d: WorkersDeps): Workers {
   };
 
   const down = (w: Worker, why: string) => {
-    // Only a call that exceeded its own deadline implicates its module: silence on a shared worker cannot attribute the block.
-    const suspects = new Set<string>(w.stuck);
+    const timedOut = new Set<string>(w.stuck);
     w.stuck.clear();
+    // The call the worker was running is the hang; a timed-out call is the fallback when no call was running (an old
+    // worker, or a block outside any call).
+    const running = w.executing === undefined ? undefined : live.get(w.executing);
+    w.executing = undefined;
+    const suspects = running && running.worker === w.key && running.gen === w.gen ? new Set([running.module.name]) : timedOut;
     for (const c of [...live.values()]) {
       if (c.worker !== w.key) continue;
       end(c.id, { error: "worker_restarted", why: `the worker restarted: ${why}` });
@@ -265,7 +283,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     rmSync(sockDir, { recursive: true, force: true });
     mkdirSync(sockDir, { recursive: true, mode: 0o700 });
     const server = createServer();
-    const w: Worker = { id, key: `${id}@${index}`, modules, gen: 0, server, conn: undefined, queue: [], waiting: new Map(), next: 1, stuck: new Set() };
+    const w: Worker = { id, key: `${id}@${index}`, modules, gen: 0, server, conn: undefined, queue: [], waiting: new Map(), next: 1, stuck: new Set(), executing: undefined };
     server.on("connection", (conn) => {
       // Exactly one connection per generation: the worker just started.
       if (w.conn) {

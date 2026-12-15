@@ -85,7 +85,9 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   } finally {
     clearInterval(reader);
   }
-  // Two more hangs within five minutes: the module's connection shows the problem.
+  // A vendor connection that was connected before the hangs is marked with the module and restored when it answers.
+  await w.q("update core.connections set status = 'connected', problem = null, last_ok_at = now() where workspace_id = $1 and name = 'hang-vendor'", [w.ws]);
+  // Two more hangs within five minutes: the module's connected connections show the problem.
   for (let i = 0; i < 2; i++) {
     // The replacement answers first, so the spin runs instead of timing out in the queue of a worker still starting.
     expect(await probe(w, [])).toEqual({ ok: true, value: [] });
@@ -98,27 +100,36 @@ test("hung worker is killed and the kernel keeps serving", async () => {
     expect(await inFlight).toMatchObject({ error: "worker_restarted" });
   }
   await until("the hang problem", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.problem === "keeps hanging", 3_000);
+  expect(await w.q("select status, problem from core.connections where name = 'hang-vendor'")).toEqual([{ status: "problem", problem: "keeps hanging" }]);
   expect(await w.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "connected", problem: null }]);
   // The module answering for itself again clears the kernel's hang mark.
   expect(await w.host.workers.invoke("hang", "tool:hang.ok", {}, 5_000)).toEqual({ ok: true, value: "ok" });
-  await until("the hang connection to recover", async () => {
-    const row = (await w.q("select status, problem from core.connections where name = 'hang'"))[0];
-    return row?.status === "connected" && row?.problem === null;
+  await until("the hang connections to recover", async () => {
+    const rows = await w.q("select status, problem from core.connections where name = any($1)", [["hang", "hang-vendor"]]);
+    return rows.length === 2 && rows.every((r) => r.status === "connected" && r.problem === null);
   }, 3_000);
-  expect(await w.q("select status, problem from core.connections where name = 'hang'")).toEqual([{ status: "connected", problem: null }]);
-  // A non-worker connection restores from its saved sign-in: needs_connect without one, connected with one. A problem
-  // the module itself reported is left alone.
-  const probeVendor = async () => (await w.q("select status, problem from core.connections where name = 'probe-vendor'"))[0];
-  await w.q("update core.connections set status = 'problem', problem = 'keeps hanging' where workspace_id = $1 and name = 'probe-vendor'", [w.ws]);
-  expect(await probe(w, [])).toEqual({ ok: true, value: [] });
-  await until("the unsigned vendor to need connecting", async () => ((await probeVendor())?.status === "needs_connect" ? true : undefined), 3_000);
-  await w.q("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'probe-vendor', 'work', true)", [w.ws]);
-  await w.q("update core.connections set status = 'problem', problem = 'keeps hanging' where workspace_id = $1 and name = 'probe-vendor'", [w.ws]);
-  expect(await probe(w, [])).toEqual({ ok: true, value: [] });
-  await until("the signed vendor to read connected", async () => ((await probeVendor())?.status === "connected" ? true : undefined), 3_000);
-  expect(await probeVendor()).toEqual({ status: "connected", problem: null });
-  await w.q("update core.connections set status = 'problem', problem = 'its own problem' where workspace_id = $1 and name = 'probe-vendor'", [w.ws]);
-  expect(await probe(w, [])).toEqual({ ok: true, value: [] });
-  expect(await probeVendor()).toEqual({ status: "problem", problem: "its own problem" });
-}, 60_000);
+  expect(await w.q("select status, problem from core.connections where name = any($1) order by name", [["hang", "hang-vendor"]])).toEqual([
+    { status: "connected", problem: null },
+    { status: "connected", problem: null },
+  ]);
+  // A vendor connection that lapsed to needs_connect keeps a saved last success; a hang must not overwrite it and a
+  // recovery must not read it as connected. A call whose deadline exceeds the watchdog is still blamed on the module
+  // whose code blocked the worker, while an unrelated waiting call on the shared worker stays connected.
+  await w.q("update core.connections set status = 'needs_connect', problem = null, last_ok_at = now() where workspace_id = $1 and name = 'hang-vendor'", [w.ws]);
+  const pid = w.host.workers.pid("official");
+  const inFlight = probe(w, [{ wait: "abort" }], { deadlineMs: 60_000 });
+  expect(await w.host.workers.invoke("hang", "tool:hang.spin", {}, 60_000)).toMatchObject({ error: "worker_restarted" });
+  await until("the worker to be replaced", async () => w.host.workers.pid("official") !== pid && w.host.workers.pid("official") !== undefined, 8_000);
+  expect(await inFlight).toMatchObject({ error: "worker_restarted" });
+  await until("the hang problem again", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.problem === "keeps hanging", 3_000);
+  expect(await w.q("select status, problem from core.connections where name = 'hang-vendor'")).toEqual([{ status: "needs_connect", problem: null }]);
+  expect(await w.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "connected", problem: null }]);
+  expect(await w.host.workers.invoke("hang", "tool:hang.ok", {}, 5_000)).toEqual({ ok: true, value: "ok" });
+  await until("the hang connection to recover again", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.status === "connected", 3_000);
+  expect(await w.q("select status, problem from core.connections where name = 'hang-vendor'")).toEqual([{ status: "needs_connect", problem: null }]);
+  // A problem the module reported itself is left alone.
+  await w.q("update core.connections set status = 'problem', problem = 'its own problem' where workspace_id = $1 and name = 'hang-vendor'", [w.ws]);
+  expect(await w.host.workers.invoke("hang", "tool:hang.ok", {}, 5_000)).toEqual({ ok: true, value: "ok" });
+  expect(await w.q("select status, problem from core.connections where name = 'hang-vendor'")).toEqual([{ status: "problem", problem: "its own problem" }]);
+}, 90_000);
 

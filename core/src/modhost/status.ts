@@ -31,7 +31,6 @@ export const StatusRow = z.object({
   outage_since: z.date().nullable(),
   app_refused: z.boolean(),
 });
-const HangRow = z.object({ name: z.string(), account: z.string().nullable(), last_ok_at: z.date().nullable() });
 export const STATUS_COLS = "status, problem, account, lines, connected_at, last_ok_at, outage_since, app_refused";
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 // The instant each connection was explicitly signed out: `forget` clears the row's own timestamps, so this is what an
@@ -137,44 +136,44 @@ export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string
   for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), s);
 }
 
+/** Marks a module's connected connections `keeps hanging`: a row already needing a connection, disabled or showing its own problem keeps that state. All its rows are locked before the first event. */
+export async function markHangProblem(tx: Tx, ws: WorkspaceId, module: string, observedAt: number): Promise<void> {
+  const { rows } = await tx.query(`select name from core.connections where workspace_id = $1 and module = $2 and status = 'connected' order by name collate "C" for update`, [ws, module]);
+  for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), { status: "problem", problem: "keeps hanging", observedAt });
+}
+
 /**
- * Clears the kernel's `keeps hanging` mark from a module's connections once its code answers again, restoring each to
- * the state its transport and saved sign-in imply. A `disabled` row, another problem text and a connection no longer
- * served are left alone. Candidates are read outside the lock, then rechecked and locked in name order before reports.
+ * Clears the kernel's `keeps hanging` mark from a module's connections once its code answers again: the rows it marked
+ * were connected when it did, so they read connected again. A connection the module no longer serves keeps its
+ * problem; a `disabled` row and another problem text are left alone. Candidates are read outside the lock, then
+ * rechecked and locked in name order before reports.
  */
 export async function clearHangProblem(
   store: Store,
   ws: WorkspaceId,
   module: string,
-  source: { connection(name: string): ResolvedConnection | undefined; accounts(name: string): Promise<unknown[]> },
+  source: { connection(name: string): ResolvedConnection | undefined },
   observedAt: number,
 ): Promise<void> {
   const { rows } = await store.pool.query(
-    "select name, account, last_ok_at from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' order by name",
+    "select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' order by name",
     [ws, module],
   );
-  if (!rows.length) return;
-  const next = new Map<string, "connected" | "needs_connect">();
+  const names: string[] = [];
   for (const r of rows) {
-    const row = HangRow.parse(r);
-    const c = source.connection(row.name);
+    const name = z.string().parse(r.name);
+    const c = source.connection(name);
     if (!c) continue;
-    const initial = transportStatus(c.module, c.decl);
-    if (initial.status === "problem") continue;
-    const saved = initial.status === "connected" || row.last_ok_at !== null || (c.transport === "adapter" ? row.account !== null : (await source.accounts(row.name)).length > 0);
-    next.set(row.name, saved ? "connected" : "needs_connect");
+    if (transportStatus(c.module, c.decl).status === "problem") continue;
+    names.push(name);
   }
-  if (!next.size) return;
+  if (!names.length) return;
   await store.tx(async (tx) => {
     const { rows: held } = await tx.query(
       `select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' and name = any($3) order by name collate "C" for update`,
-      [ws, module, [...next.keys()]],
+      [ws, module, names],
     );
-    for (const r of held) {
-      const connection = z.string().parse(r.name);
-      const status = next.get(connection);
-      if (status) await reportStatus(tx, ws, connection, { status, observedAt });
-    }
+    for (const r of held) await reportStatus(tx, ws, z.string().parse(r.name), { status: "connected", observedAt });
   });
 }
 
