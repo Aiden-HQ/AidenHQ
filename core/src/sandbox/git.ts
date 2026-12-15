@@ -124,7 +124,6 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     const idle = () => {
       if (locks.get(repo) !== next) return;
       locks.delete(repo);
-      if (locks.size === 0) locksByRoot.delete(root);
     };
     next.then(idle, idle);
     return next;
