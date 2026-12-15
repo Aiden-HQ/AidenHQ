@@ -58,7 +58,7 @@ export const NOTIFY_HANDLERS = {
           const bad = (await ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks })) ?? (task === a.task ? undefined : await ownerGate(tx, ws, { task, call: p.owner, asks }));
           if (bad) return { code: bad.code, why: bad.why };
         }
-        const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind: asks ? "decision" : kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
+        const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind, hasQuestions: notice.questions !== undefined, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
         if (limit) return { code: "notify_limit", why: limit };
         const subject = subjectOf(p.owner);
         await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task, notice: { ...notice, ...(subject ? { subject } : {}) } });

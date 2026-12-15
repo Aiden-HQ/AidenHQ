@@ -10,7 +10,7 @@ import { z } from "zod";
 import { AgentId, AttemptId, TaskId, type ModuleServiceSpec, placement, serviceName } from "../../src/kinds/index.ts";
 import { type AppMint, moduleServices, netPolicy, ownServiceUrl } from "../../src/modhost/index.ts";
 import type { HostConfig, HostResult, UpdaterClient } from "../../src/settings/index.ts";
-import { fleetStatus } from "../../src/work/index.ts";
+import { comment, fleetStatus } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
 import { linux } from "../gates.ts";
@@ -472,6 +472,64 @@ describe("the host API", () => {
     await w.core.notices?.pass();
     const owner = await w.q("select source, text from core.notices where workspace_id = $1 and task_id = $2 order by created_at", [w.ws, task]);
     expect(owner).toEqual([{ source: `probe:notice:${task}:k1`, text: "Disk is full." }, { source: `probe:notice:${task}:k2`, text: "Fixed." }]);
+  }, 30_000);
+
+  test("a module's notify.send allows one unanswered question per task, with questions and retries", async () => {
+    const w = h;
+    const agent = await w.agent("asker-module");
+    await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
+    const notify = (key: string, kind: string, text: string, questions?: string[]) => ({ fn: "notify.send", args: { key, kind, text, ...(questions ? { questions } : {}) } });
+    const answers: unknown[] = [];
+    let runs = 0;
+    w.bodies.set(agent, async (a) => {
+      runs++;
+      const steps =
+        runs === 1
+          ? [
+              notify("d1", "decision", "Which vendor?"),
+              notify("d2", "decision", "Which vendor, really?"),
+              notify("i1", "alert", "Disk is almost full."),
+              // A retry of the same notice key still passes, even while its question waits.
+              notify("d1", "decision", "Which vendor? (retry)"),
+            ]
+          : [
+              // Questions of any kind ask the owner: a report with options blocks the decision after it.
+              notify("q2", "report", "Which region?", ["EU", "US"]),
+              notify("d3", "decision", "And this one?"),
+            ];
+      answers.push(await a.tool(`probe-${runs}`, { connection: "probe", tool: "run", args: { steps } }));
+      return {};
+    });
+    const task = await w.task(agent);
+    const settled = async (n: number) => (await w.q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length >= n;
+    await until("the module's first notices", async () => ((runs === 1 && (await settled(1))) || undefined), 15_000);
+    const told = async () =>
+      (await w.q("select body from events.log where kind = 'notice.owner' and task_id = $1 order by position", [task])).map((r) => r.body as { kind: string; text: string; questions?: string[] });
+    const stepResults = (i: number) =>
+      z.object({ kind: z.literal("ok"), result: z.array(z.union([z.object({ ok: z.null() }), z.object({ error: z.string() })])) }).parse(answers[i]).result;
+    expect(await told()).toEqual([
+      { kind: "decision", text: "Which vendor?" },
+      { kind: "alert", text: "Disk is almost full." },
+    ]);
+    expect(stepResults(0)).toEqual([
+      { ok: null },
+      { error: expect.stringContaining("A question is already waiting for the owner's answer on this task.") },
+      { ok: null },
+      { ok: null },
+    ]);
+
+    // The owner writes on the task: the next asking notice goes, and a questions-carrying report blocks the decision after it.
+    await w.tx((x) => comment(x, task, { body: "Acme.", by: w.owner }));
+    await until("the module's second notices", async () => ((runs === 2 && (await settled(2))) || undefined), 15_000);
+    expect(await told()).toEqual([
+      { kind: "decision", text: "Which vendor?" },
+      { kind: "alert", text: "Disk is almost full." },
+      { kind: "report", text: "Which region?", questions: ["EU", "US"] },
+    ]);
+    expect(stepResults(1)).toEqual([
+      { ok: null },
+      { error: expect.stringContaining("A question is already waiting for the owner's answer on this task.") },
+    ]);
   }, 30_000);
 
   // A module that is up but whose own work keeps failing (Ship's every PR pass) is loud: it reaches the fleet's
