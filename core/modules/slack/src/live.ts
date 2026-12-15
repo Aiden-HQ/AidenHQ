@@ -1,4 +1,5 @@
 import { Envelope, sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
+import { stageFiles } from "./files.ts";
 import { conversationKind, isObj, retryAfterMs, str, type Obj } from "./map.ts";
 import { forgetAll, recall, remember } from "./cache.ts";
 import { closedFor, hold, perFetch, slot } from "./pace.ts";
@@ -105,6 +106,7 @@ export function envFor(ctx: Host, account: string): Env {
       return appApi(ctx, agent, method, params);
     },
     read: (name, params) => readOf(ctx, name, params),
+    stage: (m, channel, ts, skip) => stageFiles(ctx, m, channel, ts, skip),
     openAsk: (team, channel, thread) => openAskOf(ctx, team, channel, thread),
     async identity(refresh = false) {
       const known = recall<{ team: string; domain: string; user: string }>(`identity:${account}`);

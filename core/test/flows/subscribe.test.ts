@@ -2102,6 +2102,45 @@ test("a reply attaches the files its module staged for it, once; a say is a repl
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'refused' and why like '%say refused%'")).toHaveLength(1);
   }));
 
+test("a create_task attaches the files its module staged, once, and records omitted or missing files on the task", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    const stage = (module: string, key: string, text: string) =>
+      s.w.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, $2, $3, $4, 'image/jpeg', convert_to($5, 'UTF8'))", [s.w.ws, module, key, `${key}.jpg`, text]);
+    await stage("watcher", "message:11:0", "one");
+    // Another module's key of the same shape is never this module's to attach.
+    await stage("other", "message:12:0", "theirs");
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.map((e) => ({
+        kind: "create_task",
+        position: e.position,
+        agent: "worker",
+        title: "files from the source",
+        key: "files:1",
+        files: ["message:11:0", "message:12:0", "message:99:0"],
+        omitted: [{ name: "big.mov", why: "over 10 MB, the most a task can hold" }],
+      }));
+    await s.send({ id: "f1", text: "one" });
+    await drained(s, sub);
+    const task = await taskBy(s, "files from the source");
+    expect(await s.w.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [task])).toEqual([{ name: "message:11:0.jpg", text: "one" }]);
+    expect(await s.w.q("select module, key from core.staged_files order by module")).toEqual([{ module: "other", key: "message:12:0" }]);
+    const notes = async () => (await s.w.q("select body from core.comments where task_id = $1 order by at", [task])).map((c) => String(c.body));
+    expect(await notes()).toHaveLength(1);
+    expect((await notes())[0]).toContain("big.mov: over 10 MB, the most a task can hold");
+    expect((await notes())[0]).toContain("message:99:0: the file was no longer available when the task was filed");
+    // The task's first input covers both the filing input and the limitation comment, so its first run sees both.
+    expect((await s.w.q("select comment_id is not null as comment from core.inputs where task_id = $1 order by revision", [task])).map((i) => i.comment)).toEqual([false, true]);
+    // A second filing under the same key comes back as the same task and attaches its new staged file there.
+    await stage("watcher", "message:13:0", "two");
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "again", key: "files:1", files: ["message:13:0"] }));
+    await s.send({ id: "f2", text: "two" });
+    await drained(s, sub);
+    expect(await s.w.q("select id from core.tasks where title = 'files from the source'")).toHaveLength(1);
+    expect(await s.w.q("select name from core.attachments where task_id = $1 order by name", [task])).toEqual([{ name: "message:11:0.jpg" }, { name: "message:13:0.jpg" }]);
+  }));
+
 test("a reply to an agent's chat lands on its chat task, and names one target", () =>
   run(async (s) => {
     const agent = await s.w.agent("aide");

@@ -163,6 +163,8 @@ connections:
     # The source reads the Web API (slack.com) with the same sign-in the MCP url (mcp.slack.com) uses.
     hosts:
       - slack.com
+      # Slack-hosted message files (`url_private`), downloaded with the same sign-in.
+      - files.slack.com
   slack_live:
     transport:
       kind: worker

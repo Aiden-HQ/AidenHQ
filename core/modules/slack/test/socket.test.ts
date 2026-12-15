@@ -81,7 +81,7 @@ async function closeWorld() {
 }
 
 
-type Api = { opened: { auth: string | undefined; method: string }[]; reactions: { auth: string | undefined; body: unknown }[]; posts: { auth: string | undefined; body: Record<string, unknown> }[] };
+type Api = { opened: { auth: string | undefined; method: string }[]; reactions: { auth: string | undefined; body: unknown }[]; posts: { auth: string | undefined; body: Record<string, unknown> }[]; files: { auth: string | undefined; path: string }[] };
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(v)) });
 
 // What Slack answers for a conversation, by who asks: the owner's sign-in reads every channel but C9; the bot reads only its own DMs
@@ -110,13 +110,17 @@ async function world(o: { agents?: boolean; declare?: string; review?: boolean }
     mkdirSync(join(official, "slack", "agents", o.declare), { recursive: true });
     writeFileSync(join(official, "slack", "agents", o.declare, "AGENTS.md"), "You are Dee.\n");
   }
-  const api: Api = { opened: [], reactions: [], posts: [] };
+  const api: Api = { opened: [], reactions: [], posts: [], files: [] };
   const appByBot = (auth: string | undefined) => Object.entries(APPS).find(([, a]) => auth === `Bearer ${a.bot_token}`);
   const appByBotId = (id: string | null) => Object.values(APPS).find((a) => a.bot_id === id);
   const net = {
     ...netPolicy({ allow: [`127.0.0.1:${fake.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true }),
     request: async (url: URL, r: { method: string; headers: Record<string, string>; body?: Buffer }) => {
       const auth = r.headers["authorization"];
+      if (url.hostname === "files.slack.com") {
+        api.files.push({ auth, path: url.pathname });
+        return { status: 200, headers: {}, body: Buffer.from(`bytes of ${url.pathname}`) };
+      }
       if (url.hostname !== "slack.com") throw new Error(`no fake for ${url.hostname}`);
       const app = appByBot(auth);
       if (url.pathname === "/api/auth.test" && auth === `Bearer ${OTHER_BOT}`) return reply({ ok: true, team_id: TEAM, user_id: "UOTHERBOT", user: "other", bot_id: "BOTHER" });
@@ -232,6 +236,28 @@ describe("the instance's socket", () => {
     sendTo("instance", { type: "events_api", envelope_id: "foreign", payload: { ...message("1701000600.000100", "not ours"), team_id: "T9" } });
     await until("the foreign payload is acked", async () => acks.some((a) => a.envelope_id === "foreign"));
     expect(await logged(x, "message", "%1701000600.000100")).toEqual([]);
+  });
+
+  test("a file_share message stages its files before the push, and one over 10 MB is omitted", async () => {
+    const ts = "1701000650.000100";
+    const files = [
+      { id: "F1", name: "shot.png", mimetype: "image/png", size: 12, url_private: "https://files.slack.com/files-pri/T1-F1/shot.png" },
+      { id: "F2", name: "huge.mov", mimetype: "video/quicktime", size: 10 * 1024 * 1024 + 1, url_private: "https://files.slack.com/files-pri/T1-F2/huge.mov" },
+    ];
+    // A DM so the event is needed with bulk ingest off (and to prove an empty caption is not dropped).
+    sendTo("instance", { type: "events_api", envelope_id: "file-share", payload: { type: "event_callback", team_id: TEAM, event_id: "EvFile", event: { type: "message", subtype: "file_share", channel: "D0", channel_type: "im", user: "U2", ts, text: "", files } } });
+    await until("the file delivery is acked", async () => acks.some((a) => a.envelope_id === "file-share"));
+    // The file was fetched with the signed-in account and staged under its deterministic key; the over-10 MB one was never fetched.
+    expect(api.files).toEqual([{ auth: "Bearer user-token", path: "/files-pri/T1-F1/shot.png" }]);
+    expect(await x.q("select key, name, mime, convert_from(bytes, 'UTF8') as text from core.staged_files order by key")).toEqual([
+      { key: `slack:D0:${ts}:F1`, name: "shot.png", mime: "image/png", text: "bytes of /files-pri/T1-F1/shot.png" },
+    ]);
+    const [row] = await logged(x, "message", `%D0:${ts}/`);
+    expect(row?.body).toMatchObject({
+      id: `D0:${ts}`,
+      text: "shot.png\nhuge.mov",
+      data: { files: [{ key: `slack:D0:${ts}:F1`, name: "shot.png" }, { name: "huge.mov", why: "over 10 MB, the most a task can hold" }] },
+    });
   });
 
   test("summons: the owner's cc is reacted to as the owner, a conversation the source cannot read is released, and the bot reacts in a DM the owner is not in", async () => {

@@ -1,4 +1,4 @@
-import { GROUP_GATE, str, type Addressing } from "@aidenhq/core-sdk";
+import { GROUP_GATE, isMap, str, type Addressing } from "@aidenhq/core-sdk";
 
 export { GROUP_GATE };
 // How Intake settles one item in code, in this order:
@@ -47,6 +47,35 @@ export type Ev = {
   // Who the message is addressed to, as its connection knows it (null where it cannot say).
   addressing?: Addressing;
 };
+
+// A file a source could not attach to its item, named with why.
+export type OmittedFile = { name: string; why: string };
+const FILE_KEY = /^[\w:.-]{1,200}$/;
+// The most staged files a task's create_task effect attaches.
+const FILES_MAX = 10;
+
+/**
+ * The files a source staged for one item (`data.files`: `{ key, name }`) and the ones it could not (`{ name, why }`).
+ * Staged keys beyond the task's limit are reported as omitted.
+ */
+export function eventFiles(ev: Ev): { files: string[]; omitted: OmittedFile[] } {
+  const raw = Array.isArray(ev.data?.files) ? ev.data.files : [];
+  const files: string[] = [];
+  const omitted: OmittedFile[] = [];
+  for (const f of raw) {
+    if (!isMap(f)) continue;
+    const name = typeof f.name === "string" && f.name.trim() ? f.name.trim().slice(0, 200) : "file";
+    const key = typeof f.key === "string" ? f.key : undefined;
+    if (key && FILE_KEY.test(key) && !key.startsWith("check-input:")) {
+      if (files.length < FILES_MAX) files.push(key);
+      else omitted.push({ name, why: "a task holds at most 10 files" });
+    } else {
+      const why = typeof f.why === "string" && f.why.trim() ? f.why.trim().slice(0, 500) : "not downloaded";
+      omitted.push({ name, why });
+    }
+  }
+  return { files, omitted };
+}
 type SelectorValue = string | number | boolean | null;
 export type Match = {
   connection?: string;

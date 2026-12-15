@@ -170,8 +170,56 @@ export function fullText(m: Obj): string {
   const parts: (string | undefined)[] = [bodyText(m)];
   // Link unfurls are Slack's previews of a URL in the text, added later by a message_changed: not the message's words.
   for (const a of objs(m.attachments)) if (!a.from_url && !a.is_msg_unfurl) parts.push(str(a.pretext), str(a.title), str(a.text) ?? str(a.fallback));
-  for (const f of objs(m.files)) parts.push(str(f.title));
+  for (const f of objs(m.files)) parts.push(str(f.title) ?? str(f.name));
   return parts.filter(Boolean).join("\n");
+}
+
+// Files a bound read staged (keyed deterministically by message and file) and those it could not stage, with why. The event
+// carries only the keys; the kernel holds the bytes under the module's own key until a task attaches them.
+export type StagedFiles = {
+  staged: { key: string; name: string }[];
+  omitted: { key: string; name: string; why: string }[];
+};
+
+// One key per message and file: a bound read stages under it and the unbound webhook mapper derives the same key.
+export const fileKey = (channel: string, ts: string, id: string): string => `slack:${channel}:${ts}:${id}`.slice(0, 200);
+
+// A file name as one plain line: no control characters, quotes, backticks or path marks.
+export function fileNameOf(f: Obj, index: number): string {
+  const raw = str(f.name) ?? str(f.title) ?? "";
+  const plain = raw.replace(/[\u0000-\u001f\u007f<>"`|*?:\\/]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+  return plain || `file-${index + 1}`;
+}
+
+function mediaOf(v: unknown): StagedFiles | undefined {
+  if (!isObj(v)) return undefined;
+  const staged = objs(v.staged).flatMap((f) => {
+    const key = str(f.key);
+    const name = str(f.name);
+    return key && name ? [{ key, name }] : [];
+  });
+  const omitted = objs(v.omitted).flatMap((f) => {
+    const key = str(f.key);
+    const name = str(f.name);
+    const why = str(f.why);
+    return key && name && why ? [{ key, name, why }] : [];
+  });
+  return { staged, omitted };
+}
+
+function eventFiles(ev: Obj, channel: string, ts: string, media: StagedFiles | undefined): Json[] | undefined {
+  const list = objs(ev.files);
+  if (!list.length) return undefined;
+  const staged = new Map((media?.staged ?? []).map((f) => [f.key, f]));
+  const omitted = new Map((media?.omitted ?? []).map((f) => [f.key, f]));
+  return list.map((f, i) => {
+    const key = fileKey(channel, ts, str(f.id) ?? `i${i}`);
+    const name = fileNameOf(f, i);
+    const s = staged.get(key);
+    if (s) return { key, name: s.name };
+    const o = omitted.get(key);
+    return { name: o?.name ?? name, why: o?.why ?? "not downloaded from Slack" };
+  });
 }
 
 export type Team = { team: string; domain: string };
@@ -321,6 +369,7 @@ export type Mapped = { event: SourceEvent; needed: boolean };
 export function eventOf(body: unknown, owner: string | undefined, route: Route | undefined, known = false): Mapped | null {
   const outer = isObj(body) && isObj(body.event) ? body.event : undefined;
   const team = (isObj(body) ? str(body.team_id) : undefined) ?? route?.team;
+  const media = mediaOf(isObj(body) ? body.media : undefined);
   if (!team) return null;
   const reaction = reactionEvent(outer, owner, team);
   if (reaction !== undefined) return reaction ? { event: reaction, needed: true } : null;
@@ -336,10 +385,12 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const channel = str(ev?.channel);
   const ts = str(ev?.ts);
   const extracted = ev ? bodyExtract(ev) : { text: "", mentions: "" };
-  const text = extracted.text.trim();
+  const subtype = str(ev?.subtype);
+  // A file shared with no caption arrives as an empty-text `file_share`: its file names are its words.
+  const names = ev && subtype === "file_share" ? objs(ev.files).map((f, i) => fileNameOf(f, i)) : [];
+  const text = extracted.text.trim() || (names.length ? names.join("\n") : "");
   if (!ev || !kind || !KINDS.has(kind) || !channel || !ts || !text) return null;
   const mentions = extracted.mentions.trim();
-  const subtype = str(ev.subtype);
   if (subtype && SYSTEM_SUBTYPES.has(subtype)) return null;
   const edit = tsDate(isObj(ev.edited) ? ev.edited.ts : undefined) ? str(isObj(ev.edited) ? ev.edited.ts : undefined) : undefined;
   const type = str(ev.channel_type);
@@ -360,6 +411,7 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const revision = edit;
   // A message is at its own time through its edits: the owner's edit of an old post is no later reply.
   const sentAt = tsDate(ts);
+  const files = eventFiles(ev, channel, ts, media);
   const addressing = addressingOf({ type, text: mentions, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : route?.size, userTeam: str(ev.user_team), team });
   // A person's message in a small channel (a size Slack stated) is read by Intake though it names nobody: it may still be an ask.
   const small = !bot && addressing.conversation === "channel" && addressing.conversation_size !== null && addressing.conversation_size < GROUP_GATE;
@@ -369,14 +421,14 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
     event: {
       connection: "slack", ns: team, resource: channel, id: eventId(channel, ts), ...(revision ? { revision } : {}), object: eventId(channel, ts), kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot,
       url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(parties.length ? { parties } : {}),
-      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), data: { ...(sentAt ? { sent_at: sentAt } : {}), ...(otherBot ? { other_bot: true } : {}) }, addressing,
+      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), data: { ...(sentAt ? { sent_at: sentAt } : {}), ...(otherBot ? { other_bot: true } : {}), ...(files ? { files } : {}) }, addressing,
     },
   };
 }
 
 // A polled message as its event: the same mapping as a live one, from the message and where it was read.
-export function messageEvent(m: Obj, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string | undefined; route?: Route | undefined; team: Team; known?: boolean }): Mapped | null {
-  const mapped = eventOf({ event: { ...m, type: "message", channel, channel_type: type }, team_id: o.team.team }, o.ownerId, o.route, o.known);
+export function messageEvent(m: Obj, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string | undefined; route?: Route | undefined; team: Team; known?: boolean; media?: StagedFiles | undefined }): Mapped | null {
+  const mapped = eventOf({ event: { ...m, type: "message", channel, channel_type: type }, team_id: o.team.team, ...(o.media ? { media: o.media } : {}) }, o.ownerId, o.route, o.known);
   if (!mapped) return null;
   const e = mapped.event;
   const named = name && (type === "public" || type === "private") ? { resource_name: `#${name.slice(0, 80)}` } : {};

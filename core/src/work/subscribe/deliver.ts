@@ -442,10 +442,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // The actors of the source events an effect's `of` names: each must still be in the log and be one this module's own
   // subscriptions were handed (a subscription past it, whose selector and grants pass it now), read as delivered (a released
   // copy is its original sender's). An event pruned or never this module's is missing: the caller runs it as the system's.
-  const verifyOf = async (tx: Tx, ws: WorkspaceId, module: string, positions: string[]): Promise<{ actors: Actor[]; missing: string[] }> => {
+  const verifyOf = async (tx: Tx, ws: WorkspaceId, module: string, positions: string[]): Promise<{ actors: Actor[]; missing: string[]; connections: string[] }> => {
     const subs = (await tx.query("select id, position, filter, module from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2", [ws, module])).rows.map((r) => z.object({ position: z.coerce.bigint(), filter: Selector, module: z.string() }).parse(r));
     const actors: Actor[] = [];
     const missing: string[] = [];
+    const connections: string[] = [];
     for (const p of [...new Set(positions)]) {
       const at = BigInt(p);
       const r = await read(tx, ws, at - 1n, { limit: 1 });
@@ -455,17 +456,19 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         const d = row ? (await moduleEvents(tx, ws, sub, [row])).events[0] : undefined;
         if (d) {
           actor = d.actor;
+          if (d.connection) connections.push(d.connection);
           break;
         }
       }
       if (actor) actors.push(actor);
       else missing.push(p);
     }
-    return { actors, missing };
+    return { actors, missing, connections: [...new Set(connections)] };
   };
   const applyCtx = (module: string, keyOf: KeyOf): ApplyCtx => ({
     keyOf,
     owns: owns(module),
+    ...(ports.ownerOf ? { ownerOf: ports.ownerOf } : {}),
     ...(ports.tap ? { tap: ports.tap } : {}),
     trusted: ports.trusted?.(module) === true,
     closesLabelled: ports.trusted?.(module) === true ? (ports.closesLabelled?.(module) ?? []) : [],

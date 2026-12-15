@@ -7,7 +7,7 @@
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
 import { deliverBatch, deliverEach, EVENT_BUDGET_MS, type HostApi } from "@aidenhq/core-sdk";
-import { conv, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
+import { conv, eventFiles, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type OmittedFile, type Settled } from "./rules.ts";
 import { asEv, base, find, isOpen, markers, ownFilings, sourceDecls, type Base, type Found } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
@@ -27,7 +27,7 @@ const PASS_EFFECTS = 200;
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; at?: string; taskId?: string; route?: "held" | "pending"; released?: true };
 type Out =
   | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown>; of?: string[] }
-  | { kind: "create_task"; agent?: string; owner?: true; title: string; body: string; markers?: string[]; key?: string; dedupe_closed?: true; attach?: string; labels?: string[]; evidence?: Record<string, unknown>; of?: string[] }
+  | { kind: "create_task"; agent?: string; owner?: true; title: string; body: string; markers?: string[]; key?: string; dedupe_closed?: true; attach?: string; labels?: string[]; evidence?: Record<string, unknown>; files?: string[]; omitted?: OmittedFile[]; of?: string[] }
   | { kind: "comment"; task: string; body: string; open_only?: true; of?: string[] }
   | { kind: "close_keyed"; key: string; as?: "done" | "cancelled"; body: string }
   | { kind: "emit"; event: string; body: Record<string, never> }
@@ -40,7 +40,7 @@ export type Effect = { position: string } & Out;
  * the dispatcher reads its result back from the core (a create: a task carries the key; a close: no open task does).
  */
 export type Op =
-  | { op: "create"; key: string; position: string; owner?: true; agent?: string; title: string; body: string; labels?: string[]; markers: string[]; evidence: Record<string, unknown> }
+  | { op: "create"; key: string; position: string; owner?: true; agent?: string; title: string; body: string; labels?: string[]; markers: string[]; evidence: Record<string, unknown>; files?: string[]; omitted?: OmittedFile[] }
   | { op: "close"; key: string; why: string }
   | { op: "note"; task: string; body: string }
   // A second origin of an obligation already filed (`onto`, its key): the core records this origin as evidence on that task.
@@ -229,8 +229,9 @@ async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boo
     const key = pending && it.position ? `${routeKey(source)}:${it.position}` : routeKey(source);
     const convs = ev.kind === "reaction_added" ? [cv, pinnedThread(ev, c)] : [cv];
     const t = taskText(ev, s, c);
+    const att = eventFiles(ev);
     await owe(q, { id: `route:${source}`, conv: cv, ev, outcome: target === "owner" ? "owner" : `agent:${target}`, position: it.position }, [
-      { op: "create", key, position: it.position, ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv) },
+      { op: "create", key, position: it.position, ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv), ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) },
     ]);
     owed = true;
   }
@@ -435,7 +436,9 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
         continue;
       }
       if (o.op === "create") {
-        out.push({ kind: "create_task", ...(o.owner ? { owner: true as const } : { agent: o.agent ?? AGENT }), title: o.title, body: o.body, markers: o.markers, key: o.key, dedupe_closed: true, evidence: o.evidence, ...(o.labels?.length ? { labels: o.labels } : {}), ...(o.position ? { of: [o.position] } : {}) });
+        const files = Array.isArray(o.files) ? o.files.filter((k): k is string => typeof k === "string" && k.length > 0).slice(0, 10) : [];
+        const omitted: OmittedFile[] = Array.isArray(o.omitted) ? o.omitted.flatMap((f) => (isMap(f) && typeof f.name === "string" && typeof f.why === "string" ? [{ name: f.name, why: f.why }] : [])).slice(0, 100) : [];
+        out.push({ kind: "create_task", ...(o.owner ? { owner: true as const } : { agent: o.agent ?? AGENT }), title: o.title, body: o.body, markers: o.markers, key: o.key, dedupe_closed: true, evidence: o.evidence, ...(o.labels?.length ? { labels: o.labels } : {}), ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
       } else if (o.op === "attach") {
         out.push({ kind: "create_task", owner: true, title: o.title, body: "", key: o.key, attach: o.onto, evidence: o.evidence, ...(o.position ? { of: [o.position] } : {}) });
       } else out.push({ kind: "close_keyed", key: o.key, body: o.why });

@@ -186,6 +186,36 @@ test("a 429 without a usable Retry-After waits the one fallback; the header is r
   expect(retryAfterMs({ "Retry-After": "7" })).toBe(7000);
 });
 
+test("a file_share message maps its files: staged keys with a caption, omitted entries without, and file names as text", () => {
+  const ts = "1701000300.000500";
+  const files = [
+    { id: "F1", name: "shot.png", title: "Shot", mimetype: "image/png", size: 1234 },
+    { id: "F2", name: "big.mov", title: "Big", mimetype: "video/quicktime", size: 20 * 1024 * 1024 },
+  ];
+  const media = {
+    staged: [{ key: `slack:C1:${ts}:F1`, name: "shot.png" }],
+    omitted: [{ key: `slack:C1:${ts}:F2`, name: "big.mov", why: "over 10 MB, the most a task can hold" }],
+  };
+  const body = (text: string, extra: Record<string, unknown> = {}) => ({
+    team_id: "T1",
+    ...extra,
+    event: { type: "message", subtype: "file_share", channel: "C1", channel_type: "channel", user: "U1", ts, text, files },
+  });
+  const expectFiles = [{ key: `slack:C1:${ts}:F1`, name: "shot.png" }, { name: "big.mov", why: "over 10 MB, the most a task can hold" }];
+  // With a caption the caption stays the text; the files ride in the event's data.
+  expect(eventOf(body("look at this", { media }), "UOWNER", undefined)?.event).toMatchObject({ id: `C1:${ts}`, text: "look at this", data: { files: expectFiles } });
+  // Without a caption the file names become the text, and the message is not dropped.
+  expect(eventOf(body("", { media }), "UOWNER", undefined)?.event).toMatchObject({ id: `C1:${ts}`, text: "shot.png\nbig.mov", data: { files: expectFiles } });
+  // The signed HTTP route cannot stage: every file is named as omitted, with why.
+  expect(eventOf(body("look at this"), "UOWNER", undefined)?.event.data?.files).toEqual([
+    { name: "shot.png", why: "not downloaded from Slack" },
+    { name: "big.mov", why: "not downloaded from Slack" },
+  ]);
+  // The warehouse row falls back to the file's name when it has no title.
+  const write = messageWrite({ team: "T1", domain: "acme.slack.com" }, "C1", { ts, user: "U1", subtype: "file_share", text: "", files: [{ id: "F3", name: "notes.txt", size: 10 }] }, "public", false);
+  expect(write.row.text).toBe("notes.txt");
+});
+
 test("a permalink uses the workspace's own address, or slack.com when none is known", () => {
   const ts = "1700000000.000100";
   const rows: [string | undefined, string][] = [

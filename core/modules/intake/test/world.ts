@@ -32,7 +32,7 @@ worker: { entry: src/main.ts }`,
 const webhook = (input) => {
   const p = input.envelope.payload;
   const at = new Date().toISOString();
-  const event = { id: p.channel + ":" + p.ts, kind: p.table === "reaction" ? "reaction_added" : "message", resource: p.channel, author: p.user, text: p.text };
+  const event = { id: p.channel + ":" + p.ts, kind: p.table === "reaction" ? "reaction_added" : "message", resource: p.channel, author: p.user, text: p.text, ...(p.data ? { data: p.data } : {}) };
   if (p.table === "reaction") event.id = p.channel + ":" + p.ts + ":reaction_added:1";
   const row = p.table === "reaction" ? { channel_id: p.channel, ts: p.ts } : { channel_id: p.channel, ts: p.ts, text: p.text };
   return { account: p.account, scope: p.channel, items: [{ at, table: p.table ?? "message", row, events: [event] }] };

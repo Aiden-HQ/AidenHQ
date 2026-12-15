@@ -37,6 +37,8 @@ export const AgentNotice = OwnerNotice.omit({ via: true, channel: true, thread: 
 const position = z.string().regex(/^\d+$/);
 const OfPositions = z.array(position).min(1).max(100);
 const FilingKey = z.string().min(3).max(500);
+// A file a source could not provide for the task it files, named with why: the task records the limitation.
+const OmittedFile = z.strictObject({ name: z.string().min(1).max(200), why: z.string().min(1).max(500) });
 /** The union over a task id's schema: the SDK's is a plain uuid, the kernel's brands it as it parses. */
 export function effectOf<T extends z.ZodType<string>>(task: T) {
   return z.discriminatedUnion("kind", [
@@ -50,7 +52,9 @@ export function effectOf<T extends z.ZodType<string>>(task: T) {
     // as a filing comes back (open, or in any status with `dedupe_closed`) and nothing new is made; `evidence` rides on it.
     // `attach` (with `key`): the filing goes onto the open task carrying the filing `attach` instead, as evidence (`role`
     // 'owner' only for a module that closes that task's label). `labels`, `priority`: set with the task.
-    z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1).optional(), owner: z.literal(true).optional(), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), key: FilingKey.optional(), dedupe_closed: z.literal(true).optional(), evidence: z.record(z.string(), z.unknown()).optional(), attach: z.union([FilingKey, z.strictObject({ task })]).optional(), role: z.enum(["owner", "evidence"]).optional(), labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(), priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(), of: OfPositions.optional() })
+    // `files`: keys of files a source staged for this task (`files.stage`), attached to it; `omitted`: files the source could
+    // not stage, named with why, which the task records as a limitation.
+    z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1).optional(), owner: z.literal(true).optional(), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), key: FilingKey.optional(), dedupe_closed: z.literal(true).optional(), evidence: z.record(z.string(), z.unknown()).optional(), attach: z.union([FilingKey, z.strictObject({ task })]).optional(), role: z.enum(["owner", "evidence"]).optional(), labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(), priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(), files: z.array(z.string().min(1).max(200)).min(1).max(10).optional(), omitted: z.array(OmittedFile).min(1).max(100).optional(), of: OfPositions.optional() })
       .refine((e) => (e.agent === undefined) !== (e.owner === undefined), "a task names one assignee: `agent` or `owner: true`")
       .refine((e) => (e.attach === undefined && e.role === undefined) || e.key !== undefined, "`attach` and `role` go with a `key`"),
     // `open_only`: the note lands only while the task is open (checked under its lock); a closed task refuses it and the module
