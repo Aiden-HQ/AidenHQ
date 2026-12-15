@@ -17,7 +17,10 @@ const Verdict = z.object({
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 const MIGRATIONS_HEADING = "## Data deletions in the release's new migrations (computed by code from the diff)";
 const MIGRATION_SQL = /^core\/(?:migrations|modules\/[^/]+\/migrations)\/(?:[^/]+\/)*[^/]+\.sql$/;
-const DATA_DELETION = /^(?:delete\s+from|truncate|drop\s+table)\b/i;
+const DATA_DELETION = /\b(?:delete\s+from|truncate|drop\s+table)\b/i;
+const DATA_DELETION_START = /^(?:delete\s+from|truncate|drop\s+table)\b/i;
+const PROCEDURAL_SQL = /^(?:do|create\s+(?:or\s+replace\s+)?(?:function|procedure))\b/i;
+const DELETIONS_MAX = 20_000;
 
 function migrationPath(line: string): string | undefined {
   const raw = line.slice(4).split("\t", 1)[0]?.replace(/\r$/, "") ?? "";
@@ -27,25 +30,39 @@ function migrationPath(line: string): string | undefined {
   return MIGRATION_SQL.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..") ? path : undefined;
 }
 
-function sqlStatements(sql: string): string[] {
-  const statements: string[] = [];
-  let current = "";
+type SqlChunk = { text: string; code: string; dollars: string[] };
+
+function sqlChunks(sql: string): SqlChunk[] {
+  const chunks: SqlChunk[] = [];
+  let text = "";
+  let code = "";
+  const dollars: string[] = [];
   let i = 0;
   let quote: "'" | '"' | undefined;
   let backslash = false;
   let dollar = "";
+  let dollarText = "";
+  const push = () => {
+    chunks.push({ text, code, dollars: [...dollars] });
+    text = "";
+    code = "";
+    dollars.length = 0;
+  };
   while (i < sql.length) {
     if (quote) {
       const c = sql.charAt(i);
       if (backslash && c === "\\" && i + 1 < sql.length) {
-        current += c + sql.charAt(i + 1);
+        text += c + sql.charAt(i + 1);
+        code += "  ";
         i += 2;
         continue;
       }
-      current += c;
+      text += c;
+      code += " ";
       if (c === quote) {
         if (sql.charAt(i + 1) === quote) {
-          current += quote;
+          text += quote;
+          code += " ";
           i += 2;
           continue;
         }
@@ -57,12 +74,19 @@ function sqlStatements(sql: string): string[] {
     }
     if (dollar) {
       if (sql.startsWith(dollar, i)) {
-        current += dollar;
-        i += dollar.length;
+        const length = dollar.length;
+        text += dollar;
+        code += " ".repeat(length);
+        dollars.push(dollarText);
+        dollarText = "";
         dollar = "";
+        i += length;
         continue;
       }
-      current += sql.charAt(i);
+      const c = sql.charAt(i);
+      text += c;
+      code += " ";
+      dollarText += c;
       i++;
       continue;
     }
@@ -70,7 +94,8 @@ function sqlStatements(sql: string): string[] {
     if (c === "'" || c === '"') {
       quote = c;
       backslash = c === "'" && i > 0 && (sql.charAt(i - 1) === "E" || sql.charAt(i - 1) === "e") && (i === 1 || !/[A-Za-z0-9_$]/.test(sql.charAt(i - 2)));
-      current += c;
+      text += c;
+      code += " ";
       i++;
       continue;
     }
@@ -78,14 +103,18 @@ function sqlStatements(sql: string): string[] {
       const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
       if (tag) {
         dollar = tag[0];
-        current += dollar;
+        text += dollar;
+        code += " ".repeat(dollar.length);
         i += dollar.length;
         continue;
       }
     }
     if (sql.startsWith("--", i)) {
-      while (i < sql.length && sql.charAt(i) !== "\n") i++;
-      current += " ";
+      while (i < sql.length && sql.charAt(i) !== "\n") {
+        text += " ";
+        code += " ";
+        i++;
+      }
       continue;
     }
     if (sql.startsWith("/*", i)) {
@@ -93,25 +122,57 @@ function sqlStatements(sql: string): string[] {
       do {
         if (sql.startsWith("/*", i)) {
           depth++;
+          text += "  ";
+          code += "  ";
           i += 2;
         } else if (sql.startsWith("*/", i)) {
           depth--;
+          text += "  ";
+          code += "  ";
           i += 2;
-        } else i++;
+        } else {
+          text += " ";
+          code += " ";
+          i++;
+        }
       } while (depth > 0 && i < sql.length);
-      current += " ";
       continue;
     }
     if (c === ";") {
-      statements.push(current + c);
-      current = "";
+      text += c;
+      code += c;
+      push();
       i++;
       continue;
     }
-    current += c;
+    text += c;
+    code += c;
     i++;
   }
-  if (current.trim()) statements.push(current);
+  if (text.trim()) push();
+  return chunks;
+}
+
+function bodyDeletions(sql: string): string[] {
+  const statements: string[] = [];
+  for (const chunk of sqlChunks(sql)) {
+    const match = DATA_DELETION.exec(chunk.code);
+    if (match) {
+      const statement = squash(chunk.text.slice(match.index));
+      if (DATA_DELETION_START.test(statement)) statements.push(statement);
+    }
+    if (/\bexecute\b|\bformat\s*\(/i.test(chunk.code)) for (const body of chunk.dollars) statements.push(...bodyDeletions(body));
+  }
+  return statements;
+}
+
+function sqlDeletions(sql: string): string[] {
+  const statements: string[] = [];
+  for (const chunk of sqlChunks(sql)) {
+    const statement = squash(chunk.text);
+    if (DATA_DELETION_START.test(statement)) statements.push(statement);
+    if (PROCEDURAL_SQL.test(statement)) for (const body of chunk.dollars) statements.push(...bodyDeletions(body));
+  }
   return statements;
 }
 
@@ -122,7 +183,7 @@ function migrationDeletions(diff: string): { path: string; statements: string[] 
   let added: string[] = [];
   const flush = () => {
     if (!path) return;
-    const statements = sqlStatements(added.join("\n")).map(squash).filter((statement) => DATA_DELETION.test(statement));
+    const statements = sqlDeletions(added.join("\n"));
     if (statements.length) found.set(path, [...(found.get(path) ?? []), ...statements]);
   };
   for (const raw of diff.split("\n")) {
@@ -149,7 +210,9 @@ function migrationSection(unreadable: boolean, diff: string): string {
   if (unreadable) return `${MIGRATIONS_HEADING}\n\n(unknown: the release diff could not be read)`;
   const files = migrationDeletions(diff);
   if (!files.length) return `${MIGRATIONS_HEADING}\n\n(none)`;
-  return `${MIGRATIONS_HEADING}\n\n${files.map(({ path, statements }) => `${path}:\n${statements.map((statement) => `- ${statement}`).join("\n")}`).join("\n\n")}`;
+  const listed = files.map(({ path, statements }) => `${path}:\n${statements.map((statement) => `- ${statement}`).join("\n")}`).join("\n\n");
+  if (listed.length > DELETIONS_MAX) return `${MIGRATIONS_HEADING}\n\n(unknown: the migration-deletions list exceeded ${DELETIONS_MAX} characters and is incomplete; judge the change itself)`;
+  return `${MIGRATIONS_HEADING}\n\n${fence(listed, "migration_deletions")}`;
 }
 
 type UpdateReviewerDeps = {

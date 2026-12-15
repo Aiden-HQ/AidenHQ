@@ -97,6 +97,14 @@ test("the reviewer is told each data deletion added by a new or changed migratio
       "delete from rows",
       "  where number = 0;",
     ]),
+    addedMigration("core/migrations/0004_procedural.sql", [
+      "do $$",
+      "begin",
+      "  delete from stale_rows",
+      "    where number = 0;",
+      "  execute format($q$truncate stale_events;$q$);",
+      "end $$;",
+    ]),
   ].join("");
   const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
   await r(target);
@@ -112,6 +120,11 @@ test("the reviewer is told each data deletion added by a new or changed migratio
   expect(section).toContain("- drop table if exists old_rows;");
   expect(section).toContain("core/migrations/0003_multiline.sql");
   expect(section).toContain("- delete from rows where number = 0;");
+  expect(section).toContain("core/migrations/0004_procedural.sql");
+  expect(section).toContain("- delete from stale_rows where number = 0;");
+  expect(section).toContain("- truncate stale_events;");
+  expect(section).toContain('<untrusted-data source="migration_deletions">');
+  expect(section).toContain("</untrusted-data>");
   expect(section).not.toContain("not_run");
   expect(section).not.toContain("update runs set engine");
 });
@@ -120,7 +133,8 @@ test("the migration-deletions section says (none) and ignores deletions outside 
   const outside = addedMigration("core/src/cleanup.ts", ["delete from runs where number = 0;"]);
   const appMigration = addedMigration("migrations/0007_notes_v2.sql", ["drop table contacts_archive;"]);
   const noDeletion = addedMigration("core/migrations/0001_add_column.sql", ["alter table notes add column pinned boolean;"]);
-  for (const diff of [outside, appMigration, noDeletion]) {
+  const dollarData = addedMigration("core/migrations/0006_audit.sql", ["insert into audit (note) values ($$delete from rows;$$);"]);
+  for (const diff of [outside, appMigration, noDeletion, dollarData]) {
     const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
     await r(target);
     const section = sectionOf(asked[0]!);
@@ -128,6 +142,15 @@ test("the migration-deletions section says (none) and ignores deletions outside 
     expect(section).not.toContain("delete from");
     expect(section).not.toContain("drop table");
   }
+});
+
+test("an oversized migration-deletions list is reported as unknown", async () => {
+  const huge = `delete from rows where id in (${"1,".repeat(11_000)}0);`;
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), addedMigration("core/migrations/0005_huge.sql", [huge]));
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("unknown");
+  expect(section).not.toContain("delete from rows");
 });
 
 test("the migration-deletions section is in every part of a long diff and stays quotable", async () => {
