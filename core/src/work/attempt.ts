@@ -121,6 +121,8 @@ type AttemptDeps = WorkDeps & {
   // The account a write on the connection goes as now (its default sign-in; null when it signs in and has none, undefined when it
   // signs nobody in): a routed send's second leg is pinned to it before either leg.
   accountOf?(connection: string): Promise<string | null | undefined>;
+  // A routed send's second leg was refused: report its suppressed first-leg failure to the requester if no second-leg write owns it.
+  notifyNextLegRefused(ws: WorkspaceId, o: { first: string; nextLeg: string | null; by: Actor }): Promise<void>;
 };
 /** The conversation a summoned task answers in, and the source's tool that posts there. */
 // `chat`: the task is the owner's chat with the agent, answered from the owner's own account (an entry-less summons); it names
@@ -499,6 +501,12 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       }),
     );
   const raw: ToolStep = (name, call) => deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: agentName, inputs: inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call);
+  const afterNextLeg = async (name: string, first: string, nextLeg: string | null, out: ToolResult): Promise<ToolResult> => {
+    if (nextLeg === null || out.kind === "refused") {
+      await ctx.step(`${name}:next-leg-refused`, () => deps.notifyNextLegRefused(i.ws, { first, nextLeg, by: actor }));
+    }
+    return out;
+  };
   // A routed send (`sends.route`) is its two legs, each an ordinary write under its own step and effect key, authorized through the
   // routed tool's grant (`via`). Both get the caller's arguments as given; the second goes only when `unreached` says the first did not.
   const routeOf = async (c: { connection: string; tool: string }) => Route.nullable().parse((await tx((w) => w.tx.query("select sends->'route' as r from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [w.ws, c.connection, c.tool]))).rows[0]?.r ?? null);
@@ -547,13 +555,14 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // A first leg the owner approved, then refused for reach: the route goes on to its second leg, as it would have at once.
       const sent = await raw(name, call);
       if (!unreached(sent)) return sent;
-      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable(), pin: z.string().nullable(), gated: z.boolean(), destination: z.string().nullable() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via, rules->>'pin' as pin, rules->>'destination' as destination, coalesce((rules->>'gated')::boolean, false) as gated from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
+      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable(), pin: z.string().nullable(), gated: z.boolean(), destination: z.string().nullable(), effect_key: z.string() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via, rules->>'pin' as pin, rules->>'destination' as destination, coalesce((rules->>'gated')::boolean, false) as gated, effect_key from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
       const route = w.via ? await routeOf(legOf(w.via)) : null;
-      if (!w.via || route?.first !== `${w.connection}.${w.tool}`) return sent;
+      if (!w.via || route?.first !== `${w.connection}.${w.tool}`) return afterNextLeg(name, w.effect_key, null, sent);
       // The account pinned when the call was made, recorded with its first leg; none recorded sends nothing.
-      if (w.pin === null || w.pin === "none") return sent;
+      if (w.pin === null || w.pin === "none") return afterNextLeg(name, w.effect_key, null, sent);
       // The stored arguments carry the signature already; signing them again leaves them as they are.
-      return raw(`${name}:owner`, { ...legOf(route.then), args: w.args, via: w.via, ...(w.pin.startsWith("=") ? { account: w.pin.slice(1) } : {}), detachDecision: true, ...(w.gated ? { gatedReply: true as const } : {}), ...(w.destination ? { destination: w.destination } : {}) });
+      const nextLeg = await raw(`${name}:owner`, { ...legOf(route.then), args: w.args, via: w.via, ...(w.pin.startsWith("=") ? { account: w.pin.slice(1) } : {}), detachDecision: true, ...(w.gated ? { gatedReply: true as const } : {}), ...(w.destination ? { destination: w.destination } : {}) });
+      return afterNextLeg(name, w.effect_key, key(`${name}:owner`).key, nextLeg);
     }
     if (call.via !== undefined) return raw(name, call);
     const route = await routeOf(call);
@@ -579,9 +588,9 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if (!notRecorded(made)) {
         if (made.kind === "failed" && made.unreached) {
           // An account the call names is its own: one other than the earlier post's makes the owner leg refuse it as a conflict.
-          if (typeof named === "string") return second(`${name}:owner`);
+          if (typeof named === "string") return afterNextLeg(name, key(name).key, key(`${name}:owner`).key, await second(`${name}:owner`));
           const was = await tx((w) => w.tx.query("select w.rules->>'pin' as pin from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id where o.workspace_id = $1 and o.step_key = $2", [w.ws, key(name).key]));
-          return second(`${name}:owner`, z.string().parse(was.rows[0]?.pin));
+          return afterNextLeg(name, key(name).key, key(`${name}:owner`).key, await second(`${name}:owner`, z.string().parse(was.rows[0]?.pin)));
         }
         if (made.kind !== "refused") return made;
         // The first leg refused today (its connection turned off): a second leg an earlier epoch sent still answers.
@@ -592,7 +601,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if (!notRecorded(again)) return again;
     }
     const sent = await first(name);
-    return unreached(sent) ? second(`${name}:owner`) : sent;
+    return unreached(sent) ? afterNextLeg(name, key(name).key, key(`${name}:owner`).key, await second(`${name}:owner`)) : sent;
   };
   const a: AttemptCtx = {
     ws: i.ws,

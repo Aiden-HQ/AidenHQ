@@ -60,6 +60,8 @@ export type TaskWaits = {
   retire(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<void>;
   // Reports a delivery outcome on the task whose write it is.
   report(tx: Tx, ws: WorkspaceId, task: TaskId, o: { body: string; by: Actor; key: string }): Promise<void>;
+  // A write the vendor failed for an attempt's task: tells its requester once that the action did not happen.
+  writeFailed(tx: Tx, ws: WorkspaceId, write: WriteId, o: { error: string; by: Actor }): Promise<void>;
 };
 // `ref` is the current, fenced attempt running the review step, not the write row's original attempt.
 /** The ask seams a write record calls (`work/asks.ts`): one reply and one action per ask, owned by the write's effect key. */
