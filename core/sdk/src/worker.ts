@@ -205,7 +205,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       if (!p) return;
       pending.delete(res.data.id);
       const l = live.get(p.call);
-      exec(p.call, true);
+      if (l) exec(p.call, true);
       // A host call that found no usable credential for its account is the same authorization signal a source's read raises.
       if ("error" in res.data) p.reject(res.data.error.code === ERR.unauthorized ? new NeedsAuthorization({ cause: "expired", message: res.data.error.message.slice(0, 1000) }) : new HostError(res.data.error.code, res.data.error.message));
       else p.resolve(res.data.result);

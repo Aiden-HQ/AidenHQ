@@ -246,7 +246,7 @@ export async function restoreModuleStatus(store: Store, ws: WorkspaceId, m: Load
       if (prior) await reportStatus(tx, ws, name, reconciledStatus(ws, name, prior));
       else {
         const c = m.manifest.connections?.[name];
-        if (c) await reportStatus(tx, ws, name, transportStatus(m, c));
+        if (c) await reportStatus(tx, ws, name, reconciledStatus(ws, name, transportStatus(m, c)));
       }
     }
   });

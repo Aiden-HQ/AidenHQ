@@ -4,7 +4,7 @@ import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Reason } from "../kinds/telemetry.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { afterCommit, type Store, type Tx } from "../store/index.ts";
 import { needSubject } from "../work/index.ts";
 
 // One connection-status record (Decision 11, [R:core.connection-status]): `reportStatus` is the only writer of a
@@ -117,7 +117,7 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   const lastOk = s.forget ? null : s.status === "connected" ? (s.lastOkAt !== undefined ? s.lastOkAt : s.keepSuccess ? was.last_ok_at : was.last_ok_at && at < was.last_ok_at ? was.last_ok_at : at) : was.last_ok_at;
   if (!changed && same(lastOk, was.last_ok_at)) return { changed: false };
   // A fresh hang mark starts with no observations from an earlier episode; the readings survive a restore until its transaction commits.
-  if (!(was.status === "problem" && was.problem === HANGING_PROBLEM) && next.status === "problem" && next.problem === HANGING_PROBLEM) hangReadings.delete(`${ws}/${connection}`);
+  if (!(was.status === "problem" && was.problem === HANGING_PROBLEM) && next.status === "problem" && next.problem === HANGING_PROBLEM) afterCommit(tx, () => hangReadings.delete(`${ws}/${connection}`));
   await tx.query(
     "update core.connections set status = $3, problem = $4, account = $5, lines = $6, connected_at = $7, last_ok_at = $8, unbound = $9, outage_since = $10, app_refused = $11 where workspace_id = $1 and name = $2",
     [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), connectedAt, lastOk, s.unbound === true, outageSince, appRefused],
@@ -249,9 +249,12 @@ export async function reportHealth(tx: Tx, ws: WorkspaceId, connection: string, 
   if (!row || !ordered(ws, connection, h.observedAt, h.health === "ok")) return { changed: false };
   const key = `${ws}/${connection}`;
   if (row.status === "problem" && row.problem === HANGING_PROBLEM) {
-    const readings = hangReadings.get(key) ?? [];
-    readings.push({ ...h, at: Date.now() });
-    hangReadings.set(key, readings);
+    const reading = { ...h, at: Date.now() };
+    afterCommit(tx, () => {
+      const readings = hangReadings.get(key) ?? [];
+      readings.push(reading);
+      hangReadings.set(key, readings);
+    });
     return { changed: false };
   }
   const step = stepHealth(row, unavailableStreak.get(key), h);
