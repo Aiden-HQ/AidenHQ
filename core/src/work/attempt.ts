@@ -848,23 +848,20 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           if ((await storedAt(w, wait)) !== undefined) return { expiresAt: null };
           await auth(w.tx, ref);
           const k = key(`ask:${name}`);
-          const prior = await w.tx.query("select result from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, k.key]);
+          const claim = await claimEffect(w, k.key, k.item, "ask");
           let rec: z.infer<typeof AskRecord>;
-          if (prior.rows[0]) {
-            rec = AskRecord.parse(prior.rows[0].result);
-          } else {
+          if (claim.fresh) {
             const target = await questionTarget(w, i.task, route);
-            if (target.refusal) return { refused: { code: "notify_limit", why: target.refusal } };
-            const claim = await claimEffect(w, k.key, k.item, "ask");
-            if (!claim.fresh) rec = AskRecord.parse(claim.result);
-            else {
-              const asked = await comment(w, i.task, { body: question, by: actor });
-              const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
-              const requester = await tellRequester(w, i.task, { question: route }, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { ...askNotice(question, wait), ...(route?.subject ? { subject: route.subject } : {}) }, by: actor, authority: ref.authority, to: target.to });
-              rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
-              await recordEffect(w, k.key, asked, rec);
+            if (target.refusal) {
+              await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, k.key]);
+              return { refused: { code: "notify_limit", why: target.refusal } };
             }
-          }
+            const asked = await comment(w, i.task, { body: question, by: actor });
+            const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
+            const requester = await tellRequester(w, i.task, { question: route }, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { ...askNotice(question, wait), ...(route?.subject ? { subject: route.subject } : {}) }, by: actor, authority: ref.authority, to: target.to });
+            rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
+            await recordEffect(w, k.key, asked, rec);
+          } else rec = AskRecord.parse(claim.result);
           await setWaiting(w, ref, { kind: "reply", name: wait, expires_at: rec.expiresAt });
           await waitOn(w, i.task, { kind: "reply", run: ref.attempt, wait, requester: RequesterRow.parse(rec.requester) });
           return { expiresAt: rec.expiresAt };
