@@ -19,6 +19,8 @@ let revReads = 0;
 let reusedReads = 0;
 let samedayReads = 0;
 let lgFixReads = 0;
+let undatedRevReads = 0;
+let attachedRevReads = 0;
 const file = (id, name) => ({ id, name, modifiedTime: "2026-12-07T06:50:00Z", webViewLink: "https://docs.example.test/" + id });
 const read = () => ({ events: [] });
 export default { tools: { google_workspace: {
@@ -39,6 +41,14 @@ export default { tools: { google_workspace: {
     if (a.id === "doc-notes") return { file: file("doc-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Notes: the beta ships on Monday. Sam Owner sends the budget to finance by Friday.", truncated: false };
     if (a.id === "doc-inflight") return { file: file("doc-inflight", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T, truncated: false };
     if (a.id === "doc-undated") return { file: file("doc-undated", "Coffee chat - Notes by Gemini"), revision: "r1", text: "Coffee chat notes. Sam Owner will send the budget to finance.", truncated: false };
+    if (a.id === "doc-attached-rev") {
+      attachedRevReads++;
+      return { file: { ...file("doc-attached-rev", "Cascade session (2026-12-06 14:57 GMT+04:00) - Notes by Gemini"), modifiedTime: attachedRevReads === 1 ? "2026-12-07T07:26:00Z" : "2026-12-07T08:10:00Z" }, revision: "r" + attachedRevReads, text: attachedRevReads === 1 ? "Cascade session notes: the rollout plan is agreed." : "Cascade session notes, corrected: the rollout plan is agreed.", truncated: false };
+    }
+    if (a.id === "doc-undated-rev") {
+      undatedRevReads++;
+      return { file: { ...file("doc-undated-rev", "Coffee chat - Notes by Gemini"), modifiedTime: undatedRevReads === 1 ? "2026-12-07T06:50:00Z" : "2026-12-07T09:30:00Z" }, revision: "r" + undatedRevReads, text: undatedRevReads === 1 ? "Coffee chat notes. Sam Owner will send the budget to finance." : "Coffee chat notes, revised. Sam Owner will send the budget to finance.", truncated: false };
+    }
     if (a.id === "doc-empty-notes") return { file: file("doc-empty-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "", truncated: false };
     // A Gemini notes document holding only its generated-notes boilerplate, and one with a real summary.
     if (a.id === "doc-boilerplate-notes") return { file: file("doc-boilerplate-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Summary\\nNo summary, details, or next steps were generated because there was not enough conversation in a supported language.\\n\\nDetails\\nNo details were generated because there was not enough conversation in a supported language.\\n\\nNext steps\\nNo next steps were generated because there was not enough conversation in a supported language.", truncated: false };
