@@ -35,6 +35,10 @@ export const STOP_RECEIPT = "stop.outcome";
 export const CALL_RECEIPT = "call.outcome";
 export const COMMENT_RECEIPT = "comment.outcome";
 
+// Calls whose subscriber retries an unknown outcome (`module:connection.tool`): only these skip the refused disposition
+// that would make a lost answer a dead event, so a module that never retries still leaves the refused effect for operators.
+const RETRIES_UNKNOWN = new Set(["github:github.github_product_issue"]);
+
 export type Keyed = { effect: Effect; n: number; result?: ToolResult };
 export type KeyOf = (position: string, n: number) => string;
 export const refusedResult = (r: Refusal): ToolResult => ({ kind: "refused", code: r.code, why: r.why });
@@ -520,8 +524,11 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
       case "emit":
         await toModule(e.event, k, e.body ?? null);
         break;
-      case "call":
-        if (result && result.kind !== "ok") await refused(e, `${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`);
+      case "call": {
+        // A retried call whose result is unknown stays retryable for the module that named it (`ref`), which hears `call.outcome`
+        // and tries again; any other refused or unknown call leaves its refused disposition for operators.
+        const retried = result?.kind === "unknown" && e.ref !== undefined && RETRIES_UNKNOWN.has(`${s.module}:${e.connection}.${e.tool}`);
+        if (result && result.kind !== "ok" && !retried) await refused(e, `${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`);
         // The module hears how a call it named (`ref`) ended: its own emitted event, once per effect.
         if (result && e.ref !== undefined) {
           const outcome = result.kind === "ok" ? "delivered" : result.kind;
@@ -529,6 +536,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           await toModule(CALL_RECEIPT, `${k}:call.outcome`, { position: e.position, ref: e.ref, connection: e.connection, tool: e.tool, outcome, ...(why ? { why: why.slice(0, 500) } : {}) });
         }
         break;
+      }
       default: {
         const never: never = e;
         return never;

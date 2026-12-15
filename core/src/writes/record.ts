@@ -603,7 +603,7 @@ export function createWrites(d: WriteDeps) {
           const after = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, keyed)));
           return after.kind === "refused" ? after : { kind: "read", result };
         }
-        const r = await request(ref.ws, ref, call, v.signs, a.agentName);
+        const r = await request(ref.ws, ref, { ...call, effect: key(call.op ?? name) }, v.signs, a.agentName);
         if (r.kind === "refused") return r;
         // The ports ran outside any transaction, so the intent is recorded only under the same authority and rules.
         const rec = await store.tx(async (tx) => {
@@ -848,7 +848,7 @@ export function createWrites(d: WriteDeps) {
       return { kind: "signs" as const, field: owner.kind === "owner" ? null : z.string().nullable().parse(tool.rows[0]?.signs ?? null) };
     });
     if (signs.kind === "refused") return signs;
-    const r = await request(ws, undefined, call, signs.field, owner.kind === "module" ? (owner.app ?? owner.module) : SYSTEM_SIGNER);
+    const r = await request(ws, undefined, { ...call, effect: key }, signs.field, owner.kind === "module" ? (owner.app ?? owner.module) : SYSTEM_SIGNER);
     if (r.kind === "refused") return r;
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));

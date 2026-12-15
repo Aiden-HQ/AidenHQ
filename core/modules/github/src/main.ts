@@ -112,14 +112,14 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
         [CHECKER]: Object.fromEntries([...Object.entries(checkerReads), ...Object.entries(checkerWrites)].map(([name, t]) => [name, describe(t)])),
         [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, describe(t)])),
       }),
-      // A write whose answer was lost: only a merge can be proved, by its own mark in the merge commit.
+      // A write whose answer was lost: a merge and a product-issue report by their own marks at GitHub.
       status: async (input, ctx) => {
-        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown() }).safeParse(input);
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), rendered: z.unknown().optional() }).safeParse(input);
         if (!c.success || c.data.connection !== CONNECTION) return { state: "unsupported" };
         const call = ctxOf(ctx);
         // A lost answer may leave a cancellation that landed unrecorded; its row is reconciled before the proof is read.
         if (c.data.tool === "pr_rerun") await reconcileRerunQueue(c.data.args, call).catch((err: unknown) => console.error(`github: ${c.data.tool}'s cancellations were not reconciled: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`));
-        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, call) : proveWrite(c.data.tool, c.data.args, call);
+        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, call) : proveWrite(c.data.tool, c.data.args, c.data.rendered, call);
       },
       // A write GitHub confirmed: a PR it opened is recorded with its number.
       delivered: async (input, ctx) => {

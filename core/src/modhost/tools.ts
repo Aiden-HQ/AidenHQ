@@ -279,6 +279,7 @@ export function createToolHost(d: Deps): ToolHost {
       if (over(b)) return cancelled();
       const r = await d.workers.invoke(o.m.name, "hook:args", { connection: c.connection, tool: c.tool, args, ...(account ? { account } : {}) }, left(b, c.connection), {
         ...(ref ? { ref } : {}),
+        ...(c.effect ? { execute: { effectKey: c.effect } } : {}),
         bound: { connection: c.connection, account: account ?? "default" },
         ...(outside ? { outside } : {}),
         ...(b ? { signal: b.signal } : {}),

@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { AgentId, CATALOG_SECTIONS } from "../../kinds/index.ts";
+import { AgentId, CATALOG_SECTIONS, TaskId } from "../../kinds/index.ts";
 import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
-import type { Tx } from "../../store/index.ts";
-import { agentReview, fleetStatus, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { within } from "../../proc/index.ts";
+import { LIMIT, type Tx } from "../../store/index.ts";
+import { agentReview, fleetStatus, unarmedTaskIds, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
 import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools
@@ -44,11 +45,15 @@ function asksToRun(text: string, at: number, quote: string): boolean {
 }
 // A fleet read stays whole JSON inside one tool reply: the longest list gives up its last rows (marked `more`) until it fits.
 const FLEET_REPLY_MAX = 14_000;
+// Module-wait checks run in small batches, like the module DB pools they reach; one hook deadline (10 s) bounds the whole
+// probe, and once LIMIT + 1 unarmed rows are found the rest cannot enter the capped list.
+const WAITS_BATCH = 8;
+const WAITS_BUDGET_MS = 10_000;
 // `first`: fields shown first and never cut (the live deploy).
 function fitted(v: unknown, first: Record<string, unknown> = {}): string {
   const whole = (lists: unknown) => JSON.stringify(typeof lists === "object" && lists !== null ? { ...first, ...lists } : lists);
   let text = whole(v);
-  const lists = z.record(z.string(), z.object({ items: z.array(z.unknown()), more: z.boolean() })).safeParse(v);
+  const lists = z.record(z.string(), z.object({ items: z.array(z.unknown()), more: z.boolean() }).passthrough()).safeParse(v);
   if (!lists.success) return text;
   const out = lists.data;
   while (text.length > FLEET_REPLY_MAX) {
@@ -63,19 +68,77 @@ function fitted(v: unknown, first: Record<string, unknown> = {}): string {
 
 export const FLEET_HANDLERS = {
   fleet_status: async ({ e, a, store, ws, name }, p) => {
-    // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a
-    // replay returns the journaled answer of that same check.
-    const fleetRead = async (tx: Tx) => {
+    // The read checks the attempt still holds its task and its agent is still the settler when it is taken, and a replay
+    // returns the journaled answer of that same check.
+    const fleetRead = async (tx: Tx, unarmed?: { checked?: readonly TaskId[]; armed?: readonly TaskId[]; after?: number }) => {
       if (!(await holds(tx, refOf(a)))) throw stale();
-      if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after, e.fleet ? { gate: e.fleet } : {}) };
+      if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after, { ...(e.fleet ? { gate: e.fleet } : {}), ...(unarmed ? { unarmed } : {}) }) };
       const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
       if (!settler.rowCount) return { refused: true };
       return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id), e.now()), from: p.from ?? 0, now: e.now() })) ?? null };
     };
     // The fleet read carries the live deploy: the updater's answer, read in the same journaled step.
+    const waits = e.waits;
     const out = await a.step(name, async () => {
       const deploy = p.agent === undefined && e.deploy ? await e.deploy().catch((err: unknown) => `unreadable: ${err instanceof Error ? err.message.slice(0, 200) : "the updater did not answer"}`) : null;
-      const r = await store.tx(fleetRead);
+      const read = async () => {
+        if (p.agent !== undefined) return store.tx((tx) => fleetRead(tx));
+        if (!waits) {
+          // No module host to ask: every candidate is checked, and the cursor still pages past the 20-row cap.
+          const r = await store.tx((tx) => fleetRead(tx, p.unarmed_after !== undefined ? { after: p.unarmed_after } : undefined));
+          if ("status" in r && r.status.unarmed.more) {
+            const tail = r.status.unarmed.items.at(-1);
+            if (tail) r.status.unarmed.after = tail.number;
+          }
+          return r;
+        }
+        // The module-wait question is worker IPC: read the ordered candidates in one transaction and ask outside any in bounded
+        // batches, each capped by what is left of the whole-probe budget; the read's SQL keeps only checked ids minus the armed.
+        const candidates = await store.tx(async (tx) => {
+          if (!(await holds(tx, refOf(a)))) throw stale();
+          return unarmedTaskIds(tx, ws, p.unarmed_after);
+        });
+        const checked: TaskId[] = [];
+        const armed: TaskId[] = [];
+        let found = 0;
+        let next = 0;
+        let last: number | undefined;
+        const deadline = Date.now() + WAITS_BUDGET_MS;
+        for (;;) {
+          while (next < candidates.length && found <= LIMIT) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) break;
+            const batch = candidates.slice(next, next + WAITS_BATCH);
+            next += batch.length;
+            // A check still running when the remaining budget ends is unanswered: a module that cannot answer counts as holding the wait.
+            const results = await Promise.all(batch.map(async (c) => ({ ...c, armed: await within(waits(c.task).catch(() => true), remaining, () => true) })));
+            for (const r of results) {
+              checked.push(r.task);
+              last = r.number;
+              if (r.armed) armed.push(r.task);
+              else found++;
+            }
+          }
+          const r = await store.tx((tx) => fleetRead(tx, { checked, armed }));
+          if (!("status" in r)) return r;
+          if (r.status.unarmed.more) {
+            // The list was cut at 20 rows: read on after the last row shown (any row read past it is checked again next time).
+            const tail = r.status.unarmed.items.at(-1);
+            if (tail) r.status.unarmed.after = tail.number;
+            return r;
+          }
+          if (next >= candidates.length) return r;
+          if (Date.now() >= deadline) {
+            // Unchecked candidates are not shown as unarmed; `more` marks the list incomplete and `after` resumes past the last one read.
+            r.status.unarmed.more = true;
+            if (last !== undefined) r.status.unarmed.after = last;
+            return r;
+          }
+          // A checked row can close or become armed while hooks run: refill from the next candidates if the list did not fill.
+          found = r.status.unarmed.items.length;
+        }
+      };
+      const r = await read();
       return "status" in r ? { ...r, deploy } : r;
     });
     const r = z.object({ refused: z.literal(true).optional(), status: z.unknown().optional(), agent: z.unknown().optional(), deploy: z.unknown().optional() }).parse(out);

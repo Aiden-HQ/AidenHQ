@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { carriesFingerprint, EVIDENCE as evidenceSchema, normaliseFingerprint, productWrites } from "../src/product.ts";
+import { createHmac } from "node:crypto";
+import { carriesFingerprint, filedReport, EVIDENCE as evidenceSchema, normaliseFingerprint, productWrites } from "../src/product.ts";
 import type { Ctx } from "../src/tool.ts";
 
 // The product-issue report's own rules, without a host: the fingerprint as it is filed and the text the reviewer sees
@@ -7,7 +8,7 @@ import type { Ctx } from "../src/tool.ts";
 
 const issue = productWrites.github_product_issue!;
 
-function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: string; ref?: boolean } = {}): Ctx {
+function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: string; ref?: boolean; effect?: string } = {}): Ctx {
   const settings: Record<string, { value: unknown }> = {
     github_product_repo: { value: o.repo ?? "upstream-org/product" },
     github_owner_terms: { value: o.terms ?? [] },
@@ -15,7 +16,7 @@ function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: stri
     ...(o.email ? { owner_email: { value: o.email } } : {}),
   };
   const ctx = {
-    call: { id: "c1", signal: new AbortController().signal, deadline: () => Date.now() + 10_000, ...(o.ref === false ? {} : { ref: { ws: "ws-1", agent: "agent-1" } }) },
+    call: { id: "c1", effectKey: o.effect ?? "effect-1", signal: new AbortController().signal, deadline: () => Date.now() + 10_000, ...(o.ref === false ? {} : { ref: { ws: "ws-1", agent: "agent-1" } }) },
     db: { query: async () => ({ rows: [{ salt: "a".repeat(64) }], rowCount: 1 }), tx: async (f: (q: unknown) => unknown) => f({ query: async () => ({ rows: [] }) }) },
     host: async (fn: string) => (fn === "settings.read" ? settings : {}),
   };
@@ -107,6 +108,9 @@ test("the posted report (signed after the hook) still carries its normalised fin
   const posted = `${String(args.body)}\n\nSent by assistant from [AidenHQ](https://aidenhq.ai)`;
   expect(carriesFingerprint(posted, "product-bug:runner-rebase-asks")).toBe(true);
   expect(carriesFingerprint(posted, "product-bug:runner-rebase")).toBe(false);
+  // The hidden report mark shares the origin paragraph without moving the origin line GitHub sees.
+  const instance = `instance=${createHmac("sha256", "a".repeat(64)).update("aidenhq-instance:ws-1").digest("hex").slice(0, 12)}`;
+  expect(filedReport(posted, instance)).toBe(true);
 });
 
 test("the returned arguments carry no raw evidence, so the reviewer never sees a value the scrub rewrote", async () => {
@@ -114,6 +118,17 @@ test("the returned arguments carry no raw evidence, so the reviewer never sees a
   const args = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `key ${"gh" + "p_" + "x".repeat(36)} on acme-internal.example`, evidence: { ...EVIDENCE, log: "GET https://acme-internal.example/health" } }, ctxOf({ terms: ["acme-internal.example"] }), false);
   expect(String(args.body)).toContain("key [redacted] on [redacted]");
   expect(JSON.stringify(args)).not.toMatch(/acme-internal|ghp_/);
+});
+
+test("the report carries a per-write mark, so two identical reports differ and a replay keeps its mark", async () => {
+  const input = { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE };
+  const one = await issue.args!(input, ctxOf({ effect: "write-1" }), false);
+  const same = await issue.args!(input, ctxOf({ effect: "write-1" }), false);
+  const two = await issue.args!(input, ctxOf({ effect: "write-2" }), false);
+  expect(String(same.body)).toBe(String(one.body));
+  expect(String(two.body)).not.toBe(String(one.body));
+  expect(String(one.body)).toMatch(/<!-- Report-Mark: [0-9a-f]{32} -->/);
+  expect(carriesFingerprint(one.body, "product-bug:boot-loop")).toBe(true);
 });
 
 test("the plan opens the issue with the scrubbed title and body and the normalised fingerprint as its marker", async () => {
