@@ -1,4 +1,4 @@
-import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerRequest, type Bound, type Outside } from "@aidenhq/core-sdk";
+import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerExec, WorkerRequest, type Bound, type Outside } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -93,7 +93,7 @@ type WorkersDeps = {
   verify(token: string): { worker: string; gen: number } | undefined;
   hostFns: Map<string, HostFn>;
   ops: Map<string, z.ZodType>;
-  // Told when a module's calls timed out before its worker was killed for hanging, with how many such kills in 5 minutes.
+  // Told when a module's calls timed out or were executing when its worker was killed for hanging, with how many such kills in 5 minutes.
   hung(module: string, kills: number): void;
   // Told when a module-level invoke succeeded for a module again: never a bare worker ping.
   answered(module: string): void;
@@ -127,7 +127,8 @@ export function opNamespaces(): Map<string, z.ZodType> {
 }
 
 export function startWorkers(d: WorkersDeps): Workers {
-  const live = new Map<CallId, LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> }>();
+  type Live = LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval>; active: boolean; activeAt: number };
+  const live = new Map<CallId, Live>();
   const workers = new Map<string, Worker>();
   const byModule = new Map<string, Worker>();
   // Every worker process until it is retired: routed, staged for a publish, or draining. Liveness pings them all.
@@ -216,8 +217,19 @@ export function startWorkers(d: WorkersDeps): Workers {
 
   const onLine = (w: Worker, conn: Socket, line: string) => {
     const msg = parseJson(line);
+    const ex = WorkerExec.safeParse(msg);
+    if (ex.success) {
+      const c = live.get(ex.data.params.call);
+      if (c && c.worker === w.key && c.gen === w.gen && !c.ended) {
+        c.active = ex.data.params.active;
+        if (c.active) c.activeAt = Date.now();
+      }
+      return;
+    }
     const req = WorkerRequest.safeParse(msg);
     if (req.success) {
+      const c = live.get(req.data.params.call);
+      if (c && c.worker === w.key && c.gen === w.gen && !c.ended) c.active = false;
       void dispatch(w, req.data.params).then((r) => {
         if (conn.destroyed || w.conn !== conn) return;
         const line = encode("ok" in r ? { jsonrpc: "2.0", id: req.data.id, result: r.ok } : { jsonrpc: "2.0", id: req.data.id, error: r.error });
@@ -238,10 +250,20 @@ export function startWorkers(d: WorkersDeps): Workers {
   };
 
   const down = (w: Worker, why: string) => {
+    const silent = why === SILENT && !retiring.has(w);
     const suspects = new Set<string>(w.stuck);
     w.stuck.clear();
+    let activeAt = -1;
+    const active = new Set<string>();
     for (const c of [...live.values()]) {
       if (c.worker !== w.key) continue;
+      if (silent && suspects.size === 0 && c.active) {
+        if (c.activeAt > activeAt) {
+          activeAt = c.activeAt;
+          active.clear();
+          active.add(c.module.name);
+        } else if (c.activeAt === activeAt) active.add(c.module.name);
+      }
       end(c.id, { error: "worker_restarted", why: `the worker restarted: ${why}` });
     }
     w.waiting.clear();
@@ -249,7 +271,8 @@ export function startWorkers(d: WorkersDeps): Workers {
     w.conn = undefined;
     w.queue = [];
     // A replaced worker's trouble is not the live revision's.
-    if (why !== SILENT || retiring.has(w)) return;
+    if (!silent) return;
+    for (const m of active) suspects.add(m);
     const now = Date.now();
     for (const m of suspects) {
       const recent = [...(kills.get(m) ?? []), now].filter((t) => now - t < HUNG_WINDOW_MS);
@@ -414,7 +437,7 @@ export function startWorkers(d: WorkersDeps): Workers {
       const id = CallId.parse(randomUUID());
       const deadline = Date.now() + deadlineMs;
       return new Promise<InvokeResult>((resolve) => {
-        const c: LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> } = {
+        const c: Live = {
           id,
           worker: w.key,
           gen: w.gen,
@@ -429,6 +452,8 @@ export function startWorkers(d: WorkersDeps): Workers {
           renewable: Boolean(o.renew),
           preReview: PRE_REVIEW.has(op) || op.startsWith("plan:"),
           dbOnly: o.dbOnly === true,
+          active: false,
+          activeAt: 0,
           ended: false,
           cleanup: [],
           data: (frame, stream) => write(w, { jsonrpc: "2.0", method: "data", params: { call: id, frame, ...(stream === undefined ? {} : { stream }) } }),

@@ -97,6 +97,8 @@ export const KernelNotice = z.discriminatedUnion("method", [
 export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId, fn: z.string().regex(/^[a-z][a-z_]*\.[a-z][a-z_]*$/), args: z.unknown() });
 export type HostCall = z.infer<typeof HostCall>;
 export const WorkerRequest = z.object({ jsonrpc: v, id, method: z.literal("host"), params: HostCall });
+// Worker -> kernel: whether a call is executing now, so a silent worker's death can be attributed to the call that blocked it.
+export const WorkerExec = z.object({ jsonrpc: v, method: z.literal("exec"), params: z.object({ call: CallId, active: z.boolean() }) });
 
 const RpcError = z.object({ code: z.number().int(), message: z.string(), data: z.unknown().optional() });
 export const Response = z.union([

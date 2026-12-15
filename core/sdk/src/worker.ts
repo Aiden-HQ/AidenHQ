@@ -59,7 +59,7 @@ function handlerFor(def: ModuleDef, op: string): ((input: unknown, ctx: HostApi)
 export async function runWorker(socketPath: string, cap: string, modules: LoadedModule[]): Promise<void> {
   const byName = new Map(modules.map((m) => [m.name, m]));
   const live = new Map<CallId, Live>();
-  const pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
+  const pending = new Map<number, { call: CallId; resolve(v: unknown): void; reject(e: Error): void }>();
   let next = 1;
   let closed!: () => void;
   const done = new Promise<void>((r) => (closed = r));
@@ -78,11 +78,13 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
   const send = (msg: unknown) => {
     if (!socket.destroyed) socket.write(encode(msg));
   };
+  const exec = (call: CallId, active: boolean) => send({ jsonrpc: "2.0", method: "exec", params: { call, active } });
+  const thenable = (v: unknown): v is PromiseLike<unknown> => typeof v === "object" && v !== null && "then" in v;
 
   const host = (call: CallId, fn: string, args: unknown): Promise<unknown> => {
     const id = next++;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+      pending.set(id, { call, resolve, reject });
       send({ jsonrpc: "2.0", id, method: "host", params: { cap, call, fn, args } });
     });
   };
@@ -164,8 +166,11 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
     if (typeof f === "string") return send({ jsonrpc: "2.0", id, error: { code: m && !("failed" in m) && f.startsWith("no handler for ") ? ERR.none : ERR.method, message: f } });
     const l: Live = { abort: new AbortController(), deadline: inv.deadline };
     live.set(inv.call, l);
+    exec(inv.call, true);
     try {
-      const result = await f(inv.input, api(inv, l));
+      const out = f(inv.input, api(inv, l));
+      if (thenable(out)) exec(inv.call, false);
+      const result = await out;
       answer(id, { result: result === undefined ? null : result });
     } catch (err) {
       const at = retryAtOf(err);
@@ -198,6 +203,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       const p = pending.get(res.data.id);
       if (!p) return;
       pending.delete(res.data.id);
+      exec(p.call, true);
       // A host call that found no usable credential for its account is the same authorization signal a source's read raises.
       if ("error" in res.data) p.reject(res.data.error.code === ERR.unauthorized ? new NeedsAuthorization({ cause: "expired", message: res.data.error.message.slice(0, 1000) }) : new HostError(res.data.error.code, res.data.error.message));
       else p.resolve(res.data.result);

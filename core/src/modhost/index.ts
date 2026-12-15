@@ -42,7 +42,7 @@ import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { moduleSecrets, type ModuleSecrets, type SecretCheck } from "./module-secrets.ts";
 export { moduleSecretName, pasteableSecrets, readModuleSecret } from "./module-secrets.ts";
-import { reportModuleStatus, reportStatus, StatusRow, type StatusReport } from "./status.ts";
+import { HANGING_PROBLEM, reportModuleStatus, reportStatus, StatusRow, type StatusReport } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 import { errText, log } from "../kinds/index.ts";
@@ -80,6 +80,7 @@ export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETT
 export { mountSignin, probeAuthorized, type Signin } from "./signin.ts";
 export { type Pairing } from "./owner-code.ts";
 export { markSignedOut, OUTAGE_NOTICE_MS, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status } from "./status.ts";
+export { reportHealth } from "./status.ts"; // test seam: a flow test reports a vendor answer while a module is hung
 export { loadSkills, type SkillIndex } from "./skills.ts";
 export { HostRefused, type InvokeResult, type LiveCall } from "./workers.ts";
 
@@ -306,6 +307,35 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // Each loaded module's skills loaded at its publish, so the whole index builds.
   const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
   let skills = skillIndex();
+  // A module's hanging mark and its recovery run in order on one chain, so an answer cannot race the mark.
+  const hangMarks = new Map<string, { restoring: boolean }>();
+  // Each connection's state before the hang, restored when the module answers.
+  const priorStatus = new Map<string, Map<string, StatusReport>>();
+  const pendingStatus = new Map<string, Promise<void>>();
+  const statusInOrder = (module: string, run: () => Promise<void>): void => {
+    const before = pendingStatus.get(module) ?? Promise.resolve();
+    const next = before.then(run, run).catch((err: unknown) => log("error", "modhost", `updating ${module}'s status failed`, err));
+    pendingStatus.set(module, next);
+    void next.finally(() => {
+      if (pendingStatus.get(module) === next) pendingStatus.delete(module);
+    });
+  };
+  const answered = (module: string): void => {
+    const mark = hangMarks.get(module);
+    if (!mark || mark.restoring) return;
+    mark.restoring = true;
+    statusInOrder(module, async () => {
+      try {
+        const m = registry.modules.get(module);
+        if (!m) return;
+        await restoreModuleStatus(store, o.ws, m, priorStatus.get(module));
+        priorStatus.delete(module);
+        if (hangMarks.get(module) === mark) hangMarks.delete(module);
+      } finally {
+        mark.restoring = false;
+      }
+    });
+  };
   // Passes publish one at a time, each against the live revisions. A revision's code is running in a worker before its
   // module is routed to it, and a published one replaces its predecessor in the registry, the worker's routing and the
   // skill index; a refused one, or one whose code does not start, changes nothing.
@@ -373,7 +403,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           continue;
         }
         try {
-          const r = await publishRows(m, opts, o2.start !== undefined);
+          const r = await publishRows(m, { ...opts, keepHang: hangMarks.has(m.name) }, o2.start !== undefined);
           out.set(m.name, r);
           if ("refused" in r) continue;
           admitted.add(m.name);
@@ -395,8 +425,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           out.set(name, { error: err });
         }
         registry.resolve();
-        for (const m of publishOrder([...before].map(([name, was]) => was ?? pass(name)))) await putBack(m, before.get(m.name), errText(err), opts, o2.start !== undefined);
+        for (const m of publishOrder([...before].map(([name, was]) => was ?? pass(name)))) await putBack(m, before.get(m.name), errText(err), { ...opts, keepHang: hangMarks.has(m.name) }, o2.start !== undefined);
         return out;
+      }
+      // A revision without a worker has no answer to restore from: its publish already cleared the mark to transport status.
+      for (const name of admitted) if (!pass(name).bundle) {
+        hangMarks.delete(name);
+        priorStatus.delete(name);
       }
       if (!admitted.size) return out;
       // Only now, with its migration and its worker both through, does a revision drop what it no longer declares (`finish` and
@@ -438,6 +473,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const unpublish = (m: LoadedModule) => {
     const run = publishing.then(async () => {
       await store.tx((tx) => retractModule(tx, o.ws, m.name));
+      hangMarks.delete(m.name);
+      priorStatus.delete(m.name);
       const rest = new Map([...registry.modules].filter(([n]) => n !== m.name));
       await settleDeclarations(store, o.ws, rest, decl.seed);
       await dropCode([m]);
@@ -718,35 +755,6 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
   for (const [k, f] of Object.entries(findFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
-  // A module's hanging mark and its recovery run in order on one chain, so an answer cannot race the mark.
-  const hangMarks = new Map<string, { restoring: boolean }>();
-  // Each connection's state before the hang, restored when the module answers.
-  const priorStatus = new Map<string, Map<string, StatusReport>>();
-  const pendingStatus = new Map<string, Promise<void>>();
-  const statusInOrder = (module: string, run: () => Promise<void>): void => {
-    const before = pendingStatus.get(module) ?? Promise.resolve();
-    const next = before.then(run, run).catch((err: unknown) => log("error", "modhost", `updating ${module}'s status failed`, err));
-    pendingStatus.set(module, next);
-    void next.finally(() => {
-      if (pendingStatus.get(module) === next) pendingStatus.delete(module);
-    });
-  };
-  const answered = (module: string): void => {
-    const mark = hangMarks.get(module);
-    if (!mark || mark.restoring) return;
-    mark.restoring = true;
-    statusInOrder(module, async () => {
-      try {
-        const m = registry.modules.get(module);
-        if (!m) return;
-        await restoreModuleStatus(store, o.ws, m, priorStatus.get(module));
-        priorStatus.delete(module);
-        if (hangMarks.get(module) === mark) hangMarks.delete(module);
-      } finally {
-        mark.restoring = false;
-      }
-    });
-  };
   // Where the sandbox can't start, the registry refused every module with code, so no worker is spawned at all.
   const workers = startWorkers({
     runDir: o.runDir,
@@ -770,7 +778,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           );
           for (const row of rows) {
             const r = PriorRow.parse(row);
-            if (r.status === "problem" && r.problem === "keeps hanging") {
+            if (r.status === "problem" && r.problem === HANGING_PROBLEM) {
               const kept = saved.get(r.name);
               if (kept) before.set(r.name, kept);
               continue;
@@ -784,7 +792,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
               ...(r.status === "problem" && r.outage_since !== null ? { outage: true as const, outageSince: r.outage_since } : {}),
             });
           }
-          await reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" });
+          await reportModuleStatus(tx, o.ws, module, { status: "problem", problem: HANGING_PROBLEM });
         });
         priorStatus.set(module, before);
       });

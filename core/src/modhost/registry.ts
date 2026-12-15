@@ -18,7 +18,7 @@ export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
-import { reportModuleStatus, reportStatus, type StatusReport } from "./status.ts";
+import { HANGING_PROBLEM, reconciledStatus, reportModuleStatus, reportStatus, type StatusReport } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
 import { dropParked, parkSubscriptions } from "../work/index.ts";
 
@@ -231,17 +231,17 @@ const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" 
   return signsIn(auth) || auth.kind === "pairing" ? { status: "needs_connect", problem: null } : { status: "connected", problem: null };
 };
 
-/** A module that answered again clears the kernel's hanging mark, restoring each connection's saved pre-hang state or its transport's current state. */
+/** A module that answered again clears the kernel's hanging mark, restoring each connection's saved pre-hang state (with any vendor health observed since) or its transport's current state. */
 export async function restoreModuleStatus(store: Store, ws: WorkspaceId, m: LoadedModule, before?: ReadonlyMap<string, StatusReport>): Promise<void> {
   await store.tx(async (tx) => {
     const { rows } = await tx.query(
-      `select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' order by name collate "C" for update`,
-      [ws, m.name],
+      `select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = $3 order by name collate "C" for update`,
+      [ws, m.name, HANGING_PROBLEM],
     );
     for (const r of rows) {
       const name = z.string().parse(r.name);
       const prior = before?.get(name);
-      if (prior) await reportStatus(tx, ws, name, prior);
+      if (prior) await reportStatus(tx, ws, name, reconciledStatus(ws, name, prior));
       else {
         const c = m.manifest.connections?.[name];
         if (c) await reportStatus(tx, ws, name, transportStatus(m, c));
@@ -262,7 +262,7 @@ class Taken extends Error {
 
 /** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`); `rivals` the
  *  candidates whose names compete with this revision's (default `all`). */
-type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean; rivals?: ReadonlyMap<string, LoadedModule> };
+type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean; rivals?: ReadonlyMap<string, LoadedModule>; keepHang?: boolean };
 
 export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
@@ -306,21 +306,23 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     for (const [name, c] of declared) {
       // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
       // A problem the loader set (a refusal, hanging) clears with a good revision, and one this revision has replaces
-      // the state; an owner's `disabled` stays.
+      // the state; an owner's `disabled` stays. A hanging module with a saved snapshot keeps its mark until its answer
+      // restores the saved state, so publishing does not discard it first.
       const state = transportStatus(m, c);
       const up = await tx.query(
         `insert into core.connections (workspace_id, name, module, transport, status, problem, optional) values ($1, $2, $3, $4, $5, $6, $7)
          on conflict (workspace_id, name) do update set transport = excluded.transport, optional = excluded.optional
          where core.connections.module = excluded.module
-         returning (xmax = 0) as created, status, outage_since is not null as outage`,
+         returning (xmax = 0) as created, status, problem, outage_since is not null as outage`,
         [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem, c.optional === true],
       );
       if (!up.rowCount) throw new Taken(name);
       // A problem the loader set (a refusal, hanging) clears with this revision's own status; one this revision has
       // reports it, and an owner's `disabled` stays (reportStatus keeps it). A vendor outage is not the module's: it stays,
       // with when it began, until the vendor answers.
+      const keepHang = o.keepHang === true && m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
       const outage = up.rows[0]?.outage === true && state.status !== "problem";
-      if (!outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
+      if (!keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
       // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
       if (up.rows[0]?.created === true) {
         await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
