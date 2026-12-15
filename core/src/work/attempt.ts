@@ -1,14 +1,14 @@
 import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, isBound, type Refusal, type RequestPolicy, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, isBound, type Refusal, type RequestPolicy, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK, refuse } from "../kinds/index.ts";
 import { admit, boundStart, boxHolds, evidenced, holds, holdsUnderTaskLock, lowest, policyFor, PolicyRefused, releaseResult, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import type { RunEndCode } from "../kinds/index.ts";
-import { requesterOf, type AskRoute } from "./requester.ts";
+import { questionTarget, requesterOf, type AskRoute } from "./requester.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
 import { pageSpendLimit, spendLimitNotice } from "./owner-call.ts";
@@ -70,7 +70,7 @@ export type AttemptCtx = {
   act(name: string, fn: (w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }) => Promise<unknown>): Promise<unknown>;
   /** `operator`: the owner's operator posted the answer for them. */
   // `route`: the question's questionRoute and the subject its notice is about.
-  ask(name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired">;
+  ask(name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired" | Refusal>;
   // `pause`: the provider pause this sleep is (a plan limit), so the attempt's wait record says why it waits.
   sleepUntil(name: string, at: Date, pause?: { kind: "model"; state: "quota" | "auth"; message: string }): Promise<void>;
   // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
@@ -133,7 +133,7 @@ export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: s
 // Authority lost mid-run (fence moved, reassigned, closed, disabled): the run stops and is refused, never retried.
 const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: z.string() });
 const Result = z.union([z.object({ body: z.string(), authority: Authority, operator: z.literal(true).optional() }), z.object({ expired: z.literal(true) })]);
-const Asked = z.object({ expiresAt: z.string().nullable() });
+const Asked = z.union([z.object({ expiresAt: z.string().nullable() }), z.object({ refused: z.object({ code: z.string(), why: z.string() }) })]);
 /** A journaled filing: the new task, or `prior`, the task its marker already named (and whether the marker is now on it). */
 export const Filed = z.object({ id: TaskId, prior: z.object({ number: z.number(), status: z.string(), recorded: z.boolean() }).optional() });
 export type Filed = z.infer<typeof Filed>;
@@ -840,7 +840,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     }).then((v) => ("kind" in v ? v : Filed.parse(v)));
 
   // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
-  const ask = async (name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired"> => {
+  const ask = async (name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired" | Refusal> => {
     const wait = waitName(ctx.origKey, "reply", name);
     const asked = Asked.parse(
       await ctx.step(`ask:${name}`, () =>
@@ -848,21 +848,30 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           if ((await storedAt(w, wait)) !== undefined) return { expiresAt: null };
           await auth(w.tx, ref);
           const k = key(`ask:${name}`);
-          const claim = await claimEffect(w, k.key, k.item, "ask");
+          const prior = await w.tx.query("select result from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, k.key]);
           let rec: z.infer<typeof AskRecord>;
-          if (claim.fresh) {
-            const asked = await comment(w, i.task, { body: question, by: actor });
-            const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
-            const requester = await tellRequester(w, i.task, { question: route }, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { ...askNotice(question, wait), ...(route?.subject ? { subject: route.subject } : {}) }, by: actor, authority: ref.authority });
-            rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
-            await recordEffect(w, k.key, asked, rec);
-          } else rec = AskRecord.parse(claim.result);
+          if (prior.rows[0]) {
+            rec = AskRecord.parse(prior.rows[0].result);
+          } else {
+            const target = await questionTarget(w, i.task, route);
+            if (target.refusal) return { refused: { code: "notify_limit", why: target.refusal } };
+            const claim = await claimEffect(w, k.key, k.item, "ask");
+            if (!claim.fresh) rec = AskRecord.parse(claim.result);
+            else {
+              const asked = await comment(w, i.task, { body: question, by: actor });
+              const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
+              const requester = await tellRequester(w, i.task, { question: route }, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { ...askNotice(question, wait), ...(route?.subject ? { subject: route.subject } : {}) }, by: actor, authority: ref.authority, to: target.to });
+              rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
+              await recordEffect(w, k.key, asked, rec);
+            }
+          }
           await setWaiting(w, ref, { kind: "reply", name: wait, expires_at: rec.expiresAt });
           await waitOn(w, i.task, { kind: "reply", run: ref.attempt, wait, requester: RequesterRow.parse(rec.requester) });
           return { expiresAt: rec.expiresAt };
         }),
       ),
     );
+    if ("refused" in asked) return refuse(asked.refused.code, asked.refused.why);
     if (asked.expiresAt && (await tx((w) => storedAt(w, wait))) === undefined) await ctx.waitFor(name, { kind: "reply", expiresAt: new Date(asked.expiresAt), schema: z.unknown() });
     // Under the task lock a reply and an expiry are exclusive: whichever is stored first is the result, for every replay.
     const got = Result.parse(

@@ -172,6 +172,65 @@ test("an ask waiting on the owner holds the brake until its wait expires", async
   expect(outputs(w, agent).at(-1)).toContain("queued for the owner's channels");
 });
 
+test("a pending notice question also refuses an ask on the same task", async () => {
+  w = await fresh();
+  const agent = await w.agent("asker-after-notice");
+  w.replyAs(
+    agent,
+    {
+      events: calls(
+        call("d1", "core__notify", { kind: "decision", text: "Pick a vendor?" }),
+        call("a1", "core__ask", { question: "Which vendor?", questions: [{ question: "Which vendor?", options: ["Acme", "Globex"] }] }),
+      ),
+    },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent, { title: "ask after notice" });
+  await w.settled(task);
+  const out = outputs(w, agent);
+  expect(out[0]).toContain("queued for the owner's channels");
+  expect(out[1]).toStartWith("error: notify_limit: A question is already waiting for the owner's answer on this task.");
+  expect((await w.comments(task)).map((c) => c.body)).not.toContain("Which vendor?");
+
+  w.replyAs(agent, { events: calls(call("a2", "core__ask", { question: "Which vendor now?" })) }, { events: answer("NO_REPLY") });
+  await say(w, task, "Acme.");
+  await until("the ask after the owner's word", async () => {
+    const status = (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status;
+    return status === "waiting_owner" && outputs(w!, agent).length >= 3 ? true : undefined;
+  });
+  expect(outputs(w, agent)[2]).toContain("Asked.");
+  expect((await w.comments(task)).map((c) => c.body)).toContain("Which vendor now?");
+});
+
+test("a question notice that delivery marked duplicate does not hold the brake", async () => {
+  w = await fresh();
+  const agent = await w.agent("deduped");
+  w.replyAs(
+    agent,
+    {
+      events: calls(
+        call("n1", "core__notify", { kind: "alert", text: "Heads up.", dedupe_key: "shared-key" }),
+        call("n2", "core__notify", { kind: "decision", text: "Pick one?", dedupe_key: "shared-key" }),
+      ),
+    },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent, { title: "dedupe" });
+  await w.settled(task);
+  const discarded = (await w.events("notice.owner")).find((e) => (e.body as { text?: string }).text === "Pick one?");
+  expect(discarded).toBeDefined();
+  // The notification intake drops the second notice as a duplicate of the delivered alert's key.
+  await w.q(
+    "insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state) values ($1, $2, $3, 'decision', 'Pick one?', 'shared-key', 'duplicate')",
+    [w.ws, `${String(discarded?.source)}:${String(discarded?.source_id)}`, task],
+  );
+
+  w.replyAs(agent, { events: calls(call("n3", "core__notify", { kind: "decision", text: "Pick another?" })) }, { events: answer("NO_REPLY") });
+  await say(w, task, "Go on.");
+  await until("the later question", async () => (outputs(w!, agent).length >= 3 ? true : undefined));
+  expect(outputs(w, agent)[2]).toContain("queued for the owner's channels");
+});
+
 test("notify carries legacy's questions, detail and one-tap actions, about this task or another of the agent's own", async () => {
   w = await fresh();
   const agent = await w.agent("chaser");
