@@ -20,6 +20,7 @@ import { appToken, credentialFor, fairTimeout, healthOf, renewOn401, type Creden
 import { redactor, secretsOf } from "./redact.ts";
 import { HostRefused, HostUnauthorized, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
+import { firstPersonProblem } from "../text/index.ts";
 
 // The kernel's side of a connection credential (Task 6 binds the store): the headers to send for one account.
 // Where a `path_token` connection's token goes in a path (`/bot<token>/getUpdates`, URL-encoded): the kernel fills it, for a
@@ -605,6 +606,10 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   add("notify.send", AgentNotice.extend({ kind: AgentNotice.shape.kind.default("info"), key: z.string().min(1).max(200) }), () => true, async (call, a) => {
     // A source run tells the owner too (an adapter's session ended), once the kernel has bound it to a connection; any other call without an attempt has no task to tell it on.
     if (!call.ref && !(opParts(call.op)?.ns === "source" && call.bound)) refuse("notify runs only as an attempt or a bound source run: this call is neither");
+    const fields: [string, string | undefined][] = [["text", a.text]];
+    (a.questions ?? []).forEach((question, i) => fields.push([`questions[${i}]`, question]));
+    const problem = firstPersonProblem(fields);
+    if (problem) refuse(problem);
     await d.notify(call.ref, { key: a.key, notice: { kind: a.kind, text: a.text, ...(a.dedupe_key ? { dedupe_key: a.dedupe_key } : {}), ...(a.questions ? { questions: a.questions } : {}) }, module: call.module.name });
     return null;
   });

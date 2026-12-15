@@ -4,6 +4,7 @@ import { AgentNotice, recordNotice } from "../../events/index.ts";
 import { TaskId, OPEN_TASK } from "../../kinds/index.ts";
 import { notifyBrake, recentNotices } from "../../notify/index.ts";
 import { holds } from "../../policy/index.ts";
+import { firstPersonProblem } from "../../text/index.ts";
 import { annotateClosedTasks, ownerGate, postOperatorAsk, subjectOf } from "../../work/index.ts";
 import { answer, choicesText, error, isRefusal, ok, refOf, stale, type Args, type Handlers } from "../core-kit.ts";
 
@@ -29,9 +30,22 @@ function noticeOf(p: Args<"notify">, kind: z.infer<typeof AgentNotice>["kind"]):
   return { kind, text, ...(key ? { dedupe_key: key } : {}), ...(taps?.length ? { questions: taps } : {}) };
 }
 
+/** Why one of the notice's owner-visible parts may not go out as written, or null. */
+function noticePersonProblem(p: Args<"notify">): string | null {
+  const fields: [string, string | undefined][] = [["text", p.text], ["detail", p.detail]];
+  for (const [i, q] of (p.questions ?? []).entries()) {
+    fields.push([`questions[${i}].question`, q.question]);
+    for (const [j, option] of q.options.entries()) fields.push([`questions[${i}].options[${j}]`, option]);
+  }
+  for (const [i, action] of (p.actions ?? []).entries()) fields.push([`actions[${i}]`, action]);
+  return firstPersonProblem(fields);
+}
+
 export const NOTIFY_HANDLERS = {
   notify: async ({ e, a, store, ws, name }, p) => {
     const kind = p.questions?.length ? "decision" : p.kind;
+    const unfit = noticePersonProblem(p);
+    if (unfit) return error("bad_args", unfit);
     // A closed task the message names, in its words, detail or question texts, carries its status now (one-tap answers stay the owner's words).
     const noted = await store.tx(async (tx) => {
       const note = (t: string) => annotateClosedTasks(tx, ws, t);
@@ -53,7 +67,7 @@ export const NOTIFY_HANDLERS = {
         const unscheduled = kind === "report" && (task !== a.task || !(await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [ws, a.task])).rowCount);
         // Answer buttons ask something whatever the kind says, so they count as a decision here and at the brake.
         const asks = kind === "decision" || notice.questions !== undefined;
-        if (asks || kind === "alert" || unscheduled) {
+        if (asks || kind === "alert" || unscheduled || p.owner !== undefined) {
           // Both the run's own task and the one the notice names: naming another task of yours never leaves fleet work.
           const bad = (await ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks })) ?? (task === a.task ? undefined : await ownerGate(tx, ws, { task, call: p.owner, asks }));
           if (bad) return { code: bad.code, why: bad.why };

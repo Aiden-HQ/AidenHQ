@@ -472,6 +472,8 @@ test("an owner call reaches the owner only while live state backs it", async () 
         alert("n17", "Extra lost its credential: reconnect it.", { class: "access", connection: "extra" }),
         alert("n18", "Extra's post failed: reconnect it.", { class: "access", connection: "extra", write: extraWrite }),
         alert("n19", "Extra needs its SSO authorized.", { class: "access", connection: "extra", need: "sso:extra" }),
+        // An info notice supplying an owner call passes the same gate as an alert.
+        call("n20", "core__notify", { kind: "info", text: "Connect the optional extra to get started.", owner: { class: "access", connection: "extra" } }),
       ),
     },
     { events: answer("Done.") },
@@ -504,11 +506,54 @@ test("an owner call reaches the owner only while live state backs it", async () 
   // Its failed write and its named need reach the gate too, never the owner.
   expect(said[19]).toContain("optional extra");
   expect(said[20]).toContain("optional extra");
+  expect(said[21]).toContain("optional extra");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
     { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
   ]);
+}, 30_000);
+
+test("a notice whose words tell the owner to run a root or shell command is refused as bad_args and records nothing", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const cmd = "`sudo ops/setup.sh --unattended`";
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        call("b1", "core__notify", { kind: "alert", text: `Connect Glean: run ${cmd} on the host.` }),
+        call("b2", "core__notify", { kind: "alert", text: "Setup is waiting.", detail: `Then run ${cmd}.` }),
+        call("b3", "core__notify", { kind: "alert", text: "Which host?", questions: [{ question: "Should I run `sudo reboot` now?", options: ["Yes", "No"] }] }),
+        call("b4", "core__notify", { kind: "alert", text: "Which host?", questions: [{ question: "Pick a host", options: [`Run ${cmd}`, "Wait"] }] }),
+        call("b5", "core__notify", { kind: "alert", text: "How should I continue?", actions: [`Run ${cmd}`, "Cancel"] }),
+      ),
+    },
+    { events: answer("Refused.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  const said = texts(l, steward).slice(0, 5);
+  expect(said).toHaveLength(5);
+  for (const line of said) {
+    expect(line).toContain("bad_args");
+    expect(line).toContain("root or shell command");
+  }
+  expect(await l.events("notice.owner")).toEqual([]);
+  expect(await l.q("select 1 from core.notices where workspace_id = $1", [l.ws])).toEqual([]);
+}, 30_000);
+
+test("a valid unconnected required connection still reaches the owner through an info notice's owner call", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'wiki', 'conn', '{}', 'needs_connect')", [l.ws]);
+  l.replyAs(steward, { events: calls(call("v1", "core__notify", { kind: "info", text: "Wiki needs reconnecting to keep syncing.", owner: { class: "access", connection: "wiki" } })) }, { events: answer("Told.") });
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  expect(texts(l, steward)[0]).toContain("queued for the owner's next digest");
+  const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
+  expect(told).toEqual([{ text: "Wiki needs reconnecting to keep syncing.", subject: "connection:wiki" }]);
 }, 30_000);
 
 test("a security filing sends its finding to the owner's board, while its owner calls still pass the gate", async () => {

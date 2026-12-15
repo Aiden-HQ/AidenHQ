@@ -532,6 +532,31 @@ describe("the host API", () => {
     ]);
   }, 30_000);
 
+  test("a module's notify.send refuses text or questions that tell the owner to run a root or shell command", async () => {
+    const w = h;
+    const agent = await w.agent("unsafe-notifier");
+    await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
+    const answers: unknown[] = [];
+    let done = false;
+    w.bodies.set(agent, async (a) => {
+      answers.push(await a.tool("probe", { connection: "probe", tool: "run", args: { steps: [
+        { fn: "notify.send", args: { key: "u1", text: "Finish setup with `sudo ops/setup.sh --unattended`." } },
+        { fn: "notify.send", args: { key: "u2", text: "Which host?", questions: ["Run `sudo reboot`", "Wait"] } },
+      ] } }));
+      done = true;
+      return {};
+    });
+    const task = await w.task(agent);
+    await until("the refused notices", async () => done, 15_000);
+    const stepResults = (i: number) =>
+      z.object({ kind: z.literal("ok"), result: z.array(z.union([z.object({ ok: z.null() }), z.object({ error: z.string() })])) }).parse(answers[i]).result;
+    expect(stepResults(0)).toEqual([
+      { error: expect.stringContaining("root or shell command") },
+      { error: expect.stringContaining("root or shell command") },
+    ]);
+    expect(await w.q("select 1 from events.log where workspace_id = $1 and task_id = $2 and kind = 'notice.owner'", [w.ws, task])).toEqual([]);
+  }, 30_000);
+
   // A module that is up but whose own work keeps failing (Ship's every PR pass) is loud: it reaches the fleet's
   // settler as `degraded_modules` in fleet_status (the Steward's `module:<name>`), and leaves it when it works again.
   test("a module reports itself degraded and recovered, and fleet_status carries it to the settler", async () => {

@@ -1,5 +1,4 @@
-import type { HostApi } from "@aidenhq/core-sdk";
-import { isMap } from "@aidenhq/core-sdk";
+import { ERR, isMap, type HostApi } from "@aidenhq/core-sdk";
 
 // Marketplace advisories: notify, never update. Each saved marketplace's head
 // `advisories.json` is read by the kernel; an installed module is affected when its pinned commit descends from an
@@ -74,6 +73,22 @@ export async function open(ctx: HostApi): Promise<Open[]> {
   return rows.map((r) => ({ id: String(r.id), marketplace: String(r.marketplace), module: String(r.module), severity: String(r.severity), fixed: String(r.fixed), summary: String(r.summary), url: String(r.url) }));
 }
 
+async function tell(ctx: HostApi, o: Open): Promise<void> {
+  const kind: "alert" | "info" = o.severity === "high" || o.severity === "critical" ? "alert" : "info";
+  const options = { key: `advisory:${o.id}`, kind };
+  const fix = "The fix is an ordinary update to a newer pin; nothing changed on its own.";
+  const url = o.url ? ` ${o.url}` : "";
+  // Marketplace summaries are untrusted text, so a refused notice still goes out without the summary.
+  try {
+    await ctx.notify(`Advisory ${o.id} (${o.severity}) affects the installed ${o.module}: ${o.summary}${url}. ${fix}`.slice(0, 4000), options);
+  } catch (err) {
+    const personTextRefusal = err instanceof Error && "code" in err && err.code === ERR.refused && err.message.startsWith("text may not go out as written:");
+    if (!personTextRefusal) throw err;
+    const where = o.url ? `; see ${o.url}` : "";
+    await ctx.notify(`Advisory ${o.id} (${o.severity}) affects the installed ${o.module}. Its marketplace summary could not be shown here${where}. ${fix}`.slice(0, 4000), options);
+  }
+}
+
 /** Reads every marketplace again, keeps the rows of one it couldn't read, and tells the owner once of each new advisory. */
 export async function check(ctx: HostApi): Promise<{ open: string[]; unread: string[] }> {
   const reads = readsOf(await ctx.host("advisories.read", {}));
@@ -106,14 +121,13 @@ export async function check(ctx: HostApi): Promise<{ open: string[]; unread: str
   // what was already sent; one that can't be sent is left unrecorded and sent next check. A check that stops after a send
   // and before its commit tells that one again.
   for (const o of [...fresh.values()].flat()) {
-    const text = `Advisory ${o.id} (${o.severity}) affects the installed ${o.module}: ${o.summary}${o.url ? ` ${o.url}` : ""}. The fix is an ordinary update to a newer pin; nothing changed on its own.`;
     await ctx.db
       .tx(async (q) => {
         await q.query("lock table advisory_notices in share row exclusive mode");
         if ((await q.query("select 1 from advisory_notices where id = $1", [o.id])).rowCount) return;
         // The advisory's id is the notice key, so a retry on the same task records nothing new; a high or critical one is
         // an alert. The table above is what keeps it to one telling, ever.
-        await ctx.notify(text.slice(0, 4000), { key: `advisory:${o.id}`, kind: o.severity === "high" || o.severity === "critical" ? "alert" : "info" });
+        await tell(ctx, o);
         await q.query("insert into advisory_notices (id) values ($1)", [o.id]);
       })
       .catch((err: unknown) => unread.push(`${o.id}: the owner could not be told (${err instanceof Error ? err.message : String(err)}); the next check tries again`));

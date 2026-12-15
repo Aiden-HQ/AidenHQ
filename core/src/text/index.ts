@@ -3,4 +3,4 @@ export { agentTextProblem, type AgentTextField } from "./agent-text.ts";
 export { hiddenMatcher, spellings } from "./hidden.ts";
 export { reassembles } from "./reassemble.ts";
 export { cutTitle, taskTitle } from "./task-title.ts";
-export { toPersonProblem } from "./commands.ts";
+export { firstPersonProblem, toPersonProblem } from "./commands.ts";

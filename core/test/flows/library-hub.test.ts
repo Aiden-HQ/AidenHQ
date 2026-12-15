@@ -268,7 +268,7 @@ async function roundTrip(tier: "local" | "third-party") {
 test("a shared stateful module round-trips as a local module", () => roundTrip("local"), 90_000);
 linuxTest("a shared stateful module round-trips as a third-party module", () => roundTrip("third-party"), 90_000);
 
-test("an affected module shows one advisory and nothing changes", async () => {
+test("affected modules show advisories and nothing changes", async () => {
   // The marketplace: c1 is affected, the installed pin c2 descends from it, and the fix c3 comes after.
   const market = repo(join(mkdtempSync(join(tmpdir(), "ahq-market-")), "m"));
   const c1 = market.commit({ "acme/README.md": "v1" });
@@ -277,6 +277,7 @@ test("an affected module shows one advisory and nothing changes", async () => {
   const advisories = (list: unknown[]) => market.commit({ "advisories.json": JSON.stringify({ advisories: list }) });
   advisories([
     { id: "ADV-1", module: "acme", affected: [c1], fixed: c3, severity: "high", summary: "Leaks notes\u0007 to `logs`", url: "https://example.test/adv-1" },
+    { id: "ADV-4", module: "acme", affected: [c1], severity: "critical", summary: "An attacker can run sudo reboot", url: "https://example.test/adv-4" },
     { id: "ADV-2", module: "acme", affected: [c1], fixed: c2, severity: "critical", summary: "Fixed before the pin" },
     { id: "ADV-3", module: "other", affected: [c1], severity: "low", summary: "Not installed here" },
   ]);
@@ -295,19 +296,23 @@ test("an affected module shows one advisory and nothing changes", async () => {
   const before = await w.q("select enabled, source, digest from core.modules where name = 'acme'");
   const aiden = await agentOf(w, "chief-of-staff");
   const check = () => call(w, aiden, { connection: "library_hub", tool: "advisories_check", args: {} });
-  expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1"], unread: [] } });
+  expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1", "acme-market:ADV-4"], unread: [] } });
   const notices = await w.events("notice.owner");
-  expect(notices).toHaveLength(1);
+  expect(notices).toHaveLength(2);
   expect(notices[0]?.body).toEqual({
     kind: "alert",
     text: "Advisory acme-market:ADV-1 (high) affects the installed acme: Leaks notes to logs https://example.test/adv-1. The fix is an ordinary update to a newer pin; nothing changed on its own.",
   });
+  expect(notices[1]?.body).toEqual({
+    kind: "alert",
+    text: "Advisory acme-market:ADV-4 (critical) affects the installed acme. Its marketplace summary could not be shown here; see https://example.test/adv-4. The fix is an ordinary update to a newer pin; nothing changed on its own.",
+  });
   // A second check tells nobody again, and the module itself is never touched.
-  expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1"], unread: [] } });
-  expect(await w.events("notice.owner")).toHaveLength(1);
+  expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1", "acme-market:ADV-4"], unread: [] } });
+  expect(await w.events("notice.owner")).toHaveLength(2);
   expect(await w.q("select enabled, source, digest from core.modules where name = 'acme'")).toEqual(before);
   // The marketplace an enabled module runs from can't be removed, so its advisories keep being read.
   expect(await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme-market" }, value: null, base: 1 }], "board")).toMatchObject({ code: "in_use" });
   const listed = await w.host.workers.invoke("library-hub", "tool:library_hub.advisories", {}, 10_000, { bound: { connection: "library_hub", account: "default" } });
-  expect(listed).toMatchObject({ ok: true, value: [{ id: "acme-market:ADV-1", module: "acme", severity: "high", fixed: c3 }] });
+  expect(listed).toMatchObject({ ok: true, value: [{ id: "acme-market:ADV-1", module: "acme", severity: "high", fixed: c3 }, { id: "acme-market:ADV-4", module: "acme", severity: "critical", fixed: "" }] });
 }, 60_000);
