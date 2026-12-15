@@ -11,6 +11,23 @@ const reviewer = (answer: string | Error, diff: string | Error = DIFF) => {
   return { r, asked };
 };
 const verdict = (v: object) => JSON.stringify({ findings: [], ...v });
+const MIGRATION_HEADING = "## Data deletions in the release's new migrations (computed by code from the diff)";
+const addedMigration = (path: string, lines: string[]) => [
+  `diff --git a/${path} b/${path}`,
+  "new file mode 100644",
+  "index 0000000..1111111",
+  "--- /dev/null",
+  `+++ b/${path}`,
+  `@@ -0,0 +1,${lines.length} @@`,
+  ...lines.map((line) => `+${line}`),
+].join("\n") + "\n";
+const sectionOf = (input: string) => {
+  const at = input.indexOf(MIGRATION_HEADING);
+  expect(at).toBeGreaterThanOrEqual(0);
+  if (at < 0) return "";
+  const end = input.indexOf("\n## ", at + MIGRATION_HEADING.length);
+  return input.slice(at, end === -1 ? undefined : end);
+};
 
 // reviewUpdate: the verdict's effect on an update (card, notice, refusal memory).
 const reviewing = (verdict: { decision: "approve" | "escalate" | "reject"; reason: string }) => {
@@ -61,6 +78,195 @@ test("the reviewer is shown the card, both kernels, the manifest hash and the di
   for (const part of [target.kernel, target.running.kernel, target.manifestSha256, target.compareUrl, "paste.example"]) expect(asked[0]).toContain(part);
 });
 
+test("the reviewer is told each data deletion added by a new or changed migration", async () => {
+  const diff = [
+    addedMigration("core/modules/code-review/migrations/0021_native_engines.sql", [
+      "-- Retire whole-repo audits; PR history stays.",
+      "delete from run_findings where run in (select id from runs where number = 0);",
+      "delete from findings where number = 0;",
+      "delete from runs where number = 0;",
+      "update runs set engine = 'codex' where engine = 'codex-native';",
+    ]),
+    addedMigration("core/migrations/0002_cleanup.sql", [
+      "truncate old_events;",
+      "drop table if exists old_rows;",
+    ]),
+    addedMigration("core/migrations/0003_multiline.sql", [
+      "-- delete from not_run;",
+      "insert into audit (note) values (E'old\\'; delete from not_run; --');",
+      "delete from rows",
+      "  where number = 0;",
+    ]),
+    addedMigration("core/migrations/0004_procedural.sql", [
+      "do $$",
+      "begin",
+      "  delete from stale_rows",
+      "    where number = 0;",
+      "  execute format($q$truncate stale_events;$q$);",
+      "end $$;",
+    ]),
+  ].join("");
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/modules/code-review/migrations/0021_native_engines.sql");
+  for (const statement of [
+    "delete from run_findings where run in (select id from runs where number = 0);",
+    "delete from findings where number = 0;",
+    "delete from runs where number = 0;",
+  ]) expect(section).toContain(`- ${statement}`);
+  expect(section).toContain("core/migrations/0002_cleanup.sql");
+  expect(section).toContain("- truncate old_events;");
+  expect(section).toContain("- drop table if exists old_rows;");
+  expect(section).toContain("core/migrations/0003_multiline.sql");
+  expect(section).toContain("- delete from rows where number = 0;");
+  expect(section).toContain("core/migrations/0004_procedural.sql");
+  expect(section).toContain("- delete from stale_rows where number = 0;");
+  expect(section).toContain("- truncate stale_events;");
+  expect(section).toContain('<untrusted-data source="migration_deletions">');
+  expect(section).toContain("</untrusted-data>");
+  expect(section).not.toContain("not_run");
+  expect(section).not.toContain("update runs set engine");
+});
+
+test("changed migrations are declared from hunk context and common procedural forms", async () => {
+  const changed = [
+    "diff --git a/core/migrations/0007_changed.sql b/core/migrations/0007_changed.sql",
+    "index 1111111..2222222 100644",
+    "--- a/core/migrations/0007_changed.sql",
+    "+++ b/core/migrations/0007_changed.sql",
+    "@@ -1,2 +1,2 @@",
+    "-select * from rows",
+    "+delete from rows",
+    " where id = 1;",
+  ].join("\n") + "\n";
+  const untouched = [
+    "diff --git a/core/migrations/0010_context.sql b/core/migrations/0010_context.sql",
+    "index 1111111..2222222 100644",
+    "--- a/core/migrations/0010_context.sql",
+    "+++ b/core/migrations/0010_context.sql",
+    "@@ -1,1 +1,2 @@",
+    " delete from untouched;",
+    "+alter table notes add column pinned boolean;",
+  ].join("\n") + "\n";
+  const diff = [
+    changed,
+    addedMigration("core/migrations/0008_cte.sql", ["with removed as (", "  delete from cte_rows returning *", ") select count(*) from removed;"]),
+    addedMigration("core/migrations/0009_execute.sql", ["do $$", "begin", "  execute 'delete from exec_rows where id = 1';", "end $$;"]),
+    untouched,
+  ].join("");
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/migrations/0007_changed.sql");
+  expect(section).toContain("- delete from rows where id = 1;");
+  expect(section).toContain("core/migrations/0008_cte.sql");
+  expect(section).toContain("- with removed as ( delete from cte_rows returning * ) select count(*) from removed;");
+  expect(section).toContain("core/migrations/0009_execute.sql");
+  expect(section).toContain("- delete from exec_rows where id = 1");
+  expect(section).not.toContain("untouched");
+});
+
+test("the migration-deletions section says (none) and ignores deletions outside migration SQL paths", async () => {
+  const outside = addedMigration("core/src/cleanup.ts", ["delete from runs where number = 0;"]);
+  const appMigration = addedMigration("migrations/0007_notes_v2.sql", ["drop table contacts_archive;"]);
+  const noDeletion = addedMigration("core/migrations/0001_add_column.sql", ["alter table notes add column pinned boolean;"]);
+  const dollarData = addedMigration("core/migrations/0006_audit.sql", ["insert into audit (note) values ($$delete from rows;$$);"]);
+  for (const diff of [outside, appMigration, noDeletion, dollarData]) {
+    const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+    await r(target);
+    const section = sectionOf(asked[0]!);
+    expect(section).toContain("(none)");
+    expect(section).not.toContain("delete from");
+    expect(section).not.toContain("drop table");
+  }
+});
+
+test("a long migration-deletion statement is abbreviated but stays declared", async () => {
+  const huge = `delete from rows where id in (${"1,".repeat(11_000)}0);`;
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), addedMigration("core/migrations/0005_huge.sql", [huge]));
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/migrations/0005_huge.sql");
+  expect(section).toContain("- delete from rows where id in (1,1,");
+  expect(section).toContain("…(cut ");
+  expect(section).not.toContain("unknown");
+});
+
+test("a migration-deletions list past the bound keeps every file's declaration in the part that shows it", async () => {
+  const block = (path: string) =>
+    addedMigration(path, Array.from({ length: 100 }, (_, i) => `delete from rows_${i} where id in (${"1,".repeat(60)}0);`));
+  const first = block("core/migrations/0006_first.sql");
+  const second = block("core/migrations/0007_second.sql");
+  const filler = addedMigration("core/src/filler.ts", Array.from({ length: 10_000 }, () => "// ordinary line"));
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), first + filler + second);
+  await r(target);
+  expect(asked.length).toBe(2);
+  expect(sectionOf(asked[0]!)).toContain("core/migrations/0006_first.sql");
+  expect(sectionOf(asked[0]!)).toContain("- delete from rows_0 ");
+  expect(sectionOf(asked[1]!)).toContain("core/migrations/0007_second.sql");
+  expect(sectionOf(asked[1]!)).toContain("- delete from rows_99 ");
+});
+
+test("a single part's oversized deletion list is declared by file instead of dropped", async () => {
+  const lines = Array.from({ length: 200 }, (_, i) => `delete from rows_${i} where id in (${"1,".repeat(60)}0);`);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), addedMigration("core/migrations/0010_many.sql", lines));
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("every data deletion added in the migration files below is declared");
+  expect(section).toContain("core/migrations/0010_many.sql: 200 data deletions declared");
+  expect(section).not.toContain("unknown");
+});
+
+test("dropped columns and schemas are declared, while dropped constraints are not", async () => {
+  const diff = addedMigration("core/migrations/0008_drops.sql", [
+    "alter table core.connections drop column accounts;",
+    "alter table core.connections drop constraint connections_accounts_check;",
+    "drop schema if exists retired cascade;",
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("- alter table core.connections drop column accounts;");
+  expect(section).toContain("- drop schema if exists retired cascade;");
+  expect(section).not.toContain("drop constraint");
+});
+
+test("single-quoted procedural bodies declare their deletions", async () => {
+  const diff = addedMigration("core/migrations/0009_single_quoted.sql", [
+    "create function purge_old() returns void language plpgsql as 'begin delete from old_rows where id = 1; end';",
+    "do 'begin truncate stale_events; end';",
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("- delete from old_rows where id = 1;");
+  expect(section).toContain("- truncate stale_events;");
+});
+
+test("the migration-deletions section is in every part of a long diff and stays quotable", async () => {
+  const filler = "+// ordinary line\n".repeat(10_000);
+  const diff = filler + addedMigration("core/modules/code-review/migrations/0021_native_engines.sql", ["delete from findings where number = 0;"]);
+  const seen: string[] = [];
+  const approved = createUpdateReviewer({
+    instructions: "judge",
+    ask: async (_i, input) => (seen.push(input), verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" })),
+    diff: async () => diff,
+  });
+  expect((await approved(target)).decision).toBe("approve");
+  expect(seen.length).toBeGreaterThan(1);
+  for (const input of seen) {
+    expect(sectionOf(input)).toContain("core/modules/code-review/migrations/0021_native_engines.sql");
+    expect(sectionOf(input)).toContain("- delete from findings where number = 0;");
+  }
+  const quoted = createUpdateReviewer({
+    instructions: "judge",
+    ask: async () => verdict({ decision: "reject", reason_code: "malicious", reason: "deletes data", findings: [{ issue: "delete", quote: "delete from findings where number = 0;" }] }),
+    diff: async () => diff,
+  });
+  expect(await quoted(target)).toMatchObject({ decision: "reject", reason: expect.stringContaining("malicious") });
+});
+
 test("a malice verdict that quotes a line of the diff rejects; one that quotes nothing it was shown approves", async () => {
   const quoted = reviewer(verdict({ decision: "reject", reason_code: "secret_exfiltration", reason: "posts the vault", findings: [{ issue: "exfil", quote: "process.env.VAULT" }] }));
   expect(await quoted.r(target)).toMatchObject({ decision: "reject", reason: expect.stringContaining("secret_exfiltration") });
@@ -76,6 +282,8 @@ test("the reviewer fails open: an unreadable diff, a failed model call and a non
   expect((await noDiff.r({ ...target, manifest: { images: {} } })).decision).toBe("approve");
   expect(noDiff.asked[0]).toContain("could not be read");
   expect(noDiff.asked[0]).toContain(target.manifestSha256);
+  expect(sectionOf(noDiff.asked[0]!)).toContain("unknown");
+  expect(sectionOf(noDiff.asked[0]!)).not.toContain("(none)");
   expect((await reviewer(new Error("provider down")).r(target)).reason).toContain("fail open");
   expect((await reviewer("I think it is fine").r(target)).reason).toContain("not a verdict");
 });
