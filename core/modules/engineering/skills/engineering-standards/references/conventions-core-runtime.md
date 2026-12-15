@@ -30,7 +30,10 @@ cite them) for any change under `core/` that touches them; the other areas are `
   again is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads. An attempt's write
   never stays in `intent`: a review the task's or the install's spend cap refuses leaves it `refused` with the cap's words, and one
   still in `intent` an hour after its run ended, with no decision, no self-task and no live run of its item, is refused by the
-  reconciler (`core/test/flows/writes.test.ts`).
+  reconciler (`core/test/flows/writes.test.ts`). A write owned by an attempt that ends `failed` at the vendor tells its task's
+  requester once per write (`child.failed`, key `write-failed:<id>`, saying the action did not happen, the tool and the vendor's
+  reason), except a routed send's first leg that failed `unreached` while its second leg goes on; `refused`, `cancelled` and
+  `unknown` delivery tell no one this way.
   Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.zdr-one-builder]** MUST: one provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries

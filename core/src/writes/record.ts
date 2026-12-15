@@ -5,7 +5,7 @@ import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.
 import { append, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, AttemptId, Authority, refuse, ToolOutside, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
 import { actionOf, holds, normalizedArgs, PolicyRefused, provenanceOfWrite, type Authorized, type Verdict } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt, SIGN_AS, type SignAs } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
@@ -84,7 +84,7 @@ const WriteRow = z.object({
   outcome: z.unknown(),
   updated_at: z.date(),
   wait_task: TaskId.nullable(),
-  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional() }).nullable(),
+  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), pin: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional() }).nullable(),
   unreached: z.boolean(),
   policy_id: z.uuid().nullable(),
   ask_id: z.uuid().nullable(),
@@ -327,6 +327,16 @@ export function createWrites(d: WriteDeps) {
   const move = async (tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState; task_id: TaskId | null }, e: WriteEvent, actor: Actor, outcome?: unknown, body?: { by: "reviewer" }): Promise<void> => {
     await d.asks.settleAskOfWrite(tx, ws, { id: w.id, state: await moveRow(tx, ws, w, e, actor, outcome, body) });
   };
+  // A write the vendor ended failed: its transition and the requester's one notice commit together. A routed send's first
+  // leg the vendor proved unreachable goes on to its second leg, so only a final leg with no fallback tells the requester.
+  const failed = async (tx: Tx, ws: WorkspaceId, w: WriteRow, from: WriteState, e: WriteEvent, actor: Actor, outcome: unknown, unreached: boolean): Promise<void> => {
+    if (w.task_id) await lockTask(tx, ws, w.task_id);
+    const notify = w.task_id !== null && !(unreached && w.rules?.pin !== undefined && w.rules.pin !== "none");
+    if (notify) await lockNumbering(tx, ws);
+    await move(tx, ws, { id: w.id, state: from, task_id: w.task_id }, e, actor, outcome);
+    if (unreached) await tx.query("update core.writes set unreached = true where workspace_id = $1 and id = $2", [ws, w.id]);
+    if (notify) await d.taskWaits.writeFailed(tx, ws, w.id, { error: typeof outcome === "string" ? outcome : "", by: actor });
+  };
   const ports = d.ports ?? defaultPorts;
 
   // The one way the owner is asked about a write: a new decision row (`reason`), or a carried approval that lapsed and
@@ -550,10 +560,7 @@ export function createWrites(d: WriteDeps) {
       return store.tx(async (tx) => {
         const sending = { ...w, state: "sending" as const };
         if (out.outcome === "delivered") await move(tx, ws, sending, { kind: "sent", ok: true }, actor, out.result ?? null);
-        else if (out.outcome === "failed") {
-          await move(tx, ws, sending, { kind: "sent", ok: false }, actor, out.error);
-          if (out.unreached) await tx.query("update core.writes set unreached = true where workspace_id = $1 and id = $2", [ws, id]);
-        }
+        else if (out.outcome === "failed") await failed(tx, ws, w, "sending", { kind: "sent", ok: false }, actor, out.error, out.unreached === true);
         else await move(tx, ws, sending, { kind: "lost", status: "unknown" }, actor, { why: out.why, ...(out.sent ? { sent: out.sent } : {}) });
         return result(await loadWrite(tx, ws, id));
       });
@@ -568,7 +575,8 @@ export function createWrites(d: WriteDeps) {
     if (w.state === "sending") {
       const s = await statusOf(ws, w);
       return store.tx(async (tx) => {
-        await move(tx, ws, w, { kind: "lost", status: s.status === "unsupported" ? "unknown" : s.status }, actor, s.result);
+        if (s.status === "failed") await failed(tx, ws, w, "sending", { kind: "lost", status: "failed" }, actor, s.result, false);
+        else await move(tx, ws, w, { kind: "lost", status: s.status === "unsupported" ? "unknown" : s.status }, actor, s.result);
         return result(await loadWrite(tx, ws, id));
       });
     }
@@ -1188,7 +1196,11 @@ export function createWrites(d: WriteDeps) {
       try {
         const w = await store.tx((tx) => loadWrite(tx, ws, z.string().parse(r.id)));
         const s = await statusOf(ws, w);
-        await store.tx((tx) => move(tx, ws, w, { kind: "lost", status: s.status === "unsupported" ? "unknown" : s.status }, { kind: "system" }, s.result));
+        await store.tx((tx) =>
+          s.status === "failed"
+            ? failed(tx, ws, w, "sending", { kind: "lost", status: "failed" }, { kind: "system" }, s.result, false)
+            : move(tx, ws, w, { kind: "lost", status: s.status === "unsupported" ? "unknown" : s.status }, { kind: "system" }, s.result),
+        );
       } catch (err) {
         // One vendor's failed status lookup never holds up the other writes; the next pass retries this one.
         log("error", "writes", `reconciling ${String(r.id)} failed`, err);

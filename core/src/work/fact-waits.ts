@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
+import { AgentId, Authority, TaskId, WorkspaceId, WriteId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
-import { applyTask, authorityFor, close, createTask, enqueue, notice, waitOn, WaitOnRow, type W, type WorkDeps } from "./tasks.ts";
+import { applyTask, authorityFor, close, createTask, enqueue, notice, tellRequester, waitOn, WaitOnRow, type W, type WorkDeps } from "./tasks.ts";
 
 // A task waits on a fact its source will report: a module's (a deploy built, a build finished) or the write record's (a write's
 // delivery proven). The row names the waiting task, the source, a correlation key and, once ended, the outcome. The source ends it
@@ -97,6 +97,33 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
     },
     async report(tx, ws, task, o) {
       await notice(at(tx, ws), task, { body: o.body, by: o.by, effectKey: o.key, item: o.key });
+    },
+    async writeFailed(tx, ws, write, o) {
+      const { rows } = await tx.query(
+        `select t.id as task, t.number, w.connection, w.tool, w.authority, g.name as agent, a.work_item
+         from core.writes w
+         join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
+         left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
+         left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
+         where w.workspace_id = $1 and w.id = $2 and w.task_id is not null`,
+        [ws, write],
+      );
+      if (!rows[0]) return;
+      const r = z.object({ task: TaskId, number: z.coerce.number(), connection: z.string(), tool: z.string(), authority: Authority, agent: z.string().nullable(), work_item: z.string().nullable() }).parse(rows[0]);
+      const tool = `${r.connection}.${r.tool}`;
+      const agent = r.agent ?? "its agent";
+      const reason = (o.error.trim() || "the vendor refused the write").slice(0, 500);
+      const why = `${tool} did not happen (nothing was sent) for ${agent.slice(0, 80)}: ${reason}`;
+      const text = `Task #${r.number}: ${agent.slice(0, 80)}'s ${tool} did not happen (nothing was sent): ${reason}`;
+      await tellRequester(at(tx, ws), r.task, "failure", {
+        key: `write-failed:${write}`,
+        item: r.work_item ?? `write:${write}`,
+        title: "A delegated action failed",
+        body: { kind: "child.failed", child: r.task, number: r.number, why },
+        notice: { kind: "alert", text },
+        by: o.by,
+        authority: r.authority,
+      });
     },
     arm: (tx, ws, task, o) => armFactWait(at(tx, ws), task, o),
     end: (tx, ws, o) => endFactWaits(at(tx, ws), o),
