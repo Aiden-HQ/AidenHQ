@@ -59,7 +59,7 @@ function handlerFor(def: ModuleDef, op: string): ((input: unknown, ctx: HostApi)
 export async function runWorker(socketPath: string, cap: string, modules: LoadedModule[]): Promise<void> {
   const byName = new Map(modules.map((m) => [m.name, m]));
   const live = new Map<CallId, Live>();
-  const pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
+  const pending = new Map<number, { call: CallId; resolve(v: unknown): void; reject(e: Error): void }>();
   let next = 1;
   let closed!: () => void;
   const done = new Promise<void>((r) => (closed = r));
@@ -78,11 +78,28 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
   const send = (msg: unknown) => {
     if (!socket.destroyed) socket.write(encode(msg));
   };
+  const executing = (call: CallId, running: boolean) => send({ jsonrpc: "2.0", method: "executing", params: { call, running } });
+  // Runs one synchronous turn of a call's code; a block inside it leaves the call named for the kernel's hang report.
+  const turn = <T>(call: CallId, f: () => T): T => {
+    executing(call, true);
+    try {
+      return f();
+    } finally {
+      executing(call, false);
+    }
+  };
+  // Settling a host call resumes the call's code in microtasks (after any `.then` chains); the clear runs once the
+  // microtasks drain, or never runs if a continuation blocked the worker.
+  const resume = (call: CallId, settle: () => void) => {
+    executing(call, true);
+    settle();
+    setTimeout(() => executing(call, false), 0);
+  };
 
   const host = (call: CallId, fn: string, args: unknown): Promise<unknown> => {
     const id = next++;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+      pending.set(id, { call, resolve, reject });
       send({ jsonrpc: "2.0", id, method: "host", params: { cap, call, fn, args } });
     });
   };
@@ -165,7 +182,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
     const l: Live = { abort: new AbortController(), deadline: inv.deadline };
     live.set(inv.call, l);
     try {
-      const result = await f(inv.input, api(inv, l));
+      const result = await turn(inv.call, () => f(inv.input, api(inv, l)));
       answer(id, { result: result === undefined ? null : result });
     } catch (err) {
       const at = retryAtOf(err);
@@ -198,9 +215,12 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       const p = pending.get(res.data.id);
       if (!p) return;
       pending.delete(res.data.id);
+      const data = res.data;
       // A host call that found no usable credential for its account is the same authorization signal a source's read raises.
-      if ("error" in res.data) p.reject(res.data.error.code === ERR.unauthorized ? new NeedsAuthorization({ cause: "expired", message: res.data.error.message.slice(0, 1000) }) : new HostError(res.data.error.code, res.data.error.message));
-      else p.resolve(res.data.result);
+      if ("error" in data) {
+        const err = data.error.code === ERR.unauthorized ? new NeedsAuthorization({ cause: "expired", message: data.error.message.slice(0, 1000) }) : new HostError(data.error.code, data.error.message);
+        resume(p.call, () => p.reject(err));
+      } else resume(p.call, () => p.resolve(data.result));
     }
   }
 

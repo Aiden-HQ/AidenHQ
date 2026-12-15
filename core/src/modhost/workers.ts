@@ -1,4 +1,4 @@
-import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerRequest, type Bound, type Outside } from "@aidenhq/core-sdk";
+import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerNotice, WorkerRequest, type Bound, type Outside } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -93,8 +93,10 @@ type WorkersDeps = {
   verify(token: string): { worker: string; gen: number } | undefined;
   hostFns: Map<string, HostFn>;
   ops: Map<string, z.ZodType>;
-  // Told when a module's calls were in flight in a worker killed for hanging, with how many such kills in 5 minutes.
-  hung(module: string, kills: number): void;
+  // Told when a module's call timed out before its worker was killed for hanging, with when it was killed and the kills in 5 minutes.
+  hung(module: string, kills: number, at: number): void;
+  // Told when a module answers one of its calls successfully, at the instant it answered.
+  answered(module: string, at: number): void;
 };
 
 type Worker = {
@@ -114,6 +116,8 @@ type Worker = {
   next: number;
   // Modules whose calls timed out since this generation started: suspects if the worker is then killed for hanging.
   stuck: Set<string>;
+  // The call whose module code the worker last said it was running: a silence kill is blamed on it.
+  executing: CallId | undefined;
 };
 
 const HUNG_WINDOW_MS = 5 * 60_000;
@@ -224,6 +228,18 @@ export function startWorkers(d: WorkersDeps): Workers {
       });
       return;
     }
+    const notice = WorkerNotice.safeParse(msg);
+    if (notice.success) {
+      if (w.conn !== conn) return;
+      const { call, running } = notice.data.params;
+      if (!running) {
+        if (w.executing === call) w.executing = undefined;
+        return;
+      }
+      const c = live.get(call);
+      w.executing = c && c.worker === w.key && c.gen === w.gen && !c.ended ? call : undefined;
+      return;
+    }
     const res = Response.safeParse(msg);
     if (res.success && typeof res.data.id === "number") {
       const f = w.waiting.get(res.data.id);
@@ -236,11 +252,15 @@ export function startWorkers(d: WorkersDeps): Workers {
   };
 
   const down = (w: Worker, why: string) => {
-    const suspects = new Set<string>(w.stuck);
+    const timedOut = new Set<string>(w.stuck);
     w.stuck.clear();
+    // The call the worker was running is the hang; a timed-out call is the fallback when no call was running (an old
+    // worker, or a block outside any call).
+    const running = w.executing === undefined ? undefined : live.get(w.executing);
+    w.executing = undefined;
+    const suspects = running && running.worker === w.key && running.gen === w.gen ? new Set([running.module.name]) : timedOut;
     for (const c of [...live.values()]) {
       if (c.worker !== w.key) continue;
-      suspects.add(c.module.name);
       end(c.id, { error: "worker_restarted", why: `the worker restarted: ${why}` });
     }
     w.waiting.clear();
@@ -253,7 +273,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     for (const m of suspects) {
       const recent = [...(kills.get(m) ?? []), now].filter((t) => now - t < HUNG_WINDOW_MS);
       kills.set(m, recent);
-      d.hung(m, recent.length);
+      d.hung(m, recent.length, now);
     }
   };
 
@@ -263,7 +283,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     rmSync(sockDir, { recursive: true, force: true });
     mkdirSync(sockDir, { recursive: true, mode: 0o700 });
     const server = createServer();
-    const w: Worker = { id, key: `${id}@${index}`, modules, gen: 0, server, conn: undefined, queue: [], waiting: new Map(), next: 1, stuck: new Set() };
+    const w: Worker = { id, key: `${id}@${index}`, modules, gen: 0, server, conn: undefined, queue: [], waiting: new Map(), next: 1, stuck: new Set(), executing: undefined };
     server.on("connection", (conn) => {
       // Exactly one connection per generation: the worker just started.
       if (w.conn) {
@@ -472,8 +492,12 @@ export function startWorkers(d: WorkersDeps): Workers {
             w.queue = w.queue.filter((q) => q.rpc !== rpc);
           });
         void request(w, "invoke", params, forget).then((res) => {
-          if ("result" in res) end(id, { ok: true, value: res.result });
-          else {
+          if ("result" in res) {
+            const completed = !c.ended && !c.violation;
+            const at = Date.now();
+            end(id, { ok: true, value: res.result });
+            if (completed) d.answered(m.name, at);
+          } else {
             const data: unknown = res.error.code === ERR.later ? res.error.data : undefined;
             const at = typeof data === "object" && data !== null && "at" in data && typeof data.at === "number" && Number.isFinite(data.at) ? data.at : undefined;
             end(id, { error: errorOf(res.error.code), why: res.error.message, ...(at === undefined ? {} : { retryAt: at }) });

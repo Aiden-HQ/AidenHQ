@@ -41,6 +41,14 @@ export const signingSecret = (a: ConnectionAuth): string | undefined => (a.kind 
 /** Whether the connection's own row starts signed out: it holds a credential of its own, or borrows one. */
 export const signsIn = (a: ConnectionAuth): boolean => a.kind === "oauth" || a.kind === "header" || a.kind === "path_token" || a.kind === "credential";
 
+// A worker connection is served by the module's own code: declared without a worker, it stays visibly unavailable.
+// A secret map's entries are the accounts, held in the vault already: there is nothing to connect.
+export const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" | "needs_connect" | "problem"; problem: string | null } => {
+  if (t.transport.kind === "worker") return m.manifest.worker ? { status: "connected", problem: null } : { status: "problem", problem: `module ${m.name} has no worker yet: these tools are not implemented` };
+  const auth = authOf(t);
+  return signsIn(auth) || auth.kind === "pairing" ? { status: "needs_connect", problem: null } : { status: "connected", problem: null };
+};
+
 const SETTING_REF = /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
 /** Whether `text` still holds a `${settings.x}` placeholder, which is not an address or a header value yet. */
 export const hasSettingRef = (text: string): boolean => new RegExp(SETTING_REF.source).test(text);

@@ -97,6 +97,10 @@ export const KernelNotice = z.discriminatedUnion("method", [
 export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId, fn: z.string().regex(/^[a-z][a-z_]*\.[a-z][a-z_]*$/), args: z.unknown() });
 export type HostCall = z.infer<typeof HostCall>;
 export const WorkerRequest = z.object({ jsonrpc: v, id, method: z.literal("host"), params: HostCall });
+// Worker -> kernel: the call whose module code is running now; `running: false` says it yielded. A worker killed for
+// silence is blamed on the last call it was running.
+export const WorkerNotice = z.object({ jsonrpc: v, method: z.literal("executing"), params: z.object({ call: CallId, running: z.boolean() }) });
+export type WorkerNotice = z.infer<typeof WorkerNotice>;
 
 const RpcError = z.object({ code: z.number().int(), message: z.string(), data: z.unknown().optional() });
 export const Response = z.union([

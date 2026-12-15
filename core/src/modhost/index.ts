@@ -30,6 +30,7 @@ import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchO
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, ownServiceUrl, serviceFns } from "./services.ts";
+import { serialQueue } from "./serial.ts";
 import { answerFns } from "./answers.ts";
 import { findFns } from "./finds.ts";
 import { stagedFns } from "./staged.ts";
@@ -42,7 +43,7 @@ import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { moduleSecrets, type ModuleSecrets, type SecretCheck } from "./module-secrets.ts";
 export { moduleSecretName, pasteableSecrets, readModuleSecret } from "./module-secrets.ts";
-import { reportModuleStatus, reportStatus } from "./status.ts";
+import { clearHangProblem, markHangProblem, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 import { errText, log } from "../kinds/index.ts";
@@ -717,6 +718,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
   for (const [k, f] of Object.entries(findFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
+  // A module's hang reports and recoveries run in the order their observations arrived.
+  const moduleStatus = serialQueue();
   // Where the sandbox can't start, the registry refused every module with code, so no worker is spawned at all.
   const workers = startWorkers({
     runDir: o.runDir,
@@ -727,11 +730,16 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     verify: o.verify,
     hostFns: fns,
     ops,
-    hung: (module, kills) => {
+    hung: (module, kills, at) => {
       if (kills < HUNG_KILLS) return;
-      void store
-        .tx((tx) => reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" }))
-        .catch((err: unknown) => log("error", "modhost", "recording a hanging module failed", err));
+      void moduleStatus(module, () =>
+        store.tx((tx) => markHangProblem(tx, o.ws, module, at)),
+      ).catch((err: unknown) => log("error", "modhost", "recording a hanging module failed", err));
+    },
+    answered: (module, at) => {
+      void moduleStatus(module, () =>
+        clearHangProblem(store, o.ws, module, { connection: (name) => registry.connection(name), accounts: (name) => creds.accounts(name) }, at),
+      ).catch((err: unknown) => log("error", "modhost", "clearing a hanging module's status failed", err));
     },
   });
 
