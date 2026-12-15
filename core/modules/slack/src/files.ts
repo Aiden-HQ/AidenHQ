@@ -13,6 +13,7 @@ const IN_FLIGHT = 4;
 export const STAGE_DEADLINE_MS = 2_000;
 type StageHost = Pick<HostApi, "http" | "host">;
 type Auth = Pick<HttpRequest, "credential" | "secret" | "secret_key" | "secret_field">;
+type TimedRequest = HttpRequest & { timeout_ms?: number };
 
 const MIME = /^[\w.+-]{1,100}\/[\w.+-]{1,100}$/;
 const mimeOf = (f: Obj): string => {
@@ -69,7 +70,8 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
       }
       const left = deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
       try {
-        const res = await ctx.http.fetch({ url, ...auth, answer: "base64", ...(left === undefined ? {} : { timeout_ms: left }) });
+        const req: TimedRequest = { url, ...auth, answer: "base64", ...(left === undefined ? {} : { timeout_ms: left }) };
+        const res = await ctx.http.fetch(req);
         const got = res.body_base64 ?? "";
         if (res.status < 200 || res.status >= 300 || !got) {
           const authDenied = res.status === 401 || res.status === 403;
