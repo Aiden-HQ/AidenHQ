@@ -340,11 +340,26 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.equal(skillFindings("- core/src/foo.ts (unclosed — nit — Fix it.", (p) => p), undefined, "an unclosed annotation does not invent a finding");
   assert.equal(skillFindings("I read `src/a.ts:12` and found nothing worth reporting.", (p) => p), undefined, "a backticked path:line in prose is not a finding");
   assert.deepEqual(skillFindings("b.js:4 - Important: a second one", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "b.js", 4, "a second one"]], "the colon form after a dash is a finding");
+  // Paths with spaces stay whole, in backticks or after prose.
+  assert.deepEqual(skillFindings("- src/my file.ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["src/my file.ts", 12, "Broken."]], "a path with a space stays whole");
+  assert.deepEqual(skillFindings("- `src/my file.ts:~12-14` — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line, f.end_line]), [["src/my file.ts", 12, 14]], "a backticked path with a space keeps its range");
+  assert.deepEqual(skillFindings("I read src/my file.ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line]), [["src/my file.ts", 12]], "a path with a space after prose stays whole");
+  // JSON string data is never read as a finding line, in an unfenced or fenced JSON answer.
+  const jsonShape = [{ file: "a.js", line: 2, summary: "src/b.ts:4 — important — Example is broken", severity: "nit" }];
+  assert.deepEqual(skillFindings(JSON.stringify(jsonShape), (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["nit", "a.js", 2, "src/b.ts:4 — important — Example is broken"]], "an unfenced JSON answer keeps its fields when a summary looks like a finding line");
+  assert.deepEqual(skillFindings("```json\n" + JSON.stringify(jsonShape) + "\n```", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line]), [["nit", "a.js", 2]], "a fenced JSON answer keeps its fields when a summary looks like a finding line");
+  assert.equal(skillFindings('(none)\n[{"file":"a.js","line":2,"summary":"src/b.ts:4 — important — Example","severity":"important"}]', (p) => p), undefined, "(none) before unfenced JSON stays unreadable even when its summary looks like a finding line");
   // A malformed located finding no longer discards the readable one, and the answer is marked incomplete.
   const mixed = skillFindings("a.js:2 — important — Off by one.\nb.js:4 — important —", (p) => p);
   assert.deepEqual(mixed?.findings.map((f) => [f.path, f.line]), [["a.js", 2]], "a line it can't read is kept beside the findings it can read");
   assert.equal(mixed?.incomplete, "1 unreadable finding in Claude Code's answer", "the unreadable one is said, never a complete review");
   assert.equal(skillFindings("b.js:4 — important —\nThis prose must not become its text.", (p) => p), undefined, "a malformed finding alone still fails the run, so it can be retried and never swallows the lines below");
+  const mixedIntro = skillFindings("a.js:2 — important — Off by one.\nFindings: src/b.ts:5 — important —", (p) => p);
+  assert.deepEqual(mixedIntro?.findings.map((f) => [f.path, f.line]), [["a.js", 2]], "a prose-intro line it can't read is kept beside the readable one");
+  assert.equal(mixedIntro?.incomplete, "1 unreadable finding in Claude Code's answer", "a malformed prose-intro finding is marked incomplete");
+  assert.equal(skillFindings("src/a.ts:3 (doWork) — important", (p) => p), undefined, "a located line with only a parenthetical context and no explanation is not a finding");
+  const contextOnly = skillFindings("a.js:2 — important — Off by one.\nsrc/a.ts:3 (doWork) — important", (p) => p);
+  assert.equal(contextOnly?.incomplete, "1 unreadable finding in Claude Code's answer", "a context-only finding beside a readable one is marked incomplete");
   const prose = skillFindings("a.js:2 — important — Off by one.\nThe bug touches b.js:4 and c.js:6, but this is prose.", (p) => p);
   assert.equal(prose?.incomplete, undefined, "prose that mentions a location is not an unreadable finding");
   assert.equal(prose?.findings.length, 1);

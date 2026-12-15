@@ -205,6 +205,10 @@ const titleOf = (text: string) => (/^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text).
 const PATH_TOKEN = String.raw`[^\s\x60'"():,;*\[\]{}<>|—–]+`;
 /** A location at the start of a string: `path`, `path:line`, `path:~line` or `path:~a-b`. */
 const PLAIN_LOCATION = new RegExp(String.raw`^(${PATH_TOKEN})(?::(~?)(\d+)(?:-(\d+))?)?`);
+/** A backticked location: backticks delimit a path that may hold spaces. */
+const BACKTICK_LOCATION = /^`([^`\n]+?)(?::(~?)(\d+)(?:-(\d+))?)?`/;
+/** An anchored location with a line marker whose path may hold spaces (`src/my file.ts:12`). */
+const SPACED_LOCATION = /^([^\s`'"():,;*\[\]{}<>|—–][^`'"():,;*\[\]{}<>|—–]*?):(~?)(\d+)(?:-(\d+))?/;
 /** Every candidate location token in a line, for a finding after a prose intro. */
 const LOCATION_TOKEN = new RegExp(PATH_TOKEN, "g");
 /** Layout prefixes before a finding: heading, bullet, numbered item or bold label plus bullet. */
@@ -215,6 +219,8 @@ const SEVERITY_FIRST = /^(important|pre_existing|nit)\s*:\s*/i;
 const DASH_SEVERITY = /^\s*[—–-]+\s*(important|pre_existing|nit)(?:\s*(?:[—–-]+|:)\s*(\S.*)|\s*:?\s*)$/i;
 /** The text after a severity-first location: `: text` or `— text`. */
 const COLON_TEXT = /^\s*(?:[—–-]+|:)\s*(\S.*)$/;
+/** A dash-severity tail that begins a finding shape but did not parse. */
+const MALFORMED_SEVERITY = /^\s*[—–-]+\s*(?:important|pre_existing|nit)(?:\s*(?:[—–-]+|:)|$)/i;
 
 interface Located {
   path: string;
@@ -262,24 +268,43 @@ function withoutPrefixes(line: string): string {
 
 /** A `path`, `path:line` or `path:~a-b` at `at`, with optional backticks around the whole location. */
 function locationAt(s: string, at: number): Located | undefined {
-  const tick = s[at] === "`";
-  const body = tick ? s.slice(at + 1) : s.slice(at);
-  const m = PLAIN_LOCATION.exec(body);
+  if (s[at] === "`") {
+    const m = BACKTICK_LOCATION.exec(s.slice(at));
+    if (!m) return undefined;
+    const start = m[3] !== undefined ? Number(m[3]) : 1;
+    const stop = m[4] !== undefined ? Number(m[4]) : undefined;
+    return { path: m[1]!, line: start, ...(stop !== undefined && stop > start ? { end_line: stop } : {}), hasLine: m[3] !== undefined, backticked: true, end: at + m[0].length };
+  }
+  const m = PLAIN_LOCATION.exec(s.slice(at));
   if (!m) return undefined;
   let path = m[1]!;
-  let end = at + (tick ? 1 : 0) + m[0].length;
-  if (tick) {
-    if (s[end] !== "`") return undefined;
-    end++;
-  } else if (!m[3]) {
+  if (!m[3]) {
     // Trailing sentence punctuation is not part of a bare file path.
-    const trimmed = path.replace(/[.,;!?]+$/, "");
-    path = trimmed;
+    path = path.replace(/[.,;!?]+$/, "");
   }
   if (!path) return undefined;
   const start = m[3] !== undefined ? Number(m[3]) : 1;
   const stop = m[4] !== undefined ? Number(m[4]) : undefined;
-  return { path, line: start, ...(stop !== undefined && stop > start ? { end_line: stop } : {}), hasLine: m[3] !== undefined, backticked: tick, end };
+  return { path, line: start, ...(stop !== undefined && stop > start ? { end_line: stop } : {}), hasLine: m[3] !== undefined, backticked: false, end: at + m[0].length };
+}
+
+/** A location whose line marker lets its unbackticked path hold spaces; every space-separated piece must look like a path. */
+function spacedLocation(s: string, at: number): Located | undefined {
+  const m = SPACED_LOCATION.exec(s.slice(at));
+  if (!m) return undefined;
+  const path = m[1]!;
+  const chunks = path.split(" ");
+  if (!chunks.every((c) => c && (c.includes("/") || /\.[A-Za-z0-9_-]+$/.test(c)))) return undefined;
+  const start = Number(m[3]);
+  const stop = m[4] !== undefined ? Number(m[4]) : undefined;
+  return { path, line: start, ...(stop !== undefined && stop > start ? { end_line: stop } : {}), hasLine: true, backticked: false, end: at + m[0].length };
+}
+
+/** Whether `at` lies inside a double-quoted string on the line, so JSON string contents never read as findings. */
+function insideQuotes(s: string, at: number): boolean {
+  let quotes = 0;
+  for (let i = 0; i < at; i++) if (s[i] === '"' && s[i - 1] !== "\\") quotes++;
+  return quotes % 2 === 1;
 }
 
 /** Whitespace and an optional balanced parenthetical after a location, kept verbatim as the finding's context. Code spans are skipped when they balance. */
@@ -308,17 +333,28 @@ function parseAnchored(line: string): ParsedFinding | undefined {
   const rest = withoutPrefixes(line);
   const first = SEVERITY_FIRST.exec(rest);
   if (first) {
-    const location = locationAt(rest, first[0].length);
+    const location = spacedLocation(rest, first[0].length) ?? locationAt(rest, first[0].length);
     if (!location) return undefined;
     const c = contextAt(rest, location.end);
     const text = COLON_TEXT.exec(rest.slice(c.at))?.[1]?.trim();
     return text ? { location, severity: first[1]!.toLowerCase(), context: c.context, text } : undefined;
   }
-  const location = locationAt(rest, 0);
+  const location = spacedLocation(rest, 0) ?? locationAt(rest, 0);
   if (!location) return undefined;
   const c = contextAt(rest, location.end);
   const tail = DASH_SEVERITY.exec(rest.slice(c.at));
   return tail ? { location, severity: tail[1]!.toLowerCase(), context: c.context, text: tail[2]?.trim() } : undefined;
+}
+
+/** Every location candidate after a prose intro on a line, in order. */
+function* introLocations(rest: string): Generator<Located> {
+  for (const m of rest.matchAll(LOCATION_TOKEN)) {
+    const backticked = m.index > 0 && rest[m.index - 1] === "`";
+    const at = backticked ? m.index - 1 : m.index;
+    if (insideQuotes(rest, at)) continue;
+    const location = backticked ? locationAt(rest, at) ?? locationAt(rest, m.index) : spacedLocation(rest, m.index) ?? locationAt(rest, m.index);
+    if (location && fileLike(location)) yield location;
+  }
 }
 
 /** A finding line: an anchored shape, or a location after a prose intro on the same line. */
@@ -326,12 +362,7 @@ function parseLine(line: string): ParsedFinding | undefined {
   const anchored = parseAnchored(line);
   if (anchored) return anchored;
   const rest = withoutPrefixes(line);
-  for (const m of rest.matchAll(LOCATION_TOKEN)) {
-    const backticked = m.index > 0 && rest[m.index - 1] === "`";
-    const location = locationAt(rest, backticked ? m.index - 1 : m.index) ?? locationAt(rest, m.index);
-    if (!location) continue;
-    // A bare file name after prose is only a location when it looks like a path or is backticked.
-    if (!fileLike(location)) continue;
+  for (const location of introLocations(rest)) {
     const c = contextAt(rest, location.end);
     const tail = DASH_SEVERITY.exec(rest.slice(c.at));
     if (!tail) continue;
@@ -345,15 +376,21 @@ function unreadableLine(line: string): boolean {
   const rest = withoutPrefixes(line);
   const first = SEVERITY_FIRST.exec(rest);
   if (first) {
-    const location = locationAt(rest, first[0].length);
+    const location = spacedLocation(rest, first[0].length) ?? locationAt(rest, first[0].length);
     if (!location) return false;
     const c = contextAt(rest, location.end);
     return fileLike(location) && /^\s*(?:[—–-]+|:)?\s*$/.test(rest.slice(c.at));
   }
-  const location = locationAt(rest, 0);
-  if (!location) return false;
-  const c = contextAt(rest, location.end);
-  return /^\s*[—–-]+\s*(?:important|pre_existing|nit)\b/i.test(rest.slice(c.at));
+  const anchored = spacedLocation(rest, 0) ?? locationAt(rest, 0);
+  if (anchored) {
+    const c = contextAt(rest, anchored.end);
+    if (MALFORMED_SEVERITY.test(rest.slice(c.at))) return true;
+  }
+  for (const location of introLocations(rest)) {
+    const c = contextAt(rest, location.end);
+    if (MALFORMED_SEVERITY.test(rest.slice(c.at))) return true;
+  }
+  return false;
 }
 
 /** A table row carrying `path:line`, a severity and the finding's text. */
@@ -371,10 +408,28 @@ function tableLine(line: string, rel: (p: string) => string): RawFinding | undef
   return { severity: cells[sevAt]!.toLowerCase(), path: rel(m[1]!), line: Number(m[2]), title: titleOf(why), why };
 }
 
+/** A JSON findings array from the skill's answer. */
+function jsonFindings(source: string, rel: (p: string) => string): EngineResult | undefined {
+  let list: unknown;
+  try { list = JSON.parse(source); } catch { return undefined; }
+  if (!Array.isArray(list)) return undefined;
+  return { findings: list.map((f) => {
+    // as: an untyped JSON value read for the fields this code uses; each is checked where it is used (clean)
+    const x = (f ?? {}) as { file?: unknown; line?: unknown; summary?: unknown; failure_scenario?: unknown; severity?: unknown };
+    const summary = String(x.summary ?? "");
+    return { severity: String(x.severity ?? "").toLowerCase(), path: rel(String(x.file ?? "")), line: Number(x.line), title: titleOf(summary), why: x.failure_scenario ? `${summary}\n\nFailure scenario: ${String(x.failure_scenario)}` : summary };
+  }) };
+}
+
 /** The /code-review skill's own answer as our findings, or undefined when it isn't one of its output shapes. */
 export function skillFindings(message: string, rel: (p: string) => string): EngineResult | undefined {
   const text = message.trim();
   if (/^\(none\)$/i.test(text)) return { findings: [] };
+  // An unfenced JSON array is the answer itself; read it before scanning its string contents as prose.
+  if (text.startsWith("[")) {
+    const json = jsonFindings(text, rel);
+    if (json) return json;
+  }
   const lines = text.split("\n");
   const inFence = fenceMask(lines);
   const found: RawFinding[] = [];
@@ -408,8 +463,8 @@ export function skillFindings(message: string, rel: (p: string) => string): Engi
       body = below.join("\n");
     }
     // A finding with no text has no title, and `findings.ts` drops it: not a readable finding.
-    if (!body && !parsed.context) { unreadable++; continue; }
-    const why = parsed.context ? (body ? `${parsed.context} ${body}` : parsed.context) : body;
+    if (!body) { unreadable++; continue; }
+    const why = parsed.context ? `${parsed.context} ${body}` : body;
     const { location } = parsed;
     found.push({
       severity: parsed.severity,
@@ -422,18 +477,8 @@ export function skillFindings(message: string, rel: (p: string) => string): Engi
   }
   if (found.length) return { findings: found, ...(unreadable ? { incomplete: `${unreadable} unreadable finding${unreadable === 1 ? "" : "s"} in Claude Code's answer` } : {}) };
   // A JSON answer is read when no line or table finding was: a finding's own fenced example must not replace it.
-  const encoded = /```(?:json)?\s*\n([\s\S]*?)\n```/.exec(text)?.[1] ?? (text.startsWith("[") ? text : undefined);
-  if (encoded !== undefined) {
-    let list: unknown;
-    try { list = JSON.parse(encoded); } catch { return undefined; }
-    if (!Array.isArray(list)) return undefined;
-    return { findings: list.map((f) => {
-      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used (clean)
-      const x = (f ?? {}) as { file?: unknown; line?: unknown; summary?: unknown; failure_scenario?: unknown; severity?: unknown };
-      const summary = String(x.summary ?? "");
-      return { severity: String(x.severity ?? "").toLowerCase(), path: rel(String(x.file ?? "")), line: Number(x.line), title: titleOf(summary), why: x.failure_scenario ? `${summary}\n\nFailure scenario: ${String(x.failure_scenario)}` : summary };
-    }) };
-  }
+  const encoded = /```(?:json)?\s*\n([\s\S]*?)\n```/.exec(text)?.[1];
+  if (encoded !== undefined) return jsonFindings(encoded, rel);
   // `(none)` as the first line then prose (the reviewer says what it read): no findings, only once no finding shape was found above.
   return /^\(none\)\s*\n/i.test(text) && !/^\s*[[{]/m.test(text) ? { findings: [] } : undefined;
 }
