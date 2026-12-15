@@ -13,7 +13,7 @@ import type { C, Of } from "./kernel";
 import { isTeammate, takesChat, type RosterAgent } from "./kernel-agents";
 import type { ModuleRow } from "./kernel-modules";
 import { appsApi } from "./modules/apps-platform/apps-api";
-import { Face, Kbd } from "./ui";
+import { Face, Kbd, faceProps } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { Ticker } from "./ui/Ticker";
@@ -72,7 +72,7 @@ export const askKey = isMac ? "⌘J" : "Ctrl J";
 function AidenFace({ size }: { size: number }) {
   const roster = peek<{ roster: RosterAgent[] }>(QUERIES.roster.key)?.data.roster ?? [];
   const a = roster.find((r) => r.key === "chief-of-staff");
-  return <Face seed="chief-of-staff" size={size} label={a?.name ?? "Aiden"} />;
+  return <Face seed="chief-of-staff" {...faceProps(a?.teammate?.face)} size={size} label={a?.name ?? "Aiden"} />;
 }
 
 export function TopNav({ view, needs, working, onNav, spend, onPalette }: {

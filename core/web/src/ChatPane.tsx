@@ -17,7 +17,7 @@ import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Composer, UnconfirmedSend, jobOf, type Mate } from "./Composer";
 import { carryDraft, carryDraftFiles, dropDraft, dropDraftFile } from "./drafts";
-import { Face, Tag } from "./ui";
+import { Face, Tag, faceProps } from "./ui";
 import { clockTime as clock, elapsed, fileSize, stamp, useMobile, errText, frameOf } from "./util";
 import { toast } from "./toast";
 import { go } from "./route";
@@ -30,14 +30,17 @@ function dayLabel(iso: string): string {
 }
 
 /** Whom "@" offers: the teammates (hidden staff never). */
-export const matesOf = (roster: RosterAgent[]): Mate[] => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate!.job }));
+export const matesOf = (roster: RosterAgent[]): Mate[] => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate?.job, face: a.teammate?.face ?? null }));
 export function useMates(): Mate[] {
   const roster = useQuery(QUERIES.chatAgents).data?.roster;
   return useMemo(() => matesOf(roster ?? []), [roster]);
 }
 
 /** The agent's face: its own key seeds it, so a rename never changes it. */
-const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mate[] }) => <Face seed={mates.find((m) => m.name === name)?.key ?? name} size={size} label={name} />;
+const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mate[] }) => {
+  const mate = mates.find((m) => m.name === name);
+  return <Face seed={mate?.key ?? name} {...faceProps(mate?.face)} size={size} label={name} />;
+};
 
 // ------------------------------------------------------------------ the conversation
 

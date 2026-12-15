@@ -9,7 +9,7 @@ import { useQuery } from "./cache";
 import { FleetSkeleton, Updating } from "./Skeleton";
 import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
 import { usdShort } from "./format";
-import { Button, Dialog, Face, LinkButton, ListRow, ListRows, StatusDot, faceStateOf, type StatusTone } from "./ui";
+import { Button, Dialog, Face, LinkButton, ListRow, ListRows, StatusDot, faceProps, faceStateOf, type StatusTone } from "./ui";
 import { titleOf } from "./shared/library-title";
 import { ago, elapsed, runAt as when, cssVars, closestTo, errText } from "./util";
 import "./agent-work.css";
@@ -213,7 +213,7 @@ function AgentRow({ a, depth, now, open, toggle, needs, partial }: { a: RosterAg
     <li style={depth ? (cssVars({ "--depth": depth })) : undefined} className={`fleet-row${a.running ? " busy" : ""}${open ? " open" : ""}${flag}${depth ? " nested" : ""}`}>
       <div className="fleet-main" onClick={(e) => fromRow(e, toggle)}>
         <div className="fleet-who">
-          <span className="crew-portrait"><Face seed={a.key} state={faceStateOf(a)} size={36} label={a.name} /></span>
+          <span className="crew-portrait"><Face seed={a.key} {...faceProps(a.teammate?.face)} state={faceStateOf(a)} size={36} label={a.name} /></span>
           <div className="fleet-name">
             <h3><span className="fleet-name-text">{a.name}</span></h3>
             {(a.key === "chief-of-staff" ? "Your chief of staff" : a.title || a.teammate?.job) && <p title={a.description || undefined}>{a.key === "chief-of-staff" ? "Your chief of staff" : a.title || a.teammate?.job}</p>}

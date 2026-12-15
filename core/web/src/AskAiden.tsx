@@ -11,7 +11,7 @@ import { QUERIES, chatsQuery } from "./queries";
 import { load, useQuery } from "./cache";
 import { askKey } from "./Shell";
 import { toast } from "./toast";
-import { Button, Face, Kbd, SidePanel } from "./ui";
+import { Button, Face, Kbd, SidePanel, faceProps } from "./ui";
 
 const FRONT = "chief-of-staff";
 // The empty chat's example asks: a schedule in plain words and the library, then the two everyday ones.
@@ -73,7 +73,8 @@ function AskPanel() {
   const mates = useMates();
   const rosterQuery = useQuery(QUERIES.chatAgents);
   const roster = rosterQuery.data?.roster ?? [];
-  const agent = roster.find((r) => r.key === store.agent) ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
+  const matched = roster.find((r) => r.key === store.agent);
+  const agent = matched ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
   const chats = useQuery(chatsQuery(agent.key));
   const close = useCallback(() => {
     store.open = false;
@@ -137,7 +138,7 @@ function AskPanel() {
         onClose={close}
         title={agent.key === FRONT ? "Ask Aiden" : `Chat with ${agent.name}`}
         sub={job}
-        face={<Face seed={agent.key} size={32} label={agent.name} />}
+        face={<Face seed={agent.key} {...faceProps(matched?.teammate?.face)} size={32} label={agent.name} />}
         headerActions={
           <>
             {agent.key !== FRONT && <Button size="sm" variant="quiet" onClick={() => (view(FRONT, null), setHistory(false), emit())}>Back to Aiden</Button>}
