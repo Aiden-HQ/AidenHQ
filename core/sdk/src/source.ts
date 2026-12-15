@@ -240,12 +240,13 @@ export type Envelope = z.infer<typeof Envelope>;
 
 // What `webhook` answers: the account and scope the delivery belongs to (checked by the kernel), its items, for a held connection the
 // resume point, and the scope's module state to change with the last of them (the state a push keeps current, as a fetch does); or a
-// refusal of a payload for an installation this instance does not hold.
+// refusal of a payload for an installation this instance does not hold. `defer`: read these scopes back from `from` (the vendor's
+// delivery cannot stage a file yet): the kernel owes the gap before acknowledging and commits no item.
 export const WebhookResult = z.union([
   z.strictObject({ reject: z.literal("foreign_installation") }),
-  z.strictObject({ account: z.string().min(1), scope: z.string().min(1), items: z.array(z.unknown()), position: z.string().optional(), state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional() }),
+  z.strictObject({ account: z.string().min(1), scope: z.string().min(1), items: z.array(z.unknown()), position: z.string().optional(), state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional(), defer: z.strictObject({ scopes: z.array(z.string().min(1)).min(1).max(1000), from: iso.optional() }).optional() }),
 ]);
-export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string; state?: { set?: Record<string, Json>; del?: string[] } };
+export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string; state?: { set?: Record<string, Json>; del?: string[] }; defer?: { scopes: string[]; from?: string } };
 
 // What the `decl` op answers: the source's declaration and whether the module holds a vendor connection (`listen`).
 export const DeclResult = z.strictObject({ decl: z.unknown(), listen: z.boolean().default(false) });

@@ -106,7 +106,7 @@ export function envFor(ctx: Host, account: string): Env {
       return appApi(ctx, agent, method, params);
     },
     read: (name, params) => readOf(ctx, name, params),
-    stage: (m, channel, ts, skip) => stageFiles(ctx, m, channel, ts, skip),
+    stage: (m, channel, ts, o) => stageFiles(ctx, { message: m, channel, ts, ...o }),
     openAsk: (team, channel, thread) => openAskOf(ctx, team, channel, thread),
     async identity(refresh = false) {
       const known = recall<{ team: string; domain: string; user: string }>(`identity:${account}`);

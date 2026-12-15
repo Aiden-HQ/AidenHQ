@@ -308,6 +308,28 @@ test("a foreign team is rejected by webhook()", async () => {
   expect(await webhook(pushOf({ home: undefined }), { type: "events_api", payload: envelope("events_api_dm") })).toEqual({ reject: "foreign_installation" });
 });
 
+test("a signed HTTP file message defers to the bound history poll instead of recording a permanent omission", async () => {
+  const ts = "1701000750.000100";
+  const payload = {
+    team_id: "T1",
+    event: {
+      type: "message",
+      subtype: "file_share",
+      channel: "C1",
+      channel_type: "channel",
+      user: "U1",
+      ts,
+      text: "",
+      files: [{ id: "F1", name: "shot.png", mimetype: "image/png", size: 12, url_private: "https://files.slack.com/files-pri/T1-F1/shot.png" }],
+    },
+  };
+  const from = new Date(Number(ts.split(".")[0]) * 1000).toISOString();
+  expect(await webhook(pushOf(), { type: "events_api", payload })).toEqual({ account: "default", scope: "C1", items: [], defer: { scopes: ["C1"], from } });
+  // A message delivered by Socket Mode has its staged media, so it is mapped normally.
+  const mapped = await webhook(pushOf(), { type: "events_api", payload: { ...payload, media: { staged: [{ key: fileKey("C1", ts, "F1"), name: "shot.png" }], omitted: [] } } });
+  expect(mapped).toMatchObject({ account: "default", scope: "C1", items: [{ events: [{ id: `C1:${ts}`, data: { files: [{ key: fileKey("C1", ts, "F1"), name: "shot.png" }] } }] }] });
+});
+
 test("a button becomes slack.action, and the response_url stays out of the log", async () => {
   const saved: [string, string][] = [];
   const btn = await webhook(pushOf({ saved }), socketEnvelope("button"));
@@ -1367,7 +1389,7 @@ test("the history poll stages a message's files (an over-10 MB file is omitted) 
       throw new Error("unexpected entry");
     },
     read: async () => [],
-    stage: (m, ch, at, skip) => stageFiles(host, m, ch, at, skip),
+    stage: (m, ch, at, o) => stageFiles(host, { message: m, channel: ch, ts: at, ...o }),
     openAsk: async () => false,
     identity: async () => ({ team: "T1", domain: "acme.slack.com", user: "UOWNER" }),
     owner: async () => ({ user: "UOWNER" }),
@@ -1390,7 +1412,14 @@ test("the history poll stages a message's files (an over-10 MB file is omitted) 
   edited = true;
   const again = await fetchScope(env, channel, { since: ISO(NOW - 3_600_000) }, r.page.state?.set ?? {});
   expect("page" in again && again.page.items[0]?.events?.[0]?.revision).toBe("1765000000.000200");
+  const editKey = fileKey(channel, ts, "F1", "1765000000.000200");
+  expect(editKey).not.toBe(fileKey(channel, ts, "F1"));
+  expect("page" in again && again.page.items[0]?.events?.[0]?.data?.files).toEqual([
+    { key: editKey, name: "shot.png" },
+    { name: "huge.mov", why: "over 10 MB, the most a task can hold" },
+  ]);
   expect(staged).toHaveLength(2);
+  expect(staged[1]?.key).toBe(editKey);
   if (!("page" in again)) throw new Error("no page");
   // A later pass over the same edited revision skips the keys it already staged.
   await fetchScope(env, channel, { since: ISO(NOW - 3_600_000) }, again.page.state?.set ?? {});

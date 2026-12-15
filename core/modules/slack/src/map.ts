@@ -181,8 +181,8 @@ export type StagedFiles = {
   omitted: { key: string; name: string; why: string }[];
 };
 
-// One key per message and file: a bound read stages under it and the unbound webhook mapper derives the same key.
-export const fileKey = (channel: string, ts: string, id: string): string => `slack:${channel}:${ts}:${id}`.slice(0, 200);
+// One key per message revision and file: a bound read stages under it and the mapper derives the same key for that revision.
+export const fileKey = (channel: string, ts: string, id: string, revision?: string): string => `slack:${channel}:${ts}:${id}${revision ? `:${revision}` : ""}`.slice(0, 200);
 
 // A file name as one plain line: no control characters, quotes, backticks or path marks.
 export function fileNameOf(f: Obj, index: number): string {
@@ -207,18 +207,18 @@ function mediaOf(v: unknown): StagedFiles | undefined {
   return { staged, omitted };
 }
 
-function eventFiles(ev: Obj, channel: string, ts: string, media: StagedFiles | undefined): Json[] | undefined {
+function eventFiles(ev: Obj, opts: { channel: string; ts: string; media: StagedFiles | undefined; revision?: string }): Json[] | undefined {
   const list = objs(ev.files);
   if (!list.length) return undefined;
-  const staged = new Map((media?.staged ?? []).map((f) => [f.key, f]));
-  const omitted = new Map((media?.omitted ?? []).map((f) => [f.key, f]));
+  const staged = new Map((opts.media?.staged ?? []).map((f) => [f.key, f]));
+  const omitted = new Map((opts.media?.omitted ?? []).map((f) => [f.key, f]));
   return list.map((f, i) => {
-    const key = fileKey(channel, ts, str(f.id) ?? `i${i}`);
+    const key = fileKey(opts.channel, opts.ts, str(f.id) ?? `i${i}`, opts.revision);
     const name = fileNameOf(f, i);
     const s = staged.get(key);
     if (s) return { key, name: s.name };
-    const o = omitted.get(key);
-    return { name: o?.name ?? name, why: o?.why ?? "not downloaded from Slack" };
+    const miss = omitted.get(key);
+    return { name: miss?.name ?? name, why: miss?.why ?? "not downloaded from Slack" };
   });
 }
 
@@ -413,7 +413,7 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const revision = edit;
   // A message is at its own time through its edits: the owner's edit of an old post is no later reply.
   const sentAt = tsDate(ts);
-  const files = eventFiles(ev, channel, ts, media);
+  const files = eventFiles(ev, { channel, ts, media, ...(edit ? { revision: edit } : {}) });
   const addressing = addressingOf({ type, text: mentions, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : route?.size, userTeam: str(ev.user_team), team });
   // A person's message in a small channel (a size Slack stated) is read by Intake though it names nobody: it may still be an ask.
   const small = !bot && addressing.conversation === "channel" && addressing.conversation_size !== null && addressing.conversation_size < GROUP_GATE;

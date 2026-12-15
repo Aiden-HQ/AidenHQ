@@ -49,13 +49,14 @@ function fakePusher() {
     webhooks: 0,
     listens: [] as Listen[],
     answer: undefined as Answer | undefined,
+    scopes: [] as { scope: string; retire: "keep" | "purge"; requiredBy?: string[] }[],
     // A listen that ends by itself, as on a worker restart.
     ends: false,
     calls: undefined as unknown as SourceCalls,
   };
   const calls: SourceCalls = {
     summonCheck: async () => "ok",
-    scopes: async () => [],
+    scopes: async () => v.scopes,
     start: async () => {
       throw new Error("a pushed source is not polled");
     },
@@ -213,6 +214,25 @@ test("duplicate webhook deliveries make one event", () =>
     expect((await slackPost(s.url, b)).status).toBe(200);
     expect((await s.events()).map((e) => e.kind)).toEqual(["message"]);
     expect((await s.rows()).length).toBe(1);
+    expect(s.pusher.webhooks).toBe(2);
+  }));
+
+test("a deferred webhook owes the scope's gap and commits no event, even when the scope is new", () =>
+  run(async (s) => {
+    s.pusher.scopes = [{ scope: "C1", retire: "keep", requiredBy: ["intake"] }];
+    const from = "2026-01-01T00:00:00.000Z";
+    s.pusher.answer = () => ({ account: TEAM, scope: "C1", items: [], defer: { scopes: ["C1"], from } });
+    const b = json(message(nowTs()).payload);
+    expect((await slackPost(s.url, b)).status).toBe(200);
+    expect(await s.events()).toEqual([]);
+    const scopes = () => s.w.q("select state, owed_from from core.source_scopes where source = 'test' and account = $1 and scope = 'C1'", [TEAM]);
+    expect(await scopes()).toHaveLength(1);
+    expect(new Date((await scopes())[0]?.owed_from).toISOString()).toBe(from);
+    // A redelivered webhook repeats the same debt, not a second scope or event.
+    expect((await slackPost(s.url, b)).status).toBe(200);
+    expect(await s.events()).toEqual([]);
+    expect(await scopes()).toHaveLength(1);
+    expect(new Date((await scopes())[0]?.owed_from).toISOString()).toBe(from);
     expect(s.pusher.webhooks).toBe(2);
   }));
 

@@ -28,7 +28,7 @@ export type Delivered = { position: string; source: string; connection?: string;
 type Out =
   | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown>; of?: string[] }
   | { kind: "create_task"; agent?: string; owner?: true; title: string; body: string; markers?: string[]; key?: string; dedupe_closed?: true; attach?: string; labels?: string[]; evidence?: Record<string, unknown>; files?: string[]; omitted?: OmittedFile[]; of?: string[] }
-  | { kind: "comment"; task: string; body: string; open_only?: true; of?: string[] }
+  | { kind: "comment"; task: string; body: string; open_only?: true; files?: string[]; omitted?: OmittedFile[]; of?: string[] }
   | { kind: "close_keyed"; key: string; as?: "done" | "cancelled"; body: string }
   | { kind: "emit"; event: string; body: Record<string, never> }
   | { kind: "call"; connection: string; tool: string; args: Record<string, unknown>; of?: string[] };
@@ -42,15 +42,17 @@ export type Effect = { position: string } & Out;
 export type Op =
   | { op: "create"; key: string; position: string; owner?: true; agent?: string; title: string; body: string; labels?: string[]; markers: string[]; evidence: Record<string, unknown>; files?: string[]; omitted?: OmittedFile[] }
   | { op: "close"; key: string; why: string }
-  | { op: "note"; task: string; body: string }
+  | { op: "note"; task: string; body: string; files?: string[]; omitted?: OmittedFile[] }
   // A second origin of an obligation already filed (`onto`, its key): the core records this origin as evidence on that task.
-  | { op: "attach"; key: string; onto: string; position: string; title: string; evidence: Record<string, unknown> };
+  | { op: "attach"; key: string; onto: string; position: string; title: string; evidence: Record<string, unknown>; files?: string[]; omitted?: OmittedFile[] };
 
 export const JUDGE = { kind: "intake.judgment", text: "Items wait for you. Follow your skill triage: read them with intake_items, act on and decide every item, record the outcomes with intake_decide, then finish with a count line." };
 
 const hex32 = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 32);
 /** The filing key of a task Intake's rules routed (one per route source: a conversation, a Gmail label, a pinned message). */
 export const routeKey = (source: string) => `intake:route:${hex32(`source:${source}`)}`;
+/** The filing key of one routed message's attachments, separate from the route's task key. */
+const routeFilesKey = (source: string, position: string) => `intake:route-files:${hex32(`${source}:${position}`)}`;
 /** The filing key of a task the agent's judgment decided for one item. */
 export const itemKey = (item: string) => `intake:item:${hex32(item)}`;
 /** The filing key of the `n`th thing one item says the owner is waiting on (an ask the owner made, or a promise made to them). */
@@ -211,7 +213,7 @@ export async function relatedTask(host: HostApi["host"], ev: Ev, c: Pick<Ctx, "s
  * dispatcher. Code files and closes what the rules decided. A message in a conversation with an open task is judged with
  * that task named: only the agent's `note` (new information, in its words) reaches the task, never a bare "someone wrote".
  */
-async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boolean; position: string }): Promise<{ queued: boolean; owed: boolean }> {
+async function settleItem(q: Query, host: HostApi["host"], it: { ev: Ev; s: Settled; c: Ctx; owner: boolean; position: string }): Promise<{ queued: boolean; owed: boolean }> {
   const { ev, s, c, owner } = it;
   let queued = false;
   let owed = false;
@@ -230,8 +232,22 @@ async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boo
     const convs = ev.kind === "reaction_added" ? [cv, pinnedThread(ev, c)] : [cv];
     const t = taskText(ev, s, c);
     const att = eventFiles(ev);
+    const attachments = att.files.length > 0 || att.omitted.length > 0;
+    let onto: string | undefined;
+    if (attachments) {
+      const existing = await find(host, { keys: [key] });
+      if (existing.some(isOpen)) onto = key;
+      else if (!existing.length) {
+        const pendingCreate = (await q("select 1 from items where id = $1 and filings @> $2::jsonb", [`route:${source}`, JSON.stringify([{ op: "create", key }])])).rowCount > 0;
+        if (pendingCreate) onto = key;
+      }
+    }
+    const files = att.files.length ? { files: att.files } : {};
+    const omitted = att.omitted.length ? { omitted: att.omitted } : {};
     await owe(q, { id: `route:${source}`, conv: cv, ev, outcome: target === "owner" ? "owner" : `agent:${target}`, position: it.position }, [
-      { op: "create", key, position: it.position, ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv), ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) },
+      onto
+        ? { op: "attach", key: routeFilesKey(source, it.position), onto, position: it.position, title: t.title, evidence: evidenceOf(ev, c, cv), ...files, ...omitted }
+        : { op: "create", key, position: it.position, ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv), ...files, ...omitted },
     ]);
     owed = true;
   }
@@ -292,7 +308,7 @@ async function onItem(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   // A rule's route of a chat line whose chat already has an open task for the same sender would file the same ask twice: the
   // task wins, and the item is judged with it named.
   if (s.action === "route" && !c.marker(conv(ev, c)) && (await chatTask(host, ev, c))) s = { action: "judge", why: `${s.why} Its chat already has an open task.`, ...(s.rule ? { rule: s.rule } : {}) };
-  const r = await settleItem(q, { ev, s, c, owner, position: e.position });
+  const r = await settleItem(q, host, { ev, s, c, owner, position: e.position });
   // The dispatcher asks the agent for what waits (judgment) and files what is owed: one wake for both.
   if (r.queued || r.owed) out.push({ kind: "emit", event: DUE, body: {} });
   return out;
@@ -365,6 +381,10 @@ async function taskConnections(host: HostApi["host"], events: Delivered[]): Prom
 
 const OPS = new Set(["create", "close", "note", "attach"]);
 const isOp = (v: unknown): v is Op => isMap(v) && typeof v.op === "string" && OPS.has(v.op);
+const opAttachments = (o: { files?: unknown; omitted?: unknown }): { files: string[]; omitted: OmittedFile[] } => ({
+  files: Array.isArray(o.files) ? o.files.filter((k): k is string => typeof k === "string" && k.length > 0).slice(0, 10) : [],
+  omitted: Array.isArray(o.omitted) ? o.omitted.flatMap((f) => (isMap(f) && typeof f.name === "string" && typeof f.why === "string" ? [{ name: f.name, why: f.why }] : [])).slice(0, 100) : [],
+});
 // The first look after an ask comes at once (the effect it returned has committed by then), the later ones back off.
 const backoffMin = (fails: number) => (fails === 0 ? 0 : Math.min(2 ** (fails - 1), 60));
 
@@ -420,8 +440,9 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
     while (ops[0]) {
       const o: Op = ops[0];
       if (o.op === "note") {
+        const { files, omitted } = opAttachments(o);
         // A note names its item's source event, so it carries that message's request policy onto the task.
-        out.push({ kind: "comment", task: o.task, body: o.body, open_only: true, ...(typeof r.position === "string" ? { of: [r.position] } : {}) });
+        out.push({ kind: "comment", task: o.task, body: o.body, open_only: true, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(typeof r.position === "string" ? { of: [r.position] } : {}) });
         // The refusal, if the task closed meanwhile, echoes this pass's position, not the item's: the item records both.
         await q("update items set hint = coalesce(hint, '{}'::jsonb) || jsonb_build_object('noted', $2::text) where id = $1", [r.id, `${position}:${o.task}`]);
         ops = ops.slice(1);
@@ -436,11 +457,11 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
         continue;
       }
       if (o.op === "create") {
-        const files = Array.isArray(o.files) ? o.files.filter((k): k is string => typeof k === "string" && k.length > 0).slice(0, 10) : [];
-        const omitted: OmittedFile[] = Array.isArray(o.omitted) ? o.omitted.flatMap((f) => (isMap(f) && typeof f.name === "string" && typeof f.why === "string" ? [{ name: f.name, why: f.why }] : [])).slice(0, 100) : [];
+        const { files, omitted } = opAttachments(o);
         out.push({ kind: "create_task", ...(o.owner ? { owner: true as const } : { agent: o.agent ?? AGENT }), title: o.title, body: o.body, markers: o.markers, key: o.key, dedupe_closed: true, evidence: o.evidence, ...(o.labels?.length ? { labels: o.labels } : {}), ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
       } else if (o.op === "attach") {
-        out.push({ kind: "create_task", owner: true, title: o.title, body: "", key: o.key, attach: o.onto, evidence: o.evidence, ...(o.position ? { of: [o.position] } : {}) });
+        const { files, omitted } = opAttachments(o);
+        out.push({ kind: "create_task", owner: true, title: o.title, body: "", key: o.key, attach: o.onto, evidence: o.evidence, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
       } else out.push({ kind: "close_keyed", key: o.key, body: o.why });
       break;
     }

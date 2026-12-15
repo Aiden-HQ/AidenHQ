@@ -430,6 +430,40 @@ test("a Slack file staged for a routed message attaches to its task; an omitted 
   expect(missingComment).toContain(`${gone}: the file was no longer available when the task was filed`);
 }, 120_000);
 
+test("a later routed message in the same pending route attaches its files to the route's existing task", async () => {
+  h = await intakeWorld();
+  const x = h;
+  const api = x.core.sources;
+  if (!api) throw new Error("the slack stand-in's source did not load");
+  await x.db.owner.tx(async (tx) => {
+    await tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack'", [x.ws]);
+    await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', 'T1', '2020-01-01')", [x.ws]);
+    await tx.query("insert into mod_intake.rules (origin, match, action, key, name, source) values ('owner', $1, 'route:owner', 'slack|author|U2', 'Una', 'page:slack|author|U2')", [JSON.stringify({ connection: "slack", author: ["U2"] })]);
+  });
+  const push = (ts: string, data: Record<string, unknown>) =>
+    api.push(x.ws, { source: "slack", account: "T1" }, { type: "events", payload: { account: "T1", channel: "C4", user: "U2", ts, text: "", data } }, { via: "webhook" });
+  const ts1 = "1765000300.000100";
+  const ts2 = "1765000300.000200";
+  const firstKey = `slack:C4:${ts1}:F1`;
+  const secondKey = `slack:C4:${ts2}:F2`;
+  await x.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'slack', $2, 'first.png', 'image/png', convert_to('first bytes', 'UTF8')), ($1, 'slack', $3, 'second.png', 'image/png', convert_to('second bytes', 'UTF8'))", [x.ws, firstKey, secondKey]);
+  // Both messages are in the same thread and commit before the dispatcher files the first one: both settle as route
+  // filings under the same route key, so the second message's files must be tracked separately.
+  await push(ts1, { thread: "thread-root", files: [{ key: firstKey, name: "first.png" }] });
+  await push(ts2, { thread: "thread-root", files: [{ key: secondKey, name: "second.png" }, { name: "huge.mov", why: "over 10 MB, the most a task can hold" }] });
+  const marker = "source:slack:C4:thread-root";
+  await settledOn(x, "the route files the task", async () => (await x.q("select 1 from core.task_markers where marker = $1", [marker])).length === 1);
+  const [task] = await x.q("select t.id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = $1", [marker]);
+  await settledOn(x, "the later message attaches to the route task", async () => (await x.q("select 1 from core.attachments where task_id = $1 and name = 'second.png'", [task?.id])).length === 1);
+  expect(await x.q("select count(distinct task_id)::int as n from core.task_markers where marker like 'source:slack:C4:%'")).toEqual([{ n: 1 }]);
+  expect(await x.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1 order by name", [task?.id])).toEqual([
+    { name: "first.png", text: "first bytes" },
+    { name: "second.png", text: "second bytes" },
+  ]);
+  const comments = (await x.q("select body from core.comments where task_id = $1 order by at", [task?.id])).map((c) => String(c.body)).join("\n");
+  expect(comments).toContain("huge.mov: over 10 MB, the most a task can hold");
+}, 120_000);
+
 test("an agent-decided task carries its staged file and the source's omitted file as a limitation", async () => {
   h = await intakeWorld();
   const x = h;
@@ -449,4 +483,36 @@ test("an agent-decided task carries its staged file and the source's omitted fil
   expect(await x.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [id])).toEqual([{ name: "report.pdf", text: "pdf bytes" }]);
   const comments = (await x.q("select body from core.comments where task_id = $1", [id])).map((c) => String(c.body)).join("\n");
   expect(comments).toContain("missing.jpg: couldn't be downloaded from Slack");
+}, 120_000);
+
+test("a triage note carries its message's staged file and omission reasons to the existing task", async () => {
+  h = await intakeWorld();
+  const x = h;
+  const api = x.core.sources;
+  if (!api) throw new Error("the slack stand-in's source did not load");
+  await x.db.owner.tx(async (tx) => {
+    await tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack'", [x.ws]);
+    await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', 'T1', '2020-01-01')", [x.ws]);
+  });
+  const push = (at: string, text: string, data: Record<string, unknown>) =>
+    api.push(x.ws, { source: "slack", account: "T1" }, { type: "events", payload: { account: "T1", channel: "C5", user: "U7", ts: at, text, data } }, { via: "webhook" });
+  const firstTs = "1765000400.000100";
+  await push(firstTs, "first", {});
+  const first = await fileFor(x, `slack:C5:${firstTs}`, "");
+  const secondTs = "1765000400.000200";
+  const key = `slack:C5:${secondTs}:F5`;
+  await x.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'slack', $2, 'requested.png', 'image/png', convert_to('requested bytes', 'UTF8'))", [x.ws, key]);
+  await push(secondTs, "here is the requested screenshot", { files: [{ key, name: "requested.png" }, { name: "big.mov", why: "over 10 MB, the most a task can hold" }] });
+  const item = `slack:C5:${secondTs}`;
+  await settledOn(x, "the note item waits for judgment", async () => (await rows(x, "select 1 from intake.items where id = $1 and state = 'queued'", [item])).length === 1);
+  await settledOn(x, "the dispatcher claims the note item", async () => (await rows(x, "select 1 from intake.items where id = $1 and claim is not null", [item])).length === 1);
+  const ref = { ws: x.ws, agent: randomUUID(), task: randomUUID(), attempt: `run-${randomUUID()}`, fence: 1, authority: "external" } as never;
+  const call = (tool: string, args: unknown) => x.host.workers.invoke("intake", `tool:intake.${tool}`, args, 20_000, { bound: { connection: "intake", account: "default" }, ref });
+  expect(await call("intake_items", {})).toMatchObject({ ok: true, value: { items: expect.arrayContaining([expect.objectContaining({ item })]) } });
+  expect(await call("intake_decide", { decisions: [{ item, outcome: "note", task: first.number, text: "Here is the requested screenshot." }] })).toMatchObject({ ok: true, value: { decided: 1 } });
+  await settledOn(x, "the note attaches its file to the existing task", async () => (await x.q("select 1 from core.attachments where task_id = $1 and name = 'requested.png'", [first.id])).length === 1);
+  expect(await x.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [first.id])).toEqual([{ name: "requested.png", text: "requested bytes" }]);
+  const comments = (await x.q("select body from core.comments where task_id = $1 order by at", [first.id])).map((c) => String(c.body)).join("\n");
+  expect(comments).toContain("Here is the requested screenshot.");
+  expect(comments).toContain("big.mov: over 10 MB, the most a task can hold");
 }, 120_000);

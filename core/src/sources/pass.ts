@@ -772,7 +772,7 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">,
 // one declared again, S8 for one no longer declared. With bulk ingest off only scopes an enabled feature requires are
 // kept; a scope dropped by that rule stops with its rows kept. A disconnect reconciles with no scopes. Reconcile never
 // spawns runs (the scheduler does) and never writes the account's `live` flag (the cutover's alone).
-export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; first?: boolean } = {}): Promise<void | Refusal> {
+export async function reconcileScopes(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; first?: boolean } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) {
     // A source that isn't loaded has no scopes to retire here: its account is still marked disconnected.
@@ -1001,7 +1001,7 @@ export async function owe(deps: Pick<SourcesDeps, "store" | "now" | "source">, w
       const s = await loadScope(tx, ws, key, { lock: true });
       if (!s) return;
       const gap = gapFrom(s, src.decl.overlapMs);
-      const point = o.at ?? (o.from && gap && o.from < gap ? o.from : gap);
+      const point = o.at ?? (gap && o.from ? (o.from < gap ? o.from : gap) : (gap ?? o.from));
       if (!point) return;
       await transition(tx, ws, key, s, { kind: "owe", from: point }, { decl: src.decl, now: deps.now() });
     });

@@ -254,7 +254,8 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
           (out.refused ??= []).push({ item: d.item, why: `task #${d.task} is not an open task of this conversation or its channel: decide the item again (owner, to file a new task, or nothing)` });
           continue;
         }
-        ops.push({ op: "note", task: target.task, body: d.text });
+        const att = eventFiles(ev);
+        ops.push({ op: "note", task: target.task, body: d.text, ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) });
       }
       if (kept === "waiting" && d.waiting) {
         const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));

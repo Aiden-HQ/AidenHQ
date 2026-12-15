@@ -81,7 +81,7 @@ async function closeWorld() {
 }
 
 
-type Api = { opened: { auth: string | undefined; method: string }[]; reactions: { auth: string | undefined; body: unknown }[]; posts: { auth: string | undefined; body: Record<string, unknown> }[]; files: { auth: string | undefined; path: string }[] };
+type Api = { opened: { auth: string | undefined; method: string }[]; reactions: { auth: string | undefined; body: unknown }[]; posts: { auth: string | undefined; body: Record<string, unknown> }[]; files: { auth: string | undefined; path: string }[]; fileDelayMs?: number };
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(v)) });
 
 // What Slack answers for a conversation, by who asks: the owner's sign-in reads every channel but C9; the bot reads only its own DMs
@@ -115,10 +115,29 @@ async function world(o: { agents?: boolean; declare?: string; review?: boolean }
   const appByBotId = (id: string | null) => Object.values(APPS).find((a) => a.bot_id === id);
   const net = {
     ...netPolicy({ allow: [`127.0.0.1:${fake.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true }),
-    request: async (url: URL, r: { method: string; headers: Record<string, string>; body?: Buffer }) => {
+    request: async (url: URL, r: { method: string; headers: Record<string, string>; body?: Buffer; timeoutMs?: number; signal?: AbortSignal }) => {
       const auth = r.headers["authorization"];
       if (url.hostname === "files.slack.com") {
         api.files.push({ auth, path: url.pathname });
+        if (url.pathname.includes("/colleague.png") && auth !== `Bearer ${APPS.ada?.bot_token}`) return { status: 403, headers: {}, body: Buffer.from("forbidden") };
+        if (url.pathname.includes("/denied.png")) return { status: 403, headers: {}, body: Buffer.from("forbidden") };
+        if (api.fileDelayMs && url.pathname.includes("/slow.png")) {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, api.fileDelayMs);
+            let cut: ReturnType<typeof setTimeout> | undefined;
+            if (r.timeoutMs !== undefined) {
+              cut = setTimeout(() => {
+                clearTimeout(timer);
+                reject(new Error("the request ran past the call's deadline"));
+              }, r.timeoutMs);
+            }
+            r.signal?.addEventListener("abort", () => {
+              clearTimeout(timer);
+              if (cut) clearTimeout(cut);
+              reject(new Error("the call ended"));
+            }, { once: true });
+          });
+        }
         return { status: 200, headers: {}, body: Buffer.from(`bytes of ${url.pathname}`) };
       }
       if (url.hostname !== "slack.com") throw new Error(`no fake for ${url.hostname}`);
@@ -260,6 +279,31 @@ describe("the instance's socket", () => {
     });
   });
 
+  test("a slow file download is bounded and does not hold later socket messages", async () => {
+    api.fileDelayMs = 10_000;
+    try {
+      const ts = "1701000660.000100";
+      sendTo("instance", {
+        type: "events_api",
+        envelope_id: "slow-file",
+        payload: {
+          type: "event_callback",
+          team_id: TEAM,
+          event_id: "EvSlowFile",
+          event: { type: "message", subtype: "file_share", channel: "D1", channel_type: "im", user: "U2", ts, text: "", files: [{ id: "F9", name: "slow.png", mimetype: "image/png", size: 12, url_private: "https://files.slack.com/files-pri/T1-F9/slow.png" }] },
+        },
+      });
+      sendTo("instance", { type: "events_api", envelope_id: "after-slow", payload: message("1701000661.000100", "after the slow file") });
+      await until("both envelopes are acked", async () => acks.some((a) => a.envelope_id === "slow-file") && acks.some((a) => a.envelope_id === "after-slow"), 10_000);
+      const [row] = await logged(x, "message", `%D1:${ts}/`);
+      expect(row?.body).toMatchObject({ data: { files: [{ name: "slow.png", why: "couldn't be downloaded from Slack in time" }] } });
+      expect(acks.find((a) => a.envelope_id === "slow-file")?.stored).toContain(`T1/D1:${ts}/`);
+      expect((await logged(x, "message", "%1701000661.000100%")).length).toBe(1);
+    } finally {
+      api.fileDelayMs = 0;
+    }
+  });
+
   test("summons: the owner's cc is reacted to as the owner, a conversation the source cannot read is released, and the bot reacts in a DM the owner is not in", async () => {
     await pair(x, "instance");
     // The owner's cc: reacted to with 👀 as the owner's own sign-in (a kernel receipt), and the summons is filed.
@@ -388,6 +432,32 @@ describe("an agent's own Slack app", () => {
     sendTo("instance", { type: "events_api", envelope_id: "own-1", payload: { type: "event_callback", team_id: TEAM, event_id: "EvOwn", authorizations: [{ is_bot: false, user_id: "UOWNER" }], event: dm.event } });
     await until("both are acked", async () => acks.some((a) => a.envelope_id === "own-1"));
     expect((await x.q("select source_id from events.log where source = 'slack' and kind = 'message' and source_id like '%D5:%'")).length).toBe(1);
+  });
+
+  test("an agent-app DM stages files with the app's own bot identity, and a denied file is an actionable omission", async () => {
+    const ts = "1701000950.000100";
+    const files = [
+      { id: "F7", name: "colleague.png", mimetype: "image/png", size: 12, url_private: "https://files.slack.com/files-pri/T1-F7/colleague.png" },
+      { id: "F8", name: "denied.png", mimetype: "image/png", size: 12, url_private: "https://files.slack.com/files-pri/T1-F8/denied.png" },
+    ];
+    sendTo("ada", {
+      type: "events_api",
+      envelope_id: "ada-files",
+      payload: { type: "event_callback", team_id: TEAM, event_id: "EvAdaFiles", authorizations: [{ is_bot: true, user_id: "UADABOT" }], event: { type: "message", subtype: "file_share", channel: "D8ABCDEF", channel_type: "im", user: "U7PERSON", ts, text: "", files } },
+    });
+    await until("the app's file delivery is acked", async () => acks.some((a) => a.envelope_id === "ada-files"), 20_000);
+    const asked = api.files.filter((f) => f.path.includes("/T1-F7/") || f.path.includes("/T1-F8/"));
+    expect(asked.some((f) => f.path.includes("colleague.png") && f.auth === `Bearer ${APPS.ada?.bot_token}`)).toBe(true);
+    expect(asked.some((f) => f.path.includes("colleague.png") && f.auth === "Bearer user-token")).toBe(false);
+    const [row] = await logged(x, "message", `%D8ABCDEF:${ts}/`);
+    expect(row?.body).toMatchObject({
+      data: {
+        files: [
+          { key: `slack:D8ABCDEF:${ts}:F7`, name: "colleague.png" },
+          { name: "denied.png", why: "the app's bot couldn't read it: update the app to grant files:read" },
+        ],
+      },
+    });
   });
 
   test("an agent posts as its own app, as itself only, and a replaced token that is another bot's sends nothing", async () => {

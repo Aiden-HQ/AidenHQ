@@ -121,7 +121,7 @@ export type Env = {
   entryApi(entry: string, method: string, params?: Record<string, string>): Promise<Obj>;
   read(name: string, params: unknown[]): Promise<Obj[]>;
   // Stage one message's files with the bound sign-in (the history poll is bound); keys whose revision was already staged are skipped.
-  stage(m: Obj, channel: string, ts: string, skip: (key: string) => boolean): Promise<StagedFiles | undefined>;
+  stage(m: Obj, channel: string, ts: string, o: { skip: (key: string) => boolean; revision: string }): Promise<StagedFiles | undefined>;
   // Whether the kernel holds an ask still waiting for its reply in a thread of this team's channel.
   openAsk(team: string, channel: string, thread: string): Promise<boolean>;
   // The account's Slack team (vendor identity, the rows' `team_id`), its address and the signed-in user there. `refresh`
@@ -526,7 +526,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     // same in its listen); one that cannot be staged is named as omitted and never fails the message. Each key remembers the
     // edit revision it was staged for: a new revision stages again, and a re-read of the same revision skips.
     const revision = isObj(m.edited) ? (str(m.edited.ts) ?? "") : "";
-    const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, (file) => stagedFiles.get(file) === revision) : undefined;
+    const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, { skip: (file) => stagedFiles.get(file) === revision, revision }) : undefined;
     for (const f of staged ? [...staged.staged, ...staged.omitted] : []) rememberFile(f.key, revision);
     // A channel's size is asked once a message needs it, so a quiet poll costs no call.
     if (keep && conversationKind(type) === "channel" && route.size === undefined) route.size = (await channelSizeOf(askAs, paired, channel, now)).size;
@@ -888,6 +888,12 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
         return { account, scope: channel, items: [{ at, events: [{ connection: "slack", ns: team, resource: channel, id: `pair:${key}`, kind: "slack.pair", author: user, data: { key } }] }] };
       }
       return { ...nothing, scope: channel };
+    }
+    // A signed HTTP delivery is not bound to the owner's sign-in, so it cannot download Slack's private files. Defer the
+    // message to the history poll, which is bound, instead of recording an omission the poll could not replace.
+    const fileMsg = ev.subtype === "message_changed" && isObj(ev.message) ? ev.message : ev;
+    if (channel !== "-" && objs(fileMsg.files).length && !isObj(p.media)) {
+      return { account, scope: channel, items: [], defer: { scopes: [channel], from: tsDate(str(fileMsg.ts)) ?? at } };
     }
     const route = routeFor(push.read, team, paired, dm);
     await route.observe?.(mentionText(ev));

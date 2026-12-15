@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import { errText, type Refusal, refuse, type SourceKey, WorkspaceId, log } from "../kinds/index.ts";
 import { CHUNK, commitPage, disposition, type Guard } from "./commit.ts";
-import { writesOf, type LoadedSource, type SourcesDeps, type SourceWebhook } from "./pass.ts";
+import { owe, reconcileScopes, writesOf, type LoadedSource, type SourcesDeps, type SourceWebhook } from "./pass.ts";
 import type { Vault } from "./schema.ts";
 
 // A webhook delivery's body limit: Slack's largest event payloads fit well inside it.
@@ -62,6 +62,23 @@ export async function push(deps: PushDeps, ws: WorkspaceId, key: { source: strin
   if (!known) {
     await refused(deps, ws, name, "account", { via: o.via, named: a.account, ...(key.account === undefined ? {} : { expected: key.account }) });
     return refuse("account", `the delivery names account ${a.account}, which is not ${key.account === undefined ? `an account of source ${name}` : key.account}`);
+  }
+  if (a.defer) {
+    try {
+      const missing = (await deps.store.pool.query(
+        "select v.scope from unnest($4::text[]) as v(scope) where not exists (select 1 from core.source_scopes sc where sc.workspace_id = $1 and sc.source = $2 and sc.account = $3 and sc.scope = v.scope)",
+        [ws, name, a.account, a.defer.scopes],
+      )).rows;
+      if (missing.length) {
+        const reconciled = await reconcileScopes(deps, ws, name, a.account);
+        if (reconciled) return reconciled;
+      }
+      const from = a.defer.from === undefined ? undefined : new Date(a.defer.from);
+      const owed = await owe(deps, ws, name, a.account, a.defer.scopes, from === undefined ? {} : { from });
+      if (owed) return owed;
+    } catch (err) {
+      return refuse("failed", `the deferred read could not be scheduled: ${errText(err).slice(0, 500)}`);
+    }
   }
   const full: SourceKey = { source: name, connection: src.connection, account: a.account, scope: a.scope };
   try {
