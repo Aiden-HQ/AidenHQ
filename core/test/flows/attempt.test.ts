@@ -1088,7 +1088,7 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
     dateNow.mockReturnValue(ms);
     await sched.pass();
   };
-  const beatRow = async () => (await w.q("select at, boot, uptime_ms, events from core.kernel_heartbeat where workspace_id = $1", [w.ws]))[0];
+  const beatRow = async () => (await w.q("select at, boot, writers_at, uptime_ms, events from core.kernel_heartbeat where workspace_id = $1", [w.ws]))[0];
   const marks = async () => ((await beatRow()).events as { kind: string }[]).map((e) => e.kind);
   const count = async (kind: string) => (await marks()).filter((k) => k === kind).length;
   // Boot marks written after a given instant (the row's first write already carries one for this process's start).
@@ -1099,14 +1099,21 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
   await pass(base + 120_000);
   const first = await beatRow();
   expect(await count("boot")).toBe(1);
+  // `writers_at` is when writers opened, kept apart from the process boot backing the heartbeat's evidence.
+  expect(new Date(first.writers_at).getTime()).toBe(base);
+  expect(new Date(first.boot).getTime()).toBe(base - 100_000);
 
   // A host sleep: wall time jumps 20 minutes while the monotonic clock does not move. The process start (`boot`) does not
   // move, a suspend mark is written, and no boot mark is added (that would name a restart that did not happen).
   await pass(base + 20 * 60_000);
   const slept = await beatRow();
   expect(new Date(slept.boot).getTime()).toBe(new Date(first.boot).getTime());
+  expect(new Date(slept.writers_at).getTime()).toBe(base);
   expect(await count("suspend")).toBe(1);
   expect(await bootsAfter(new Date(first.at))).toBe(0);
+  // The suspend mark records how long the host slept so delivery lag can exclude it.
+  const suspend = ((await beatRow()).events as { kind: string; ms?: number }[]).find((e) => e.kind === "suspend");
+  expect(suspend?.ms).toBe(1_080_000);
 
   // A restart: the process's own uptime goes back down (a new process), so a boot mark is added. The wall clock is only two
   // minutes on, so no second suspend fires.
@@ -1115,7 +1122,19 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
   expect(Number((await beatRow()).uptime_ms)).toBe(5000);
   // The boot mark is the point: it is written when the process restarted (uptime dropped).
   expect(await bootsAfter(new Date(first.at))).toBeGreaterThanOrEqual(1);
+  expect(await count("suspend")).toBe(1);
+  await sched.close();
+  // A quick restart whose new process has a higher uptime than the old one: the new writers' open is what names the
+  // restart, so it still writes only a boot mark, never a bogus suspend.
+  const restarted = base + 23 * 60_000;
+  uptimeS = 10;
+  at = new Date(restarted);
+  dateNow.mockReturnValue(restarted);
+  const sched2 = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  await sched2.pass();
+  expect(await bootsAfter(new Date(first.at))).toBeGreaterThanOrEqual(2);
+  expect(await count("suspend")).toBe(1);
+  await sched2.close();
   uptime.mockRestore();
   dateNow.mockRestore();
-  await sched.close();
 }, 30_000);
