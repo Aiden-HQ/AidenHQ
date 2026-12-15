@@ -62,6 +62,8 @@ const advanced = {
         "users:read",
         // Who is on the owner's team is answered with their email (src/identity.ts).
         "users:read.email",
+        // Files shared in conversations the bot is in, which the owner's sign-in may not see.
+        "files:read",
         "reactions:write",
         "app_mentions:read",
         "im:history",

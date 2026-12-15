@@ -1,4 +1,4 @@
-import type { Cursor, FetchResult, Item, Json, SourceEvent } from "@aidenhq/core-sdk";
+import type { Cursor, FetchResult, HostApi, Item, Json, SourceEvent } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,7 +8,8 @@ import { sourcesDb } from "../../../test/fixtures/source-world.ts";
 import { checkExpected } from "../../../test/fixtures/source-suite.ts";
 import { slack } from "../../../test/fixtures/expected-slack.ts";
 import { forgetAll } from "../src/cache.ts";
-import { eventOf, isObj, tsAt, type Obj } from "../src/map.ts";
+import { stageFiles } from "../src/files.ts";
+import { eventOf, fileKey, isObj, tsAt, type Obj } from "../src/map.ts";
 import { APP_EVENTS, decl, feedGapScopes, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
@@ -31,7 +32,7 @@ const ISO = (ms: number) => new Date(ms).toISOString();
 type Tape = { calls: string[]; failOnce?: Set<string> };
 // Slack's Web API from the tape: a response matches by method and the params it names; a cursor is only given where the
 // recorded response names one.
-function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?: { cursor: string; times: number } } = {}): Env & Tape {
+function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?: { cursor: string; times: number }; stage?: Env["stage"] } = {}): Env & Tape {
   let left = o.fail?.times ?? 0;
   const calls: string[] = [];
   return {
@@ -60,6 +61,7 @@ function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?
     async read(name, params) {
       return o.stored?.(name, params) ?? [];
     },
+    stage: o.stage ?? (async () => undefined),
     async identity() {
       return { team: "T1", domain: "acme.slack.com", user: "UOWNER" };
     },
@@ -304,6 +306,28 @@ test("a foreign team is rejected by webhook()", async () => {
   // No payload names a team, or the instance has no bot: nothing is this instance's.
   expect(await webhook(pushOf(), { type: "events_api", payload: { event: {} } })).toEqual({ reject: "foreign_installation" });
   expect(await webhook(pushOf({ home: undefined }), { type: "events_api", payload: envelope("events_api_dm") })).toEqual({ reject: "foreign_installation" });
+});
+
+test("a signed HTTP file message defers to the bound history poll instead of recording a permanent omission", async () => {
+  const ts = "1701000750.000100";
+  const payload = {
+    team_id: "T1",
+    event: {
+      type: "message",
+      subtype: "file_share",
+      channel: "C1",
+      channel_type: "channel",
+      user: "U1",
+      ts,
+      text: "",
+      files: [{ id: "F1", name: "shot.png", mimetype: "image/png", size: 12, url_private: "https://files.slack.com/files-pri/T1-F1/shot.png" }],
+    },
+  };
+  const from = new Date(Number(ts.split(".")[0]) * 1000).toISOString();
+  expect(await webhook(pushOf(), { type: "events_api", payload })).toEqual({ account: "default", scope: "C1", items: [], defer: { scopes: ["C1"], from } });
+  // A message delivered by Socket Mode has its staged media, so it is mapped normally.
+  const mapped = await webhook(pushOf(), { type: "events_api", payload: { ...payload, media: { staged: [{ key: fileKey("C1", ts, "F1"), name: "shot.png" }], omitted: [] } } });
+  expect(mapped).toMatchObject({ account: "default", scope: "C1", items: [{ events: [{ id: `C1:${ts}`, data: { files: [{ key: fileKey("C1", ts, "F1"), name: "shot.png" }] } }] }] });
 });
 
 test("a button becomes slack.action, and the response_url stays out of the log", async () => {
@@ -1318,7 +1342,7 @@ test("a thread read resumed after a long rate limit leaves the history position 
     }
     return { ok: true, members: [], channel: { id: "C9", num_members: 3 } };
   };
-  const env: Env = { api, botApi: api, entryApi: async () => { throw new Error("unexpected entry"); }, read: async () => [], openAsk: async () => false, identity: async () => ({ team: "T1", domain: "test.slack.com", user: "U1" }), owner: async () => ({ user: "U1" }), home: async () => "T0", now: () => now };
+  const env: Env = { api, botApi: api, entryApi: async () => { throw new Error("unexpected entry"); }, read: async () => [], stage: async () => undefined, openAsk: async () => false, identity: async () => ({ team: "T1", domain: "test.slack.com", user: "U1" }), owner: async () => ({ user: "U1" }), home: async () => "T0", now: () => now };
   const since = new Date(began - 2 * 3600000).toISOString();
   const first = await fetchScope(env, "C9", { since }, { type: ["public"] });
   if (!("page" in first)) throw new Error("expected a paused page");
@@ -1327,4 +1351,99 @@ test("a thread read resumed after a long rate limit leaves the history position 
   if (!("page" in resumed) || resumed.page.next?.kind !== "time") throw new Error("expected a completed time page");
   // The next poll reads from the high mark less the two-hour overlap: it must still begin before the unseen post.
   expect(Date.parse(resumed.page.next.high) - 2 * 3600000).toBeLessThan(Number(unseen.ts) * 1000);
+});
+
+test("the history poll stages a message's files (an over-10 MB file is omitted) and maps them into its event", async () => {
+  forgetAll();
+  const channel = "C1";
+  const ts = "1765000000.000100";
+  const fileUrl = "https://files.slack.com/files-pri/T1-F1/shot.png";
+  const files = [
+    { id: "F1", name: "shot.png", mimetype: "image/png", size: 12, url_private: fileUrl },
+    { id: "F2", name: "huge.mov", mimetype: "video/quicktime", size: 10 * 1024 * 1024 + 1, url_private: "https://files.slack.com/files-pri/T1-F2/huge.mov" },
+  ];
+  const staged: { key: string; name: string; mime: string; data_base64: string }[] = [];
+  let edited = false;
+  const host = {
+    http: {
+      fetch: async (req: { url: string; credential?: true; answer?: string }) => {
+        expect(req).toEqual({ url: fileUrl, credential: true, answer: "base64" });
+        return { status: 200, headers: {}, body: "", body_base64: Buffer.from("image bytes").toString("base64") };
+      },
+    },
+    host: async (fn: string, args: unknown) => {
+      expect(fn).toBe("files.stage");
+      staged.push(args as { key: string; name: string; mime: string; data_base64: string });
+      return { key: String((args as { key: string }).key) };
+    },
+  } as unknown as Pick<HostApi, "http" | "host">; // as: the fake host this one helper needs
+  const api: Env["api"] = async (method) => {
+    if (method === "conversations.history") return { ok: true, messages: [{ type: "message", subtype: "file_share", user: "U2", channel, ts, text: "", files, ...(edited ? { edited: { ts: "1765000000.000200" } } : {}) }], response_metadata: { next_cursor: "" } };
+    if (method === "conversations.info") return { ok: true, channel: { id: channel, num_members: 3 } };
+    return { ok: true, messages: [] };
+  };
+  const env: Env = {
+    api,
+    botApi: api,
+    entryApi: async () => {
+      throw new Error("unexpected entry");
+    },
+    read: async () => [],
+    stage: (m, ch, at, o) => stageFiles(host, { message: m, channel: ch, ts: at, ...o }),
+    openAsk: async () => false,
+    identity: async () => ({ team: "T1", domain: "acme.slack.com", user: "UOWNER" }),
+    owner: async () => ({ user: "UOWNER" }),
+    home: async () => "T0",
+    now: () => NOW,
+  };
+  const r = await fetchScope(env, channel, { since: ISO(NOW - 3_600_000) }, { type: ["public"] });
+  if (!("page" in r)) throw new Error("no page");
+  const event = r.page.items[0]?.events?.[0];
+  expect(event?.text).toBe("shot.png\nhuge.mov");
+  expect(event?.id).toBe(`${channel}:${ts}`);
+  expect(event?.data?.files).toEqual([
+    { key: fileKey(channel, ts, "F1"), name: "shot.png" },
+    { name: "huge.mov", why: "over 10 MB, the most a task can hold" },
+  ]);
+  expect(staged).toEqual([{ key: fileKey(channel, ts, "F1"), name: "shot.png", mime: "image/png", data_base64: Buffer.from("image bytes").toString("base64") }]);
+  // The scope remembers the followed keys, so the next pass over the overlap does not download them again.
+  expect((r.page.state?.set as Record<string, unknown> | undefined)?.["live.files"]).toEqual({ [fileKey(channel, ts, "F1")]: "", [fileKey(channel, ts, "F2")]: "" });
+  // An edit is a new event revision: its files are staged again rather than skipped as already seen.
+  edited = true;
+  const again = await fetchScope(env, channel, { since: ISO(NOW - 3_600_000) }, r.page.state?.set ?? {});
+  expect("page" in again && again.page.items[0]?.events?.[0]?.revision).toBe("1765000000.000200");
+  const editKey = fileKey(channel, ts, "F1", "1765000000.000200");
+  expect(editKey).not.toBe(fileKey(channel, ts, "F1"));
+  expect("page" in again && again.page.items[0]?.events?.[0]?.data?.files).toEqual([
+    { key: editKey, name: "shot.png" },
+    { name: "huge.mov", why: "over 10 MB, the most a task can hold" },
+  ]);
+  expect(staged).toHaveLength(2);
+  expect(staged[1]?.key).toBe(editKey);
+  if (!("page" in again)) throw new Error("no page");
+  // A later pass over the same edited revision skips the keys it already staged.
+  await fetchScope(env, channel, { since: ISO(NOW - 3_600_000) }, again.page.state?.set ?? {});
+  expect(staged).toHaveLength(2);
+});
+
+test("the ten-file cap counts files actually staged, not earlier omitted ones", async () => {
+  const ts = "1765000001.000100";
+  const staged: string[] = [];
+  const host = {
+    http: { fetch: async () => ({ status: 200, headers: {}, body: "", body_base64: Buffer.from("image").toString("base64") }) },
+    host: async (fn: string, args: unknown) => {
+      expect(fn).toBe("files.stage");
+      const key = String((args as { key: string }).key);
+      staged.push(key);
+      return { key };
+    },
+  } as unknown as Pick<HostApi, "http" | "host">; // as: the fake host this one helper needs
+  const files = [
+    { id: "BIG", name: "big.mov", mimetype: "video/quicktime", size: 10 * 1024 * 1024 + 1, url_private: "https://files.slack.com/files-pri/T1-BIG/big.mov" },
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `F${i}`, name: `f${i}.png`, mimetype: "image/png", size: 4, url_private: `https://files.slack.com/files-pri/T1-F${i}/f${i}.png` })),
+  ];
+  const r = await stageFiles(host, { message: { files }, channel: "C1", ts });
+  expect(r?.staged.map((f) => f.key)).toEqual(files.slice(1).map((f) => fileKey("C1", ts, f.id)));
+  expect(r?.omitted).toEqual([{ key: fileKey("C1", ts, "BIG"), name: "big.mov", why: "over 10 MB, the most a task can hold" }]);
+  expect(staged).toHaveLength(10);
 });

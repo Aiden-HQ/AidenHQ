@@ -2,6 +2,7 @@ import { readSetting, type HostApi } from "@aidenhq/core-sdk";
 import { appRetired, appsConnected, appsOwed, deliveryRetired, outstanding, publish, setApps, unpublished } from "./health.ts";
 import { createHash } from "node:crypto";
 import { recall, remember } from "./cache.ts";
+import { STAGE_DEADLINE_MS, stageEnvelope } from "./files.ts";
 import { AGENT_APPS, appApi, asApp, botCall, botIdentity } from "./live.ts";
 import { connectLoop, errText, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
 import { isObj, str } from "./map.ts";
@@ -96,7 +97,11 @@ function appLink(ctx: HostApi, agent: string): Link {
     },
     // Only an Events API envelope its own bot was sent is stored; anything else of the app (its own commands, if any) is acked.
     async envelope(type, payload) {
-      return type === "events_api" ? { type: "app_events_api", payload: { agent, body: payload } } : undefined;
+      if (type !== "events_api") return undefined;
+      const body = isObj(payload)
+        ? await stageEnvelope(ctx, payload, { auth: [asApp(agent, "bot_token"), { credential: true }], timeoutMs: STAGE_DEADLINE_MS })
+        : payload;
+      return { type: "app_events_api", payload: { agent, body } };
     },
     async hello(appId) {
       if (!proof) return false;

@@ -1,5 +1,6 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
 import { instanceAppId, runApps } from "./agents.ts";
+import { STAGE_DEADLINE_MS, stageEnvelope } from "./files.ts";
 import { deliveryRetired } from "./health.ts";
 import { connectLoop, errText, IDLE_MS, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
 import { APP_VAULT_NAME, bot, HOLD_SECONDS, learnDm, ownerOf } from "./live.ts";
@@ -52,7 +53,9 @@ const instanceLink = (ctx: HostApi, account: string): Link => ({
     // A failure to learn a DM's members leaves the delivery to be stored without them (the poll's copy of it names them later).
     if (type === "events_api") await learnDm(ctx, account, payload).catch((err: unknown) => console.error("slack: a DM's members could not be learned", errText(err)));
     await noteEvent(ctx, payload).catch(() => undefined);
-    return { type, payload };
+    // Its files are fetched and staged here, bound to the sign-in, before the delivery is pushed.
+    const body = type === "events_api" && isObj(payload) ? await stageEnvelope(ctx, payload, { timeoutMs: STAGE_DEADLINE_MS }) : payload;
+    return { type, payload: body };
   },
   // The app-level token must be the instance's own app's: an agent's app token pasted here would take that agent's private DMs as
   // the instance bot's. Where the instance's app can't be known (its bot lacks users:read), the socket stays, as it did.

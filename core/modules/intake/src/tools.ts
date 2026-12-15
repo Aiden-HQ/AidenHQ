@@ -2,7 +2,7 @@
 // and intake_rule_undo, from Intake's page or an owner-authority run (Aiden asked by the owner); any other attempt is refused.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { alertScope, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
+import { alertScope, eventFiles, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
 import { asEv, base, sourceDecls, teammateGap, find, isOpen, markers, storedRules, type Found, type Row } from "./store.ts";
 import { chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
 import { isMap, Refused } from "@aidenhq/core-sdk";
@@ -242,7 +242,8 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const position = typeof row.position === "string" ? row.position : "";
       if ((kept === "owner" || kept === "agent") && d.title && d.body) {
         const convs = isMap(row.hint) && Array.isArray(row.hint.convs) ? row.hint.convs.map(String) : [cv];
-        ops.push({ op: "create", key: itemKey(d.item), position, ...(kept === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(kind ? { labels: [kind] } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv) });
+        const att = eventFiles(ev);
+        ops.push({ op: "create", key: itemKey(d.item), position, ...(kept === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(kind ? { labels: [kind] } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv), ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) });
       }
       if (kept === "note" && d.task && d.text) {
         // The conversation's open task, or the one `related_task` offered for it (same eligibility): never another task of the channel.
@@ -253,7 +254,8 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
           (out.refused ??= []).push({ item: d.item, why: `task #${d.task} is not an open task of this conversation or its channel: decide the item again (owner, to file a new task, or nothing)` });
           continue;
         }
-        ops.push({ op: "note", task: target.task, body: d.text });
+        const att = eventFiles(ev);
+        ops.push({ op: "note", task: target.task, body: d.text, ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) });
       }
       if (kept === "waiting" && d.waiting) {
         const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));

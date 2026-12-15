@@ -105,6 +105,8 @@ const Fetch = z.strictObject({
   secret_field: z.string().optional(),
   // `base64`: a 2xx answer's body as bytes (`body_base64`, up to FILE_MAX), for a file; anything else is text.
   answer: z.enum(["text", "base64"]).optional(),
+  // A per-request bound in milliseconds, never beyond the call's own deadline.
+  timeout_ms: z.number().int().min(1).max(TOOL_MS).optional(),
   graphql: z.object({ document: z.string(), variables: z.record(z.string(), z.unknown()).optional() }).optional(),
 });
 type FetchArgs = z.infer<typeof Fetch>;
@@ -368,7 +370,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         const cut = [token, ...(r.redact ?? [])].filter((v): v is string => v !== undefined && v !== "");
         const clean = redactor(cut).text;
         const bytes = a.answer === "base64";
-        const budget = remaining(call);
+        const left = remaining(call);
+        const budget = a.timeout_ms === undefined ? left : Math.min(left, a.timeout_ms);
         let status: number | undefined;
         const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: budget, maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal, onResponse: (st) => void (status = st) }).catch(async (err: unknown) => {
           const why = clean(errText(err));

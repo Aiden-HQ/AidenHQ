@@ -1,6 +1,6 @@
 import { recall, remember } from "./cache.ts";
 import type { Cursor, FetchResult, Item, Json, SourceDecl, SourceEvent, StartResult, WebhookResult } from "@aidenhq/core-sdk";
-import { APP_ENTRY, BOT_ENTRY, bodyText, carriesCode, conversationKind, conversationType, eventOf, eventWrite, guessType, isObj, jsonOf, list, mentionText, mentionedUsers, messageEvent, messageWrite, objs, pinEvent, str, TASK_EMOJI, tombstone, tsAt, tsDate, type Mapped, type Obj, type Route, type Target, type Team } from "./map.ts";
+import { APP_ENTRY, BOT_ENTRY, bodyText, carriesCode, conversationKind, conversationType, eventOf, eventWrite, guessType, isObj, jsonOf, list, mentionText, mentionedUsers, messageEvent, messageWrite, objs, pinEvent, str, TASK_EMOJI, tombstone, tsAt, tsDate, type Mapped, type Obj, type Route, type StagedFiles, type Target, type Team } from "./map.ts";
 
 // The Slack source: gap sync (`fetch`, through the reader that can see each conversation) and the one mapping of Slack's pushed
 // deliveries (`webhook`, shared by Socket Mode and the signed HTTP route). Mapping only: the kernel owns the store, the cursors, history,
@@ -12,6 +12,8 @@ const WEEK_DAYS = 7;
 
 // The page cursor that continues a page whose thread reads a rate limit cut short.
 const THREADS = "threads";
+// The file keys a scope remembers staging (the overlap re-reads recent messages): the most recent this many.
+const FILES_KEPT = 500;
 // What a walk keeps in the scope's module state between pages, each under its walk's prefix.
 const KEYS = ["newest", "readFrom", "seen", "threads", "pending", "after", "cold"];
 
@@ -118,6 +120,8 @@ export type Env = {
   // The same with the bot token of the agent app an entry (`slack:app:<app id>`) names.
   entryApi(entry: string, method: string, params?: Record<string, string>): Promise<Obj>;
   read(name: string, params: unknown[]): Promise<Obj[]>;
+  // Stage one message's files with the bound sign-in (the history poll is bound); keys whose revision was already staged are skipped.
+  stage(m: Obj, channel: string, ts: string, o: { skip: (key: string) => boolean; revision: string }): Promise<StagedFiles | undefined>;
   // Whether the kernel holds an ask still waiting for its reply in a thread of this team's channel.
   openAsk(team: string, channel: string, thread: string): Promise<boolean>;
   // The account's Slack team (vendor identity, the rows' `team_id`), its address and the signed-in user there. `refresh`
@@ -378,6 +382,12 @@ const GONE_THREAD = /thread_not_found/;
 
 type State = Record<string, unknown>;
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+// The file keys a scope staged, each with the edit revision it was staged for ("" when unedited).
+const fileRevisions = (v: unknown): Map<string, string> => {
+  const out = new Map<string, string>();
+  if (isObj(v)) for (const [k, rev] of Object.entries(v)) if (typeof rev === "string") out.set(k, rev);
+  return out;
+};
 
 export const pinsScope = (team: string): string => `reactions:${team}`;
 const PIN = "pin:";
@@ -480,6 +490,22 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   const items: Item[] = [];
   const seen = new Set(first ? [] : held("seen"));
   const threads = new Set(first ? [] : held("threads"));
+  const stagedFiles = fileRevisions(state[key("files")]);
+  const rememberFile = (file: string, revision: string) => {
+    stagedFiles.delete(file);
+    stagedFiles.set(file, revision);
+    while (stagedFiles.size > FILES_KEPT) {
+      const oldest = stagedFiles.keys().next().value;
+      if (oldest === undefined) break;
+      stagedFiles.delete(oldest);
+    }
+  };
+  const filesState = (): Record<string, Json> => {
+    if (!stagedFiles.size) return {};
+    const files: Record<string, Json> = {};
+    for (const [file, revision] of stagedFiles) files[file] = revision;
+    return { [key("files")]: files };
+  };
   let newest = first ? 0 : Number(held("newest")[0] ?? 0);
   const readFrom = first ? tsAt(now) : (held("readFrom")[0] ?? tsAt(now));
   const context = memoized(env.read);
@@ -496,9 +522,15 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     // A pairing code in the instance's own DM is never an event.
     const keep = !w.tombstone && !(direct && carriesCode(m));
     if (keep) await route.observe?.(mentionText(m));
+    // A file shared in a message is downloaded and staged here, while the read is bound to the sign-in (the live feed does the
+    // same in its listen); one that cannot be staged is named as omitted and never fails the message. Each key remembers the
+    // edit revision it was staged for: a new revision stages again, and a re-read of the same revision skips.
+    const revision = isObj(m.edited) ? (str(m.edited.ts) ?? "") : "";
+    const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, { skip: (file) => stagedFiles.get(file) === revision, revision }) : undefined;
+    for (const f of staged ? [...staged.staged, ...staged.omitted] : []) rememberFile(f.key, revision);
     // A channel's size is asked once a message needs it, so a quiet poll costs no call.
     if (keep && conversationKind(type) === "channel" && route.size === undefined) route.size = (await channelSizeOf(askAs, paired, channel, now)).size;
-    const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread }), channel, ts, owner) : null;
+    const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread, ...(staged ? { media: staged } : {}) }), channel, ts, owner) : null;
     const facts = read?.event.addressing;
     const mapped = read && facts && ownerBefore && facts.owner_in_thread === false ? { ...read, event: { ...read.event, addressing: { ...facts, owner_in_thread: true } } } : read;
     // An edited message is news at its edit's time, not at the original post's (a poll past `live_since` must announce the edit).
@@ -555,9 +587,9 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     }
   }
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const out: Record<string, Json> = { type: [type], reader: [reader], [key("newest")]: [String(newest)], [key("readFrom")]: [readFrom], [key("pending")]: [], [key("after")]: [] };
+  const out: Record<string, Json> = { type: [type], reader: [reader], [key("newest")]: [String(newest)], [key("readFrom")]: [readFrom], ...filesState(), [key("pending")]: [], [key("after")]: [] };
   // What the page has seen so far, read after its threads (they add to it): the weekly pass tombstones the rest.
-  const progress = (): Record<string, Json> => (week ? { [key("seen")]: [...seen], [key("threads")]: [...threads] } : {});
+  const progress = (): Record<string, Json> => ({ ...filesState(), ...(week ? { [key("seen")]: [...seen], [key("threads")]: [...threads] } : {}) });
   const todo = [...named];
   for (let i = 0; i < todo.length; i++) {
     try {
@@ -585,7 +617,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   // A readable pass ends the accessibility gap, so a later one records a new range.
   const del = [...KEYS.map((k) => key(k)), "inaccessible"];
   // When this live poll began (`polled` is the scope's, never a walk's, so it is never deleted); the weekly read of the older threads.
-  const set: Record<string, Json> = { type: [type], reader: [reader], ...(walk === "live" && !week ? { polled: [readFrom], ...(coldDue ? { cold: [String(now)] } : {}) } : {}) };
+  const set: Record<string, Json> = { type: [type], reader: [reader], ...filesState(), ...(walk === "live" && !week ? { polled: [readFrom], ...(coldDue ? { cold: [String(now)] } : {}) } : {}) };
   return { items, done: true as const, cursor: undefined, state: { del, set }, newest, retryAfterMs: undefined };
 }
 
@@ -856,6 +888,12 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
         return { account, scope: channel, items: [{ at, events: [{ connection: "slack", ns: team, resource: channel, id: `pair:${key}`, kind: "slack.pair", author: user, data: { key } }] }] };
       }
       return { ...nothing, scope: channel };
+    }
+    // A signed HTTP delivery is not bound to the owner's sign-in, so it cannot download Slack's private files. Defer the
+    // message to the history poll, which is bound, instead of recording an omission the poll could not replace.
+    const fileMsg = ev.subtype === "message_changed" && isObj(ev.message) ? ev.message : ev;
+    if (channel !== "-" && objs(fileMsg.files).length && !isObj(p.media)) {
+      return { account, scope: channel, items: [], defer: { scopes: [channel], from: tsDate(str(fileMsg.ts)) ?? at } };
     }
     const route = routeFor(push.read, team, paired, dm);
     await route.observe?.(mentionText(ev));

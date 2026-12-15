@@ -23,7 +23,7 @@ const latch = () => Promise.withResolvers<void>();
 const PUSHED = { connection: "core", resource: "*" as const, kind: ["code.pushed"] };
 
 type Handle = (events: Delivered[], handler?: string, module?: string) => Promise<unknown>;
-async function setup(o: { review?: ReviewHook; workMs?: number } = {}) {
+async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: boolean } = {}) {
   const sent: { tool: string; args: unknown }[] = [];
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
@@ -41,7 +41,14 @@ async function setup(o: { review?: ReviewHook; workMs?: number } = {}) {
   const w = await world({
     executor,
     ...(o.review ? { review: o.review } : {}),
-    sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
+    sources: {
+      loaded: [
+        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] },
+        ...(o.otherSource ? [{ module: "other", connection: "otherconn", decl: testDecl({ name: "other", views: [], reads: {} }), reads: ["history"] }] : []),
+      ],
+      calls: base.calls,
+      vault: memVault(),
+    },
     consumer: {
       subscribers: { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
       callsOf: () => ref.calls,
@@ -86,7 +93,7 @@ async function setup(o: { review?: ReviewHook; workMs?: number } = {}) {
   return { w, sent, handled, asked, ref, send, position, subId, subscribe, sub, subRow, head, ownSub, emitOwn, pushed, grantRead, readsAs, writer, poison, refused, status };
 }
 type S = Awaited<ReturnType<typeof setup>>;
-async function run(fn: (s: S) => Promise<void>, o: { review?: ReviewHook; workMs?: number } = {}) {
+async function run(fn: (s: S) => Promise<void>, o: { review?: ReviewHook; workMs?: number; otherSource?: boolean } = {}) {
   const s = await setup(o);
   try {
     await fn(s);
@@ -2101,6 +2108,104 @@ test("a reply attaches the files its module staged for it, once; a say is a repl
     expect(await notices()).toHaveLength(2);
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'refused' and why like '%say refused%'")).toHaveLength(1);
   }));
+
+test("a create_task attaches the files its module staged, once, and records omitted or missing files on the task", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    const stage = (module: string, key: string, text: string) =>
+      s.w.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, $2, $3, $4, 'image/jpeg', convert_to($5, 'UTF8'))", [s.w.ws, module, key, `${key}.jpg`, text]);
+    await stage("watcher", "message:11:0", "one");
+    // Another module's key of the same shape is never this module's to attach.
+    await stage("other", "message:12:0", "theirs");
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.map((e) => ({
+        kind: "create_task",
+        position: e.position,
+        agent: "worker",
+        title: "files from the source",
+        key: "files:1",
+        files: ["message:11:0", "message:12:0", "message:99:0"],
+        omitted: [{ name: "big.mov", why: "over 10 MB, the most a task can hold" }],
+      }));
+    const files = ["message:11:0", "message:12:0", "message:99:0"].map((key) => ({ key, name: `${key}.jpg` }));
+    await s.send({ id: "f1", text: "one", data: { files } });
+    await drained(s, sub);
+    const task = await taskBy(s, "files from the source");
+    expect(await s.w.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [task])).toEqual([{ name: "message:11:0.jpg", text: "one" }]);
+    expect(await s.w.q("select module, key from core.staged_files order by module")).toEqual([{ module: "other", key: "message:12:0" }]);
+    const notes = async () => (await s.w.q("select body from core.comments where task_id = $1 order by at", [task])).map((c) => String(c.body));
+    expect(await notes()).toHaveLength(1);
+    expect((await notes())[0]).toContain("big.mov: over 10 MB, the most a task can hold");
+    expect((await notes())[0]).toContain("message:99:0: the file was no longer available when the task was filed");
+    // The task's first input covers both the filing input and the limitation comment, so its first run sees both.
+    expect((await s.w.q("select comment_id is not null as comment from core.inputs where task_id = $1 order by revision", [task])).map((i) => i.comment)).toEqual([false, true]);
+    // A second filing under the same key comes back as the same task and attaches its new staged file there.
+    await stage("watcher", "message:13:0", "two");
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "again", key: "files:1", files: ["message:13:0"] }));
+    await s.send({ id: "f2", text: "two", data: { files: [{ key: "message:13:0", name: "message:13:0.jpg" }] } });
+    await drained(s, sub);
+    expect(await s.w.q("select id from core.tasks where title = 'files from the source'")).toHaveLength(1);
+    expect(await s.w.q("select name from core.attachments where task_id = $1 order by name", [task])).toEqual([{ name: "message:11:0.jpg" }, { name: "message:13:0.jpg" }]);
+    // A new filing onto the existing task wakes its assignee with what arrived.
+    expect(await notes()).toHaveLength(2);
+    expect((await notes()).some((b) => b.includes("Files attached: message:13:0.jpg"))).toBe(true);
+  }));
+
+test("a comment attaches its source files once and records omitted or missing files", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const task = await s.w.task(agent, { title: "note files" });
+    await s.w.settled(task);
+    await s.w.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'watcher', 'message:21:0', 'shot.png', 'image/png', convert_to('shot bytes', 'UTF8'))", [s.w.ws]);
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.map((e) => ({
+        kind: "comment",
+        position: e.position,
+        task,
+        body: "the screenshot",
+        files: ["message:21:0", "message:99:0"],
+        omitted: [{ name: "big.mov", why: "over 10 MB, the most a task can hold" }],
+      }));
+    await s.send({ id: "cm1", text: "one", data: { files: [{ key: "message:21:0", name: "shot.png" }, { key: "message:99:0", name: "gone.png" }] } });
+    await drained(s, sub);
+    expect(await s.w.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [task])).toEqual([{ name: "shot.png", text: "shot bytes" }]);
+    expect(await s.w.q("select 1 from core.staged_files")).toEqual([]);
+    const noteBodies = async () => (await s.w.q("select body from core.comments where task_id = $1 order by at, id", [task])).map((c) => String(c.body));
+    const bodies = await noteBodies();
+    expect(bodies).toContain("the screenshot");
+    expect(bodies.some((b) => b.includes("big.mov") && b.includes("message:99:0"))).toBe(true);
+  }));
+
+test("files named by of stay paired with their source module", () =>
+  run(
+    async (s) => {
+      await s.w.agent("worker");
+      const bot = await s.readsAs("sub-bot", "watcher");
+      await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'otherconn', 'history')", [s.w.ws, bot]);
+      await s.w.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'other', 'shared', 'spoof.png', 'image/png', convert_to('spoof bytes', 'UTF8'))", [s.w.ws]);
+      const [sub] = await s.subscribe("watcher", [{ handler: "on_chat", filter: { connection: "*", resource: "*" } }]);
+      s.ref.handle = async (events) => {
+        const a = events.find((e) => e.source === CONN);
+        const b = events.find((e) => e.source === "otherconn");
+        return a && b
+          ? [{ kind: "create_task", position: a.position, agent: "worker", title: "paired files", key: "paired:1", files: ["shared"], of: [a.position, b.position] }]
+          : [];
+      };
+      await s.send(
+        { id: "pair-a", text: "from watcher", data: { files: [{ key: "shared", name: "from-a.png" }] } },
+        { id: "pair-b", text: "from other", connection: "otherconn", data: { files: [{ key: "other-only", name: "from-b.png" }] } },
+      );
+      await drained(s, sub!);
+      const task = await taskBy(s, "paired files");
+      expect(await s.w.q("select 1 from core.attachments where task_id = $1", [task])).toEqual([]);
+      expect(await s.w.q("select module, key from core.staged_files order by module")).toEqual([{ module: "other", key: "shared" }]);
+      const bodies = (await s.w.q("select body from core.comments where task_id = $1", [task])).map((c) => String(c.body)).join("\n");
+      expect(bodies).toContain("shared: the file was no longer available when the task was filed");
+    },
+    { otherSource: true },
+  ));
 
 test("a reply to an agent's chat lands on its chat task, and names one target", () =>
   run(async (s) => {

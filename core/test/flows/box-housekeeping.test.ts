@@ -122,6 +122,8 @@ async function setup(launcher: ReturnType<typeof stubLauncher>) {
   // The scheduler's first pass runs retention once, whenever it lands: after a test inserted aged rows it would reclaim them early.
   await w.core.pass();
   await w.core.sandbox?.idle();
+  // Retention releases the reconciler's lock and kicks a pass: let it finish before a test seeds rows and watches launcher calls.
+  await w.core.sandbox?.pass();
   return w;
 }
 
