@@ -386,7 +386,7 @@ test("the night's filing is judged again under the lock for the verified release
   const w = setup({ now: () => clock.t });
   w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("failed", { to: TARGET, from: PREVIOUS, last: "pulled" })));
   await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z"));
-  // A pull-only failure in its backoff: the night waits; the owner's Update now starts.
+  // A pre-stop failure in its backoff: the night waits; the owner's Update now starts.
   expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: true })).body).toMatchObject({ error: "not_due", why: "waiting for the retry backoff" });
   expect(w.started).toEqual([]);
   expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);

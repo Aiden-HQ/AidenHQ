@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toPersonProblem } from "../../src/text/index.ts";
-import { Busy, Refused, Restart, archKey, fileStore, repair, resume, runUpgrade, wire, withLock, type UpdaterState } from "../../src/updater/index.ts";
+import { AppsStopped, Busy, Refused, Restart, archKey, fileStore, repair, resume, runUpgrade, wire, withLock, type UpdaterState } from "../../src/updater/index.ts";
 import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -60,7 +60,7 @@ describe("runUpgrade", () => {
     expect(AT("packages")).toBeLessThan(AT("pull"));
   });
 
-  test("a package failure ends failed at verified: nothing stops and the previous release keeps running", async () => {
+  test("a package failure ends failed at verified: nothing stops, the previous release keeps running and the night retries", async () => {
     const w = setup();
     w.host.fail.packages = "apt-get install failed (exit 100): the pinned docker-ce is not in the archive";
     const s = await runUpgrade(w.host, w.store, TARGET, opts);
@@ -69,7 +69,8 @@ describe("runUpgrade", () => {
     expect(w.hostCalls()).not.toContain("stop");
     expect(w.hostCalls()).not.toContain("quiesce");
     expect(w.hostCalls()).not.toContain("restoreDump");
-    expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed and will not be retried automatically (verified: ${w.host.fail.packages}). ${PREVIOUS.release} keeps running.`);
+    expect((await w.store.retries())[TARGET.release]).toEqual({ attempts: 0, at: s.at, after: new Date(Date.parse(s.at) + 18 * 3_600_000).toISOString() });
+    expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed before anything was switched (verified: ${w.host.fail.packages}); ${PREVIOUS.release} keeps running. The night tries this again, up to 3 nights; after that Update now does.`);
   });
 
   test("no core migration but other module migrations: the dump is made, and a failed start restores it", async () => {
@@ -468,24 +469,67 @@ describe("the night's retry record", () => {
     return () => new Date(Date.UTC(2026, 11, 6, 0, 0, t++ * 3600));
   };
 
-  test("a pull-only failure records a retry due 18 h out, and its alert says the night tries again", async () => {
+  test("a pre-stop failure at the image pull records a retry due 18 h out, and its alert says the night tries again", async () => {
     const w = setup();
     w.host.fail.pull = "manifest unknown: the connection reset";
     const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
     expect(s).toMatchObject({ phase: "failed", last: "pulled" });
     expect(w.hostCalls()).not.toContain("stop");
-    // The first failed pull is not a retry: 0 retries used, with three more allowed.
+    // The first failed attempt is not a retry: 0 retries used, with three more allowed.
     expect((await w.store.retries())[TARGET.release]).toEqual({ attempts: 0, at: s.at, after: new Date(Date.parse(s.at) + 18 * 3_600_000).toISOString() });
-    expect((await w.store.alerts())[0]?.text).toMatch(/failed at the image pull .*nothing was switched.* The night tries this again, up to 3 nights; after that Update now does\.$/);
+    expect((await w.store.alerts())[0]?.text).toMatch(/failed before anything was switched .* The night tries this again, up to 3 nights; after that Update now does\.$/);
   });
 
-  test("on a host its platform updates, a pull-only failure says only what failed and the release that keeps running", async () => {
+  test("a failure in verified records a retry due 18 h out and says the night tries again", async () => {
+    const w = setup();
+    w.host.digest = `sha256:${h("0")}`;
+    w.host.fail.selfReplace = "the new updater download timed out";
+    const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
+    expect(s).toMatchObject({ phase: "failed", last: "verified" });
+    expect(w.hostCalls()).toEqual(["selfDigest", "selfReplace"]);
+    expect((await w.store.retries())[TARGET.release]).toEqual({ attempts: 0, at: s.at, after: new Date(Date.parse(s.at) + 18 * 3_600_000).toISOString() });
+    const alerts = await w.store.alerts();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.cause).toBeUndefined();
+    expect(alerts[0]?.text).toBe(`The update to ${TARGET.release} failed before anything was switched (verified: ${w.host.fail.selfReplace}); ${PREVIOUS.release} keeps running. The night tries this again, up to 3 nights; after that Update now does.`);
+  });
+
+  test("a verified package failure that leaves app boxes down raises the fleet incident and still retries", async () => {
+    const w = setup();
+    const why = "the package step left 1 app box stopped: app1 (No such container)";
+    w.host.packages = async () => {
+      w.log.push("packages");
+      throw new AppsStopped(why);
+    };
+    const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
+    expect(s).toMatchObject({ phase: "failed", last: "verified", appsStopped: true });
+    expect(w.hostCalls()).toEqual(["selfDigest", "packages"]);
+    expect((await w.store.retries())[TARGET.release]).toEqual({ attempts: 0, at: s.at, after: new Date(Date.parse(s.at) + 18 * 3_600_000).toISOString() });
+    const alerts = await w.store.alerts();
+    expect(alerts.map((a) => a.id)).toEqual([`update:failed:${s.attempt}`, `${TARGET.release}:${s.attempt}:failed`]);
+    expect(alerts[0]).toMatchObject({ cause: "update:failed", episode: s.attempt });
+    expect(alerts[0]?.text).toBe(`The update to ${TARGET.release} failed before anything was switched (verified: ${why}); ${PREVIOUS.release} keeps running. App boxes the package step could not start again are still down. The night tries this again, up to 3 nights; after that Update now does.`);
+    expect(alerts[1]?.cause).toBeUndefined();
+    expect(alerts[1]?.text).toBe(`The update to ${TARGET.release} failed before anything was switched (verified: ${why}); ${PREVIOUS.release} keeps running. The night tries this again, up to 3 nights; after that Update now does.`);
+  });
+
+  test("a failure after the stop clears the retry record and waits for Update now", async () => {
+    const w = setup();
+    await w.store.retryFailed(TARGET.release, new Date("2026-12-05T00:00:00Z"));
+    w.host.fail.prepared = "not prepared within 180 s";
+    const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
+    expect(s).toMatchObject({ phase: "failed", why: "prepared: not prepared within 180 s" });
+    expect((await w.store.retries())[TARGET.release]).toBeUndefined();
+    expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed and will not be retried automatically (prepared: not prepared within 180 s). ${PREVIOUS.release} keeps running.`);
+  });
+
+  test("on a host its platform updates, a pre-stop failure says only what failed and the release that keeps running", async () => {
     const w = setup();
     // A platform's host has no server steps.
     Reflect.deleteProperty(w.host, "server");
     w.host.fail.pull = "manifest unknown";
     await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
-    expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed at the image pull (pulled: manifest unknown); nothing was switched, ${PREVIOUS.release} keeps running.`);
+    expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed before anything was switched (pulled: manifest unknown); ${PREVIOUS.release} keeps running.`);
   });
 
 });

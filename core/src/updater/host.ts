@@ -20,7 +20,7 @@ import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
-import type { Host, Probes, ServerSteps, Stopped } from "./run.ts";
+import { AppsStopped, type Host, type Probes, type ServerSteps, type Stopped } from "./run.ts";
 import { writeWhole } from "./durable.ts";
 import { launcherRules } from "./launcher-firewall.ts";
 import { checkGeneration, dumpDigest, generationIn, newGeneration, publish, readRecord, sha256File, sweep } from "./dumps.ts";
@@ -850,13 +850,13 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
         // The pins are still undone: a later idle pass retries the package run itself.
         deferPackages(now() + PACKAGES_RETRY_MS);
         const failed = await restore();
-        if (failed.length) throw new Error(`${errText(e)}; then ${failed.length} app box${failed.length === 1 ? "" : "es"} did not start: ${failed.join("; ")}`);
+        if (failed.length) throw new AppsStopped(`${errText(e)}; then ${failed.length} app box${failed.length === 1 ? "" : "es"} did not start: ${failed.join("; ")}`);
         throw e;
       }
       // The packages converged: a deferred marker is done even if an app box below cannot be brought back.
       rmSync(packagesFile, { force: true });
       const failed = await restore();
-      if (failed.length) throw new Error(`the package step left ${failed.length} app box${failed.length === 1 ? "" : "es"} stopped: ${failed.join("; ")}`);
+      if (failed.length) throw new AppsStopped(`the package step left ${failed.length} app box${failed.length === 1 ? "" : "es"} stopped: ${failed.join("; ")}`);
     },
     packagesPending,
     drain: o.drain,

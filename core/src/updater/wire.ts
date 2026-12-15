@@ -71,7 +71,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
   const pending = pendingSelfUpdateStore(dir);
   const say = o.say ?? ((l: string) => console.log(l));
   const stream = o.stream ?? ((argv: string[], cwd: string) => Bun.spawn(argv, { cwd, stdout: "inherit", stderr: "inherit" }).exited);
-  const source = o.source ?? github(doFetch);
+  const source = o.source ?? github(doFetch, { sleep });
   // Every settled run, whichever process drives it, journals its outcome for product telemetry.
   const store: StateStore = { ...fileStore(dir), settled: (s) => telemetry.record(s), problem: (check, episode) => telemetry.problem(check, episode) };
   const expo = exposureStore(dir);

@@ -147,7 +147,7 @@ export function createApi(d: ApiDeps) {
       config: lastConfig ?? (await d.lastConfig?.read()) ?? null,
       phase: s ? (settled(s) ? s.phase : `${s.phase}`) : "none",
       settled: s ? settled(s) : false,
-      // The release whose last run failed here, and the pull-only record (its count and due time) the night re-files it by.
+      // The release whose last run failed here, and the pre-stop retry record (its count and due time) the night re-files it by.
       failed,
       retry: due,
       // Whether the updater files the waiting release now (the kernel reviews it first), and why not; `owner`: as Update now.
