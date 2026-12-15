@@ -12,8 +12,8 @@ import { stubGlobal } from "./stubs";
 import { mountNode, stubApi, typeInto } from "./render";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const comment = (id: string, who: "me" | "agent" | "connector", body: string, at = "2026-12-06T08:00:00Z") => ({
-  id, body, kind: "comment", author: { kind: who, name: who === "me" ? "You" : who === "agent" ? "Aiden" : "Slack" }, untrusted: who !== "me", corrected: false, createdAt: at,
+const comment = (id: string, who: "me" | "agent" | "connector", body: string, at = "2026-12-06T08:00:00Z", key?: string) => ({
+  id, body, kind: "comment", author: { kind: who, name: who === "me" ? "You" : who === "agent" ? "Aiden" : "Slack", ...(key ? { key } : {}) }, untrusted: who !== "me", corrected: false, createdAt: at,
 });
 const thread = (o: Record<string, unknown> = {}) => ({
   id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "a1", assigneeName: "Aiden", description: "", bucket: null, lane: null,
@@ -176,6 +176,21 @@ describe("Ask Aiden", () => {
     expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toEqual({ body: "look at #821", request: expect.stringMatching(UUID) });
     expect(sent.some((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")).toBe(false);
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("hi Max");
+  });
+
+  it("resolves '@' messages from the loaded roster without another roster read", async () => {
+    const { el, sent } = await open({ thread: thread() });
+    const rosterReads = () => sent.filter((s) => s.path === "/api/agents" && s.method === "GET").length;
+    const before = rosterReads();
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Nobody hello");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    expect(sent.find((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")?.body).toMatchObject({ body: "@Nobody hello" });
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max look at #821");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toMatchObject({ body: "look at #821" });
+    expect(rosterReads()).toBe(before);
   });
 
   it("attaches files to the chat task, then sends the words", async () => {
@@ -964,11 +979,46 @@ describe("roster faces in the Chat tab", () => {
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats("t-chat"));
-      if (path === "/api/tasks/t-chat") return answer(thread({ comments: [comment("c1", "me", "hello"), comment("c2", "agent", "Ready", "2026-12-06T08:01:00Z")] }));
+      if (path === "/api/tasks/t-chat") return answer(thread({ comments: [comment("c1", "me", "hello"), comment("c2", "agent", "Ready", "2026-12-06T08:01:00Z", "chief-of-staff")] }));
       return undefined;
     });
     await settle();
     expect(hasFacePath(el.querySelector(".mate-chat .conv-head .ui-face"), TIE_PATH)).toBe(true);
     expect(hasFacePath(el.querySelector(".mate-chat .msg.agent .msg-who .ui-face"), TIE_PATH)).toBe(true);
+  });
+
+  it("resolves heads and replies by agent key when two teammates share a name", async () => {
+    stubGlobal("EventSource", FakeSource);
+    const alexA = agent("alex-a", "Alex", AIDEN_FACE_KIT);
+    const alexB = agent("alex-b", "Alex", MAX_FACE_KIT);
+    const roster = [alexA, alexB];
+    const chat = thread({
+      id: "t-alex", identifier: "WOR-3", title: "Chat with Alex",
+      chat: { agent: { key: "alex-b", name: "Alex" }, settled: false },
+      comments: [
+        comment("c1", "me", "hello"),
+        { ...comment("c2", "agent", "From B", "2026-12-06T08:01:00Z"), author: { kind: "agent", name: "Alex", key: "alex-b" } },
+        { ...comment("c3", "agent", "From A", "2026-12-06T08:02:00Z"), author: { kind: "agent", name: "Alex", key: "alex-a" } },
+        { ...comment("c4", "agent", "From elsewhere", "2026-12-06T08:03:00Z"), author: { kind: "agent", name: "Alex", key: "alex-unknown" } },
+      ],
+    });
+    const { el } = await mountApp("#/agents/t/alex-b", (path) => {
+      if (path === "/api/agents") return answer({ roster, attention: { failed: [], idle: [], behind: [] } });
+      if (path === "/api/agents/alex-b") return answer({ ...agentPage("alex-b"), profile: alexB });
+      if (path === "/api/agents/alex-b/chats") return answer(chats("t-alex"));
+      if (path === "/api/tasks/t-alex") return answer(chat);
+      return undefined;
+    });
+    await settle();
+    const head = el.querySelector(".mate-chat .conv-head .ui-face");
+    expect(hasFacePath(head, BADGE_PATH)).toBe(true);
+    expect(hasFacePath(head, TIE_PATH)).toBe(false);
+    const replies = [...el.querySelectorAll(".mate-chat .msg.agent .msg-who .ui-face")];
+    expect(hasFacePath(replies[0], BADGE_PATH)).toBe(true);
+    expect(hasFacePath(replies[0], TIE_PATH)).toBe(false);
+    expect(hasFacePath(replies[1], TIE_PATH)).toBe(true);
+    expect(hasFacePath(replies[1], BADGE_PATH)).toBe(false);
+    expect(hasFacePath(replies[2], TIE_PATH)).toBe(false);
+    expect(hasFacePath(replies[2], BADGE_PATH)).toBe(false);
   });
 });

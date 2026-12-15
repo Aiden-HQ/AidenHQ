@@ -39,3 +39,11 @@ describe("the run a reply came from", () => {
     expect(ranFor(65)).toBe("1m 5s");
   });
 });
+
+describe("the author's identity", () => {
+  it("carries the agent's key for identity-based faces", () => {
+    const c = { id: "c1", body: "Done", kind: "comment", author: { kind: "agent", name: "Aiden", key: "chief-of-staff" }, untrusted: true, corrected: false, createdAt: at } as never;
+    expect(lineOf(c).authorKey).toBe("chief-of-staff");
+    expect(lineOf({ ...(c as object), author: { kind: "agent", name: "Aiden" } } as never).authorKey).toBeUndefined();
+  });
+});
