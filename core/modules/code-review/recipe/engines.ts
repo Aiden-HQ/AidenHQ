@@ -201,14 +201,16 @@ const headingLevel = (line: string) => HEADING.exec(line)?.[1]?.length;
 /** A code fence's opening marker: its character and run length, so a wider fence closes only on one as wide. */
 const FENCE = /^\s*(`{3,}|~{3,})(.*)$/;
 const titleOf = (text: string) => (/^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text).slice(0, 120);
-/** A path token: no whitespace, markdown punctuation or colon, so `path:line` splits cleanly. */
-const PATH_TOKEN = String.raw`[^\s\x60'"():,;*\[\]{}<>|—–]+`;
+/** One path character: no whitespace, quotes, colon, commas, braces or markdown/table punctuation; parentheses and brackets stay. */
+const PATH_CHARS = String.raw`[^\s\x60'"':,;*<>|—–{}]`;
+/** A path token: no whitespace, so `path:line` splits cleanly. */
+const PATH_TOKEN = String.raw`${PATH_CHARS}+`;
 /** A location at the start of a string: `path`, `path:line`, `path:~line` or `path:~a-b`. */
 const PLAIN_LOCATION = new RegExp(String.raw`^(${PATH_TOKEN})(?::(~?)(\d+)(?:-(\d+))?)?`);
 /** A backticked location: backticks delimit a path that may hold spaces. */
 const BACKTICK_LOCATION = /^`([^`\n]+?)(?::(~?)(\d+)(?:-(\d+))?)?`/;
-/** An anchored location with a line marker whose path may hold spaces (`src/my file.ts:12`). */
-const SPACED_LOCATION = /^([^\s`'"():,;*\[\]{}<>|—–][^`'"():,;*\[\]{}<>|—–]*?):(~?)(\d+)(?:-(\d+))?/;
+/** An anchored location with a line marker whose unbackticked path may hold spaces (`src/my file.ts:12`). */
+const SPACED_LOCATION = new RegExp(String.raw`^(${PATH_CHARS}(?:${PATH_CHARS}| )*?):(~?)(\d+)(?:-(\d+))?`);
 /** Every candidate location token in a line, for a finding after a prose intro. */
 const LOCATION_TOKEN = new RegExp(PATH_TOKEN, "g");
 /** Layout prefixes before a finding: heading, bullet, numbered item or bold label plus bullet. */
@@ -219,8 +221,8 @@ const SEVERITY_FIRST = /^(important|pre_existing|nit)\s*:\s*/i;
 const DASH_SEVERITY = /^\s*[—–-]+\s*(important|pre_existing|nit)(?:\s*(?:[—–-]+|:)\s*(\S.*)|\s*:?\s*)$/i;
 /** The text after a severity-first location: `: text` or `— text`. */
 const COLON_TEXT = /^\s*(?:[—–-]+|:)\s*(\S.*)$/;
-/** A dash-severity tail that begins a finding shape but did not parse. */
-const MALFORMED_SEVERITY = /^\s*[—–-]+\s*(?:important|pre_existing|nit)(?:\s*(?:[—–-]+|:)|$)/i;
+/** An anchored bare location followed by a dash and a severity word, even when the rest is malformed. */
+const NEAR_FINDING = /^\s*[—–-]+\s*(?:important|pre_existing|nit)\b/i;
 
 interface Located {
   path: string;
@@ -266,6 +268,17 @@ function withoutPrefixes(line: string): string {
   }
 }
 
+/** Split a trailing balanced `(...)` off a bare file path so it stays the finding's context. */
+function splitContext(path: string): { path: string; at?: number } {
+  if (!path.endsWith(")")) return { path };
+  let depth = 0;
+  for (let i = path.length - 1; i >= 0; i--) {
+    if (path[i] === ")") depth++;
+    else if (path[i] === "(" && --depth === 0) return i > 0 ? { path: path.slice(0, i), at: i } : { path };
+  }
+  return { path };
+}
+
 /** A `path`, `path:line` or `path:~a-b` at `at`, with optional backticks around the whole location. */
 function locationAt(s: string, at: number): Located | undefined {
   if (s[at] === "`") {
@@ -278,26 +291,45 @@ function locationAt(s: string, at: number): Located | undefined {
   const m = PLAIN_LOCATION.exec(s.slice(at));
   if (!m) return undefined;
   let path = m[1]!;
+  let end = at + m[0].length;
   if (!m[3]) {
-    // Trailing sentence punctuation is not part of a bare file path.
+    // Trailing sentence punctuation is not part of a bare file path; a trailing parenthetical stays the context.
     path = path.replace(/[.,;!?]+$/, "");
+    const cut = splitContext(path);
+    path = cut.path;
+    if (cut.at !== undefined) end = at + cut.at;
   }
   if (!path) return undefined;
   const start = m[3] !== undefined ? Number(m[3]) : 1;
   const stop = m[4] !== undefined ? Number(m[4]) : undefined;
-  return { path, line: start, ...(stop !== undefined && stop > start ? { end_line: stop } : {}), hasLine: m[3] !== undefined, backticked: false, end: at + m[0].length };
+  return { path, line: start, ...(stop !== undefined && stop > start ? { end_line: stop } : {}), hasLine: m[3] !== undefined, backticked: false, end };
 }
 
-/** A location whose line marker lets its unbackticked path hold spaces; every space-separated piece must look like a path. */
-function spacedLocation(s: string, at: number): Located | undefined {
+const pathChunk = (c: string) => c.includes("/") || c.includes("[") || c.includes("(") || /\.[A-Za-z0-9_-]+$/.test(c);
+
+/** A location whose line marker lets its unbackticked path hold spaces; an anchored line may start with one plain word (`my file.ts`). */
+function spacedLocation(s: string, at: number, anchored = false): Located | undefined {
   const m = SPACED_LOCATION.exec(s.slice(at));
   if (!m) return undefined;
   const path = m[1]!;
   const chunks = path.split(" ");
-  if (!chunks.every((c) => c && (c.includes("/") || /\.[A-Za-z0-9_-]+$/.test(c)))) return undefined;
+  if (!chunks.every(Boolean)) return undefined;
+  if (anchored) {
+    const plain = chunks.filter((c) => !pathChunk(c));
+    if (plain.length > 1 || (plain.length === 1 && chunks.some((c) => c.includes("/")))) return undefined;
+  } else if (!chunks.every(pathChunk)) return undefined;
   const start = Number(m[3]);
   const stop = m[4] !== undefined ? Number(m[4]) : undefined;
   return { path, line: start, ...(stop !== undefined && stop > start ? { end_line: stop } : {}), hasLine: true, backticked: false, end: at + m[0].length };
+}
+
+/** A location at `at`: its no-space or backticked form first, then its spaced form when they differ. */
+function locationCandidates(s: string, at: number, anchored: boolean): Located[] {
+  const plain = locationAt(s, at);
+  const spaced = spacedLocation(s, at, anchored);
+  if (plain && spaced && (plain.path !== spaced.path || plain.end !== spaced.end)) return [plain, spaced];
+  const only = plain ?? spaced;
+  return only ? [only] : [];
 }
 
 /** Whether `at` lies inside a double-quoted string on the line, so JSON string contents never read as findings. */
@@ -333,17 +365,19 @@ function parseAnchored(line: string): ParsedFinding | undefined {
   const rest = withoutPrefixes(line);
   const first = SEVERITY_FIRST.exec(rest);
   if (first) {
-    const location = spacedLocation(rest, first[0].length) ?? locationAt(rest, first[0].length);
-    if (!location) return undefined;
-    const c = contextAt(rest, location.end);
-    const text = COLON_TEXT.exec(rest.slice(c.at))?.[1]?.trim();
-    return text ? { location, severity: first[1]!.toLowerCase(), context: c.context, text } : undefined;
+    for (const location of locationCandidates(rest, first[0].length, true)) {
+      const c = contextAt(rest, location.end);
+      const text = COLON_TEXT.exec(rest.slice(c.at))?.[1]?.trim();
+      if (text) return { location, severity: first[1]!.toLowerCase(), context: c.context, text };
+    }
+    return undefined;
   }
-  const location = spacedLocation(rest, 0) ?? locationAt(rest, 0);
-  if (!location) return undefined;
-  const c = contextAt(rest, location.end);
-  const tail = DASH_SEVERITY.exec(rest.slice(c.at));
-  return tail ? { location, severity: tail[1]!.toLowerCase(), context: c.context, text: tail[2]?.trim() } : undefined;
+  for (const location of locationCandidates(rest, 0, true)) {
+    const c = contextAt(rest, location.end);
+    const tail = DASH_SEVERITY.exec(rest.slice(c.at));
+    if (tail) return { location, severity: tail[1]!.toLowerCase(), context: c.context, text: tail[2]?.trim() };
+  }
+  return undefined;
 }
 
 /** Every location candidate after a prose intro on a line, in order. */
@@ -352,8 +386,13 @@ function* introLocations(rest: string): Generator<Located> {
     const backticked = m.index > 0 && rest[m.index - 1] === "`";
     const at = backticked ? m.index - 1 : m.index;
     if (insideQuotes(rest, at)) continue;
-    const location = backticked ? locationAt(rest, at) ?? locationAt(rest, m.index) : spacedLocation(rest, m.index) ?? locationAt(rest, m.index);
-    if (location && fileLike(location)) yield location;
+    let yielded = false;
+    for (const location of locationCandidates(rest, at, false)) {
+      if (!fileLike(location)) continue;
+      yielded = true;
+      yield location;
+    }
+    if (backticked && !yielded) for (const location of locationCandidates(rest, m.index, false)) if (fileLike(location)) yield location;
   }
 }
 
@@ -376,19 +415,18 @@ function unreadableLine(line: string): boolean {
   const rest = withoutPrefixes(line);
   const first = SEVERITY_FIRST.exec(rest);
   if (first) {
-    const location = spacedLocation(rest, first[0].length) ?? locationAt(rest, first[0].length);
-    if (!location) return false;
-    const c = contextAt(rest, location.end);
-    return fileLike(location) && /^\s*(?:[—–-]+|:)?\s*$/.test(rest.slice(c.at));
+    return locationCandidates(rest, first[0].length, true).some((location) => {
+      const c = contextAt(rest, location.end);
+      return fileLike(location) && /^\s*(?:[—–-]+|:)?\s*$/.test(rest.slice(c.at));
+    });
   }
-  const anchored = spacedLocation(rest, 0) ?? locationAt(rest, 0);
-  if (anchored) {
-    const c = contextAt(rest, anchored.end);
-    if (MALFORMED_SEVERITY.test(rest.slice(c.at))) return true;
+  for (const location of locationCandidates(rest, 0, true)) {
+    const c = contextAt(rest, location.end);
+    if (NEAR_FINDING.test(rest.slice(c.at))) return true;
   }
   for (const location of introLocations(rest)) {
     const c = contextAt(rest, location.end);
-    if (MALFORMED_SEVERITY.test(rest.slice(c.at))) return true;
+    if (NEAR_FINDING.test(rest.slice(c.at))) return true;
   }
   return false;
 }

@@ -342,8 +342,14 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.deepEqual(skillFindings("b.js:4 - Important: a second one", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "b.js", 4, "a second one"]], "the colon form after a dash is a finding");
   // Paths with spaces stay whole, in backticks or after prose.
   assert.deepEqual(skillFindings("- src/my file.ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["src/my file.ts", 12, "Broken."]], "a path with a space stays whole");
+  assert.deepEqual(skillFindings("my file.ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["my file.ts", 12, "Broken."]], "a root-level path with a space stays whole");
   assert.deepEqual(skillFindings("- `src/my file.ts:~12-14` — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line, f.end_line]), [["src/my file.ts", 12, 14]], "a backticked path with a space keeps its range");
   assert.deepEqual(skillFindings("I read src/my file.ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line]), [["src/my file.ts", 12]], "a path with a space after prose stays whole");
+  assert.deepEqual(skillFindings("- src/a(b).ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line]), [["src/a(b).ts", 12]], "parentheses in an anchored path stay in it");
+  assert.deepEqual(skillFindings("- app/[id]/page.tsx:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line]), [["app/[id]/page.tsx", 12]], "brackets in an anchored path stay in it");
+  assert.deepEqual(skillFindings("- app/[id]/page.tsx — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line]), [["app/[id]/page.tsx", 1]], "a file-only path with brackets stays whole");
+  assert.deepEqual(skillFindings("- src/a.ts(doWork) — nit — Fix it.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["src/a.ts", 1, "(doWork) Fix it."]], "a parenthetical right after a bare file path stays the context");
+  assert.deepEqual(skillFindings("- core/src/loop/tools/fleet.ts (see foo:12) — nit — Fix it.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["core/src/loop/tools/fleet.ts", 1, "(see foo:12) Fix it."]], "a line marker inside the parenthetical context stays in it");
   // JSON string data is never read as a finding line, in an unfenced or fenced JSON answer.
   const jsonShape = [{ file: "a.js", line: 2, summary: "src/b.ts:4 — important — Example is broken", severity: "nit" }];
   assert.deepEqual(skillFindings(JSON.stringify(jsonShape), (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["nit", "a.js", 2, "src/b.ts:4 — important — Example is broken"]], "an unfenced JSON answer keeps its fields when a summary looks like a finding line");
@@ -357,6 +363,9 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   const mixedIntro = skillFindings("a.js:2 — important — Off by one.\nFindings: src/b.ts:5 — important —", (p) => p);
   assert.deepEqual(mixedIntro?.findings.map((f) => [f.path, f.line]), [["a.js", 2]], "a prose-intro line it can't read is kept beside the readable one");
   assert.equal(mixedIntro?.incomplete, "1 unreadable finding in Claude Code's answer", "a malformed prose-intro finding is marked incomplete");
+  const looseTail = skillFindings("a.js:2 — important — Off by one.\nb.js:4 — important something wrong", (p) => p);
+  assert.equal(looseTail?.incomplete, "1 unreadable finding in Claude Code's answer", "a malformed anchored severity tail beside a readable finding is marked incomplete");
+  assert.equal(skillFindings("b.js:4 — important something wrong", (p) => p), undefined, "a malformed anchored severity tail alone still fails the run");
   assert.equal(skillFindings("src/a.ts:3 (doWork) — important", (p) => p), undefined, "a located line with only a parenthetical context and no explanation is not a finding");
   const contextOnly = skillFindings("a.js:2 — important — Off by one.\nsrc/a.ts:3 (doWork) — important", (p) => p);
   assert.equal(contextOnly?.incomplete, "1 unreadable finding in Claude Code's answer", "a context-only finding beside a readable one is marked incomplete");
