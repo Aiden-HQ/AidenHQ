@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import type { RowsQuery } from "./source-probe.ts";
 
-// A bounded read: a fleet list holds at most LIMIT rows, oldest first, and says when it was cut (`more`).
+// A bounded read: a fleet list holds at most LIMIT rows, oldest first unless the list says otherwise, and says when it was cut (`more`).
 
 /** The most rows a fleet list holds. */
 export const LIMIT = 20;

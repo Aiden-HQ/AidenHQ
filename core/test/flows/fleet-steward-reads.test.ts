@@ -265,10 +265,10 @@ test("fleet_status's dead_events (poison until replayed, refused effects and ite
   await d("source", "github:acct:feed:o/x", "invalid_item", "8 days");
   await d("subscription", "subscription:s3", "refused", "1 hour");
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-  expect(s.dead_events.items.map((r) => [r.subject, r.outcome, r.count])).toEqual([["subscription:s1", "poison", 1], ["github:acct:feed:o/r", "invalid_item", 1], ["subscription:s3", "refused", 1]]);
+  expect(s.dead_events.items.map((r) => [r.subject, r.outcome, r.count])).toEqual([["subscription:s3", "refused", 1], ["github:acct:feed:o/r", "invalid_item", 1], ["subscription:s1", "poison", 1]]);
   // One row per subject and outcome: a second poisoned event of s1 counts.
   await d("subscription", "subscription:s1", "poison", "29 days");
-  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items[0]).toMatchObject({ subject: "subscription:s1", outcome: "poison", count: 2, why: "boom" });
+  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items.find((r) => r.subject === "subscription:s1")).toMatchObject({ outcome: "poison", count: 2, why: "boom" });
   // A routine subscription stopped behind a retention gap is listed from the gap; one reading is not (the consumer keeps a
   // live one at the head, so its lag rule is the same read: the oldest unread event's age).
   const a = await w.agent("a");
@@ -277,6 +277,29 @@ test("fleet_status's dead_events (poison until replayed, refused effects and ite
   await d("subscription", `subscription:${stopped}`, "window_expired", "20 minutes");
   const later = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
   expect(later.routine_lag.items.map((r) => [r.routine, r.state])).toEqual([["a.stopped", "behind"]]);
+}, 60_000);
+
+test("fleet_status's dead_events caps at the 20 groups with the newest occurrence, keeping each group's since and summed count", async () => {
+  w = await world();
+  const now = new Date("2026-12-10T04:30:00Z");
+  const HOUR_MS = 3_600_000;
+  const at = (msAgo: number) => new Date(now.getTime() - msAgo);
+  const d = (subject: string, outcome: string, when: Date, why: string) =>
+    w!.q(
+      `insert into core.dispositions (workspace_id, subject_kind, subject, position, outcome, why, at, resolved_at) values ($1, 'subscription', $2, 42, $3, $4, $5, null)`,
+      [w!.ws, subject, outcome, why, when],
+    );
+  // 21 groups at distinct ages, plus one whose condition began 50 days ago and occurred again 5 minutes ago.
+  for (let i = 1; i <= 21; i++) await d(`subscription:g${i}`, "poison", at(i * HOUR_MS), "boom");
+  await d("subscription:revived", "poison", at(50 * 24 * HOUR_MS), "old");
+  await d("subscription:revived", "poison", at(5 * 60_000), "new");
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.dead_events.more).toBe(true);
+  expect(s.dead_events.items).toHaveLength(20);
+  const subjects = s.dead_events.items.map((r) => r.subject);
+  expect(subjects).toEqual(["subscription:revived", ...Array.from({ length: 19 }, (_, i) => `subscription:g${i + 1}`)]);
+  expect(subjects).not.toContain("subscription:g21");
+  expect(s.dead_events.items[0]).toEqual({ subject: "subscription:revived", reader: null, outcome: "poison", count: 2, why: "new", since: at(50 * 24 * HOUR_MS) });
 }, 60_000);
 test("fleet_status feed_lag: a module subscription whose events have waited over 10 minutes and one retention overtook are listed; a current one is quiet", async () => {
   w = await world();
