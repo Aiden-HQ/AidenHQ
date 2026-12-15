@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boardPart } from "../../src/board/index.ts";
-import { TaskId } from "../../src/kinds/index.ts";
-import { close, comment, createTask } from "../../src/work/index.ts";
+import { AttemptId, TaskId, type Actor } from "../../src/kinds/index.ts";
+import { BUCKETS, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -297,4 +297,94 @@ test("task_list holds up to 200 tasks and pages with a cursor; task_get shows ma
     if (!cursor) break;
   }
   expect(seen.size).toBe(120);
+}, 120_000);
+
+test("task_list filters the owner's Board buckets, shows queue metadata and pages the filtered list", async () => {
+  const l = (w = await fresh());
+  const rhea = await l.agent("rhea");
+  const other = await l.agent("other");
+  type BoardBucket = (typeof BUCKETS)[number];
+  const makeOwner = async (title: string, o: { by?: Actor; filedBy?: string; bucket?: BoardBucket; planOn?: string } = {}) => {
+    const id = await l.tx((x) =>
+      createTask(x, {
+        title,
+        assignee: { user: l.ownerId },
+        by: o.by ?? l.owner,
+        authority: "owner",
+        ...(o.filedBy ? { filedBy: o.filedBy } : {}),
+      }),
+    );
+    if (o.bucket !== undefined) await l.q("update core.tasks set bucket = $2 where id = $1", [id, o.bucket]);
+    if (o.planOn !== undefined) await l.q("update core.tasks set plan_on = $2::date where id = $1", [id, o.planOn]);
+    return id;
+  };
+
+  const fromIntake = await makeOwner("New from Intake", { by: { kind: "system" }, filedBy: "intake" });
+  const fromSystem = await makeOwner("New from system", { by: { kind: "system" } });
+  const fromSchedule = await makeOwner("New from schedule", { by: { kind: "schedule", schedule: "test-routine" } });
+  const fromAgent = await makeOwner("New from agent", { by: { kind: "agent", agent: other, attempt: AttemptId.parse("filed-by-test") } });
+  const fromOwner = await ownerTask(l, "New from owner");
+  const triage = [fromIntake, fromSystem, fromSchedule, fromAgent, fromOwner];
+  for (let i = 0; i < 200; i++) triage.push(await ownerTask(l, `New queue item ${i} ${"x".repeat(120)}`));
+  await l.q("update core.tasks set created_at = '2026-12-14T22:30:00Z'::timestamptz where id = $1", [fromIntake]);
+
+  const todayByPlan = await makeOwner("Planned today", { bucket: "later", planOn: "2020-01-01" });
+  const todayColumn = await makeOwner("Today column", { bucket: "today" });
+  const tomorrow = await makeOwner("Tomorrow column", { bucket: "tomorrow" });
+  const later = await makeOwner("Later future", { bucket: "later", planOn: "2099-01-01" });
+  const backlog = await makeOwner("Backlog column", { bucket: "backlog" });
+  const agentWork = await agentTask(l, other, { title: "Agent work" });
+  await l.q("update core.tasks set labels = array['agent-check'] where id = $1", [agentWork]);
+
+  const lines: string[] = [];
+  const seen = new Set<number>();
+  let cursor: string | undefined;
+  for (let page = 0; page < 30; page++) {
+    const r = await run(l, rhea, () => agentTask(l, rhea), ["task_list", cursor ? { bucket: "triage", cursor } : { bucket: "triage", all: true, limit: 200 }]);
+    const text = r.out[0] ?? "";
+    for (const line of text.split("\n")) {
+      const match = /^#(\d+) \[/.exec(line);
+      if (!match) continue;
+      seen.add(Number(match[1]));
+      lines.push(line);
+    }
+    cursor = /More: call again with cursor (\d+\.\d+\.all)/.exec(text)?.[1];
+    if (!cursor) break;
+  }
+  expect(cursor).toBeUndefined();
+  expect(seen.size).toBe(triage.length);
+  for (const id of triage) expect(seen.has(await numberOf(l, id))).toBe(true);
+  for (const id of [todayByPlan, todayColumn, tomorrow, later, backlog, agentWork]) expect(seen.has(await numberOf(l, id))).toBe(false);
+  for (const line of lines) expect(line).toMatch(/bucket=triage assignee=owner filer=\S+ created=\d{4}-\d{2}-\d{2}/);
+  const line = (needle: string) => lines.find((l) => l.includes(needle)) ?? "";
+  expect(line("New from Intake")).toContain("bucket=triage assignee=owner filer=intake created=2026-12-15");
+  expect(line("New from system")).toContain("filer=system");
+  expect(line("New from schedule")).toContain("filer=schedule");
+  expect(line("New from agent")).toContain("filer=other");
+  expect(line("New from owner")).toContain("filer=owner");
+
+  const buckets = await run(
+    l,
+    rhea,
+    () => agentTask(l, rhea),
+    ["task_list", { bucket: "today" }],
+    ["task_list", { bucket: "later" }],
+    ["task_list", { bucket: "tomorrow" }],
+    ["task_list", { bucket: "backlog" }],
+    ["task_list", { label: "agent-check" }],
+    ["task_list", { bucket: "tomorrow", all: true, limit: 1 }],
+  );
+  expect(buckets.out[0]).toContain("Planned today");
+  expect(buckets.out[0]).toContain("Today column");
+  expect(buckets.out[0]).toContain("bucket=today assignee=owner");
+  expect(buckets.out[0]).not.toContain("Later future");
+  expect(buckets.out[0]).not.toContain("New from Intake");
+  expect(buckets.out[1]).toContain("Later future");
+  expect(buckets.out[1]).not.toContain("Planned today");
+  expect(buckets.out[2]).toContain("Tomorrow column");
+  expect(buckets.out[3]).toContain("Backlog column");
+  expect(buckets.out[4]).toContain("bucket=none assignee=other filer=owner");
+  expect(buckets.out[4]).toContain("Agent work");
+  expect(buckets.out[5]).toContain("Tomorrow column");
+  expect(buckets.out[5]).not.toContain("cursor");
 }, 120_000);

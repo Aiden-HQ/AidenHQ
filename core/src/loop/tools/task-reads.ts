@@ -1,17 +1,26 @@
 import { z } from "zod";
 import type { RunLogPage, RunLogView } from "../../sandbox/index.ts";
 import { setBySql } from "../../store/index.ts";
+import { dayIn, zoneOr } from "../../schedule/index.ts";
 import { cap, head, stripHidden } from "../fence.ts";
 import { error, ok, type Handlers, LIST_MAX } from "../core-kit.ts";
 import { LIST_LIMIT_MAX } from "../../tool-rows/index.ts";
-import { CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
+import { CLOSED_TASK, OPEN_TASK, OWNER_AUTHOR_SQL } from "../../kinds/index.ts";
+import { BUCKETS, taskBucketSql } from "../../work/index.ts";
 
 // Reading tasks: the team, the task list, one task with its comments and runs, a run's logs and a search. Each read is the
 // call's journaled step, so a replay sees the same answer.
 
-// `task_list`: the whole list holds `limit` tasks (default 100, at most 200), read in pages of about 4,000 characters, whole tasks.
+// `task_list`: the list holds `limit` tasks (default 100, at most 200), read in pages of about 4,000 characters, whole tasks; with `all: true`, `limit` caps each page and the cursor continues to the end.
 const LIST_DEFAULT = 100;
 const LIST_PAGE_CHARS = 4_000;
+const BucketRow = z.enum(BUCKETS);
+const TaskMetaRow = z.object({ bucket: BucketRow.nullable(), assignee: z.string(), filer: z.string(), created_at: z.date() });
+const taskMeta = (r: { bucket: string | null; assignee: string; filer: string; created: string }) =>
+  `bucket=${r.bucket ?? "none"} assignee=${r.assignee} filer=${r.filer} created=${r.created}`;
+const ASSIGNEE_SQL = (agent: string) => `case when t.assignee_user_id is not null then 'owner' else coalesce(${agent}.key, 'none') end`;
+const FILER_SQL = (agent: string) => `case when t.filed_by is not null then t.filed_by when ${OWNER_AUTHOR_SQL("t.created_by")} then 'owner' when t.created_by->>'kind' = 'agent' then coalesce(${agent}.key, 'agent') when t.created_by->>'kind' = 'system' then 'system' when t.created_by->>'kind' = 'schedule' then 'schedule' else coalesce(nullif(t.created_by->>'kind', ''), 'unknown') end`;
+const ListRow = TaskMetaRow.extend({ number: z.coerce.number(), title: z.string(), status: z.string(), due_at: z.date().nullable() });
 // `task_get`'s runs: the latest few, newest first, each one line (a run's reason cut short).
 const TASK_RUNS = 5;
 const RunRow = z.object({ id: z.string(), started_at: z.date(), ended_at: z.date().nullable(), state: z.string(), why: z.string().nullable(), key: z.string() });
@@ -59,33 +68,44 @@ export const TASK_READS = {
     return ok(z.array(z.object({ key: z.string(), name: z.string(), description: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}${r.description ? ` (${r.description})` : ""}`).join("\n") || "No agents.");
   },
   task_list: async ({ e, a, ws, read }, p) => {
-    // Newest first by number, which never changes: a cursor is the last number served and how many of `limit` are left.
-    const at = p.cursor === undefined ? null : /^(\d{1,15})\.(\d{1,3})$/.exec(p.cursor);
+    // Newest first by number, which never changes: a cursor is the last number served and the rest of the list (or the page size with `all`).
+    const at = p.cursor === undefined ? null : /^(\d{1,15})\.(\d{1,3})(\.all)?$/.exec(p.cursor);
     if (p.cursor !== undefined && !at) return error("bad_cursor", "cursor is not one from a task_list `more` note: pass it back unchanged, or leave it out to read the list from its top");
     const before = at ? Number(at[1]) : null;
+    const all = at?.[3] !== undefined || p.all === true;
     const left = at ? Number(at[2]) : (p.limit ?? LIST_DEFAULT);
     if (left < 1 || left > LIST_LIMIT_MAX) return error("bad_cursor", "cursor is not one from a task_list `more` note: pass it back unchanged, or leave it out to read the list from its top");
+    const zone = zoneOr(e.facts().timezone);
+    const today = dayIn(zone, e.now());
     const rows = await read(async (tx) => {
       const due = p.due === true;
       const { rows } = await tx.query(
-        `select t.number, t.title, t.status, least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at from core.tasks t
+        `select t.number, t.title, t.status, t.created_at, ${taskBucketSql("t", "$10")} as bucket, ${ASSIGNEE_SQL("aa")} as assignee, ${FILER_SQL("ca")} as filer,
+           least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at
+         from core.tasks t
+         left join core.agents aa on aa.workspace_id = t.workspace_id and aa.id = t.assignee_agent_id
+         left join core.agents ca on ca.workspace_id = t.workspace_id and ca.id::text = t.created_by->>'agent'
          left join core.pending pe on pe.workspace_id = t.workspace_id and pe.task_id = t.id and pe.agent_id = t.assignee_agent_id
          left join lateral (select min(due_at) as due_at from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.agent_id = $3 and k.agent_id = t.assignee_agent_id and k.due_at > $5) k on true
          where t.workspace_id = $1 and (case when $7::timestamptz is null then ${OPEN_TASK("t")} else t.status = 'done' and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.done' and l.at >= $7) end)
            and ($2::boolean is not true or t.assignee_agent_id = $3)
            and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
            and ($6::text is null or $6 = any(t.labels))
+           and ($11::text is null or ${taskBucketSql("t", "$10")} = $11)
            and ($8::bigint is null or t.number < $8)
          order by t.number desc limit $9`,
-        [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null, before, left + 1],
+        [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null, before, left + 1, today, p.bucket ?? null],
       );
-      return rows.map((r) => ({ number: Number(r.number), title: String(r.title), status: String(r.status), due: r.due_at instanceof Date ? r.due_at.toISOString() : null }));
+      return rows.map((raw) => {
+        const r = ListRow.parse(raw);
+        return { number: r.number, title: r.title, status: r.status, bucket: r.bucket, assignee: r.assignee, filer: r.filer, created: dayIn(zone, r.created_at), due: r.due_at ? r.due_at.toISOString() : null };
+      });
     });
     const inList = rows.slice(0, left);
     const page: string[] = [];
     let size = 0;
     for (const r of inList) {
-      const line = `#${r.number} [${r.status}]${r.due ? ` due ${r.due}` : ""} ${r.title}`;
+      const line = `#${r.number} [${r.status}] ${taskMeta(r)}${r.due ? ` due ${r.due}` : ""} ${r.title}`;
       size += line.length + 1;
       if (page.length && size > LIST_PAGE_CHARS) break;
       page.push(line);
@@ -93,28 +113,41 @@ export const TASK_READS = {
     if (!page.length) return ok("No tasks.");
     const rest = left - page.length;
     // More inside the limit: the cursor. The limit reached with more behind it: say so, so a short list is not taken for the whole.
-    const note =
-      page.length < inList.length
+    // With `all`: every page with more behind names the cursor, so following it reads the whole list past the limit.
+    const note = all
+      ? rows.length > page.length
+        ? `\n\nMore: call again with cursor ${inList[page.length - 1]?.number}.${left}.all for the next page.`
+        : ""
+      : page.length < inList.length
         ? `\n\nMore: call again with cursor ${inList[page.length - 1]?.number}.${rest} for the next page.`
         : rows.length > left
           ? `\n\nThe list holds more than its limit: pass a larger \`limit\` (at most ${LIST_LIMIT_MAX}) or a \`label\` to narrow it.`
           : "";
     return ok(page.join("\n") + note);
   },
-  task_get: async ({ a, ws, read }, p) => {
+  task_get: async ({ e, a, ws, read }, p) => {
+    const zone = zoneOr(e.facts().timezone);
+    const today = dayIn(zone, e.now());
     const out = await read(async (tx) => {
       const { rows } = await tx.query(
-        `select t.id, t.number, t.title, t.body, t.status, t.owner_decision, exists (select 1 from core.agents m where m.workspace_id = t.workspace_id and m.settler and m.enabled and m.reports_to = t.assignee_agent_id) as owner_decision_route, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
+        `select t.id, t.number, t.title, t.body, t.status, t.created_at, ${taskBucketSql("t", "$4")} as bucket, ${ASSIGNEE_SQL("aa")} as assignee, ${FILER_SQL("ca")} as filer, t.owner_decision,
+           exists (select 1 from core.agents m where m.workspace_id = t.workspace_id and m.settler and m.enabled and m.reports_to = t.assignee_agent_id) as owner_decision_route,
+           t.assignee_agent_id::text as assignee_id, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
            array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
            (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
             where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs,
            ${setBySql("t.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by
-         from core.tasks t left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
+         from core.tasks t
+         left join core.agents aa on aa.workspace_id = t.workspace_id and aa.id = t.assignee_agent_id
+         left join core.agents ca on ca.workspace_id = t.workspace_id and ca.id::text = t.created_by->>'agent'
+         left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
          left join core.schedules s on s.workspace_id = t.workspace_id and s.id = t.schedule_id
          where t.workspace_id = $1 and (($2::bigint is null and t.id = $3) or t.number = $2)`,
-        [ws, p.task ?? null, a.task],
+        [ws, p.task ?? null, a.task, today],
       );
       if (!rows[0]) return null;
+      const metaRow = TaskMetaRow.parse(rows[0]);
+      const meta = taskMeta({ bucket: metaRow.bucket, assignee: metaRow.assignee, filer: metaRow.filer, created: dayIn(zone, metaRow.created_at) });
       // Newest first, as the reply budget keeps the newest; `since`/`after` read forward instead, in (at, id) order, so a page
       // boundary between comments of one instant neither skips nor repeats one.
       const forward = p.since !== undefined || p.after !== undefined;
@@ -135,11 +168,11 @@ export const TASK_READS = {
       // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
       const who = (r: Record<string, unknown>) => {
         const author = z.object({ kind: z.string(), agent: z.string().optional(), connection: z.string().optional() }).parse(r.author);
-        if (author.kind === "agent") return author.agent === rows[0]?.assignee ? "the assignee" : `agent ${String(r.agent ?? "unknown")}`;
+        if (author.kind === "agent") return author.agent === rows[0]?.assignee_id ? "the assignee" : `agent ${String(r.agent ?? "unknown")}`;
         return r.authority === "owner" && (author.kind === "user" || author.kind === "connector") ? "the owner" : author.kind === "connector" ? `via ${author.connection ?? "?"}` : author.kind;
       };
       return {
-        head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${rows[0].owner_decision ? (rows[0].owner_decision_route ? "\nOwner decision: the Steward marked this task so an ask with no `owner` class reaches the owner." : "\nOwner decision: the Steward marked this task, but it is not assigned to the agent the Steward reports to, so an ask here goes back to the Steward.") : ""}${
+        head: `#${rows[0].number} [${rows[0].status}] ${meta} ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${rows[0].owner_decision ? (rows[0].owner_decision_route ? "\nOwner decision: the Steward marked this task so an ask with no `owner` class reaches the owner." : "\nOwner decision: the Steward marked this task, but it is not assigned to the agent the Steward reports to, so an ask here goes back to the Steward.") : ""}${
           // The markers it carries (source:..., idempotency keys): where its item came from, and what task_search finds it by.
           markerLine(z.array(z.string()).parse(rows[0].markers))
         }${

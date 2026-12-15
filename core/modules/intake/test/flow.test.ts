@@ -5,6 +5,7 @@
 // undecided is asked again. A `waiting` outcome files the owner's obligation.
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
 import { append } from "../../../src/events/index.ts";
 import { AgentId, AttemptId, TaskId, type Actor } from "../../../src/kinds/index.ts";
 import { assign, close, createTask } from "../../../src/work/index.ts";
@@ -60,9 +61,12 @@ test("intake files once per conversation across a restart", async () => {
   // The judgment run is held to its routine's tools: it decides through intake_decide and can file no task of its own, so one
   // message is one filing (Intake's, under the item's key), never a second from the run's task_create.
   const [scope] = await h.q("select tools from core.tasks where id = $1", [standing[0]?.task_id]);
-  expect(scope?.tools).toEqual(expect.arrayContaining(["intake.intake_decide", "intake.intake_items", "core.task_close"]));
+  expect(scope?.tools).toEqual(expect.arrayContaining(["intake.intake_decide", "intake.intake_items", "intake.intake_rule_add", "intake.intake_rule_undo", "core.task_close", "core.task_schedule"]));
   expect(scope?.tools).not.toEqual(expect.arrayContaining(["core.task_create"]));
   expect(scope?.tools).not.toEqual(expect.arrayContaining(["core.task_assign"]));
+  const [inbox] = await h.q("select id from core.agents where key = 'inbox-agent'");
+  const intakeGrants = (await h.q("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'intake'", [h.ws, inbox?.id])).map((r) => String(r.tool));
+  expect(intakeGrants).toEqual(expect.arrayContaining(["intake_rule_add", "intake_rule_undo"]));
   // The agent loads Intake's own skills only: the shared filing skills (owner-triage, delegate-work) stay out.
   const [agent] = await h.q("select skills from core.agents where key = 'inbox-agent'");
   expect(agent?.skills).toContain("intake.triage");
@@ -228,6 +232,22 @@ const call = async (x: IW, tool: string, args: unknown, ref: Ref) => {
 const item = (id: string) => `google_workspace:owner@example.com:${id}`;
 // The judgment asks on Intake's standing task: inputs its subscriber enqueued, with the authority they carry.
 const asks = (x: IW) => x.q("select i.authority from core.inputs i join core.subscriptions s on s.task_id = i.task_id where s.routine = 'intake.intake-work' and i.body->'body'->>'kind' = 'intake.judgment' order by i.revision");
+
+test("owner-authority Intake runs can add and undo ignore rules; external runs are refused", async () => {
+  h = await intakeWorld();
+  const x = h;
+  const key = "slack|resource|C_IGNORE";
+  const external = runRef(x);
+  expect(await call(x, "intake_rule_add", { key }, external)).toEqual({ error: expect.stringContaining("intake_rule_add is the owner's") });
+  expect(await rows(x, "select 1 from intake.rules where key = $1", [key])).toEqual([]);
+  const owner = runRef(x, { authority: "owner" });
+  const added = z.object({ id: z.number() }).parse(await call(x, "intake_rule_add", { key }, owner));
+  const id = added.id;
+  expect(await rows(x, "select action, key from intake.rules where id = $1", [id])).toEqual([{ action: "drop", key }]);
+  expect(await call(x, "intake_rule_undo", { id }, external)).toEqual({ error: expect.stringContaining("intake_rule_undo is the owner's") });
+  expect(await call(x, "intake_rule_undo", { id }, owner)).toEqual({ removed: id });
+  expect(await rows(x, "select 1 from intake.rules where id = $1", [id])).toEqual([]);
+});
 
 test("the dispatcher asks once per authority class: the owner's own items with the owner's authority, the others external", async () => {
   h = await intakeWorld();

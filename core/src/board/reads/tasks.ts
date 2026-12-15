@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { askForm, type UserId, type WorkspaceId, CLOSED_TASK, FAILED, OPEN_TASK } from "../../kinds/index.ts";
 import { isEnvelope, openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
+import { taskBucket } from "../../work/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { Registry } from "../../modhost/index.ts";
 import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type Lineage, type LineageRow, type SpendNow, type WorkCard } from "../contract.ts";
@@ -88,10 +89,8 @@ export const CARD = cardSql(false);
 
 type Ctx = { today: string; labels: Map<string, string> };
 
-const bucketOf = (r: Row, today: string): Bucket | null => (r.assignee_user_id ? (r.plan_on && r.plan_on <= today ? "today" : (r.bucket ?? "triage")) : null);
-
 export function cardOf(r: Row, c: Ctx): Card {
-  const bucket = bucketOf(r, c.today);
+  const bucket = taskBucket(r, c.today);
   const carried = bucket === "today" && r.bucket_since ? workdaysBetween(r.bucket_since, c.today) : 0;
   return {
     id: r.id,
@@ -207,7 +206,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     `order by t.updated_at desc limit ${WORK_MAX}`,
   );
   const buckets: Board["buckets"] = { triage: [], today: [], tomorrow: [], later: [], backlog: [] };
-  for (const r of mine) buckets[bucketOf(r, today) ?? "triage"].push(cardOf(r, c));
+  for (const r of mine) buckets[taskBucket(r, today) ?? "triage"].push(cardOf(r, c));
   const people = await tx.query("select key, id, name, model, enabled, internal, description, module from core.agents where workspace_id = $1 order by name", [i.ws]);
   const owner = await tx.query("select name from core.users where workspace_id = $1 and id = $2", [i.ws, i.user]);
   const assignees: Assignee[] = [
@@ -396,7 +395,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   return {
     ...cardOf(r, c),
     description: r.body ?? "",
-    bucket: bucketOf(r, c.today),
+    bucket: taskBucket(r, c.today),
     lane,
     failed: r.failed,
     comments: comments.rows.map((x) => {

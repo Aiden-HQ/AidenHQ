@@ -1,4 +1,4 @@
-export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep, snooze, tips, type Plan } from "./board.ts";
+export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep, snooze, taskBucket, taskBucketSql, tips, type Plan } from "./board.ts";
 export { annotateClosedTasks } from "./stale-refs.ts";
 export { askNotice, attemptHandler, ONE_RUN, boxAttempt, itemOwner, type AttemptBody, type AttemptCtx, type ReplyTarget, type Unfinished } from "./attempt.ts";
 export { agentReview, connectionGrants, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
