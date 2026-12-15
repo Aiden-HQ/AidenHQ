@@ -302,7 +302,11 @@ test("a pin of a local module whose direct commit holds a binary file is refused
 
 test("two git caches over one directory never fetch the same repository together", async () => {
   const { dir, remotes } = await instanceRepo({});
-  const caches = [0, 1].map(() => gitCache(dir, codeHostFor({ local: localCodeHost(remotes) })));
+  const codeHost = codeHostFor({ local: localCodeHost(remotes) });
+  const first = gitCache(dir, codeHost);
+  // Waiting for the first fetch to go idle before constructing the second cache covers queue-map eviction.
+  expect((await first.fetch("local/instance")).defaultBranch).toBe("main");
+  const caches = [first, gitCache(dir, codeHost)];
   const fetched = await Promise.all(Array.from({ length: 12 }, (_, i) => caches[i % 2]!.fetch("local/instance")));
   expect(fetched.every((f) => f.defaultBranch === "main")).toBe(true);
 });
