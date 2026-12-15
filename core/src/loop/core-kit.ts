@@ -5,7 +5,7 @@ import { Actor, AgentId, refuse, TaskId, UserId, type AttemptRef, type Refusal, 
 import type { Models } from "../models/index.ts";
 import { PolicyRefused, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import type { AttemptCtx, ModuleGate } from "../work/index.ts";
+import type { AttemptCtx, ModuleGate, WorkDeps } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
 import type { SkillIndex } from "../modhost/index.ts";
@@ -62,6 +62,8 @@ export type Ports = {
   runLog?: RunLogPort;
   // The module host's read gate, for a read that must judge an event as delivery would (fleet_status's feed_lag).
   fleet?: ModuleGate;
+  // Whether a loaded module holds a wait for a task (`hook:waits`), so fleet_status's unarmed list agrees with the sweep.
+  waits?: WorkDeps["waits"];
 };
 /** The ports `d` holds, and only those (an absent one stays absent). */
 export const pickPorts = (d: { [K in keyof Ports]?: Ports[K] | undefined }): Ports => ({
@@ -74,6 +76,7 @@ export const pickPorts = (d: { [K in keyof Ports]?: Ports[K] | undefined }): Por
   ...(d.filing ? { filing: d.filing } : {}),
   ...(d.runLog ? { runLog: d.runLog } : {}),
   ...(d.fleet ? { fleet: d.fleet } : {}),
+  ...(d.waits ? { waits: d.waits } : {}),
 });
 
 export type ToolEnv = Ports & {

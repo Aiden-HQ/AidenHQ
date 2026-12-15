@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, close, comment, connectionGrants, createTask, enqueue, fleetStatus, syncModuleSubscriptions } from "../../src/work/index.ts";
+import { agentReview, close, comment, connectionGrants, createTask, enqueue, fleetStatus, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import { external, world, type Delivered, type World } from "../fixture.ts";
 import { fileVault } from "../file-vault.ts";
@@ -66,6 +66,94 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   const other = await l.task(b, { title: "anything" });
   await l.settled(other);
   expect(texts(l, b).slice(-2)).toEqual([expect.stringContaining("unknown_tool"), expect.stringContaining("not_yours")]);
+}, 30_000);
+
+test("fleet_status leaves out an unarmed task while a module holds a wait for it, including when the module cannot answer, and lists it again once the wait ends", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-waits-"));
+  mkdirSync(join(dir, "hold", "src"), { recursive: true });
+  mkdirSync(join(dir, "hold", "migrations"), { recursive: true });
+  writeFileSync(join(dir, "hold", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: hold\ntitle: hold\ndescription: A module that holds waits in its own table.\nmigrations: true\nworker: { entry: src/main.ts }\n");
+  writeFileSync(join(dir, "hold", "migrations", "0001_waits.sql"), "create table task_waits (task uuid primary key, fails boolean not null default false);\n");
+  writeFileSync(join(dir, "hold", "src", "main.ts"), `export default { hooks: { waits: async (input, ctx) => {
+    const r = await ctx.db.query("select fails from task_waits where task = $1", [String(input.task)]);
+    if (r.rows[0]?.fails === true) throw new Error("worker cannot answer");
+    return { armed: r.rowCount > 0 };
+  } } };`);
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-waits-vault-")));
+  await vault.put("agent_token_key", "k".repeat(48));
+  await vault.put("send_auth_key", "send-auth-key-0123456789-0123456789");
+  l = await loopWorld({ modules: { dirs: { official: dir }, runDir: mkdtempSync(join(tmpdir(), "ahq-waits-run-")), vault, livenessMs: 10_000, credentials: { headers: async () => undefined } } });
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  l.replyAs(b, { events: calls(call("b1", "core__task_comment", { body: "On it." })) }, { events: answer("Started.") });
+  const stuck = await l.task(b, { title: "export the report" });
+  await l.settled(stuck);
+  await until("the unarmed report", async () => ((await l?.q("select 1 from core.effects where kind = 'episode' and ref_id = $1", [stuck]))?.length ?? 0) > 0);
+  const n = await numberOf(l, stuck);
+  const unarmed = async () => {
+    l!.replyAs(steward, { events: calls(call("s1", "core__fleet_status", {})) }, { events: answer("Read.") });
+    await l!.settled(await l!.task(steward, { title: "Fleet Ops: check" }));
+    const text = l!.calls(steward).filter((c) => c.name === "core__fleet_status").at(-1)?.text ?? "";
+    const out = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) as { unarmed: { items: { number: number }[] } };
+    return out.unarmed.items.map((i) => i.number);
+  };
+  const wait = (sql: string) => l!.db.owner.pool.query(sql, [stuck]);
+  expect(await unarmed()).toContain(n);
+
+  await l.db.owner.pool.query('insert into "mod_hold".task_waits (task) values ($1)', [stuck]);
+  expect(await unarmed()).not.toContain(n);
+  // A module that cannot answer counts as holding the wait, as the unarmed sweep counts it.
+  await wait('update "mod_hold".task_waits set fails = true where task = $1');
+  expect(await unarmed()).not.toContain(n);
+  await wait('delete from "mod_hold".task_waits where task = $1');
+  expect(await unarmed()).toContain(n);
+
+  // The unarmed sweep agrees: with the wait armed and its report cleared, the sweep reports nothing; once the wait ends it reports the task again.
+  const item = String((await l.q("select id from core.work_items where task_id = $1 order by ended_at desc nulls first, id desc limit 1", [stuck]))[0]?.id);
+  const episode = `failed:${item}`;
+  const reported = async () => (await l!.q("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [l!.ws, episode])).length;
+  await l.db.owner.pool.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [l.ws, episode]);
+  await l.db.owner.pool.query('insert into "mod_hold".task_waits (task) values ($1)', [stuck]);
+  const sweep = async () => {
+    const s = startScheduler(l!.core.store, l!.core.work, { ticks: false });
+    await s.pass();
+    await s.close();
+  };
+  await sweep();
+  expect(await reported()).toBe(0);
+  await wait('delete from "mod_hold".task_waits where task = $1');
+  await sweep();
+  expect(await reported()).toBe(1);
+  expect(await unarmed()).toContain(n);
+}, 30_000);
+
+test("fleet_status applies the unarmed exclusion before the 20-row cap, so an omitted oldest task does not mask another unarmed one", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  w.bodies.set(a, async () => ({}));
+  const made = await Promise.all(
+    Array.from({ length: 22 }, (_, i) => w!.tx((x) => createTask(x, { title: `cap ${i}`, body: "work", assignee: { agent: a }, by: w!.owner, authority: "owner" }))),
+  );
+  await Promise.all(made.map((t) => w!.settled(t)));
+  const s = startScheduler(w.core.store, w.core.work, { ticks: false });
+  await s.pass();
+  await s.close();
+  await until("all 22 unarmed reports", async () => Number((await w!.q("select count(*)::int as n from core.effects where kind = 'episode'"))[0]?.n) >= 22);
+  const excluded = made[0]!;
+  await w.q("update core.effects set at = now() - interval '2 hours' where workspace_id = $1 and ref_id = $2", [w.ws, excluded]);
+  const all = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(all.unarmed.items).toHaveLength(20);
+  expect(all.unarmed.more).toBe(true);
+  const kept = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(), 0, { unarmed: { checked: made, armed: [excluded] } }));
+  expect(kept.unarmed.items).toHaveLength(20);
+  expect(kept.unarmed.more).toBe(true);
+  expect(kept.unarmed.items.map((i) => i.number)).not.toContain(Number((await w.q("select number from core.tasks where id = $1", [excluded]))[0]?.number));
+  const unchecked = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(), 0, { unarmed: { checked: made.slice(1) } }));
+  expect(unchecked.unarmed.items).toHaveLength(20);
+  expect(unchecked.unarmed.more).toBe(true);
+  expect(unchecked.unarmed.items.map((i) => i.number)).not.toContain(Number((await w.q("select number from core.tasks where id = $1", [excluded]))[0]?.number));
+  const none = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(), 0, { unarmed: { checked: [] } }));
+  expect(none.unarmed).toEqual({ items: [], more: false });
 }, 30_000);
 
 // task_route: the settler puts a stuck open task back in work with its comment, held by its agent when no `to`
