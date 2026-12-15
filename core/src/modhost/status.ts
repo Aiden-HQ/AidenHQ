@@ -32,6 +32,7 @@ export const StatusRow = z.object({
   app_refused: z.boolean(),
 });
 export const STATUS_COLS = "status, problem, account, lines, connected_at, last_ok_at, outage_since, app_refused";
+const HangRow = z.object({ name: z.string(), account: z.string().nullable() });
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 // The instant each connection was explicitly signed out: `forget` clears the row's own timestamps, so this is what an
 // observation begun before the sign-out is compared with. A disconnected row is never restored by a check still in flight.
@@ -144,36 +145,50 @@ export async function markHangProblem(tx: Tx, ws: WorkspaceId, module: string, o
 
 /**
  * Clears the kernel's `keeps hanging` mark from a module's connections once its code answers again: the rows it marked
- * were connected when it did, so they read connected again. A connection the module no longer serves keeps its
- * problem; a `disabled` row and another problem text are left alone. Candidates are read outside the lock, then
- * rechecked and locked in name order before reports.
+ * were connected when it did, so they read connected again unless their saved sign-in is gone meanwhile, when they
+ * read `needs_connect`. A connection the module no longer serves keeps its problem; a `disabled` row and another
+ * problem text are left alone. Candidates are read outside the lock, then rechecked and locked in name order before
+ * reports.
  */
 export async function clearHangProblem(
   store: Store,
   ws: WorkspaceId,
   module: string,
-  source: { connection(name: string): ResolvedConnection | undefined },
+  source: { connection(name: string): ResolvedConnection | undefined; accounts(name: string): Promise<{ account: string }[]> },
   observedAt: number,
 ): Promise<void> {
   const { rows } = await store.pool.query(
-    "select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' order by name",
+    "select name, account from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' order by name",
     [ws, module],
   );
-  const names: string[] = [];
+  if (!rows.length) return;
+  const next = new Map<string, "connected" | "needs_connect">();
   for (const r of rows) {
-    const name = z.string().parse(r.name);
-    const c = source.connection(name);
+    const row = HangRow.parse(r);
+    const c = source.connection(row.name);
     if (!c) continue;
-    if (transportStatus(c.module, c.decl).status === "problem") continue;
-    names.push(name);
+    const initial = transportStatus(c.module, c.decl);
+    if (initial.status === "problem") continue;
+    // The transport implies its starting status; only sign-ins, pairings and secret maps need a saved credential.
+    const saved =
+      c.transport === "adapter"
+        ? row.account !== null
+        : c.auth.kind === "secret_map" || initial.status === "needs_connect"
+          ? (await source.accounts(row.name)).length > 0
+          : true;
+    next.set(row.name, saved ? "connected" : "needs_connect");
   }
-  if (!names.length) return;
+  if (!next.size) return;
   await store.tx(async (tx) => {
     const { rows: held } = await tx.query(
       `select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = 'keeps hanging' and name = any($3) order by name collate "C" for update`,
-      [ws, module, names],
+      [ws, module, [...next.keys()]],
     );
-    for (const r of held) await reportStatus(tx, ws, z.string().parse(r.name), { status: "connected", observedAt });
+    for (const r of held) {
+      const connection = z.string().parse(r.name);
+      const status = next.get(connection);
+      if (status) await reportStatus(tx, ws, connection, { status, observedAt });
+    }
   });
 }
 

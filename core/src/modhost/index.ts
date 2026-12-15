@@ -738,7 +738,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     answered: (module, at) => {
       void moduleStatus(module, () =>
-        clearHangProblem(store, o.ws, module, { connection: (name) => registry.connection(name) }, at),
+        clearHangProblem(store, o.ws, module, { connection: (name) => registry.connection(name), accounts: (name) => creds.accounts(name) }, at),
       ).catch((err: unknown) => log("error", "modhost", "clearing a hanging module's status failed", err));
     },
   });

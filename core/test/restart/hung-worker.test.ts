@@ -85,8 +85,9 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   } finally {
     clearInterval(reader);
   }
-  // A vendor connection that was connected before the hangs is marked with the module and restored when it answers.
-  await w.q("update core.connections set status = 'connected', problem = null, last_ok_at = now() where workspace_id = $1 and name = 'hang-vendor'", [w.ws]);
+  // A vendor connection with a saved sign-in and a secret-map connection with an entry are connected before the hangs.
+  await w.host.credentials.put("hang-vendor", "default", { access_token: "t".repeat(24) });
+  expect(await w.host.secrets.ownerSaveEntry("hang", "hang_apps", "agent-a", { token: "t".repeat(24) })).toEqual({ ok: true });
   // Two more hangs within five minutes: the module's connected connections show the problem.
   for (let i = 0; i < 2; i++) {
     // The replacement answers first, so the spin runs instead of timing out in the queue of a worker still starting.
@@ -101,14 +102,16 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   }
   await until("the hang problem", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.problem === "keeps hanging", 3_000);
   expect(await w.q("select status, problem from core.connections where name = 'hang-vendor'")).toEqual([{ status: "problem", problem: "keeps hanging" }]);
+  expect(await w.q("select status, problem from core.connections where name = 'hang-app'")).toEqual([{ status: "problem", problem: "keeps hanging" }]);
   expect(await w.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "connected", problem: null }]);
   // The module answering for itself again clears the kernel's hang mark.
   expect(await w.host.workers.invoke("hang", "tool:hang.ok", {}, 5_000)).toEqual({ ok: true, value: "ok" });
   await until("the hang connections to recover", async () => {
-    const rows = await w.q("select status, problem from core.connections where name = any($1)", [["hang", "hang-vendor"]]);
-    return rows.length === 2 && rows.every((r) => r.status === "connected" && r.problem === null);
+    const rows = await w.q("select status, problem from core.connections where name = any($1)", [["hang", "hang-vendor", "hang-app"]]);
+    return rows.length === 3 && rows.every((r) => r.status === "connected" && r.problem === null);
   }, 3_000);
-  expect(await w.q("select status, problem from core.connections where name = any($1) order by name", [["hang", "hang-vendor"]])).toEqual([
+  expect(await w.q('select status, problem from core.connections where name = any($1) order by name collate "C"', [["hang", "hang-vendor", "hang-app"]])).toEqual([
+    { status: "connected", problem: null },
     { status: "connected", problem: null },
     { status: "connected", problem: null },
   ]);
@@ -123,13 +126,27 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   expect(await inFlight).toMatchObject({ error: "worker_restarted" });
   await until("the hang problem again", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.problem === "keeps hanging", 3_000);
   expect(await w.q("select status, problem from core.connections where name = 'hang-vendor'")).toEqual([{ status: "needs_connect", problem: null }]);
+  expect(await w.q("select status, problem from core.connections where name = 'hang-app'")).toEqual([{ status: "problem", problem: "keeps hanging" }]);
   expect(await w.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "connected", problem: null }]);
   expect(await w.host.workers.invoke("hang", "tool:hang.ok", {}, 5_000)).toEqual({ ok: true, value: "ok" });
-  await until("the hang connection to recover again", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.status === "connected", 3_000);
+  await until("the hang connections to recover again", async () => {
+    const rows = await w.q("select status from core.connections where name = any($1)", [["hang", "hang-app"]]);
+    return rows.length === 2 && rows.every((r) => r.status === "connected");
+  }, 3_000);
   expect(await w.q("select status, problem from core.connections where name = 'hang-vendor'")).toEqual([{ status: "needs_connect", problem: null }]);
   // A problem the module reported itself is left alone.
   await w.q("update core.connections set status = 'problem', problem = 'its own problem' where workspace_id = $1 and name = 'hang-vendor'", [w.ws]);
   expect(await w.host.workers.invoke("hang", "tool:hang.ok", {}, 5_000)).toEqual({ ok: true, value: "ok" });
   expect(await w.q("select status, problem from core.connections where name = 'hang-vendor'")).toEqual([{ status: "problem", problem: "its own problem" }]);
+  // A secret-map connection that loses its last entry while its hang mark stands reads needs_connect when the module answers.
+  const lastPid = w.host.workers.pid("official");
+  expect(await w.host.workers.invoke("hang", "tool:hang.spin", {}, 60_000)).toMatchObject({ error: "worker_restarted" });
+  await until("the worker to be replaced", async () => w.host.workers.pid("official") !== lastPid && w.host.workers.pid("official") !== undefined, 8_000);
+  await until("the secret-map connection marked", async () => (await w.q("select status, problem from core.connections where name = 'hang-app'"))[0]?.problem === "keeps hanging", 3_000);
+  expect(await w.host.secrets.ownerSaveEntry("hang", "hang_apps", "agent-a", null)).toEqual({ ok: true });
+  expect(await w.q("select status, problem from core.connections where name = 'hang-app'")).toEqual([{ status: "problem", problem: "keeps hanging" }]);
+  expect(await w.host.workers.invoke("hang", "tool:hang.ok", {}, 5_000)).toEqual({ ok: true, value: "ok" });
+  await until("the secret-map connection to need a sign-in", async () => (await w.q("select status, problem from core.connections where name = 'hang-app'"))[0]?.status === "needs_connect", 3_000);
+  expect(await w.q("select status, problem from core.connections where name = 'hang-app'")).toEqual([{ status: "needs_connect", problem: null }]);
 }, 90_000);
 
