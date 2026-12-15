@@ -80,6 +80,8 @@ export async function loopWorld(
     searchTasks?: Parameters<typeof createLoop>[0]["searchTasks"];
     // A kernel wired with no launcher (no agent computers).
     noComputers?: true;
+    // Tool ports kept beside a module host (a manifest-only module's receipt, prepared by the test).
+    tools?: ToolPorts;
     // Boxes the test ends itself (codex-body.test's `ends`), rather than as scripted runs.
     manualBoxes?: true;
     // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
@@ -162,7 +164,7 @@ export async function loopWorld(
   };
   const w = await world({
     loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
-    ...(o.modules ? { modules: o.modules } : { tools }),
+    ...(o.modules ? { modules: o.modules, ...(o.tools ? { tools: o.tools } : {}) } : { tools }),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.gate ? { gate: o.gate } : {}),

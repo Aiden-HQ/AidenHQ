@@ -31,8 +31,12 @@
      `.github/supply-chain-exceptions.yaml`. The exact change starts with that entry, one line,
      `- { ecosystem: <npm|pypi|docker|github-action|github-release|apt>, package: <name>, version: <the fixed version>, advisory: <GHSA or CVE id>, reason: <what it fixes and why it can't wait> }`,
      in the same PR as the bump (CI reads the list from the head; the code review is the approval).
-   - **The brief names one change** (a base-image move or a lockfile bump is always available), and Aiden routes it to the Engineer as a PR. A one-time host-root step (`sudo`, host Docker) is an operator ask (step 6); only a step
-     that needs new automation (a root unit, a setup change) is a gap in automation and goes to a product issue. Neither goes to the owner as a chore.
+   - **The brief names one change** (a base-image move or a lockfile bump is always available), and Aiden routes it to the
+     Engineer as a PR. A one-time host-root step on the owner's host (`sudo`, host Docker) is an operator ask (step 6): the
+     operator-ask route through the Fleet Steward and the chief of staff's chat (`chat_post`), which puts the command and
+     done condition on the chat thread and relays a reply notice to the connected channel. Only a step that needs new
+     automation (a root unit, a setup change) is a gap in automation and goes to a product issue. Neither goes to the owner
+     as a chore.
      When you find, before filing, that no published tag clears a row yet (floors such as Go, `golang.org/x/net` and
      `golang.org/x/text` versions no tag carries), the follow-up is parked and you hold it: one task with
      `assignee: { agent: security-watch }`, marker `security:parked:<target>` (an `@` in the target written as `/`),
@@ -51,9 +55,12 @@
      work's pushes, PRs and git tokens on those repos.
 6. **Tell the owner only what is theirs:** a decision, a credential or a security trade-off; `kind: alert` only for a
    confirmed critical exploited in the wild and reachable in our setup. Send at most one owner message per result; send
-   another only when its state changes. A host-root step no agent can run is an operator ask, never a message to the owner:
-   file it on a task assigned to the Fleet Steward, whose `route-security-fix` skill turns it into an operator ask with its
-   command and done condition; with no Fleet Steward installed, keep it tracked on its fix task. If the Fleet Steward
+   another only when its state changes. A one-time host-root step on the owner's host is an operator ask, never a message to
+   the owner: file it on a task assigned to the Fleet Steward, whose `route-security-fix` skill turns it into an operator ask
+   for the chief of staff with its command and done condition in the title and body; the chief of staff posts it to its chat
+   (the operator channel) with `chat_post`, which puts the command and done condition on the chat thread and relays a reply
+   notice to a connected channel. A step that needs new automation or a recurring host requirement stays a gap in automation, and a
+   pending reboot is the updater's (step 5). With no Fleet Steward installed, keep it tracked on its fix task. If the Fleet Steward
    declines to route it, take the refusal back to that same task, not to the owner.    Everything else is **tracked** on its task: report
    it with its task id and the signal that changes it. A finding with no fix available that you settled as an upstream wait
    is tracked: nothing of the owner's waits on it, so never say a decision, approval or card does. The only decision you

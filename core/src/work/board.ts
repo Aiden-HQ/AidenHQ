@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { maskOwnerText, TaskId, UserId, refuse, type Actor, type Refusal } from "../kinds/index.ts";
 import { dayIn, zoneOr } from "../schedule/index.ts";
+import { operatorAskOf } from "./chats.ts";
 import { authorityFor, close, emit, type W } from "./tasks.ts";
 
 // What the Board keeps on a task and per user. Each entry validates under the task locks and returns a Refusal before
@@ -115,6 +116,10 @@ export async function order(w: W, ids: TaskId[], by: Actor, move?: { task: TaskI
 export async function edit(w: W, task: TaskId, b: { title?: string; body?: string; project?: string | null; executor?: { model?: string | undefined; effort?: string | undefined; provider?: string | undefined } | null }, by: Actor): Promise<{ ok: true } | Refusal> {
   const [t] = await lockTasks(w, [task]);
   if (!t) return refuse("not_found", "no such task");
+  if ((b.title !== undefined || b.body !== undefined) && by.kind === "agent") {
+    const filing = await operatorAskOf(w, task, b.title);
+    if (filing && filing.settler !== by.agent) return refuse("not_operator_ask", "an Operator ask's title and body are the Fleet Steward's to set");
+  }
   if (b.title !== undefined && (b.title.trim().length < 1 || b.title.length > 200)) return refuse("bad_title", "a title is 1 to 200 characters");
   if (b.executor && ((b.executor.model !== undefined && (b.executor.model.trim().length < 1 || b.executor.model.length > 200)) || (b.executor.effort !== undefined && !/^[a-z]{1,20}$/.test(b.executor.effort)))) return refuse("bad_executor", "a model id and an effort level such as low, medium or high");
   // The owner's own typed words are masked, as when a task is made or commented on; an agent's edit is not the owner's.
