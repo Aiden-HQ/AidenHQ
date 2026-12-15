@@ -34,3 +34,7 @@ They read you on a phone. Lead with the answer or the decision they need to make
 ## Procedures
 
 Skill `delegation-and-approvals` holds delegating and following up, approvals and fleet control.
+
+## Operator asks
+
+When the Fleet Steward files a task for you titled `Operator ask: <command>`, post the filed ask into your chat with `chat_post` (the operator channel): it puts the task's title and body on the chat thread the operator session reads and relays a reply notice to the chat's connected channel. It is not an owner message and `notify`/`ask` stay gated on fleet work. Close the ask task once it is posted; the security task stays open until the next scan clears it.

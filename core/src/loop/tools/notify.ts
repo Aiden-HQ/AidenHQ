@@ -4,8 +4,8 @@ import { AgentNotice, recordNotice } from "../../events/index.ts";
 import { TaskId, OPEN_TASK } from "../../kinds/index.ts";
 import { notifyBrake, recentNotices } from "../../notify/index.ts";
 import { holds } from "../../policy/index.ts";
-import { annotateClosedTasks, ownerGate, subjectOf } from "../../work/index.ts";
-import { choicesText, error, ok, refOf, stale, type Args, type Handlers } from "../core-kit.ts";
+import { annotateClosedTasks, ownerGate, postOperatorAsk, subjectOf } from "../../work/index.ts";
+import { answer, choicesText, error, isRefusal, ok, refOf, stale, type Args, type Handlers } from "../core-kit.ts";
 
 
 // Telling the owner: a notice on their channels, and what they were told lately.
@@ -71,6 +71,14 @@ export const NOTIFY_HANDLERS = {
     // A notice with one-tap answers asks something, so it never waits for the digest (notify/index.ts).
     return ok((kind === "done" || kind === "info") && !notice.questions ? "queued for the owner's next digest" : "queued for the owner's channels");
   },
+  chat_post: async ({ a, name }) =>
+    answer(
+      a.act(name, async (w, by) => {
+        const r = await postOperatorAsk(w, by, { task: a.task, agent: a.agent });
+        if (isRefusal(r)) return r;
+        return { text: `posted the operator ask on your chat #${r.number}${r.relayed ? ", with its reply notice queued for the channel" : " (the chat has no connected channel yet, so its thread is where it is)"}` };
+      }),
+    ),
   notify_recent: async ({ e, ws, read }, p) => {
     const all = await read((tx) => recentNotices(tx, ws, e.now(), RECENT_PAGE, p.before));
     // Whole notices up to a reply that stays readable (one notice's text is cut to fit on its own); the rest is the next page.

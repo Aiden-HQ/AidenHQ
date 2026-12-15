@@ -316,19 +316,32 @@ async function alerts(argv) {
   }
 }
 
+// Same preview length as the core's get_task; longer comments point at the exact part to read whole.
+const CHAT_PREVIEW = 1500;
+
 // tick
 async function tick(argv) {
   const ids = [...new Set([...(process.env.AIDENHQ_TICK_TASKS ?? "").split(/[\s,]+/).filter(Boolean), ...argv].map(taskRef).filter(Boolean))];
   const agents = await roster();
-  say("== Aiden chat (last 3)");
   // The team's lead: the one agent that reports to no one (as `ask` resolves it); several leads means no single chat to show.
   const leads = agents.filter((a) => a.reportsTo == null);
   const page = leads.length === 1 ? await mcp("fleet", { agent: plain(leads[0].key) }) : {};
   const chat = plain(page.chatTask);
   if (chat) {
     const t = await mcp("get_task", { id: chat, limit: 3 });
-    for (const c of t.thread ?? []) say(`${hhmm(c.createdAt)} ${plain(c.author?.kind) === "agent" ? String(plain(c.author?.name) ?? "agent").slice(0, 8) : "owner"} ${shown(c.body, 260)}`);
-  } else say("(no chat yet)");
+    const id = oneLine(plain(t.task?.identifier ?? chat), 80);
+    const cut = new Set((t.cut ?? []).map((x) => plain(x)));
+    say(`== Aiden chat ${id} (last 3)`);
+    for (const c of t.thread ?? []) {
+      const commentId = plain(c.id);
+      const body = oneLine(plain(c.body), CHAT_PREVIEW + 1);
+      const hint = cut.has(commentId) || body.length > CHAT_PREVIEW ? ` [truncated; read it whole with aidenhq-ops.mjs call get_task '${JSON.stringify({ id, part: oneLine(commentId, 80) })}']` : "";
+      say(`${hhmm(c.createdAt)} ${plain(c.author?.kind) === "agent" ? String(plain(c.author?.name) ?? "agent").slice(0, 8) : "owner"} ${shown(body, CHAT_PREVIEW)}${hint}`);
+    }
+  } else {
+    say("== Aiden chat (last 3)");
+    say("(no chat yet)");
+  }
   say("== tasks");
   for (const id of ids) {
     const t = await mcp("get_task", { id, limit: 1 }).catch((e) => (e.refused ? { task: { identifier: id, status: e.message, title: "" } } : Promise.reject(e)));

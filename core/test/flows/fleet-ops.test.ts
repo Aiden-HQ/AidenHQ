@@ -8,12 +8,14 @@ import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
 import { agentReview, close, comment, connectionGrants, createTask, enqueue, fleetStatus, syncModuleSubscriptions } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
-import { external, world, type Delivered, type World } from "../fixture.ts";
+import type { Executor } from "../../src/writes/index.ts";
+import { boardHost, external, world, type Delivered, type World } from "../fixture.ts";
 import { fileVault } from "../file-vault.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault } from "../fixtures/source-world.ts";
+import { fixtures } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 
@@ -508,6 +510,166 @@ test("work the Steward files for the chief of staff that a decision settles goes
   const back = await until("the answer reaches the Steward", async () => (await l?.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'child.done'", [run]))?.[0]);
   expect(back.body.reply).toBe("Settled: the owner's decision covers it.");
 }, 30_000);
+
+test("a Fleet Steward-filed Operator ask posts into the chief's chat and relays to its connected channel, while fleet-work owner calls stay gated", async () => {
+  const sent: { connection: string; tool: string; args: Record<string, unknown> }[] = [];
+  const executor: Executor = {
+    execute: async (c) => {
+      sent.push({ connection: c.connection, tool: c.tool, args: z.record(z.string(), z.unknown()).parse(c.args) });
+      return { outcome: "delivered", result: {} };
+    },
+  };
+  l = await loopWorld({
+    executor,
+    modules: { ...boardHost(join(fixtures, "channel")), livenessMs: 10_000 },
+    tools: { prepare: async (_ref, c) => ({ args: c.args }), read: async () => ({ kind: "refused", code: "not_wired", why: "no reads here" }) },
+    attests: (c) => c === "attesting" || c === "ping",
+  });
+  const chief = await l.agent("chief-of-staff");
+  const steward = await l.agent("fleet-steward", true);
+  const other = await l.agent("engineer");
+  await l.q("update core.agents set reports_to = $2 where id in ($1, $3)", [steward, chief, other]);
+  await until("the test notice channel loads", async () => (await l!.q("select state from core.modules where workspace_id = $1 and name = 'ping'", [l!.ws]))[0]?.state === "loaded" || undefined, 20_000);
+  await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'ping'", [l.ws]);
+  const fix = await l.tx((t) => createTask(t, { title: "Security fix (high): host: gocryptfs", body: "A one-time host-root install.", assignee: { agent: steward }, by: l!.owner, authority: "owner", quiet: true }));
+  const operatorAsk = (title: string, body: string, assignee: AgentId) =>
+    l!.tx((t) => createTask(t, { title, body, assignee: { agent: assignee }, parent: fix, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+
+  // No chat exists yet: chatTask makes the channel chat (agents.chat_task), and the thread carries the ask.
+  const firstTitle = "Operator ask: sudo apt-get install -y gocryptfs";
+  const firstBody = "Run `sudo apt-get install -y gocryptfs` on the host.\n\nDone when: `gocryptfs -version` reports 2.4.";
+  const first = `${firstTitle}\n\n${firstBody}`;
+  l.replyAs(chief, { events: calls(call("p1", "core__chat_post", {})) }, { events: answer("Posted.") });
+  const ask1 = await operatorAsk(firstTitle, firstBody, chief);
+  await l.settled(ask1);
+  expect(texts(l, chief).at(-1)).toContain("posted the operator ask on your chat #");
+  const chat = TaskId.parse((await l.q("select chat_task from core.agents where workspace_id = $1 and id = $2", [l.ws, chief]))[0]?.chat_task);
+  expect((await l.q("select chat_agent, assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [l.ws, chat]))[0]).toEqual({ chat_agent: chief, assignee_agent_id: chief });
+  expect((await l.q("select tools from core.tasks where workspace_id = $1 and id = $2", [l.ws, chat]))[0]?.tools).toBeNull();
+  expect((await l.comments(chat)).at(-1)).toMatchObject({ body: first, author: { kind: "agent" } });
+  expect(await l.events("notice.owner")).toEqual([]);
+
+  // The chat now answers on a connected channel: the same operator ask run that posts to the chat also relays a reply notice there.
+  await l.q("update core.tasks set conversation = $2, conversation_channel = 'C0TEAM', conversation_thread = '100.1' where workspace_id = $1 and id = $3", [l.ws, "ping|acct|C0TEAM|100.1|ping:app", chat]);
+  const secondTitle = "Operator ask: sudo systemctl restart gocryptfs";
+  const secondBody = "Run `sudo systemctl restart gocryptfs` on the host.\n\nDone when: `systemctl is-active gocryptfs` is active.";
+  const second = `${secondTitle}\n\n${secondBody}`;
+  l.replyAs(
+    chief,
+    {
+      events: calls(
+        call("p2", "core__chat_post", {}),
+        call("p2x", "core__chat_post", { text: "Not the filed ask" }),
+        call("n2", "core__notify", { kind: "decision", text: "Run the host step?", questions: [{ question: "Run it?", options: ["Yes", "No"] }] }),
+        call("n3", "core__task_create", { title: "Install gocryptfs for the owner", body: "The owner runs this.", assignee: "owner" }),
+      ),
+    },
+    { events: answer("Done.") },
+  );
+  const ask2 = await operatorAsk(secondTitle, secondBody, chief);
+  await l.settled(ask2);
+  const said = texts(l, chief);
+  expect(said.at(-4)).toContain("posted the operator ask on your chat #");
+  expect(said.at(-4)).toContain("with its reply notice queued for the channel");
+  expect(said.at(-3)).toStartWith("error: schema:");
+  expect(said.at(-2)).toStartWith("error: not_owner_only:");
+  expect(said.at(-1)).toStartWith("error: not_owner_only:");
+  expect((await l.comments(chat)).at(-1)).toMatchObject({ body: second, author: { kind: "agent" } });
+  expect((await l.comments(chat)).at(-1)?.body).not.toContain("Not the filed ask");
+  expect(await l.attempts(chat)).toHaveLength(0);
+  expect(await l.pending(chief, chat)).toBeUndefined();
+  expect((await l.q("select title from core.tasks where workspace_id = $1 and assignee_user_id is not null", [l.ws]))).toEqual([]);
+  const notices = await l.events("notice.owner");
+  expect(notices).toHaveLength(1);
+  const firstNotice = z.object({ kind: z.string(), via: z.string().optional(), channel: z.string().optional(), thread: z.string().optional(), entry: z.string().optional(), text: z.string() }).parse(notices[0]!.body);
+  expect(firstNotice).toMatchObject({
+    kind: "reply",
+    via: "ping",
+    channel: "C0TEAM",
+    thread: "100.1",
+    entry: "ping:app",
+  });
+  expect(firstNotice.text).toContain(secondTitle);
+  expect(firstNotice.text).toContain("Done when: `systemctl is-active gocryptfs` is active.");
+  expect(firstNotice.text).not.toContain("Not the filed ask");
+  // The connected channel receives it at once: the queue's own send to the module's notice tool, in the chat's thread.
+  await until("the reply notice reaches the channel", async () => {
+    await l!.core.notices?.pass();
+    return sent.some((c) => c.connection === "ping" && c.tool === "send_notice" && String(c.args.text).includes("sudo systemctl restart gocryptfs")) || undefined;
+  }, 20_000);
+  const delivered = sent.find((c) => c.connection === "ping" && c.tool === "send_notice" && String(c.args.text).includes("sudo systemctl restart gocryptfs"));
+  expect(delivered?.args).toMatchObject({ kind: "reply", channel: "C0TEAM", thread: "100.1", entry: "ping:app", task: chat });
+  expect(delivered?.args.text).toContain("Done when: `systemctl is-active gocryptfs` is active.");
+  expect((await l.q("select state, prefer, to_channel, to_thread, to_entry from core.notices where workspace_id = $1 and kind = 'reply'", [l.ws]))[0]).toEqual({ state: "delivered", prefer: "ping", to_channel: "C0TEAM", to_thread: "100.1", to_entry: "ping:app" });
+
+  // Another agent cannot use the route, even on a Fleet Steward-filed Operator ask task assigned to it.
+  l.replyAs(other, { events: calls(call("o1", "core__chat_post", {})) }, { events: answer("No.") });
+  const askOther = await operatorAsk("Operator ask: rm -rf /tmp/x", "Not for you.", other);
+  await l.settled(askOther);
+  expect(texts(l, other).at(-1)).toContain("not_operator_channel");
+  expect((await l.q("select chat_task from core.agents where workspace_id = $1 and id = $2", [l.ws, other]))[0]?.chat_task).toBeNull();
+
+  // A second root leaves the operator no single lead chat to read, so chat_post refuses rather than reporting an unread post.
+  await l.q("update core.agents set reports_to = null where workspace_id = $1 and id = $2", [l.ws, other]);
+  l.replyAs(chief, { events: calls(call("x1", "core__chat_post", {})) }, { events: answer("Not the lead.") });
+  const askTwoRoots = await operatorAsk("Operator ask: sudo systemctl restart gocryptfs", "Run it.\n\nDone when: active.", chief);
+  await l.settled(askTwoRoots);
+  expect(texts(l, chief).at(-1)).toContain("not_operator_channel");
+  expect((await l.comments(chat)).length).toBe(2);
+  expect(await l.events("notice.owner")).toHaveLength(1);
+  await l.q("update core.agents set reports_to = $2 where workspace_id = $1 and id = $3", [l.ws, chief, other]);
+
+  // Any other Fleet Steward-filed task gains no route to the owner through chat_post.
+  l.replyAs(chief, { events: calls(call("w1", "core__chat_post", {})) }, { events: answer("No.") });
+  const otherTask = await l.tx((t) => createTask(t, { title: "Decide for the owner: install gocryptfs", body: "The owner's call.", assignee: { agent: chief }, parent: fix, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  await l.settled(otherTask);
+  expect(texts(l, chief).at(-1)).toContain("not_operator_ask");
+  expect((await l.comments(chat)).length).toBe(2);
+  expect(await l.events("notice.owner")).toHaveLength(1);
+
+  // An ask with no owner class on that same fleet task still settles with the Steward, never the owner.
+  l.replyAs(chief, { events: calls(call("q1", "core__ask", { question: "Should the host install gocryptfs?" })) });
+  const ask3 = await operatorAsk("Operator ask: sudo apt-get install -y gocryptfs", "Already asked?", chief);
+  await until("the ask routes to the Fleet Steward", async () => (await l?.q("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [l!.ws, ask3]))?.[0]?.waiting_on?.requester?.kind === "agent");
+  expect((await l.q("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [l.ws, ask3]))[0]?.waiting_on?.requester).toMatchObject({ kind: "agent", agent: steward });
+  expect(await l.events("notice.owner")).toHaveLength(1);
+
+  // The assignee cannot rewrite the Steward's filing and use chat_post to send it: an edited title or body is refused.
+  const beforeEdit = (await l.comments(chat)).length;
+  l.replyAs(chief, { events: calls(call("e1", "core__task_update", { body: "Arbitrary owner text" })) }, { events: answer("Done.") });
+  const editedAsk = await operatorAsk("Operator ask: sudo apt-get install -y gocryptfs", "Run it.\n\nDone when: installed.", chief);
+  await l.settled(editedAsk);
+  expect(texts(l, chief).at(-1)).toContain("not_operator_ask");
+  expect((await l.q("select body from core.tasks where workspace_id = $1 and id = $2", [l.ws, editedAsk]))[0]?.body).toBe("Run it.\n\nDone when: installed.");
+  expect((await l.comments(chat)).length).toBe(beforeEdit);
+
+  // An ordinary Steward-filed task cannot be retitled into an Operator ask to send its assignee's text.
+  l.replyAs(chief, { events: calls(call("r1", "core__task_update", { title: "Operator ask: arbitrary", body: "Arbitrary owner text" }), call("r2", "core__chat_post", {})) }, { events: answer("Done.") });
+  const ordinary = await l.tx((t) => createTask(t, { title: "Review the host cache", body: "Read it.", assignee: { agent: chief }, parent: fix, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  await l.settled(ordinary);
+  expect(texts(l, chief).at(-2)).toContain("not_operator_ask");
+  expect(texts(l, chief).at(-1)).toContain("not_operator_ask");
+  expect((await l.q("select title, body from core.tasks where workspace_id = $1 and id = $2", [l.ws, ordinary]))[0]).toEqual({ title: "Review the host cache", body: "Read it." });
+  expect((await l.comments(chat)).length).toBe(beforeEdit);
+
+  // A DM chat still answers on the last connection the owner wrote there, even after they continue it on the Board.
+  await l.q("update core.tasks set conversation = null, conversation_channel = null, conversation_thread = null where workspace_id = $1 and id = $2", [l.ws, chat]);
+  await l.tx((t) => comment(t, chat, { body: "from the channel", by: { kind: "connector", connection: "ping", externalId: "owner", attestedOwner: true }, attach: true }));
+  await l.tx((t) => comment(t, chat, { body: "on the board", by: l!.owner, attach: true }));
+  const dmTitle = "Operator ask: rebuild the host cache";
+  const dmBody = "Run `sudo systemctl restart gocryptfs`.\n\nDone when: `systemctl is-active gocryptfs` is active.";
+  l.replyAs(chief, { events: calls(call("p4", "core__chat_post", {})) }, { events: answer("Posted.") });
+  const ask4 = await operatorAsk(dmTitle, dmBody, chief);
+  await l.settled(ask4);
+  const dmNotices = await l.events("notice.owner");
+  expect(dmNotices).toHaveLength(2);
+  const dmNotice = z.object({ kind: z.string(), via: z.string().optional(), channel: z.string().optional(), thread: z.string().optional(), text: z.string() }).parse(dmNotices[1]!.body);
+  expect(dmNotice).toMatchObject({ kind: "reply", via: "ping" });
+  expect(dmNotice.channel).toBeUndefined();
+  expect(dmNotice.thread).toBeUndefined();
+  expect(dmNotice.text).toContain(dmTitle);
+  expect(dmNotice.text).toContain("Done when: `systemctl is-active gocryptfs` is active.");
+}, 60_000);
 
 test("owner_tasks_recheck closes in code a task whose ask's own PR merged after the ask, and leaves the undecided to the model", async () => {
   const URL = "https://github.com/acme/app/pull/12";

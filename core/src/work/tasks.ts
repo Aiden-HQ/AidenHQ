@@ -597,13 +597,14 @@ export function eventConversation(connection: string, body: unknown): Conversati
 }
 
 /** Whether a conversation is its source's main timeline (a Slack DM's top-level messages): that chat is the agent's own. */
-export const onMainTimeline = (c: Conversation): boolean => c.thread === undefined;
+const onMainTimeline = (c: Conversation): boolean => c.thread === undefined;
 
 // An enabled agent's chat task, made the first time the owner writes to it: without a conversation, the Board chat and the
 // DM's main timeline land there. With one, its own chat, found or made once per conversation: a second message in the same
 // Slack thread lands on it.
-export async function chatTask(w: W, agent: AgentId, by: Actor, conversation?: Conversation): Promise<TaskId | undefined> {
-  if (conversation && !onMainTimeline(conversation)) return threadChat(w, agent, by, conversation);
+type ChatOpts = { conversation?: Conversation; quiet?: boolean };
+async function channelChat(w: W, agent: AgentId, by: Actor, o: ChatOpts): Promise<TaskId | undefined> {
+  if (o.conversation && !onMainTimeline(o.conversation)) return threadChat(w, agent, by, { ...o, conversation: o.conversation });
   // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
   const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled and not internal ${lock}`, [w.ws, agent]);
   let { rows } = await row("");
@@ -615,19 +616,22 @@ export async function chatTask(w: W, agent: AgentId, by: Actor, conversation?: C
   if (!rows[0]) return undefined;
   const current = TaskId.nullable().catch(null).parse(rows[0].chat_task ?? null);
   if (current) return current;
-  const task = await createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent });
+  const task = await createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), ...(o.quiet ? { quiet: true } : { hold: true }), chat: agent });
   await w.tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [w.ws, agent, task]);
   return task;
 }
+export const chatTask = (w: W, agent: AgentId, by: Actor, conversation?: Conversation): Promise<TaskId | undefined> => channelChat(w, agent, by, conversation ? { conversation } : {});
+/** The agent's channel chat made for a message that is not the owner's: no placeholder input runs before they write. */
+export const quietChatTask = (w: W, agent: AgentId, by: Actor): Promise<TaskId | undefined> => channelChat(w, agent, by, { quiet: true });
 
 // The chat of one conversation (a Slack thread), found or made, once however many messages arrive at once: the
 // conversation's own lock serialises the find-and-make, and the partial unique index at `core.tasks` refuses a second.
-async function threadChat(w: W, agent: AgentId, by: Actor, conversation: Conversation): Promise<TaskId | undefined> {
-  const found = await findConversationChat(w, agent, conversation, "for no key update");
+async function threadChat(w: W, agent: AgentId, by: Actor, o: ChatOpts & { conversation: Conversation }): Promise<TaskId | undefined> {
+  const found = await findConversationChat(w, agent, o.conversation, "for no key update");
   if (found) return found;
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return undefined;
-  return createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation });
+  return createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), ...(o.quiet ? { quiet: true } : { hold: true }), chat: agent, conversation: o.conversation });
 }
 
 async function findConversationChat(w: W, agent: AgentId, conversation: Conversation, lock: "" | "for no key update"): Promise<TaskId | undefined> {
@@ -694,7 +698,8 @@ export async function createTask(
     const c = await claimEffect(w, b.effect.key, b.effect.item, "create_task");
     if (!c.fresh) return TaskId.parse(c.ref);
   }
-  const tools = b.tools ?? (await scopeOfActor(w, b.by));
+  // A chat is the owner's standing conversation, never scoped by the run that opened it.
+  const tools = b.chat !== undefined ? null : (b.tools ?? (await scopeOfActor(w, b.by)));
   // The owner's own typed words are masked; an agent's or a schedule's task text is not the owner's.
   const owned = b.authority === "owner" && (b.by.kind === "user" || b.by.kind === "connector");
   if (owned) b = { ...b, title: maskOwnerText(b.title), ...(b.body === undefined ? {} : { body: maskOwnerText(b.body) }) };

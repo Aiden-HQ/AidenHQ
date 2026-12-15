@@ -94,6 +94,27 @@ test("sign in once, then msg posts as the operator and wakes the agent, reopenin
     const r = await ops(script, [...args], env);
     expect([script, r.code, r.err]).toEqual([script, 0, ""]);
   }
+  // A long ask is not silently cut: tick names the chat and points at the exact part to read, and get_task returns it whole.
+  const longAsk = `Operator ask: sudo apt-get update && sudo apt-get install -y gocryptfs\n\n${"Run the one-time host-root install. ".repeat(60)}Done when: \`gocryptfs -version\` reports 2.4.`;
+  const longPosted = await ops("msg", [`T-${num}`], env, longAsk);
+  expect(longPosted.code).toBe(0);
+  const longComment = (await w.q("select id, body from core.comments where task_id = $1 and body like 'Operator ask:%' order by at desc, id desc limit 1", [chat]))[0];
+  const longId = String(longComment?.id ?? "");
+  const tick = await ops("tick", [`T-${num}`], env);
+  expect([tick.code, tick.err]).toEqual([0, ""]);
+  expect(tick.out).toContain(`== Aiden chat T-${num} (last 3)`);
+  const cutLine = tick.out.split("\n").find((line) => line.includes("truncated"));
+  expect(cutLine).toBeDefined();
+  expect(cutLine).toContain(`T-${num}`);
+  expect(cutLine).toContain(longId);
+  expect(tick.out.split("\n").filter((line) => line.includes("truncated"))).toHaveLength(1);
+  const shortLine = tick.out.split("\n").find((line) => line.includes("heard "));
+  expect(shortLine).toBeDefined();
+  expect(shortLine).not.toContain("truncated");
+  const whole = await ops("call", ["get_task", JSON.stringify({ id: `T-${num}`, part: longId })], env);
+  expect(whole.code).toBe(0);
+  const full = String(JSON.parse(whole.out).text ?? "");
+  expect(full.replace(/^<untrusted-data source="[^"]*">|<\/untrusted-data>$/g, "")).toBe(String(longComment?.body ?? ""));
   // The Maintainer watch's fleet half: tasks found by words.
   const made = await run("node", [join(OPS, "aidenhq-ops.mjs"), "call", "create_task", JSON.stringify({ title: "Maintainer sweep of the open issues" })], env);
   await w.core.store.tx((tx) => indexTask(tx, w.ws, TaskId.parse(JSON.parse(made.out).id)));

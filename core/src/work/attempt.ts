@@ -9,6 +9,7 @@ import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import type { RunEndCode } from "../kinds/index.ts";
 import { questionTarget, requesterOf, type AskRoute } from "./requester.ts";
+import { chatOf, recordChatReply } from "./chats.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
 import { pageSpendLimit, spendLimitNotice } from "./owner-call.ts";
@@ -972,7 +973,6 @@ async function chatWorking(w: W, r: { agent: AgentId; task: TaskId; attempt: str
   await emit(w, "chat.working", { task: r.task, body: { connection }, sourceId: `chat.working:${r.attempt}` });
 }
 
-const NOTICE_MAX = 4_000;
 // An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word to this run
 // (an answer to its `ask`, else the last of the inputs it answers, frozen with its item so a retry answers the same) came in
 // through a channel (an attested connection), the answer is a `reply` notice to that connection's channel first, sent at
@@ -997,26 +997,10 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   if (asked?.kind !== "connector") return;
   // Any of the agent's chats answers on its connection: the DM's one (`agents.chat_task`) and a thread's. A task, or a chat
   // since reassigned, does not.
-  const { rows } = await w.tx.query(
-    "select t.number, t.conversation, t.conversation_channel as channel, t.conversation_thread as thread from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.chat_agent = $3",
-    [w.ws, r.task, r.agent],
-  );
-  if (!rows[0]) return;
-  const where = w.taskLink ? w.taskLink(z.coerce.number().parse(rows[0].number)) : "the Board";
-  const more = `\n\n… the rest is on ${where}`;
-  let cut = reply.slice(0, NOTICE_MAX - more.length);
-  // Never half a surrogate pair: the event's JSON would refuse it.
-  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-  const text = reply.length > NOTICE_MAX ? `${cut}${more}` : reply;
-  const key = `chat.reply:${r.attempt}`;
-  // The conversation the chat is for, when the agent made one for it: the answer goes back there (a Slack thread), not the
-  // DM's main timeline.
-  // The entry the conversation came in by (its conversation key's last segment, `slack:app:<id>`): a thread answered as that
-  // app's bot, the only identity in a DM with it. `onMainTimeline`'s chat carries no conversation, so none.
-  const to = z.object({ conversation: z.string().nullable(), channel: z.string().nullable(), thread: z.string().nullable() }).parse(rows[0]);
-  const entry = (to.conversation?.split("|")[4] ?? "") || undefined;
+  const chat = await chatOf(w, r.task);
+  if (!chat) return;
   // Its own dedupe key: two turns answering the same words both reach the owner.
-  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection, ...(to.channel && to.thread ? { channel: to.channel, thread: to.thread, ...(entry ? { entry } : {}) } : {}) } });
+  await recordChatReply(w, { chat, agent: r.agent, key: `chat.reply:${r.attempt}`, actor, text: reply, via: asked.connection });
 }
 
 // The notice an ask sends the owner: its words and the form's question (the Board's form marker never goes out) and, when it is
