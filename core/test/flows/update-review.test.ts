@@ -129,6 +129,44 @@ test("the reviewer is told each data deletion added by a new or changed migratio
   expect(section).not.toContain("update runs set engine");
 });
 
+test("changed migrations are declared from hunk context and common procedural forms", async () => {
+  const changed = [
+    "diff --git a/core/migrations/0007_changed.sql b/core/migrations/0007_changed.sql",
+    "index 1111111..2222222 100644",
+    "--- a/core/migrations/0007_changed.sql",
+    "+++ b/core/migrations/0007_changed.sql",
+    "@@ -1,2 +1,2 @@",
+    "-select * from rows",
+    "+delete from rows",
+    " where id = 1;",
+  ].join("\n") + "\n";
+  const untouched = [
+    "diff --git a/core/migrations/0010_context.sql b/core/migrations/0010_context.sql",
+    "index 1111111..2222222 100644",
+    "--- a/core/migrations/0010_context.sql",
+    "+++ b/core/migrations/0010_context.sql",
+    "@@ -1,1 +1,2 @@",
+    " delete from untouched;",
+    "+alter table notes add column pinned boolean;",
+  ].join("\n") + "\n";
+  const diff = [
+    changed,
+    addedMigration("core/migrations/0008_cte.sql", ["with removed as (", "  delete from cte_rows returning *", ") select count(*) from removed;"]),
+    addedMigration("core/migrations/0009_execute.sql", ["do $$", "begin", "  execute 'delete from exec_rows where id = 1';", "end $$;"]),
+    untouched,
+  ].join("");
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/migrations/0007_changed.sql");
+  expect(section).toContain("- delete from rows where id = 1;");
+  expect(section).toContain("core/migrations/0008_cte.sql");
+  expect(section).toContain("- with removed as ( delete from cte_rows returning * ) select count(*) from removed;");
+  expect(section).toContain("core/migrations/0009_execute.sql");
+  expect(section).toContain("- delete from exec_rows where id = 1");
+  expect(section).not.toContain("untouched");
+});
+
 test("the migration-deletions section says (none) and ignores deletions outside migration SQL paths", async () => {
   const outside = addedMigration("core/src/cleanup.ts", ["delete from runs where number = 0;"]);
   const appMigration = addedMigration("migrations/0007_notes_v2.sql", ["drop table contacts_archive;"]);

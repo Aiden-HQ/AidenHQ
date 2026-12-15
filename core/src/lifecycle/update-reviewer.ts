@@ -20,6 +20,7 @@ const MIGRATION_SQL = /^core\/(?:migrations|modules\/[^/]+\/migrations)\/(?:[^/]
 const DATA_DELETION = /\b(?:delete\s+from|truncate|drop\s+table)\b/i;
 const DATA_DELETION_START = /^(?:delete\s+from|truncate|drop\s+table)\b/i;
 const PROCEDURAL_SQL = /^(?:do|create\s+(?:or\s+replace\s+)?(?:function|procedure))\b/i;
+const DYNAMIC_SQL = /\bexecute\b|\bformat\s*\(/i;
 const DELETIONS_MAX = 20_000;
 
 function migrationPath(line: string): string | undefined {
@@ -30,43 +31,58 @@ function migrationPath(line: string): string | undefined {
   return MIGRATION_SQL.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..") ? path : undefined;
 }
 
-type SqlChunk = { text: string; code: string; dollars: string[] };
+type SqlSource = { text: string; start: number; end: number };
+type SqlChunk = { text: string; code: string; start: number; end: number; dollars: SqlSource[]; quotes: SqlSource[] };
+type SqlDeletion = { text: string; start: number; end: number };
 
-function sqlChunks(sql: string): SqlChunk[] {
+function sqlChunks(sql: string, base = 0): SqlChunk[] {
   const chunks: SqlChunk[] = [];
+  const dollars: SqlSource[] = [];
+  const quotes: SqlSource[] = [];
   let text = "";
   let code = "";
-  const dollars: string[] = [];
+  let chunkStart = 0;
   let i = 0;
   let quote: "'" | '"' | undefined;
+  let quoteStart = 0;
+  let quoteText = "";
   let backslash = false;
   let dollar = "";
+  let dollarStart = 0;
   let dollarText = "";
-  const push = () => {
-    chunks.push({ text, code, dollars: [...dollars] });
+  const push = (end: number) => {
+    chunks.push({ text, code, start: base + chunkStart, end: base + end, dollars: [...dollars], quotes: [...quotes] });
     text = "";
     code = "";
     dollars.length = 0;
+    quotes.length = 0;
+    chunkStart = end;
   };
   while (i < sql.length) {
     if (quote) {
       const c = sql.charAt(i);
       if (backslash && c === "\\" && i + 1 < sql.length) {
-        text += c + sql.charAt(i + 1);
+        const pair = c + sql.charAt(i + 1);
+        text += pair;
         code += "  ";
+        quoteText += pair;
         i += 2;
         continue;
       }
       text += c;
       code += " ";
+      quoteText += c;
       if (c === quote) {
         if (sql.charAt(i + 1) === quote) {
           text += quote;
           code += " ";
+          quoteText += quote;
           i += 2;
           continue;
         }
+        if (quote === "'") quotes.push({ text: quoteText, start: base + quoteStart, end: base + i });
         quote = undefined;
+        quoteText = "";
         backslash = false;
       }
       i++;
@@ -77,7 +93,7 @@ function sqlChunks(sql: string): SqlChunk[] {
         const length = dollar.length;
         text += dollar;
         code += " ".repeat(length);
-        dollars.push(dollarText);
+        dollars.push({ text: dollarText, start: base + dollarStart, end: base + i });
         dollarText = "";
         dollar = "";
         i += length;
@@ -93,6 +109,8 @@ function sqlChunks(sql: string): SqlChunk[] {
     const c = sql.charAt(i);
     if (c === "'" || c === '"') {
       quote = c;
+      quoteStart = i + 1;
+      quoteText = "";
       backslash = c === "'" && i > 0 && (sql.charAt(i - 1) === "E" || sql.charAt(i - 1) === "e") && (i === 1 || !/[A-Za-z0-9_$]/.test(sql.charAt(i - 2)));
       text += c;
       code += " ";
@@ -103,6 +121,8 @@ function sqlChunks(sql: string): SqlChunk[] {
       const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
       if (tag) {
         dollar = tag[0];
+        dollarStart = i + dollar.length;
+        dollarText = "";
         text += dollar;
         code += " ".repeat(dollar.length);
         i += dollar.length;
@@ -141,7 +161,7 @@ function sqlChunks(sql: string): SqlChunk[] {
     if (c === ";") {
       text += c;
       code += c;
-      push();
+      push(i + 1);
       i++;
       continue;
     }
@@ -149,42 +169,70 @@ function sqlChunks(sql: string): SqlChunk[] {
     code += c;
     i++;
   }
-  if (text.trim()) push();
+  if (text.trim()) push(sql.length);
   return chunks;
 }
 
-function bodyDeletions(sql: string): string[] {
-  const statements: string[] = [];
-  for (const chunk of sqlChunks(sql)) {
+function bodyDeletions(sql: string, base: number): SqlDeletion[] {
+  const out: SqlDeletion[] = [];
+  for (const chunk of sqlChunks(sql, base)) {
     const match = DATA_DELETION.exec(chunk.code);
     if (match) {
-      const statement = squash(chunk.text.slice(match.index));
-      if (DATA_DELETION_START.test(statement)) statements.push(statement);
+      const text = squash(chunk.text.slice(match.index));
+      if (DATA_DELETION_START.test(text)) out.push({ text, start: chunk.start + match.index, end: chunk.end });
     }
-    if (/\bexecute\b|\bformat\s*\(/i.test(chunk.code)) for (const body of chunk.dollars) statements.push(...bodyDeletions(body));
+    if (DYNAMIC_SQL.test(chunk.code)) {
+      for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
+      for (const body of chunk.quotes) out.push(...bodyDeletions(body.text, body.start));
+    }
   }
-  return statements;
+  return out;
 }
 
-function sqlDeletions(sql: string): string[] {
-  const statements: string[] = [];
-  for (const chunk of sqlChunks(sql)) {
+function sqlDeletions(sql: string, base: number): SqlDeletion[] {
+  const out: SqlDeletion[] = [];
+  for (const chunk of sqlChunks(sql, base)) {
     const statement = squash(chunk.text);
-    if (DATA_DELETION_START.test(statement)) statements.push(statement);
-    if (PROCEDURAL_SQL.test(statement)) for (const body of chunk.dollars) statements.push(...bodyDeletions(body));
+    const start = chunk.start + Math.max(0, chunk.text.search(/\S/));
+    if (DATA_DELETION_START.test(statement)) {
+      out.push({ text: statement, start, end: chunk.end });
+    } else if (PROCEDURAL_SQL.test(statement)) {
+      for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
+    } else if (DATA_DELETION.test(chunk.code)) {
+      out.push({ text: statement, start, end: chunk.end });
+    }
   }
-  return statements;
+  return out;
+}
+
+type HunkLine = { text: string; added: boolean };
+
+function hunkDeletions(lines: HunkLine[]): string[] {
+  const text = lines.map((line) => line.text).join("\n");
+  const spans: { start: number; end: number; added: boolean }[] = [];
+  let at = 0;
+  for (const line of lines) {
+    spans.push({ start: at, end: at + line.text.length, added: line.added });
+    at += line.text.length + 1;
+  }
+  return sqlDeletions(text, 0)
+    .filter((deletion) => spans.some((line) => line.added && deletion.start < line.end && deletion.end > line.start))
+    .map((deletion) => deletion.text);
 }
 
 function migrationDeletions(diff: string): { path: string; statements: string[] }[] {
   const found = new Map<string, string[]>();
   let path: string | undefined;
   let inHunk = false;
-  let added: string[] = [];
+  let lines: HunkLine[] = [];
   const flush = () => {
-    if (!path) return;
-    const statements = sqlDeletions(added.join("\n"));
+    if (!path || !lines.length) {
+      lines = [];
+      return;
+    }
+    const statements = hunkDeletions(lines);
     if (statements.length) found.set(path, [...(found.get(path) ?? []), ...statements]);
+    lines = [];
   };
   for (const raw of diff.split("\n")) {
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
@@ -192,20 +240,19 @@ function migrationDeletions(diff: string): { path: string; statements: string[] 
       flush();
       path = undefined;
       inHunk = false;
-      added = [];
     } else if (!inHunk && line.startsWith("+++ ")) {
       path = migrationPath(line);
-      added = [];
-    } else if (!inHunk && line.startsWith("@@")) {
+    } else if (line.startsWith("@@")) {
+      flush();
       inHunk = true;
-    } else if (inHunk && path && line.startsWith("+")) {
-      added.push(line.slice(1));
+    } else if (inHunk && path) {
+      if (line.startsWith("+")) lines.push({ text: line.slice(1), added: true });
+      else if (line.startsWith(" ")) lines.push({ text: line.slice(1), added: false });
     }
   }
   flush();
   return [...found].map(([path, statements]) => ({ path, statements }));
 }
-
 function migrationSection(unreadable: boolean, diff: string): string {
   if (unreadable) return `${MIGRATIONS_HEADING}\n\n(unknown: the release diff could not be read)`;
   const files = migrationDeletions(diff);
