@@ -23,7 +23,7 @@ const Appended = z.union([z.object({ position: z.string() }), z.object({ duplica
 const Fetched = z.object({ status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), body_base64: z.string().exactOptional(), app: z.string().exactOptional() });
 const Handle = z.object({ handle: z.string() });
 
-type Live = { abort: AbortController; deadline: number; onFrame?: (frame: unknown) => void; named?: Map<string, (frame: unknown) => void>; idle?: ReturnType<typeof setTimeout> };
+type Live = { abort: AbortController; deadline: number; onFrame?: (frame: unknown) => void; named?: Map<string, (frame: unknown) => void> };
 
 // Finds the handler an op names, or says why there is none.
 function handlerFor(def: ModuleDef, op: string): ((input: unknown, ctx: HostApi) => unknown) | string {
@@ -78,8 +78,23 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
   const send = (msg: unknown) => {
     if (!socket.destroyed) socket.write(encode(msg));
   };
-  const exec = (call: CallId, active: boolean) => send({ jsonrpc: "2.0", method: "exec", params: { call, active } });
-  const thenable = (v: unknown): v is PromiseLike<unknown> => typeof v === "object" && v !== null && "then" in v;
+  const executing = (call: CallId, running: boolean) => send({ jsonrpc: "2.0", method: "executing", params: { call, running } });
+  // Runs one synchronous turn of a call's code; a block inside it leaves the call named for the kernel's hang report.
+  const turn = <T>(call: CallId, f: () => T): T => {
+    executing(call, true);
+    try {
+      return f();
+    } finally {
+      executing(call, false);
+    }
+  };
+  // Settling a host call resumes the call's code in microtasks (after any `.then` chains); the clear runs once the
+  // microtasks drain, or never runs if a continuation blocked the worker.
+  const resume = (call: CallId, settle: () => void) => {
+    executing(call, true);
+    settle();
+    setTimeout(() => executing(call, false), 0);
+  };
 
   const host = (call: CallId, fn: string, args: unknown): Promise<unknown> => {
     const id = next++;
@@ -166,18 +181,14 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
     if (typeof f === "string") return send({ jsonrpc: "2.0", id, error: { code: m && !("failed" in m) && f.startsWith("no handler for ") ? ERR.none : ERR.method, message: f } });
     const l: Live = { abort: new AbortController(), deadline: inv.deadline };
     live.set(inv.call, l);
-    exec(inv.call, true);
     try {
-      const out = f(inv.input, api(inv, l));
-      if (thenable(out)) exec(inv.call, false);
-      const result = await out;
+      const result = await turn(inv.call, () => f(inv.input, api(inv, l)));
       answer(id, { result: result === undefined ? null : result });
     } catch (err) {
       const at = retryAtOf(err);
       if (at !== undefined) answer(id, { error: { code: ERR.later, message: err instanceof Error ? err.message : String(err), data: { at } } });
       else answer(id, { error: { code: isRefused(err) ? ERR.declined : err instanceof HostError ? err.code : ERR.failed, message: err instanceof Error ? err.message : String(err) } });
     } finally {
-      clearTimeout(l.idle);
       live.delete(inv.call);
     }
   };
@@ -204,16 +215,12 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       const p = pending.get(res.data.id);
       if (!p) return;
       pending.delete(res.data.id);
-      const l = live.get(p.call);
-      if (l) exec(p.call, true);
+      const data = res.data;
       // A host call that found no usable credential for its account is the same authorization signal a source's read raises.
-      if ("error" in res.data) p.reject(res.data.error.code === ERR.unauthorized ? new NeedsAuthorization({ cause: "expired", message: res.data.error.message.slice(0, 1000) }) : new HostError(res.data.error.code, res.data.error.message));
-      else p.resolve(res.data.result);
-      // The handler resumes in a microtask: if it yields to the event loop, this marks the call idle; a synchronous block never reaches it.
-      if (l) {
-        clearTimeout(l.idle);
-        l.idle = setTimeout(() => exec(p.call, false), 0);
-      }
+      if ("error" in data) {
+        const err = data.error.code === ERR.unauthorized ? new NeedsAuthorization({ cause: "expired", message: data.error.message.slice(0, 1000) }) : new HostError(data.error.code, data.error.message);
+        resume(p.call, () => p.reject(err));
+      } else resume(p.call, () => p.resolve(data.result));
     }
   }
 

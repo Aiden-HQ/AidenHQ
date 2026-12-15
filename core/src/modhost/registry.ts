@@ -12,13 +12,13 @@ import { lockDeclarations, type Store, type Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { TIER, type LoadedModule } from "./module.ts";
 import { byTrust, contested, ownersOf } from "./claims.ts";
-import { authOf, resolveConnections, signsIn, type ResolvedConnection } from "./connection.ts";
+import { resolveConnections, transportStatus, type ResolvedConnection } from "./connection.ts";
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
-import { forgetHangReadings, HANGING_PROBLEM, reconciledStatus, reportModuleStatus, reportStatus, type StatusReport } from "./status.ts";
+import { HANGING_PROBLEM, reportModuleStatus, reportStatus } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
 import { dropParked, parkSubscriptions } from "../work/index.ts";
 
@@ -223,36 +223,6 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier; pin?: string; ref
   ];
 }
 
-// A worker connection is served by the module's own code: declared without a worker, it stays visibly unavailable.
-// A secret map's entries are the accounts, held in the vault already: there is nothing to connect.
-const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" | "needs_connect" | "problem"; problem: string | null } => {
-  if (t.transport.kind === "worker") return m.manifest.worker ? { status: "connected", problem: null } : { status: "problem", problem: `module ${m.name} has no worker yet: these tools are not implemented` };
-  const auth = authOf(t);
-  return signsIn(auth) || auth.kind === "pairing" ? { status: "needs_connect", problem: null } : { status: "connected", problem: null };
-};
-
-/** A module that answered again clears the kernel's hanging mark, restoring each connection's saved pre-hang state (with any vendor health observed since) or its transport's current state. */
-export async function restoreModuleStatus(store: Store, ws: WorkspaceId, m: LoadedModule, before?: ReadonlyMap<string, StatusReport>): Promise<void> {
-  const restored: string[] = [];
-  await store.tx(async (tx) => {
-    const { rows } = await tx.query(
-      `select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = $3 order by name collate "C" for update`,
-      [ws, m.name, HANGING_PROBLEM],
-    );
-    for (const r of rows) {
-      const name = z.string().parse(r.name);
-      restored.push(name);
-      const prior = before?.get(name);
-      if (prior) await reportStatus(tx, ws, name, reconciledStatus(ws, name, prior));
-      else {
-        const c = m.manifest.connections?.[name];
-        if (c) await reportStatus(tx, ws, name, reconciledStatus(ws, name, transportStatus(m, c)));
-      }
-    }
-  });
-  forgetHangReadings(ws, restored);
-}
-
 // One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
 // module owns refuses it), then this revision's module, connection, tool and declaration rows, then the retraction of
 // what it no longer declares and every module agent's grants seeded again. A refusal rolls the whole revision back, so
@@ -265,7 +235,7 @@ class Taken extends Error {
 
 /** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`); `rivals` the
  *  candidates whose names compete with this revision's (default `all`). */
-type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean; rivals?: ReadonlyMap<string, LoadedModule>; keepHang?: boolean };
+type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean; rivals?: ReadonlyMap<string, LoadedModule> };
 
 export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
@@ -309,8 +279,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     for (const [name, c] of declared) {
       // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
       // A problem the loader set (a refusal, hanging) clears with a good revision, and one this revision has replaces
-      // the state; an owner's `disabled` stays. A hanging module with a saved snapshot keeps its mark until its answer
-      // restores the saved state, so publishing does not discard it first.
+      // the state; an owner's `disabled` stays.
       const state = transportStatus(m, c);
       const up = await tx.query(
         `insert into core.connections (workspace_id, name, module, transport, status, problem, optional) values ($1, $2, $3, $4, $5, $6, $7)
@@ -322,8 +291,9 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
       if (!up.rowCount) throw new Taken(name);
       // A problem the loader set (a refusal, hanging) clears with this revision's own status; one this revision has
       // reports it, and an owner's `disabled` stays (reportStatus keeps it). A vendor outage is not the module's: it stays,
-      // with when it began, until the vendor answers.
-      const keepHang = o.keepHang === true && m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
+      // with when it began, until the vendor answers. A module that still has worker code keeps its hanging mark until
+      // the admitted revision answers and clears it with the connection's saved state.
+      const keepHang = m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
       const outage = up.rows[0]?.outage === true && state.status !== "problem";
       if (!keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
       // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { AttemptId } from "../../src/kinds/index.ts";
-import { block, close, comment } from "../../src/work/index.ts";
+import { block, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { tinyPdf } from "../tiny-pdf.ts";
@@ -66,6 +66,22 @@ test("task_schedule places an unsorted owner task, and leaves one the owner plac
   const again = await run(l, rhea, () => agentTask(l, rhea), ["task_schedule", { task: await numberOf(l, placed), date: "2027-01-15" }]);
   expect(again.out[0]).toContain("comes back to Today on 2027-01-15");
   expect(await l.q("select bucket, plan_on::text from core.tasks where id = $1", [placed])).toEqual([{ bucket: "later", plan_on: "2027-01-15" }]);
+}, 30_000);
+
+test("task_schedule refuses an external-authority scoped routine run, and allows the owner's own", async () => {
+  const l = (w = await fresh());
+  const rhea = await l.agent("rhea");
+  const unsorted = await ownerTask(l, "Book flights");
+  const scoped = (authority: "external" | "owner") =>
+    l.tx((x) => createTask(x, { title: "scoped run", assignee: { agent: rhea }, by: authority === "owner" ? l.owner : external, authority, tools: ["core.task_schedule"] }));
+  const refused = await run(l, rhea, () => scoped("external"), ["task_schedule", { task: await numberOf(l, unsorted), column: "tomorrow", reason: "Dana waits on it" }]);
+  expect(refused.out[0]).toContain("needs_owner_authority");
+  expect(await l.q("select bucket, plan_on::text from core.tasks where id = $1", [unsorted])).toEqual([{ bucket: null, plan_on: null }]);
+  expect(await l.comments(unsorted)).toEqual([]);
+  const allowed = await run(l, rhea, () => scoped("owner"), ["task_schedule", { task: await numberOf(l, unsorted), column: "tomorrow", date: "2026-12-20", reason: "Dana waits on it" }]);
+  expect(allowed.out[0]).toContain("top of tomorrow");
+  expect(await l.q("select bucket, plan_on::text from core.tasks where id = $1", [unsorted])).toEqual([{ bucket: "tomorrow", plan_on: "2026-12-20" }]);
+  expect((await l.comments(unsorted)).map((c) => c.body)).toContain("Dana waits on it");
 }, 30_000);
 
 test("files: an agent attaches a deliverable to its task, lists and reads it, and never writes to another's task", async () => {

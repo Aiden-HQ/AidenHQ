@@ -8,6 +8,14 @@ import { authorityFor, close, emit, type W } from "./tasks.ts";
 
 export const BUCKETS = ["triage", "today", "tomorrow", "later", "backlog"] as const;
 export type Bucket = (typeof BUCKETS)[number];
+/** A task's owner Board bucket: agent tasks have none; an elapsed planned date is Today; otherwise its column, New when unset. */
+export const taskBucket = (r: { assignee_user_id: string | null; plan_on: string | null; bucket: Bucket | null }, today: string): Bucket | null =>
+  r.assignee_user_id ? (r.plan_on && r.plan_on <= today ? "today" : (r.bucket ?? "triage")) : null;
+/** The Board bucket rule over SQL aliases, for task_list's filter and displayed bucket. */
+export const taskBucketSql = (t: string | undefined, today: string): string => {
+  const col = (name: string) => (t ? `${t}.${name}` : name);
+  return `(case when ${col("assignee_user_id")} is null then null when ${col("plan_on")} is not null and ${col("plan_on")} <= ${today}::date then 'today' else coalesce(${col("bucket")}, 'triage') end)`;
+};
 export const PRIORITIES = ["none", "low", "medium", "high", "urgent"] as const;
 export type Priority = (typeof PRIORITIES)[number];
 // `since`: the day a moved task entered its bucket (YYYY-MM-DD); absent, the owner's today. Undo passes the old one back,

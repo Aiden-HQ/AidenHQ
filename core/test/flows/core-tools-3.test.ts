@@ -174,6 +174,33 @@ test("task_get shows a task's latest runs: a silent run that ran, and one that f
   expect(lines[1]).toEndWith("by worker: failed (stopped for making no progress)");
 });
 
+test("task_get shows bucket, assignee, filer and created date in the head", async () => {
+  w = await fresh();
+  const { agent, chat } = await chatAgent(w, "reader");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_get')", [w.ws, agent]);
+  const filed = await w.tx((x) => createTask(x, { title: "Intake item", assignee: { user: w!.ownerId }, by: { kind: "system" }, authority: "external", filedBy: "intake" }));
+  await w.q("update core.tasks set created_at = '2026-12-14T22:30:00Z'::timestamptz where id = $1", [filed]);
+  const [filedRow] = await w.q("select number from core.tasks where id = $1", [filed]);
+  const [chatRow] = await w.q("select number from core.tasks where id = $1", [chat]);
+  w.replyAs(
+    agent,
+    {
+      events: calls(
+        call("g1", "core__task_get", { task: Number(filedRow?.["number"]) }),
+        call("g2", "core__task_get", { task: Number(chatRow?.["number"]) }),
+      ),
+    },
+    { events: answer("Read.") },
+  );
+  const before = w.calls(agent).length;
+  await say(w, chat, "read both tasks");
+  await w.settled(chat, 2);
+  const [ownerView = "", agentView = ""] = outputs(w, agent, before);
+  expect(ownerView).toContain("bucket=triage assignee=owner filer=intake created=2026-12-15 Intake item");
+  expect(agentView).toContain("bucket=none assignee=reader filer=owner");
+  expect(agentView).toContain("chat");
+});
+
 test("task_create is idempotent per marker: a task carrying it (or a related marker) comes back, a closed one only with dedupe_closed", async () => {
   w = await fresh();
   const agent = await w.agent("filer");

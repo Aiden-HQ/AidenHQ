@@ -4,9 +4,25 @@ core: ^3.0.0
 name: hang
 title: Hang
 description: A test module whose tool blocks its worker's event loop forever.
+secrets:
+  hang_apps:
+    header: authorization
+    prefix: "Bearer "
+    hosts: [vendor.test]
+    shape: { fields: [{ name: token }] }
 connections:
   hang:
     transport: { kind: worker }
     timeout_s: 2
     tools: { read: [spin, ok] }
+  hang-vendor:
+    transport: { kind: http, base: "https://vendor.test/api", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
+    tools: { read: [items] }
+  hang-app:
+    transport:
+      kind: http
+      base: "https://vendor.test/api"
+      auth: { kind: secret_map, header: authorization, prefix: "Bearer ", secret_map: hang_apps, field: token }
+    accounts: many
+    tools: { read: [items] }
 worker: { entry: src/main.ts }
