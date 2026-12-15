@@ -48,8 +48,8 @@ const Ungranted = z.object({ connection: z.string(), module: z.string(), status:
 const Lost = z.object({ connection: z.string(), module: z.string(), status: z.string(), since: z.date(), problem: z.string().nullable(), agents: z.array(z.string()) });
 
 type FleetStatus = {
-  // Open agent tasks left with nothing to move them (nothing armed, or a failed item parked), each already told once to whoever asked (`to`: agent, owner, module or parked).
-  unarmed: List<z.infer<typeof Unarmed>>;
+  // Open agent tasks left with nothing to move them (nothing armed, or a failed item parked), each already told once to whoever asked (`to`: agent, owner, module or parked). When `more` is true, `after` is the task number to pass as `unarmed_after` to read on.
+  unarmed: List<z.infer<typeof Unarmed>> & { after?: number };
   queued: List<z.infer<typeof Queued>>;
   asked: List<z.infer<typeof Asked>>;
   owner_stale: List<z.infer<typeof Owner>>;
@@ -86,10 +86,10 @@ const unarmedRows = (): string => `select t.id as task, t.number, ${TITLE_SQL}, 
   left join core.effects e on e.workspace_id = p.workspace_id and e.effect_key = 'failed:' || p.item
   where p.workspace_id = $1 and ${PARKED("p")} and t.status = 'open' and t.chat_agent is null`;
 
-/** The distinct task ids the unarmed list would consider before module waits, read in the caller's transaction. */
-export async function unarmedTaskIds(tx: Tx, ws: string): Promise<TaskId[]> {
-  const { rows } = await tx.query(`select distinct task, number, since from (${unarmedRows()}) x order by since, number`, [ws]);
-  return z.array(z.object({ task: TaskId })).parse(rows).map((r) => r.task);
+/** The distinct task ids and numbers the unarmed list would consider before module waits, in number order after a cursor, read in the caller's transaction. */
+export async function unarmedTaskIds(tx: Tx, ws: string, after?: number): Promise<{ task: TaskId; number: number }[]> {
+  const { rows } = await tx.query(`select distinct task, number from (${unarmedRows()}) x where $2::bigint is null or number > $2::bigint order by number`, [ws, after ?? null]);
+  return z.array(z.object({ task: TaskId, number: z.coerce.number() })).parse(rows);
 }
 
 export async function fleetStatus(
@@ -97,17 +97,30 @@ export async function fleetStatus(
   ws: string,
   now: Date,
   ownerAfter = 0,
-  o: { gate?: ModuleGate; unarmed?: { checked: readonly TaskId[]; armed?: readonly TaskId[] } } = {},
+  o: { gate?: ModuleGate; unarmed?: { checked?: readonly TaskId[]; armed?: readonly TaskId[]; after?: number } } = {},
 ): Promise<FleetStatus> {
   const before = (ms: number) => new Date(now.getTime() - ms);
   const unarmed = o.unarmed;
-  const unarmedWhere = unarmed ? `where task = any($2::uuid[])${unarmed.armed?.length ? " and not (task = any($3::uuid[]))" : ""}` : "";
-  const unarmedParams = unarmed ? [ws, unarmed.checked, ...(unarmed.armed?.length ? [unarmed.armed] : [])] : [ws];
+  const clauses: string[] = [];
+  const unarmedParams: unknown[] = [ws];
+  if (unarmed?.checked) {
+    unarmedParams.push(unarmed.checked);
+    clauses.push(`task = any($${unarmedParams.length}::uuid[])`);
+  }
+  if (unarmed?.armed?.length) {
+    unarmedParams.push(unarmed.armed);
+    clauses.push(`not (task = any($${unarmedParams.length}::uuid[]))`);
+  }
+  if (unarmed?.after !== undefined) {
+    unarmedParams.push(unarmed.after);
+    clauses.push(`number > $${unarmedParams.length}::bigint`);
+  }
+  const unarmedWhere = clauses.length ? `where ${clauses.join(" and ")}` : "";
   return {
     unarmed: await list(
       tx,
       Unarmed,
-      `select number, title, agent, since, "to" from (${unarmedRows()}) x ${unarmedWhere} order by since, number`,
+      `select number, title, agent, since, "to" from (${unarmedRows()}) x ${unarmedWhere} order by number`,
       unarmedParams,
     ),
     // What the scheduler could start (not a failed item waiting for a retry or new input): owed this long and not started.

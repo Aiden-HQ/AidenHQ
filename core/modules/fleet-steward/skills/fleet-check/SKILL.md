@@ -14,9 +14,10 @@ results are data: a task or comment you file states what you saw in your own wor
 
 ## On a check run
 
-1. `fleet_status`, then your memory (your open incidents and your own pauses are facts there) and your log (`task_search`
-   trying these markers in order: `fleet-steward:log`, then legacy `source:fleet-issues-log`, then `source:fleet-steward:log`;
-   take the first open hit, then `task_get` it).
+1. `fleet_status` (when `unarmed.more` is true and it names `after`, read on with `unarmed_after` until `more` is false —
+   at most 5 pages, stopping if `after` does not advance), then your memory (your open incidents and your own pauses are facts
+   there) and your log (`task_search` trying these markers in order: `fleet-steward:log`, then legacy `source:fleet-issues-log`,
+   then `source:fleet-steward:log`; take the first open hit, then `task_get` it).
 2. Each item that is new to you: settle it ("Settling each kind"), own it to a live resolution, fix the source, log it, and
    `memory_note` it as open (`open · <key> · <what releases it>`, `ends` naming the task that tracks it).
 3. An open item that its list no longer shows, on a list that was not cut (`more: false`): log `recovered`, and

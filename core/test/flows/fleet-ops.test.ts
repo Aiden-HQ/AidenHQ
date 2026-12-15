@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -127,6 +127,94 @@ test("fleet_status leaves out an unarmed task while a module holds a wait for it
   expect(await unarmed()).toContain(n);
 }, 30_000);
 
+test("fleet_status bounds each module-wait batch by the remaining budget and resumes later candidates with unarmed_after", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-waits-"));
+  mkdirSync(join(dir, "slow", "src"), { recursive: true });
+  mkdirSync(join(dir, "slow", "migrations"), { recursive: true });
+  writeFileSync(join(dir, "slow", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: slow\ntitle: slow\ndescription: A module whose wait check can be slow.\nmigrations: true\nworker: { entry: src/main.ts }\n");
+  writeFileSync(join(dir, "slow", "migrations", "0001_waits.sql"), "create table task_waits (task uuid primary key, fails boolean not null default false, delay_ms int not null default 0, seen int not null default 0);\n");
+  writeFileSync(join(dir, "slow", "src", "main.ts"), `export default { hooks: { waits: async (input, ctx) => {
+    const r = await ctx.db.query("update task_waits set seen = seen + 1 where task = $1 returning fails, delay_ms", [String(input.task)]);
+    if (r.rows[0]?.fails === true) throw new Error("worker cannot answer");
+    const ms = Number(r.rows[0]?.delay_ms ?? 0);
+    if (ms > 0) await new Promise((done) => { setTimeout(done, ms); });
+    return { armed: false };
+  } } };`);
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-waits-vault-")));
+  await vault.put("agent_token_key", "k".repeat(48));
+  await vault.put("send_auth_key", "send-auth-key-0123456789-0123456789");
+  l = await loopWorld({ modules: { dirs: { official: dir }, runDir: mkdtempSync(join(tmpdir(), "ahq-waits-run-")), vault, livenessMs: 10_000, credentials: { headers: async () => undefined } } });
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  const made: TaskId[] = [];
+  for (let i = 0; i < 12; i++) made.push(await l.task(b, { title: `stuck ${i}` }));
+  for (const t of made) await l.settled(t);
+  const numbers = (await l.q("select number from core.tasks where id = any($1::uuid[]) order by number", [made])).map((r) => Number(r.number));
+  expect(numbers).toHaveLength(12);
+  await until("all 12 unarmed reports", async () => Number((await l!.q("select count(*)::int as n from core.effects where kind = 'episode' and workspace_id = $1", [l!.ws]))[0]?.n) >= 12);
+  await l.db.owner.pool.query('insert into "mod_slow".task_waits (task) select unnest($1::uuid[])', [made]);
+  const delays = (first: number, rest: number) => l!.db.owner.pool.query('update "mod_slow".task_waits set delay_ms = case when task = any($1::uuid[]) then $2::int else $3::int end', [made.slice(0, 8), first, rest]);
+  const seen = async () => Number((await l!.db.owner.pool.query('select coalesce(sum(seen), 0)::int as n from "mod_slow".task_waits')).rows[0]?.n);
+  const replies = () => l!.calls(steward).filter((c) => c.name === "core__fleet_status").length;
+  // Starts one fleet_status call in a steward run; `finish` waits for the run and returns the parsed reply.
+  const start = async (args: Record<string, unknown> = {}) => {
+    l!.replyAs(steward, { events: calls(call("s1", "core__fleet_status", args)) }, { events: answer("Read.") });
+    return l!.task(steward, { title: "Fleet Ops: check" });
+  };
+  const read = (): { unarmed: { items: { number: number }[]; more: boolean; after?: number } } => {
+    const text = l!.calls(steward).filter((c) => c.name === "core__fleet_status").at(-1)?.text ?? "";
+    return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+  };
+  const finish = async (check: TaskId) => {
+    await l!.settled(check);
+    await l!.tx((x) => close(x, check, "done", l!.owner));
+    return read();
+  };
+  // The first batch runs, then the clock passes the whole-probe budget before the next one starts: the later candidates are
+  // not shown, `more` says the list is incomplete, and `after` is the last task number read.
+  await delays(200, 0);
+  const check1 = await start();
+  const r1 = replies() + 1;
+  await until("the first read starts checking", async () => (await seen()) >= 8);
+  setSystemTime(new Date(Date.now() + 10_000));
+  try {
+    // The clock is frozen, so `until`'s wall-clock timeout cannot trip: it waits for the tool reply itself.
+    await until("the first reply", async () => replies() >= r1 || undefined);
+  } finally {
+    setSystemTime();
+  }
+  const first = await finish(check1);
+  expect(first.unarmed.items.map((i) => i.number)).toEqual(numbers.slice(0, 8));
+  expect(first.unarmed.more).toBe(true);
+  expect(first.unarmed.after).toBe(numbers[7]);
+
+  // Reading on from `after` reaches the remaining candidates.
+  await delays(0, 0);
+  const rest = await finish(await start({ unarmed_after: first.unarmed.after }));
+  expect(rest.unarmed.items.map((i) => i.number)).toEqual(numbers.slice(8));
+  expect(rest.unarmed.more).toBe(false);
+  expect(rest.unarmed.after).toBeUndefined();
+
+  // A batch that starts with part of the budget left is cut at the deadline: its slow hooks are unanswered (armed), so the read
+  // returns on time and omits them instead of waiting out the hook timeout.
+  await delays(150, 5_000);
+  const before = await seen();
+  const t0 = process.hrtime.bigint();
+  const check3 = await start();
+  const r3 = replies() + 1;
+  await until("the third read starts checking", async () => (await seen()) >= before + 8);
+  setSystemTime(new Date(Date.now() + 9_400));
+  try {
+    await until("the third reply", async () => replies() >= r3 || undefined);
+  } finally {
+    setSystemTime();
+  }
+  const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+  const bound = await finish(check3);
+  expect(bound.unarmed.items.map((i) => i.number)).toEqual(numbers.slice(0, 8));
+  expect(elapsedMs).toBeLessThan(3_000);
+}, 60_000);
+
 test("fleet_status applies the unarmed exclusion before the 20-row cap, so an omitted oldest task does not mask another unarmed one", async () => {
   w = await world();
   const a = await w.agent("a");
@@ -141,9 +229,13 @@ test("fleet_status applies the unarmed exclusion before the 20-row cap, so an om
   await until("all 22 unarmed reports", async () => Number((await w!.q("select count(*)::int as n from core.effects where kind = 'episode'"))[0]?.n) >= 22);
   const excluded = made[0]!;
   await w.q("update core.effects set at = now() - interval '2 hours' where workspace_id = $1 and ref_id = $2", [w.ws, excluded]);
+  const allNumbers = (await w.q("select number from core.tasks where id = any($1::uuid[]) order by number", [made])).map((r) => Number(r.number));
   const all = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-  expect(all.unarmed.items).toHaveLength(20);
+  expect(all.unarmed.items.map((i) => i.number)).toEqual(allNumbers.slice(0, 20));
   expect(all.unarmed.more).toBe(true);
+  const next = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(), 0, { unarmed: { after: allNumbers[19]! } }));
+  expect(next.unarmed.items.map((i) => i.number)).toEqual(allNumbers.slice(20));
+  expect(next.unarmed.more).toBe(false);
   const kept = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(), 0, { unarmed: { checked: made, armed: [excluded] } }));
   expect(kept.unarmed.items).toHaveLength(20);
   expect(kept.unarmed.more).toBe(true);
