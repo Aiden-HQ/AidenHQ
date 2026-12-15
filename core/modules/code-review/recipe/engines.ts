@@ -315,8 +315,8 @@ function spacedLocation(s: string, at: number, anchored = false): Located | unde
   const chunks = path.split(" ");
   if (!chunks.every(Boolean)) return undefined;
   if (anchored) {
-    const plain = chunks.filter((c) => !pathChunk(c));
-    if (plain.length > 1 || (plain.length === 1 && chunks.some((c) => c.includes("/")))) return undefined;
+    const firstPath = chunks.findIndex(pathChunk);
+    if (firstPath < 0 || firstPath > 1 || (firstPath === 1 && chunks.some((c) => c.includes("/")))) return undefined;
   } else if (!chunks.every(pathChunk)) return undefined;
   const start = Number(m[3]);
   const stop = m[4] !== undefined ? Number(m[4]) : undefined;

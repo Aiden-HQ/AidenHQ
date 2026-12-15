@@ -342,6 +342,8 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.deepEqual(skillFindings("b.js:4 - Important: a second one", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "b.js", 4, "a second one"]], "the colon form after a dash is a finding");
   // Paths with spaces stay whole, in backticks or after prose.
   assert.deepEqual(skillFindings("- src/my file.ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["src/my file.ts", 12, "Broken."]], "a path with a space stays whole");
+  assert.deepEqual(skillFindings("- src/my long file.ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["src/my long file.ts", 12, "Broken."]], "a path with several spaces stays whole");
+  assert.deepEqual(skillFindings("important: src/my long file.ts:12 — Broken.", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "src/my long file.ts", 12, "Broken."]], "a severity-first path with several spaces stays whole");
   assert.deepEqual(skillFindings("my file.ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line, f.why]), [["my file.ts", 12, "Broken."]], "a root-level path with a space stays whole");
   assert.deepEqual(skillFindings("- `src/my file.ts:~12-14` — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line, f.end_line]), [["src/my file.ts", 12, 14]], "a backticked path with a space keeps its range");
   assert.deepEqual(skillFindings("I read src/my file.ts:12 — important — Broken.", (p) => p)?.findings.map((f) => [f.path, f.line]), [["src/my file.ts", 12]], "a path with a space after prose stays whole");
