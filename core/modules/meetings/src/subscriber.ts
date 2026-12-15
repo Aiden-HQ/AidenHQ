@@ -2,8 +2,9 @@
 // marks a publication owed to the filer. The one dispatcher (`work`, on `meetings.due` and the tick) does the owed work:
 // it files each publication's actions as tasks through the core's writer and settles the publication only once the core
 // shows every filing key, and it hands Nora the Drive files and source revisions that are due, claimed so a dead run's
-// claim expires and the rows come due again.
-import { dateIn, isMap, type HostApi } from "@aidenhq/core-sdk";
+// claim expires and the rows come due again. Each event's row changes and effects commit under its position, so a retried
+// batch replays the first answer instead of acting on rows already claimed or backed off.
+import { dateIn, deliverBatch, deliverEach, EVENT_BUDGET_MS, isMap, type HostApi } from "@aidenhq/core-sdk";
 import { inline, type Action } from "./extraction.ts";
 import { words } from "./text.ts";
 
@@ -27,7 +28,10 @@ export type Effect = { position: string } & Out;
 
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.source === "string" && typeof v.kind === "string";
 // as: a publication's actions and a meeting's attendees are this module's own stored values, written by saveNote and upsertMeeting.
-const stored = <T>(v: unknown): T => v as T;
+const fromJson = <T>(v: unknown): T => v as T;
+const KINDS = new Set(["enqueue", "create_task", "emit"]);
+const stored = (effects: unknown): Effect[] =>
+  Array.isArray(effects) ? effects.filter((o): o is Effect => isMap(o) && typeof o.kind === "string" && KINDS.has(o.kind)) : [];
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
 
 // A meeting older than this at filing time files no tasks: backfilled notes of old meetings are history, not open loops.
@@ -163,8 +167,8 @@ async function file(q: Query, host: HostApi["host"], out: Out[]): Promise<boolea
     }
     const { rows: ms } = await q("select id, title, start_at, attendees, html_link, organized_by_owner, dated, deleted from meetings where id = $1", [r.meeting_id]);
     const m = ms[0];
-    const actions = Array.isArray(r.actions) ? stored<Action[]>(r.actions) : [];
-    const meeting = m && { id: String(m.id), title: String(m.title), start_at: m.start_at instanceof Date ? m.start_at.toISOString() : String(m.start_at), attendees: Array.isArray(m.attendees) ? stored<Attendee[]>(m.attendees) : [], ...(str(m.html_link) ? { html_link: str(m.html_link) } : {}), organized_by_owner: m.organized_by_owner === true, dated: m.dated !== false };
+    const actions = Array.isArray(r.actions) ? fromJson<Action[]>(r.actions) : [];
+    const meeting = m && { id: String(m.id), title: String(m.title), start_at: m.start_at instanceof Date ? m.start_at.toISOString() : String(m.start_at), attendees: Array.isArray(m.attendees) ? fromJson<Attendee[]>(m.attendees) : [], ...(str(m.html_link) ? { html_link: str(m.html_link) } : {}), organized_by_owner: m.organized_by_owner === true, dated: m.dated !== false };
     // A meeting that lost its last source is retired: its publication settles without filing anything.
     const wanted = meeting && m?.deleted !== true ? actions.flatMap((a) => { const t = taskFor(a, meeting, owner, r.legacy === true, str(r.position) ?? null, roster); return t && t.kind === "create_task" ? [t] : []; }) : [];
     const have = await found(host, wanted.map((t) => t.key));
@@ -258,12 +262,22 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   // One dispatcher pass a batch, at its first wake.
   const wake = events.find((e) => e.kind === DUE || e.kind === TICK)?.position;
-  return ctx.db.tx(async ({ query: q }) => {
-    const all: Effect[] = [];
-    for (const e of events) {
-      const out = handler === "on_drive" ? await onDrive(q, e) : e.kind === "meeting_published" ? await onPublished(q, e) : e.position === wake ? await work(q, ctx, e.position) : [];
-      all.push(...out.map((o) => ({ position: e.position, ...o })));
-    }
-    return all;
-  });
+  const tag = (position: string, out: Out[]): Effect[] => out.map((o) => ({ position, ...o }));
+  if (handler === "own" && wake !== undefined) {
+    return deliverEach(
+      ctx,
+      events,
+      stored,
+      async (e, { query: q }) => tag(e.position, e.position === wake ? await work(q, ctx, e.position) : []),
+      EVENT_BUDGET_MS,
+      handler,
+    );
+  }
+  return deliverBatch(
+    ctx,
+    events,
+    stored,
+    async (e, { query: q }) => tag(e.position, handler === "on_drive" ? await onDrive(q, e) : e.kind === "meeting_published" ? await onPublished(q, e) : []),
+    handler,
+  );
 }
