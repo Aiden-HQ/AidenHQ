@@ -59,6 +59,7 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
     if (!url) return { key, name, staged: false, why: "Slack gave no download link" };
     let why = failed;
     let denied = false;
+    let plainFailure = false;
     let timed = false;
     let data: string | undefined;
     for (const auth of auths) {
@@ -72,6 +73,7 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
         const got = res.body_base64 ?? "";
         if (res.status < 200 || res.status >= 300 || !got) {
           if (auth.secret && (res.status === 401 || res.status === 403)) denied = true;
+          else plainFailure = true;
           why = failed;
           continue;
         }
@@ -82,10 +84,11 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
           timed = true;
           break;
         }
+        plainFailure = true;
         why = failed;
       }
     }
-    if (!data) return { key, name, staged: false, why: timed ? timedOut : denied ? appDenied : why };
+    if (!data) return { key, name, staged: false, why: timed ? timedOut : denied && !plainFailure ? appDenied : why };
     if (Buffer.from(data, "base64").length > STAGED_MAX) return { key, name, staged: false, why: tooBig };
     if (stagedCount >= FILES_MAX) return { key, name, staged: false, why: "a task holds at most 10 files" };
     stagedCount++;
