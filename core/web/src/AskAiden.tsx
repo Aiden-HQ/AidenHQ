@@ -98,7 +98,7 @@ function AskPanel() {
     if (!m) return false;
     const at = store.nav;
     // A typed "@name" stays the recipient while the roster loads: wait for it (a failed read refuses the send, keeping the words).
-    const team = rosterQuery.data ?? (await load(QUERIES.roster));
+    const team = await load(QUERIES.roster);
     const to = matesOf(team.roster).find((x) => x.name.replace(/\s+/g, "").toLowerCase() === m[1]!.toLowerCase());
     if (!to) return false;
     // A handoff carries words only: refuse before anything is uploaded to Aiden's chat.
