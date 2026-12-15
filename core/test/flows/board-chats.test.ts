@@ -61,6 +61,15 @@ test("a chat made for a Slack thread lists with a link back to the thread", asyn
   expect(agent).toBeTruthy();
 });
 
+test("an agent comment carries its agent key for identity-based faces", async () => {
+  const x = (w = await boardWorld());
+  const helper = await x.agent("helper");
+  const chat = await newChat(x, "helper", "hi");
+  await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'external', 'reply')", [x.ws, chat, JSON.stringify({ kind: "agent", agent: helper })]);
+  const read = z.object({ comments: z.array(z.object({ body: z.string(), author: z.object({ kind: z.string(), name: z.string(), key: z.string().optional() }) })) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: chat } })).body);
+  expect(read.comments.find((c) => c.body === "reply")?.author).toMatchObject({ kind: "agent", name: "helper", key: "helper" });
+});
+
 test("chats are listed a page at a time, and a reassigned chat follows its agent", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");

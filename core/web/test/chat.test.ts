@@ -12,19 +12,24 @@ import { stubGlobal } from "./stubs";
 import { mountNode, stubApi, typeInto } from "./render";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const comment = (id: string, who: "me" | "agent" | "connector", body: string, at = "2026-12-06T08:00:00Z") => ({
-  id, body, kind: "comment", author: { kind: who, name: who === "me" ? "You" : who === "agent" ? "Aiden" : "Slack" }, untrusted: who !== "me", corrected: false, createdAt: at,
+const comment = (id: string, who: "me" | "agent" | "connector", body: string, at = "2026-12-06T08:00:00Z", key?: string) => ({
+  id, body, kind: "comment", author: { kind: who, name: who === "me" ? "You" : who === "agent" ? "Aiden" : "Slack", ...(key ? { key } : {}) }, untrusted: who !== "me", corrected: false, createdAt: at,
 });
 const thread = (o: Record<string, unknown> = {}) => ({
   id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "a1", assigneeName: "Aiden", description: "", bucket: null, lane: null,
   comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, modelPaused: null, ...o,
 });
-const agent = (key: string, name: string) => ({ id: `id-${key}`, key, name, model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, teammate: { job: "Teammate job", sample: "", staff: [], face: null } });
+const AIDEN_FACE_KIT = { hair: "short", accessory: "none", body: "tie", skin: 0, hair_color: 0, palette: 0 };
+const MAX_FACE_KIT = { hair: "curly", accessory: "earrings", body: "badge", skin: 6, hair_color: 6, palette: 6 };
+const TIE_PATH = "M50 72 L45 77 L50 99 L55 77 Z";
+const BADGE_PATH = "M58 84 L64 84 L64 92 L58 92 Z";
+const hasFacePath = (face: Element | null | undefined, path: string) => [...(face?.querySelectorAll("path") ?? [])].some((p) => p.getAttribute("d") === path);
+const agent = (key: string, name: string, face: Record<string, string | number> | null = null) => ({ id: `id-${key}`, key, name, model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, teammate: { job: "Teammate job", sample: "", staff: [], face: face ? { kit: face } : null } });
 const chatRow = (id: string, title: string, o: Record<string, unknown> = {}) => ({ task: { id, identifier: `WOR-${id.length}`, title }, open: true, settled: false, current: false, updatedAt: "2026-12-01T08:00:00Z", link: null, ...o });
 const chats = (current: string | null, earlier: unknown[] = [], more = false) => ({ current, currentRow: current ? chatRow(current, "Chat with Aiden", { current: true }) : null, earlier, more });
 /** An agent's own page, as the Chat tab sits on it. */
 const agentPage = (key: string) => ({ profile: agent(key, key === "max" ? "Max" : "Aiden"), handbook: "", rules: null, grants: [], runs: [], tasks: [], behind: [], chatTask: null, settings: [], needs: { total: 0, rows: [] } });
-const agents = { roster: [agent("chief-of-staff", "Aiden"), agent("max", "Max")], attention: { failed: [], idle: [], behind: [] } };
+const agents = { roster: [agent("chief-of-staff", "Aiden", AIDEN_FACE_KIT), agent("max", "Max", MAX_FACE_KIT)], attention: { failed: [], idle: [], behind: [] } };
 
 class FakeSource {
   static all: FakeSource[] = [];
@@ -90,6 +95,18 @@ describe("Ask Aiden", () => {
     await settle();
     expect(el.querySelector("#ask-aiden .ui-side:not(.leaving)")).toBeNull();
     expect(document.activeElement?.getAttribute("aria-controls")).toBe("ask-aiden");
+  });
+
+  it("uses the roster's manifest face in its header and keeps a teammate's distinct face", async () => {
+    const { el } = await open({ thread: thread() });
+    expect(hasFacePath(el.querySelector("#ask-aiden .ui-side-head .ui-face"), TIE_PATH)).toBe(true);
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max hello");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    const header = el.querySelector("#ask-aiden .ui-side-head")!;
+    expect(header.textContent).toContain("Chat with Max");
+    expect(hasFacePath(header.querySelector(".ui-face"), BADGE_PATH)).toBe(true);
+    expect(hasFacePath(header.querySelector(".ui-face"), TIE_PATH)).toBe(false);
   });
 
   it("posts a message to the chat and lists the agent's chats, settled ones folded away", async () => {
@@ -159,6 +176,21 @@ describe("Ask Aiden", () => {
     expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toEqual({ body: "look at #821", request: expect.stringMatching(UUID) });
     expect(sent.some((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")).toBe(false);
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("hi Max");
+  });
+
+  it("resolves '@' messages from the loaded roster without another roster read", async () => {
+    const { el, sent } = await open({ thread: thread() });
+    const rosterReads = () => sent.filter((s) => s.path === "/api/agents" && s.method === "GET").length;
+    const before = rosterReads();
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Nobody hello");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    expect(sent.find((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")?.body).toMatchObject({ body: "@Nobody hello" });
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max look at #821");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toMatchObject({ body: "look at #821" });
+    expect(rosterReads()).toBe(before);
   });
 
   it("attaches files to the chat task, then sends the words", async () => {
@@ -937,5 +969,56 @@ describe("audit: a channel reassigned while open", () => {
     await settle();
     expect(sent.filter((s) => s.path === "/api/tasks/t-new/comments" && s.method === "POST")).toHaveLength(0);
     expect(sent.filter((s) => s.path === "/api/agents/max/chat" && s.method === "POST")).toHaveLength(2);
+  });
+});
+
+describe("roster faces in the Chat tab", () => {
+  it("uses the roster's manifest face for the chat speaker", async () => {
+    stubGlobal("EventSource", FakeSource);
+    const { el } = await mountApp("#/agents/t/chief-of-staff", (path) => {
+      if (path === "/api/agents") return answer(agents);
+      if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats("t-chat"));
+      if (path === "/api/tasks/t-chat") return answer(thread({ comments: [comment("c1", "me", "hello"), comment("c2", "agent", "Ready", "2026-12-06T08:01:00Z", "chief-of-staff")] }));
+      return undefined;
+    });
+    await settle();
+    expect(hasFacePath(el.querySelector(".mate-chat .conv-head .ui-face"), TIE_PATH)).toBe(true);
+    expect(hasFacePath(el.querySelector(".mate-chat .msg.agent .msg-who .ui-face"), TIE_PATH)).toBe(true);
+  });
+
+  it("resolves heads and replies by agent key when two teammates share a name", async () => {
+    stubGlobal("EventSource", FakeSource);
+    const alexA = agent("alex-a", "Alex", AIDEN_FACE_KIT);
+    const alexB = agent("alex-b", "Alex", MAX_FACE_KIT);
+    const roster = [alexA, alexB];
+    const chat = thread({
+      id: "t-alex", identifier: "WOR-3", title: "Chat with Alex",
+      chat: { agent: { key: "alex-b", name: "Alex" }, settled: false },
+      comments: [
+        comment("c1", "me", "hello"),
+        { ...comment("c2", "agent", "From B", "2026-12-06T08:01:00Z"), author: { kind: "agent", name: "Alex", key: "alex-b" } },
+        { ...comment("c3", "agent", "From A", "2026-12-06T08:02:00Z"), author: { kind: "agent", name: "Alex", key: "alex-a" } },
+        { ...comment("c4", "agent", "From elsewhere", "2026-12-06T08:03:00Z"), author: { kind: "agent", name: "Alex", key: "alex-unknown" } },
+      ],
+    });
+    const { el } = await mountApp("#/agents/t/alex-b", (path) => {
+      if (path === "/api/agents") return answer({ roster, attention: { failed: [], idle: [], behind: [] } });
+      if (path === "/api/agents/alex-b") return answer({ ...agentPage("alex-b"), profile: alexB });
+      if (path === "/api/agents/alex-b/chats") return answer(chats("t-alex"));
+      if (path === "/api/tasks/t-alex") return answer(chat);
+      return undefined;
+    });
+    await settle();
+    const head = el.querySelector(".mate-chat .conv-head .ui-face");
+    expect(hasFacePath(head, BADGE_PATH)).toBe(true);
+    expect(hasFacePath(head, TIE_PATH)).toBe(false);
+    const replies = [...el.querySelectorAll(".mate-chat .msg.agent .msg-who .ui-face")];
+    expect(hasFacePath(replies[0], BADGE_PATH)).toBe(true);
+    expect(hasFacePath(replies[0], TIE_PATH)).toBe(false);
+    expect(hasFacePath(replies[1], TIE_PATH)).toBe(true);
+    expect(hasFacePath(replies[1], BADGE_PATH)).toBe(false);
+    expect(hasFacePath(replies[2], TIE_PATH)).toBe(false);
+    expect(hasFacePath(replies[2], BADGE_PATH)).toBe(false);
   });
 });

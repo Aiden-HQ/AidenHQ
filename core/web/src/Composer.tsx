@@ -9,7 +9,7 @@ import { MAX_FILE, fileSize, useMobile, errText, nodeOf } from "./util";
 export class UnconfirmedSend extends Error {}
 
 /** Whom the composer offers for "@": a teammate with a chat. */
-export type Mate = { key: string; name: string; job?: string };
+export type Mate = { key: string; name: string; job?: string; face?: { src?: string; kit?: unknown } | null };
 /** A teammate's job, as the chat header and the "@" list show it beside the name. */
 export const jobOf = (mates: Mate[], key: string) => mates.find((m) => m.key === key)?.job;
 const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");

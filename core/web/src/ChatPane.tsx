@@ -17,7 +17,7 @@ import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Composer, UnconfirmedSend, jobOf, type Mate } from "./Composer";
 import { carryDraft, carryDraftFiles, dropDraft, dropDraftFile } from "./drafts";
-import { Face, Tag } from "./ui";
+import { Face, Tag, faceProps } from "./ui";
 import { clockTime as clock, elapsed, fileSize, stamp, useMobile, errText, frameOf } from "./util";
 import { toast } from "./toast";
 import { go } from "./route";
@@ -30,14 +30,17 @@ function dayLabel(iso: string): string {
 }
 
 /** Whom "@" offers: the teammates (hidden staff never). */
-export const matesOf = (roster: RosterAgent[]): Mate[] => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate!.job }));
+export const matesOf = (roster: RosterAgent[]): Mate[] => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate?.job, face: a.teammate?.face ?? null }));
 export function useMates(): Mate[] {
-  const roster = useQuery(QUERIES.chatAgents).data?.roster;
+  const roster = useQuery(QUERIES.roster).data?.roster;
   return useMemo(() => matesOf(roster ?? []), [roster]);
 }
 
 /** The agent's face: its own key seeds it, so a rename never changes it. */
-const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mate[] }) => <Face seed={mates.find((m) => m.name === name)?.key ?? name} size={size} label={name} />;
+const Speaker = ({ name, agentKey, size, mates }: { name: string; agentKey?: string; size: number; mates: Mate[] }) => {
+  const mate = agentKey ? mates.find((m) => m.key === agentKey) : undefined;
+  return <Face seed={agentKey ?? name} {...faceProps(mate?.face)} size={size} label={name} />;
+};
 
 // ------------------------------------------------------------------ the conversation
 
@@ -230,7 +233,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
 
   const head = (
     <header className="conv-head">
-      {words.face && <Speaker name={agent.name} size={32} mates={mates} />}
+      {words.face && <Speaker name={agent.name} agentKey={agent.key} size={32} mates={mates} />}
       <span className="conv-who">
         <span className="conv-name" title={thread?.title}>{thread ? shortTitle(thread.title) : agent.name}</span>
         <span className="conv-title">{agent.name}{jobOf(mates, agent.key) && ` · ${jobOf(mates, agent.key)}`}{(thread?.chat?.settled || closed) && <Tag tone="neutral">{words.settled}</Tag>}</span>
@@ -303,7 +306,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
             ))}
             {stream && stream.text && (
               <div className="msg agent streaming" aria-live="polite">
-                <div className="msg-who"><Speaker name={agent.name} size={26} mates={mates} /> <b className="msg-name">{agent.name}</b></div>
+                <div className="msg-who"><Speaker name={agent.name} agentKey={agent.key} size={26} mates={mates} /> <b className="msg-name">{agent.name}</b></div>
                 <div className="bubble"><Markdown text={stream.text} prefix={prefix} className="md" /></div>
               </div>
             )}
@@ -518,7 +521,7 @@ const LineView = memo(function LineView({ l, mates, prefix, notRight, run }: { r
   return (
     <div className={`msg agent${l.who === "other" ? " other" : ""}`}>
       <div className="msg-who">
-        <Speaker name={l.name} size={26} mates={mates} /> <b className="msg-name">{l.name}</b> <span className="msg-time">{clock(l.at)}</span>{l.corrected && <Tag tone="needs" title="You marked this reply as not right">Not right</Tag>}
+        <Speaker name={l.name} agentKey={l.authorKey} size={26} mates={mates} /> <b className="msg-name">{l.name}</b> <span className="msg-time">{clock(l.at)}</span>{l.corrected && <Tag tone="needs" title="You marked this reply as not right">Not right</Tag>}
       </div>
       <div className={`bubble${long && !expanded ? " clipped" : ""}`}>
         {l.fenced ? (

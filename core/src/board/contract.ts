@@ -218,7 +218,7 @@ export const CommentView = z.object({
   id: Id,
   body: z.string(),
   kind: z.enum(["comment", "notice"]),
-  author: z.object({ kind: z.enum(["me", "user", "agent", "connector", "schedule", "system"]), name: z.string() }),
+  author: z.object({ kind: z.enum(["me", "user", "agent", "connector", "schedule", "system"]), name: z.string(), /** An agent's key: the stable identity its face resolves by (display names are not unique). */ key: z.string().optional() }),
   /** Not the owner's own words: shown fenced as data. */
   untrusted: z.boolean(),
   /** An agent reply the owner marked "Not right". */

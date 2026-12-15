@@ -4,7 +4,7 @@ import { isEnvelope, openTaskSpend, spent, TASK_USD, type Limits } from "../../p
 import { taskBucket } from "../../work/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { Registry } from "../../modhost/index.ts";
-import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type Lineage, type LineageRow, type SpendNow, type WorkCard } from "../contract.ts";
+import { Bucket, type Assignee, type Board, type Card, type CommentView, type IssueView, type Label, type Lane, type Lineage, type LineageRow, type SpendNow, type WorkCard } from "../contract.ts";
 import { jobOf } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
 import { dayIn, zoneOr } from "../../schedule/index.ts";
@@ -347,7 +347,7 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
   };
 }
 
-const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional(), attempt: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable(), corrected: z.boolean() });
+const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), agent: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional(), attempt: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable(), agent_key: z.string().nullable(), corrected: z.boolean() });
 
 // The task as the drawer shows it. Everything not the owner's own words is marked untrusted.
 export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueView | undefined> {
@@ -360,7 +360,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   const waiting = await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [i.ws, id]);
   const w = z.object({ kind: z.enum(["reply", "decision", "delivery"]), wait: z.string(), requester: z.object({ kind: z.string() }).optional(), write: z.string().optional() }).nullable().parse(waiting.rows[0]?.waiting_on ?? null);
   const comments = await tx.query(
-    `select c.id, c.body, c.kind, c.authority, c.at, c.author, u.name as user_name, g.name as agent_name,
+    `select c.id, c.body, c.kind, c.authority, c.at, c.author, u.name as user_name, g.name as agent_name, g.key as agent_key,
        exists (select 1 from core.corrections k where k.workspace_id = c.workspace_id and k.reply_id = c.id) as corrected from core.comments c
      left join core.users u on u.workspace_id = c.workspace_id and u.id::text = c.author->>'user'
      left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
@@ -402,9 +402,10 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
       const m = CommentRow.parse(x);
       const k = m.author.kind;
       const me = k === "user" && m.author.user === i.user;
-      const kind = me ? "me" : k === "user" || k === "agent" || k === "connector" || k === "schedule" ? k : "system";
+      const kind: CommentView["author"]["kind"] = me ? "me" : k === "user" || k === "agent" || k === "connector" || k === "schedule" ? k : "system";
       const name = me ? "You" : (m.user_name ?? m.agent_name ?? m.author.externalId ?? m.author.connection ?? kind);
-      return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, ...(k === "agent" && m.author.attempt && ran.get(m.author.attempt) ? { ran: ran.get(m.author.attempt)! } : {}), createdAt: iso(m.at) };
+      const author = { kind, name, ...(k === "agent" && m.agent_key ? { key: m.agent_key } : {}) };
+      return { id: m.id, body: m.body, kind: m.kind, author, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, ...(k === "agent" && m.author.attempt && ran.get(m.author.attempt) ? { ran: ran.get(m.author.attempt)! } : {}), createdAt: iso(m.at) };
     }),
     files: files.rows.map((f) => z.object({ id: z.string(), name: z.string(), mime: z.string(), size: Num }).transform((x) => ({ id: x.id, name: x.name, type: x.mime, size: x.size })).parse(f)),
     parentRef: parent?.rows[0] ? taskRefOf(parent.rows[0]) : null,

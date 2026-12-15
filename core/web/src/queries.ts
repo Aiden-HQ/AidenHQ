@@ -57,8 +57,6 @@ export const QUERIES = {
     if (e instanceof HttpStatusError && e.status === 404) return { pages: [] };
     throw e;
   }), { persist: true, on: ["settings", "fleet"] }),
-  // The roster the chat reads: who `@` offers (agents with a chat). Memory only.
-  chatAgents: q("chat.agents", agentsApi.read),
 };
 
 /** One teammate's ways to reach it (its own Slack app, an address). Memory only. */
