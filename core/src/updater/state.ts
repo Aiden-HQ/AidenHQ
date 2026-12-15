@@ -126,10 +126,10 @@ export interface StateStore {
   ack(ids: string[]): Promise<void>;
   /** The night's retry records, keyed by release, `retries.json` beside state.json. */
   retries(): Promise<Retries>;
-  /** The pull-only failure of `release` at `at`: its next try waits the backoff, and is not counted past the cap. The first
+  /** The pre-stop failure of `release` at `at`: its next try waits the backoff, and is not counted past the cap. The first
    * failure records 0 retries; each later failure adds one, so the cap allows `NIGHT_RETRIES` retries after it. */
   retryFailed(release: string, at: Date): Promise<void>;
-  /** A manual (Update now) pull failure of an already-recorded `release` at `at`: its backoff moves on, but the attempt is not
+  /** A manual (Update now) pre-stop failure of an already-recorded `release` at `at`: its backoff moves on, but the attempt is not
    * counted, so the owner's own try never uses up a nightly retry. */
   retryDefer(release: string, at: Date): Promise<void>;
   /** The release installed (or no longer worth retrying): forget its record. */

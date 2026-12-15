@@ -26,7 +26,7 @@ const UpdaterStatus = z.object({
   available: Available.nullable(),
   config: HostResult.nullable(),
   phase: z.string(),
-  // The release whose last run failed here, and the pull-only retry the night re-files it by: absent from an older updater's answer.
+  // The release whose last run failed here, and the pre-stop retry the night re-files it by: absent from an older updater's answer.
   failed: z.string().nullable().default(null),
   retry: z.object({ release: z.string(), attempts: z.number(), after: z.string() }).nullable().default(null),
   // Whether the updater files the waiting release now, and why not (it judges the window, auto-update, the retry record and the

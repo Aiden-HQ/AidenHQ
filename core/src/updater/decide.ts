@@ -111,6 +111,8 @@ const Run = z.object({
   marks: z.object({ board_last: z.string(), board_back: z.string(), work: z.string(), apps: z.string() }).partial().optional(),
   /** Each container the stop ended: its seconds from the stop's start to its exit, and its exit code (137: killed at the grace). */
   stops: z.array(z.object({ name: z.string(), s: z.number(), code: z.number() })).optional(),
+  /** A pre-stop failure that left app boxes down (the package step could not start them again): the host is not untouched. */
+  appsStopped: z.boolean().optional(),
 });
 export const UpdaterState = z.discriminatedUnion("phase", [
   Run.extend({ phase: InFlight }),
@@ -120,8 +122,9 @@ export const UpdaterState = z.discriminatedUnion("phase", [
 ]);
 export type UpdaterState = z.infer<typeof UpdaterState>;
 
-/** `as`: the failure belongs to an earlier check, run late (the pull's dump-space check is preflight's): never a pull failure. */
-export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean; routeHop?: string | null } | { ok: false; why: string; as?: "preflight" };
+/** `as`: the failure belongs to an earlier check, run late (the pull's dump-space check is preflight's): never a pull failure.
+ * `appsStopped`: the package step failed to start back app boxes it stopped, so the failure is not a harmless pre-stop one. */
+export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean; routeHop?: string | null } | { ok: false; why: string; as?: "preflight"; appsStopped?: true };
 
 /** Done: nothing is left to run for this state. */
 export const settled = (s: UpdaterState): boolean => (s.phase === "good" ? s.settled : Failure.safeParse(s.phase).success);
@@ -148,16 +151,21 @@ export function restoreRefusal(running: string | null, from: CoreManifest, folde
   return `the dump is ${from.release}'s database, and this server runs ${running ?? "no release"}: restore it onto a clean server with ${steps.join(", then ")}`;
 }
 
-/** How many nights a release refused only at the image pull is tried again before it waits for Update now. */
+/** How many nights a release that failed before anything was switched is tried again before it waits for Update now. */
 export const NIGHT_RETRIES = 3;
 /** A retry waits this long after the failure it follows: past the same night's 05:00 close, so it lands in a later night. */
 const RETRY_BACKOFF_MS = 18 * 3_600_000;
 
-/** The run failed at the image pull, before `stop`: nothing was stopped, dumped, migrated or switched, so trying it again is safe. */
-export const pullOnlyFailure = (s: UpdaterState): boolean => s.phase === "failed" && s.last === "pulled";
+/** A metadata read (channel, manifest) and an asset's response headers finish within `timeoutMs`; the ~112 MB asset body gets
+ * `bodyMs`; a transient asset failure is retried `retries` times, waiting `backoffMs` before the first (doubling each retry). */
+export const ASSET_DOWNLOAD = { timeoutMs: 30_000, bodyMs: 15 * 60_000, retries: 2, backoffMs: 2_000 } as const;
+
+/** The phases that fail before `stop`: nothing was stopped, dumped, migrated or switched, so trying the run again is safe. */
+const PRE_STOP = new Set<Phase>(["verified", "preflight", "pulled"]);
+export const preStopFailure = (s: UpdaterState): boolean => s.phase === "failed" && PRE_STOP.has(s.last);
 
 /** The durable retry record, `retries.json`: per release, the nightly retries used and when the next one is due. `attempts` counts
- * retries, not the initial failed pull, so the first failure records 0 and `NIGHT_RETRIES` more are allowed. */
+ * retries, not the initial failed attempt, so the first failure records 0 and `NIGHT_RETRIES` more are allowed. */
 export const Retries = z.record(z.string(), z.object({ attempts: z.number().int().min(0).max(NIGHT_RETRIES), at: z.string(), after: z.string() }));
 export type Retries = z.infer<typeof Retries>;
 export type Retry = Retries[string];
@@ -165,19 +173,24 @@ export type Retry = Retries[string];
 /** Whether `r`'s backoff has passed: the night may try it again from `after` on. */
 const retryDue = (r: Pick<Retry, "after">, now: Date): boolean => now.getTime() >= Date.parse(r.after);
 
-/** The retry records after a pull-only failure of `release` at `at` (both stores write this): its backoff moves on; `counted` (the
+/** The retry records after a pre-stop failure of `release` at `at` (both stores write this): its backoff moves on; `counted` (the
  * night's own retry, or the first failure) adds one attempt up to the cap, else the attempt is not counted and a release with no
  * record gets none. Null when nothing changes: the same settled failure told again (a restart's resume) is not another attempt. */
 export function retryAfter(all: Retries, release: string, at: Date, counted: boolean): Retries | null {
   const seen = all[release];
   if (seen?.at === at.toISOString()) return null;
   if (!counted && !seen) return null;
-  // No record yet is the initial failed pull: 0 retries used, not one.
+  // No record yet is the initial failure: 0 retries used, not one.
   const attempts = counted ? Math.min((seen?.attempts ?? -1) + 1, NIGHT_RETRIES) : (seen?.attempts ?? 0);
   return { ...all, [release]: { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() } };
 }
 
 const MIN = 60_000;
+/** The work `verified` did before the asset download grew its budget: selftest, package pins and the digest checks. */
+const VERIFIED_OTHER_MS = 10 * MIN;
+const ASSET_DOWNLOAD_MS = (ASSET_DOWNLOAD.retries + 1) * (ASSET_DOWNLOAD.timeoutMs + ASSET_DOWNLOAD.bodyMs) + ASSET_DOWNLOAD.backoffMs * (2 ** ASSET_DOWNLOAD.retries - 1);
+/** `verified` may download the updater binary `retries + 1` times, then run that other work. */
+const VERIFIED_DEADLINE_MS = Math.ceil((ASSET_DOWNLOAD_MS + VERIFIED_OTHER_MS) / MIN) * MIN;
 type Running = z.infer<typeof InFlight>;
 type Row = {
   /** The phase after this one's step succeeds (`next` decides `pulled` and `stopped` from the run, and a finished revert fails). */
@@ -193,7 +206,7 @@ type Row = {
 };
 /** Every phase a run records, in one table. `good` reopened and settles: its own rules are in `next`. */
 const PHASES: Record<Running | "good", Row> = {
-  verified: { next: "preflight", onFail: "failed", needsDb: false, dark: false, deadlineMs: 10 * MIN },
+  verified: { next: "preflight", onFail: "failed", needsDb: false, dark: false, deadlineMs: VERIFIED_DEADLINE_MS },
   preflight: { next: "pulled", onFail: "failed", needsDb: true, dark: false, deadlineMs: 10 * MIN },
   pulled: { next: "draining", onFail: "failed", needsDb: false, dark: false, deadlineMs: 45 * MIN },
   // Its own deadline is DRAIN_MS from its first start (run.ts `drainKernel`), kept across a restart.
@@ -224,7 +237,8 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
     const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : (PHASES[s.phase].onFail ?? "failed");
     const at = r.as ?? s.phase;
     const why = s.why ? `${s.why}; then ${at} failed: ${r.why}` : `${at}: ${r.why}`;
-    return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: at };
+    const stopped = r.appsStopped ? { appsStopped: true } : {};
+    return to === "rollback" || to === "reverting" ? { ...s, phase: to, why, ...stopped } : { ...s, phase: to, why, last: at, ...stopped };
   }
   if (s.phase === "verified" && r.restart) return { ...s, replaced: true };
   if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true, coreDue: r.dumpDue === true };
@@ -363,12 +377,12 @@ export function night(o: { auto: boolean; timezone: string; now: Date; available
   if (o.chain === "owner") return out(true, "continuing the owner's Update now to the newest release", true);
   if (!o.auto) return out(false, "automatic updates are off");
   if (o.chain !== "night" && !inHours(o.now, o.timezone, NIGHT)) return out(false, "waiting for the night window");
-  // Only a release that failed at the image pull with nothing switched is re-filed, once its backoff has passed and under the cap;
-  // any other failure, and one past the cap, waits for Update now.
+  // Only a release that failed before anything was switched is re-filed, once its backoff has passed and under the cap; any other
+  // failure, and one past the cap, waits for Update now.
   const a = o.available;
   if (a && o.failed === a) {
     if (o.retry?.release !== a) return out(false, `${a} waits for Update now: its last attempt here failed`);
-    if (o.retry.attempts >= NIGHT_RETRIES) return out(false, `${a} failed at the image pull ${o.retry.attempts} times: waiting for Update now`);
+    if (o.retry.attempts >= NIGHT_RETRIES) return out(false, `${a} failed before anything was switched ${o.retry.attempts} times: waiting for Update now`);
     if (!retryDue(o.retry, o.now)) return out(false, "waiting for the retry backoff");
   }
   return out(true, o.chain === "night" ? "continuing the night's updates to the newest release" : "the night window is open");

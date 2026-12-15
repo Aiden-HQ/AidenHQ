@@ -4,7 +4,7 @@
 // the caller retries it.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, chooseRelease, compareCore, isDev, untrustedImage } from "./decide.ts";
+import { ASSET_DOWNLOAD, CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, chooseRelease, compareCore, isDev, untrustedImage } from "./decide.ts";
 import { isMap } from "../kinds/index.ts";
 
 // Frozen into every install (docs/design/core-releases.md "The contract"): never moved without a stop that reads the new place.
@@ -134,21 +134,96 @@ function verifyManifest(raw: unknown, ctx: VerifyCtx): CoreManifest | NeedsSelfU
   return m;
 }
 
+/** Deadlines and retries for the GitHub source: a ~112 MB asset gets its own body deadline and transient retries. */
+type GithubOptions = {
+  /** A metadata read (channel, manifest) and an asset's response headers finish within this (default 30 s). */
+  timeoutMs?: number;
+  /** An asset's body finishes within this once its headers arrive (default 15 min: the updater binary is ~112 MB). */
+  bodyTimeoutMs?: number;
+  /** Transient asset-download failures retried before failing (default 2: three attempts in all). */
+  retries?: number;
+  /** The wait before the first asset retry, doubled each retry (default 2 s, then 4 s). */
+  backoffMs?: number;
+  /** The wait between retries (default setTimeout). */
+  sleep?: (ms: number) => Promise<void>;
+};
+
+class HttpError extends Error {
+  status: number;
+  constructor(url: string, status: number) {
+    super(`GET ${url}: ${status}`);
+    this.status = status;
+  }
+}
+
+// ignore: the response is being discarded, so a failed cancel has nothing to report
+const discard = (r: Response) => r.body?.cancel().catch(() => {});
+const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
+const transient = (e: unknown): boolean => (e instanceof HttpError ? e.status === 408 || e.status >= 500 : !(e instanceof Refused) && !(e instanceof RateLimited));
+/** Null when the file does not exist (404); a spent rate limit or another non-ok status throws. */
+async function checkResponse(r: Response, url: string): Promise<Response | null> {
+  if (r.status === 404) {
+    await discard(r);
+    return null;
+  }
+  const limited = await rateLimited(r, url);
+  if (limited) {
+    await discard(r);
+    throw limited;
+  }
+  if (!r.ok) {
+    await discard(r);
+    throw new HttpError(url, r.status);
+  }
+  return r;
+}
+
 /** The ReleaseSource over GitHub's public file and release downloads: no API, no token. */
-export function github(get: typeof fetch = fetch): ReleaseSource {
+export function github(get: typeof fetch = fetch, o: GithubOptions = {}): ReleaseSource {
+  const timeoutMs = o.timeoutMs ?? ASSET_DOWNLOAD.timeoutMs;
+  const bodyTimeoutMs = o.bodyTimeoutMs ?? ASSET_DOWNLOAD.bodyMs;
+  const retries = o.retries ?? ASSET_DOWNLOAD.retries;
+  const backoffMs = o.backoffMs ?? ASSET_DOWNLOAD.backoffMs;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const headers = { "user-agent": "aidenhq-updater" };
+
   const read = async (url: string): Promise<Uint8Array | null> => {
-    const r = await get(url, { headers: { "user-agent": "aidenhq-updater" }, signal: AbortSignal.timeout(30_000) });
-    if (r.status === 404) return null;
-    const limited = await rateLimited(r, url);
-    if (limited) throw limited;
-    if (!r.ok) throw new Error(`GET ${url}: ${r.status}`);
-    return new Uint8Array(await r.arrayBuffer());
+    const r = await checkResponse(await get(url, { headers, signal: AbortSignal.timeout(timeoutMs) }), url);
+    return r ? new Uint8Array(await r.arrayBuffer()) : null;
   };
+
+  // An asset download waits `timeoutMs` for its headers and `bodyTimeoutMs` for the body: one signal cannot bound both (Bun's
+  // AbortSignal.timeout would cut the ~112 MB body off with its headers). A transient failure is retried `retries` times.
+  const download = async (url: string): Promise<Uint8Array | null> => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const ctrl = new AbortController();
+        const cut = () => ctrl.abort(timedOut());
+        let timer = setTimeout(cut, timeoutMs);
+        try {
+          const r = await checkResponse(await get(url, { headers, signal: ctrl.signal }), url);
+          if (!r) return null;
+          clearTimeout(timer);
+          timer = setTimeout(cut, bodyTimeoutMs);
+          return new Uint8Array(await r.arrayBuffer());
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (e) {
+        if (attempt >= retries || !transient(e)) throw e;
+        await sleep(backoffMs * 2 ** attempt);
+      }
+    }
+  };
+
   return {
     channel: () => read(`${MAIN}/stable.json`),
     manifest: (name) => read(`${MAIN}/releases/${name}.json`),
     async asset(release, file) {
-      const bytes = await read(`${DOWNLOAD}/${release}/${file}`);
+      const url = `${DOWNLOAD}/${release}/${file}`;
+      // The published manifest is tiny metadata (its lack is the "not published" refusal); only the updater binary is the
+      // ~112 MB download whose body needs its own deadline.
+      const bytes = file === `${release}.json` ? await read(url) : await download(url);
       if (!bytes) throw new Refused(`release not published yet: ${release} has no asset ${file} (its publishing may still be running): try again shortly`);
       return bytes;
     },

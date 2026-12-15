@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dockerHost, Paths } from "../../src/updater/index.ts";
+import { AppsStopped, dockerHost, Paths } from "../../src/updater/index.ts";
 
 type DockerHostOpts = Parameters<typeof dockerHost>[0];
 type Exec = NonNullable<DockerHostOpts["exec"]>;
@@ -320,8 +320,11 @@ test("a failed package step names the app boxes it could not restart and keeps t
       drain: async () => undefined,
       busy: async () => 0,
     });
-    // The package run's own failure stays, and the box it could not bring back is named with Docker's reason.
-    await expect(h.packages()).rejects.toThrow(/installing the pinned packages failed .*app2 \(No such container: app2\)/);
+    // The package run's own failure stays, the box it could not bring back is named with Docker's reason, and the error marks the
+    // host as disrupted (app boxes still down) for the run's incident.
+    const run = h.packages();
+    await expect(run).rejects.toBeInstanceOf(AppsStopped);
+    await expect(run).rejects.toThrow(/installing the pinned packages failed .*app2 \(No such container: app2\)/);
     // The box stays recorded, so a later restore start brings it back.
     expect(h.pendingApps()).toEqual(["app2"]);
   } finally {

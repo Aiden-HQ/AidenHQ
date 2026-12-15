@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, interruption, isDev, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, interruption, isDev, next, phaseRow, phaseSeconds, preflight, preStopFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { BOX_NET, PROJECT } from "./compose.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
@@ -108,6 +108,8 @@ export interface ServerSteps {
 export class Restart extends Error {}
 /** A newer-format release replaced the binary: the caller runs the same command again, by the new one. */
 export class SelfUpdated extends Error {}
+/** The package step failed and could not start back app boxes it stopped: the host is not untouched. */
+export class AppsStopped extends Error {}
 export const EXIT_RESTART = 75;
 /** The binary to run the command again with after it replaced itself: its installed path. Once a file is renamed over the running
  * binary, Linux names the running one `<path> (deleted)` (what `process.execPath` reads), and the new binary is at `<path>`. */
@@ -438,24 +440,24 @@ async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): P
     if (e instanceof Uncertain) throw e;
     // Postgres went away during the step: its outcome is the next attempt's to read, never a rollback or a hard failure.
     if (await dbDown()) throw new Uncertain(`the database stopped answering (${errText(e)})`);
-    return { ok: false, why: errText(e) };
+    return { ok: false, why: errText(e), ...(e instanceof AppsStopped ? { appsStopped: true } : {}) };
   }
 }
 
-/** What a settled state does to the night's retry record: a success clears it; a pull-only failure records or moves it on
- * (a retry that failed again already has its record, so it is not another attempt); any other failure drops it. */
+/** What a settled state does to the night's retry record: a success clears it; a failure before anything was switched records or moves
+ * it on (a retry that failed again already has its record, so it is not another attempt); any other failure drops it. */
 async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date): Promise<void> {
   const release = s.to.release;
   // A dev build is never re-filed: only its owner's root command runs it.
   if (isDev(release)) return;
   if (s.phase === "good") return store.retryClear(release);
-  if (!pullOnlyFailure(s)) return store.retries().then((all) => (release in all ? store.retryClear(release) : undefined));
+  if (!preStopFailure(s)) return store.retries().then((all) => (release in all ? store.retryClear(release) : undefined));
   // A repair's rerun is neither the night's nor a new failure: it changes nothing.
   if (s.force) return;
   const seen: Retry | undefined = (await store.retries())[release];
   // This settled state was told already (a resume after the kill): its failure is the record's own.
   if (seen?.at === s.at) return;
-  // Only the night's own retry is charged. Any other pull-only failure (Update now, the root CLI, the installer) starts or moves
+  // Only the night's own retry is charged. Any other pre-stop failure (Update now, the root CLI, the installer) starts or moves
   // the schedule without using a nightly retry, so the owner's own tries never exhaust the cap.
   const night = s.nightly;
   // Every failure moves `after` on, even at the cap; `retryFailed` caps `attempts`, so the count stays at the cap while the due
@@ -476,12 +478,15 @@ async function journal(store: StateStore, s: UpdaterState): Promise<void> {
 async function tell(host: Host, store: StateStore, s: UpdaterState) {
   const running = s.from?.release ?? "nothing";
   if (s.phase === "failed" && s.force) return incident(store, s, "failed", `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving.`);
-  if (pullOnlyFailure(s) && !s.force) {
-    const failed = `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running.`;
+  if (preStopFailure(s) && !s.force) {
+    const failed = `The update to ${s.to.release} failed before anything was switched (${s.why}); ${running} keeps running.`;
     if (!host.server) return store.alert(said(s, "failed"), failed);
     // `attempts` counts failed nightly retries, so the record reads 0 after the first failure whoever started it.
     const seen = (await store.retries())[s.to.release]?.attempts ?? 0;
     const next = seen < NIGHT_RETRIES ? `The night tries this again, up to ${NIGHT_RETRIES} nights` : `The night tried it ${NIGHT_RETRIES} times`;
+    // The package step can stop app boxes and fail to start them again: the fleet needs the incident as well as the owner's
+    // retry notice.
+    if (s.appsStopped) await incident(store, s, "failed", `${failed} App boxes the package step could not start again are still down. ${next}; after that Update now does.`);
     return store.alert(said(s, "failed"), `${failed} ${next}; after that Update now does.`);
   }
   if (s.phase === "failed") return incident(store, s, "failed", `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);

@@ -81,6 +81,14 @@ test("a phase raised for an attempt a newer one replaced is resolved", async () 
   expect(await x.ids()).toEqual(["phase:migrated:A1", "phase:migrated:A1:resolved"]);
 });
 
+test("a verified phase is given the updater binary's download budget before it is called stuck", async () => {
+  const x = watching();
+  await x.set("verified", { phases: { verified: iso(0) } });
+  x.clock.t = T0 + 50 * MIN;
+  await x.w.phases();
+  expect(await x.w.store.alerts()).toEqual([]);
+});
+
 test("while an update has the kernel and services down, the health loop raises no down alert; once it settles they watch again", async () => {
   const x = watching({ services: () => JSON.stringify([{ Service: "caddy", State: "exited" }]) });
   await x.set("migrated", { dumpDue: true, dumped: true, phases: { migrated: iso(0) } });

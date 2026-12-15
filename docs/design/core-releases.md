@@ -47,14 +47,14 @@ before reopening when a migration is missing. Signed manifests are a follow-up.
 
 The updater checks hourly, and as soon as an update settles (the kernel it started checks first); the kernel files the update at
 night or on Update now. The updater judges the night (`/status.night`, `night` in `core/src/updater/decide.ts`): 02:00 to 05:00 in
-the timezone last pushed, with `auto_update` on, and a release that failed here only once its pull-only retry is due and under the
-cap. A host several releases behind reaches the newest in one night or one Update now: each release is its own update (its own
-review of its manifest digest, pre-upgrade dump and rollback). The night's filing or Update now opens a chain (`chain.json`; a
-Retry names one release and opens none), and while its last hop settled good within two hours, the next waiting release continues
-it whatever the hour (`chainOf`; the files survive the restarts each hop causes, an updater self-replacement included). A night
-chain still stops when `auto_update` is turned off; an Update now chain does not. A failed hop, a hop the review refused (nothing
-is filed, so the two hours pass) or a check that finds nothing waiting ends it, so a release promoted later waits for its own
-night. The kernel keeps the review and its refusals:
+the timezone last pushed, with `auto_update` on, and a release that failed here before anything was switched only once its
+retry is due and under the cap. A host several releases behind reaches the newest in one night or one Update now: each release
+is its own update (its own review of its manifest digest, pre-upgrade dump and rollback). The night's filing or Update now opens
+a chain (`chain.json`; a Retry names one release and opens none), and while its last hop settled good within two hours, the next
+waiting release continues it whatever the hour (`chainOf`; the files survive the restarts each hop causes, an updater
+self-replacement included). A night chain still stops when `auto_update` is turned off; an Update now chain does not. A failed
+hop, a hop the review refused (nothing is filed, so the two hours pass) or a check that finds nothing waiting ends it, so a
+release promoted later waits for its own night. The kernel keeps the review and its refusals:
 
 1. It reads the channel.
 2. It verifies each listed release newer than the one it runs (`newest` and `stops`).

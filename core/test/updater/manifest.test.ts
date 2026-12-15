@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, Refused, archKey, createApi, fileStore, pendingSelfUpdateStore, resumePending, runUpgrade, SelfUpdated, wire } from "../../src/updater/index.ts";
+import { CoreManifest, RateLimited, Refused, archKey, createApi, fileStore, github, pendingSelfUpdateStore, resumePending, runUpgrade, SelfUpdated, wire } from "../../src/updater/index.ts";
 import { fakeHost, h, manifest, memFs, PREVIOUS, TARGET, sha256, source, state } from "./world.ts";
 
 /** What `verified(release)` says about a manifest the distro serves under its own name, on a host running `running`. */
@@ -250,6 +250,118 @@ describe("the distro over GitHub's public files", () => {
     const e = await onGithub((w) => w.verified("core-2026.12.22")).then(() => null, (x: unknown) => x);
     expect(e).toBeInstanceOf(Error);
     expect(e).not.toBeInstanceOf(Refused);
+  });
+});
+
+describe("a release asset's download", () => {
+  const ASSET = "core-2026.12.20";
+  const FILE = "aidenhq-updater-linux-amd64";
+  const BYTES = new TextEncoder().encode("the updater binary");
+  type Init = Parameters<typeof fetch>[1];
+  const fake = (fn: (url: string, init: Init) => Promise<Response>) => {
+    const calls = { count: 0 };
+    const get: typeof fetch = Object.assign(async (input: string | URL | Request, init?: Init) => {
+      calls.count++;
+      return fn(String(input), init);
+    }, { preconnect: () => {} });
+    return { get, calls };
+  };
+  // A response whose body ends only when its fetch signal aborts (the way a stalled download does), or after `afterMs`.
+  const stream = (init: Init, afterMs?: number) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => controller.error(signal.reason ?? new Error("aborted")), { once: true });
+          if (afterMs === undefined) return;
+          setTimeout(() => {
+            if (signal?.aborted) return;
+            controller.enqueue(BYTES);
+            controller.close();
+          }, afterMs);
+        },
+      }),
+      { status: 200 },
+    );
+
+  test("a body that stalls past its own deadline is aborted, retried, and succeeds", async () => {
+    const { get, calls } = fake(async (_url, init) => (calls.count === 1 ? stream(init) : new Response(BYTES, { status: 200 })));
+    const got = await github(get, { timeoutMs: 1_000, bodyTimeoutMs: 10, backoffMs: 0, sleep: async () => {} }).asset(ASSET, FILE);
+    expect(got).toEqual(BYTES);
+    expect(calls.count).toBe(2);
+  });
+
+  test("a slow body is bounded by its own deadline, not the short header deadline", async () => {
+    const { get, calls } = fake(async (_url, init) => stream(init, 25));
+    const got = await github(get, { timeoutMs: 5, bodyTimeoutMs: 1_000, sleep: async () => {} }).asset(ASSET, FILE);
+    expect(got).toEqual(BYTES);
+    expect(calls.count).toBe(1);
+  });
+
+  test("the published manifest asset keeps the short metadata deadline and is not retried", async () => {
+    const { get, calls } = fake(async (_url, init) => stream(init, 50));
+    await expect(github(get, { timeoutMs: 5, bodyTimeoutMs: 1_000, sleep: async () => {} }).asset(ASSET, `${ASSET}.json`)).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(calls.count).toBe(1);
+  });
+
+  test("a timed-out attempt is retried with backoff and succeeds, and retries are bounded", async () => {
+    let attempts = 0;
+    const retrying = fake(async () => {
+      if (++attempts === 1) throw new DOMException("The operation timed out.", "TimeoutError");
+      return new Response(BYTES, { status: 200 });
+    });
+    const waits: number[] = [];
+    const got = await github(retrying.get, { backoffMs: 2, sleep: async (ms) => void waits.push(ms) }).asset(ASSET, FILE);
+    expect(got).toEqual(BYTES);
+    expect([retrying.calls.count, attempts, waits]).toEqual([2, 2, [2]]);
+
+    const exhausted = fake(async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("aborted")), { once: true });
+    }));
+    const waits2: number[] = [];
+    await expect(github(exhausted.get, { timeoutMs: 5, backoffMs: 2, sleep: async (ms) => void waits2.push(ms) }).asset(ASSET, FILE)).rejects.toMatchObject({ name: "TimeoutError" });
+    expect([exhausted.calls.count, waits2]).toEqual([3, [2, 4]]);
+  });
+
+  test("a 404 stays the not-published refusal without a retry", async () => {
+    const { get, calls } = fake(async () => new Response("not found", { status: 404 }));
+    const e = await github(get, { backoffMs: 0, sleep: async () => {} }).asset(ASSET, FILE).then(() => null, (x: unknown) => x);
+    if (!(e instanceof Refused)) throw new Error("expected a refusal");
+    expect(e.message).toBe(`release not published yet: ${ASSET} has no asset ${FILE} (its publishing may still be running): try again shortly`);
+    expect(calls.count).toBe(1);
+  });
+
+  test("a 403/429 rate limit throws RateLimited without a retry", async () => {
+    const responses = [
+      () => new Response("slow down", { status: 429, headers: { "retry-after": "60" } }),
+      () => new Response("rate limit", { status: 403, headers: { "x-ratelimit-remaining": "0" } }),
+    ];
+    for (const response of responses) {
+      const { get, calls } = fake(async () => response());
+      const e = await github(get, { backoffMs: 0, sleep: async () => {} }).asset(ASSET, FILE).then(() => null, (x: unknown) => x);
+      expect(e).toBeInstanceOf(RateLimited);
+      expect(calls.count).toBe(1);
+    }
+  });
+
+  test("a 408 or 5xx is retried and can succeed; another 4xx is not retried", async () => {
+    for (const status of [408, 502]) {
+      const { get, calls } = fake(async () => (calls.count === 1 ? new Response("transient", { status }) : new Response(BYTES, { status: 200 })));
+      expect(await github(get, { backoffMs: 0, sleep: async () => {} }).asset(ASSET, FILE)).toEqual(BYTES);
+      expect(calls.count).toBe(2);
+    }
+
+    const forbidden = fake(async () => new Response("nope", { status: 400 }));
+    await expect(github(forbidden.get, { backoffMs: 0, sleep: async () => {} }).asset(ASSET, FILE)).rejects.toThrow(/^GET .*: 400$/);
+    expect(forbidden.calls.count).toBe(1);
+  });
+
+  test("a metadata read keeps its short deadline and is not retried", async () => {
+    const { get, calls } = fake(async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("aborted")), { once: true });
+    }));
+    await expect(github(get, { timeoutMs: 5, sleep: async () => {} }).channel()).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(calls.count).toBe(1);
   });
 });
 
