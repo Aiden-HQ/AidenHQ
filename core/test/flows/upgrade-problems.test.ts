@@ -231,6 +231,95 @@ test("an inconclusive product-issue proof stays retryable and the next tick file
   expect(await deadEvents(h)).toEqual([]);
 }, 90_000);
 
+// A later identical report has its own per-write mark, so an earlier comment under the same fingerprint cannot prove it landed.
+test("an earlier identical report does not prove a later product-issue write delivered", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await deployed(g);
+  const fingerprint = "product-bug:upgrade-identical-reports";
+  const existing = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "open", body: `Earlier issue.\n\n${fingerprint}` };
+  const comments: string[] = [];
+  let commentPosts = 0;
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0] ?? "";
+    if (path === "/search/issues") return { status: 200, body: { items: [existing] } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues/41/comments") {
+      commentPosts++;
+      const body = JSON.parse(String(r.body)) as { body?: string };
+      if (commentPosts === 1) {
+        comments.push(String(body.body ?? ""));
+        return { status: 201, body: { id: 1, html_url: `${existing.html_url}#issuecomment-1` } };
+      }
+      return { drop: true };
+    }
+    if (path === "/repos/upstream-org/product/issues/41") return { status: 200, body: existing };
+    if (path === "/repos/upstream-org/product/issues/41/comments") return { status: 200, body: comments.map((body, i) => ({ id: i + 1, body })) };
+    return { status: 404, body: {} };
+  };
+  await recordProblem(g, fingerprint, "Upgrade: identical report", "upgrade.problem:test:identical-a");
+  await until("the first report to land", async () => {
+    const rows = await h.q("select state from core.writes where tool = 'github_product_issue'");
+    return rows.length === 1 && rows[0]?.state === "delivered" && comments.length === 1 ? true : undefined;
+  }, 20_000);
+  // The same text is reported again: its comment POST never lands, and only the earlier comment is on GitHub.
+  await recordProblem(g, fingerprint, "Upgrade: identical report", "upgrade.problem:test:identical-b");
+  const writes = await until(
+    "the second write to settle",
+    async () => {
+      const rows = await h.q("select state from core.writes where tool = 'github_product_issue' order by created_at");
+      return rows.length === 2 && (rows[1]?.state === "unknown" || rows[1]?.state === "delivered") ? rows : undefined;
+    },
+    30_000,
+  );
+  expect(writes.map((r) => r.state)).toEqual(["delivered", "unknown"]);
+  expect(commentPosts).toBe(2);
+  expect(comments).toHaveLength(1);
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+}, 90_000);
+
+// A completed issue's report posts a comment and then reopens it: the comment alone must not prove the write delivered
+// while the issue is still closed.
+test("a planned reopen that did not happen does not prove the product-issue write delivered", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await deployed(g);
+  const fingerprint = "product-bug:upgrade-reopen-lost";
+  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", body: `Earlier report.\n\n${fingerprint}` };
+  const comments: string[] = [];
+  let patches = 0;
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0] ?? "";
+    if (path === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues/41/comments") {
+      const body = JSON.parse(String(r.body)) as { body?: string };
+      comments.push(String(body.body ?? ""));
+      return { status: 201, body: { id: 1, html_url: `${issue.html_url}#issuecomment-1` } };
+    }
+    if (r.method === "PATCH" && path === "/repos/upstream-org/product/issues/41") {
+      patches++;
+      return { drop: true };
+    }
+    if (path === "/repos/upstream-org/product/issues/41") return { status: 200, body: issue };
+    if (path === "/repos/upstream-org/product/issues/41/comments") return { status: 200, body: comments.map((body, i) => ({ id: i + 1, body })) };
+    return { status: 404, body: {} };
+  };
+  await recordProblem(g, fingerprint, "Upgrade: reopen lost", `upgrade.problem:test:${fingerprint}`);
+  const writes = await until(
+    "the reopen attempt to settle",
+    async () => {
+      const rows = await h.q("select state from core.writes where tool = 'github_product_issue'");
+      return patches === 1 && rows.length === 1 && (rows[0]?.state === "unknown" || rows[0]?.state === "delivered") ? rows : undefined;
+    },
+    20_000,
+  );
+  expect(writes.map((r) => r.state)).toEqual(["unknown"]);
+  expect(comments).toHaveLength(1);
+  expect(issue.state).toBe("closed");
+}, 90_000);
+
 // Another install's issue under the same fingerprint is not this write's report and must not prove it delivered.
 test("an issue filed by another install with the same fingerprint does not prove this product-issue write delivered", async () => {
   const g = await githubWorld();

@@ -162,6 +162,10 @@ const ProofIssue = z.looseObject({ number: z.number().int().positive(), html_url
 type ProofHit = z.infer<typeof ProofIssue>;
 
 const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").trim();
+// An unrendered HTML comment naming this write, derived from its effect key: a replay keeps the same mark, while a later
+// report with identical text gets a different one and can never prove an earlier one's delivery.
+const REPORT_MARK = /^<!-- (Report-Mark: [0-9a-f]{32}) -->$/;
+const reportMark = (effect: string): string => `<!-- Report-Mark: ${createHash("sha256").update(`aidenhq-product-report:${effect}`).digest("hex").slice(0, 32)} -->`;
 
 function pathOf(path: unknown): string | undefined {
   if (typeof path === "string") {
@@ -188,10 +192,26 @@ function planTarget(plan: z.infer<typeof ProofPlan>): { owner: string; name: str
   return undefined;
 }
 
-/** Whether text is exactly this write's signed report, apart from transport line endings and edge whitespace. */
-function reportMatcher(body: string): (text: unknown) => boolean {
+/** This write's mark from the paragraph just above the composed origin and fingerprint (never from text inside the report). */
+function reportMarkOf(body: string, fingerprint: string): string | undefined {
+  const paragraphs = plainText(body).split(/\n[ \t]*\n/).map((p) => p.trim());
+  const at = paragraphs.lastIndexOf(fingerprint);
+  if (at < 1) return undefined;
+  const lines = (paragraphs[at - 1] ?? "").split("\n").map((l) => l.trim());
+  if (lines.length !== 2 || !ORIGIN.test(lines[1] ?? "")) return undefined;
+  return lines[0]?.match(REPORT_MARK)?.[1];
+}
+
+/** Whether text is exactly this write's signed report, apart from transport line endings and edge whitespace, and carries
+ *  this write's own mark. */
+function reportMatcher(body: string, mark: string): (text: unknown) => boolean {
   const expected = plainText(body);
-  return (text) => typeof text === "string" && plainText(text) === expected;
+  const marked = `<!-- ${mark} -->`;
+  return (text) => {
+    if (typeof text !== "string") return false;
+    const actual = plainText(text);
+    return actual === expected && actual.includes(marked);
+  };
 }
 
 type ProductProof = { deduplicated: boolean; number: number; url: string; state: string; reopened?: true; via?: "comments_on" };
@@ -210,7 +230,9 @@ export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx
     return undefined;
   }
   if (!carriesFingerprint(a.data.body, fingerprint)) return undefined;
-  const matches = reportMatcher(a.data.body);
+  const mark = reportMarkOf(a.data.body, fingerprint);
+  if (!mark) return undefined;
+  const matches = reportMatcher(a.data.body, mark);
   const target = planTarget(p.data);
   if (!target) return undefined;
   const { owner, name } = target;
@@ -223,19 +245,22 @@ export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx
     ...(report.reopened === true ? { reopened: true as const } : {}),
     ...(report.via === "comments_on" ? { via: "comments_on" as const } : {}),
   });
+  // A planned reopen is part of the write: the comment alone proves nothing until the issue is open again.
+  const proven = (issue: ProofHit): ProductProof | undefined => (report.reopened === true && issue.state !== "open" ? undefined : result(issue));
   const number = report.number ?? target.number;
   if (number !== undefined) {
     const issue = ProofIssue.safeParse(await c.gh.get(`/repos/${owner}/${name}/issues/${number}`));
     if (!issue.success) return undefined;
-    if (matches(issue.data.body)) return result(issue.data);
-    return (await commentsMatch(c.gh, owner, name, number, matches)) === true ? result(issue.data) : undefined;
+    if (matches(issue.data.body)) return proven(issue.data);
+    return (await commentsMatch(c.gh, owner, name, number, matches)) === true ? proven(issue.data) : undefined;
   }
   for (const hit of await searchByFingerprint(c.gh, owner, name, fingerprint)) {
     const issue = ProofIssue.safeParse(await c.gh.get(`/repos/${owner}/${name}/issues/${hit.number}`));
     if (!issue.success) continue;
     const there = matches(issue.data.body) || (await commentsMatch(c.gh, owner, name, hit.number, matches)) === true;
     if (!there) continue;
-    return result(issue.data);
+    const proof = proven(issue.data);
+    if (proof) return proof;
   }
   return undefined;
 }
@@ -330,6 +355,8 @@ export const productWrites: Record<string, Write> = {
     async (a, { ctx }) => {
       const { repo, terms } = await product(ctx, a.upstream === true);
       const fingerprint = normaliseFingerprint(a.fingerprint);
+      const effect = ctx.call.effectKey;
+      if (!effect) throw new Refused("the write's effect key is missing, so its report cannot carry a proof mark: nothing was filed");
       // Each field is scrubbed on its own: a key block the rewrite misses runs to the end of the text it is given, so
       // scrubbing the report whole would take the other evidence with it. What is returned is what the reviewer reads. A
       // rewrite can grow a field past the limit its schema sets (`Ada` -> `[redacted]`), so each is cut back within it: a
@@ -341,7 +368,7 @@ export const productWrites: Record<string, Write> = {
       // `module` is a slug, not prose: a rewrite to `[redacted]` would fail its schema, so it gets a schema-valid stand-in.
       const evidence = { ...a.evidence, module: scrubModule(a.evidence.module, terms), reproduction: cutText(clean(a.evidence.reproduction), REPORT_MAX.reproduction), log: cutText(clean(a.evidence.log), REPORT_MAX.log) };
       const report = reportBody({ ...a, title, body: text, evidence });
-      const body = `${report}\n\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
+      const body = `${report}\n\n${reportMark(effect)}\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
       // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.
       const hits = scrubProblems([a.fingerprint, fingerprint, title, body].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
