@@ -671,7 +671,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     // the saved timezone itself; `decl.timezone` is only its fallback when the owner has saved none.
     const recorded = await store.tx(async (tx) => {
       if (!(await holds(tx, ref))) return undefined;
-      const limit = await notifyBrake(tx, ref.ws, { agent: ref.agent, task: ref.task, kind: n.notice.kind, now: (o.now ?? (() => new Date()))(), timezone: decl.timezone, key: { source: n.module, id: `notice:${ref.task}:${n.key}` } });
+      const limit = await notifyBrake(tx, ref.ws, { agent: ref.agent, task: ref.task, kind: n.notice.kind, hasQuestions: n.notice.questions !== undefined, now: (o.now ?? (() => new Date()))(), timezone: decl.timezone, key: { source: n.module, id: `notice:${ref.task}:${n.key}` } });
       if (limit) return { limit };
       await recordNotice(tx, ref.ws, { source: n.module, key: `notice:${ref.task}:${n.key}`, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, task: ref.task, notice: n.notice });
       return {};

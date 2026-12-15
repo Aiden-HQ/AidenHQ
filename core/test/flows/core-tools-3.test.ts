@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { search } from "../../src/search/index.ts";
 import { forget, note, read, rewrite } from "../../src/memory/index.ts";
-import { close, comment, createTask } from "../../src/work/index.ts";
+import { recordNotice } from "../../src/events/index.ts";
+import { assign, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -22,7 +23,7 @@ afterEach(async () => {
   w = undefined;
 });
 
-test("an agent's notices about one task stop at five until the owner writes there; a decision always goes", async () => {
+test("an agent's notices about one task stop at five until the owner writes there; the first decision still goes after five infos", async () => {
   w = await fresh();
   const agent = await w.agent("noisy");
   const notice = (n: number, kind: string) => call(`n${n}`, "core__notify", { kind, text: `Update ${n}` });
@@ -46,12 +47,199 @@ test("an agent's notices about one task stop at five until the owner writes ther
   await until("the next notice", async () => ((await told()).includes("Update 8") ? true : undefined));
 });
 
+test("one unanswered question per task: a second asking notice is refused until the owner writes, while info still goes", async () => {
+  w = await fresh();
+  const agent = await w.agent("asker");
+  w.replyAs(
+    agent,
+    {
+      events: calls(
+        call("d1", "core__notify", { kind: "decision", text: "Pick a vendor?" }),
+        call("d2", "core__notify", { kind: "decision", text: "Pick two vendors?" }),
+        call("i1", "core__notify", { kind: "info", text: "Working on it." }),
+        call("q1", "core__notify", { kind: "alert", text: "Which server?", actions: ["A", "B"] }),
+      ),
+    },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent, { title: "ask once" });
+  await w.settled(task);
+  const told = async () => (await w!.events("notice.owner")).map((e) => (e.body as { kind: string; text: string }).text);
+  expect(await told()).toEqual(["Pick a vendor?", "Working on it."]);
+  const out = outputs(w, agent);
+  expect(out[0]).toContain("queued for the owner's channels");
+  expect(out[1]).toStartWith("error: notify_limit: A question is already waiting for the owner's answer on this task.");
+  expect(out[1]).toContain("Nothing was sent; wait for their reply before asking again, and combine all open questions in one `ask` when you do.");
+  // An info notice is not blocked by the pending question.
+  expect(out[2]).toContain("queued for the owner's next digest");
+  // One-tap answers ask something whatever the notice's kind says.
+  expect(out[3]).toStartWith("error: notify_limit:");
+
+  // Once the owner writes on the task, the next question goes; a report carrying questions asks too.
+  w.replyAs(
+    agent,
+    {
+      events: calls(
+        call("q2", "core__notify", { kind: "report", text: "Which region?", questions: [{ question: "Which region?", options: ["EU", "US"] }] }),
+        call("d3", "core__notify", { kind: "decision", text: "And this one?" }),
+      ),
+    },
+    { events: answer("NO_REPLY") },
+  );
+  await say(w, task, "Acme.");
+  await until("the question after the owner's word", async () => (outputs(w!, agent).length >= 6 ? true : undefined));
+  expect(await told()).toEqual(["Pick a vendor?", "Working on it.", "Which region?\n\n**1. Which region?**\n- a) EU (recommended)\n- b) US"]);
+  const next = outputs(w, agent, 4);
+  expect(next[0]).toContain("queued for the owner's channels");
+  expect(next[1]).toStartWith("error: notify_limit:");
+
+  // Another word from the owner lets one more question go.
+  w.replyAs(agent, { events: calls(call("d4", "core__notify", { kind: "decision", text: "Proceed?" })) }, { events: answer("NO_REPLY") });
+  await say(w, task, "EU.");
+  await until("the question after the second word", async () => (outputs(w!, agent).length >= 7 ? true : undefined));
+  expect((await told()).at(-1)).toBe("Proceed?");
+});
+
+test("one unanswered question per task holds the brake for the next agent on that task", async () => {
+  w = await fresh();
+  const first = await w.agent("first");
+  const second = await w.agent("second");
+  w.replyAs(first, { events: calls(call("d1", "core__notify", { kind: "decision", text: "Which vendor?" })) }, { events: answer("NO_REPLY") });
+  const task = await w.task(first, { title: "shared" });
+  await w.settled(task);
+  w.replyAs(
+    second,
+    {
+      events: calls(
+        call("b1", "core__notify", { kind: "decision", text: "Vendor?" }),
+        call("b2", "core__notify", { kind: "alert", text: "Waiting on the vendor." }),
+      ),
+    },
+    { events: answer("NO_REPLY") },
+  );
+  await w.tx((x) => assign(x, task, { to: { agent: second }, by: w!.owner, authority: "owner" }));
+  await until("the next agent's calls", async () => (outputs(w!, second).length >= 2 ? true : undefined));
+  const out = outputs(w, second);
+  expect(out[0]).toStartWith("error: notify_limit: A question is already waiting for the owner's answer on this task.");
+  expect(out[1]).toContain("queued for the owner's channels");
+
+  w.replyAs(second, { events: calls(call("b3", "core__notify", { kind: "decision", text: "Vendor, now?" })) }, { events: answer("NO_REPLY") });
+  await say(w, task, "Acme.");
+  await until("the next agent's question after the owner's word", async () => (outputs(w!, second).length >= 3 ? true : undefined));
+  expect(outputs(w, second).at(-1)).toContain("queued for the owner's channels");
+});
+
+test("a kernel write-approval card does not hold the question brake", async () => {
+  w = await fresh();
+  const agent = await w.agent("asker");
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  const task = await w.task(agent, { title: "card" });
+  await w.settled(task);
+  // A write-approval card's notice carries body.decision and ends on the write decision, not an owner comment.
+  await w.tx((x) => recordNotice(x.tx, x.ws, { source: "core", key: "decision:card", actor: { kind: "system" }, task, notice: { kind: "decision", text: "An agent wants to delete a branch.", decision: "11111111-1111-4111-8111-111111111111" } }));
+  w.replyAs(agent, { events: calls(call("d1", "core__notify", { kind: "decision", text: "Pick one?" })) }, { events: answer("NO_REPLY") });
+  await w.tx((x) => comment(x, task, { body: "Go on.", by: { kind: "system" } }));
+  await until("the question after the card", async () => (outputs(w!, agent).length >= 1 ? true : undefined));
+  expect(outputs(w, agent).at(-1)).toContain("queued for the owner's channels");
+});
+
+test("an ask waiting on the owner holds the brake until its wait expires", async () => {
+  w = await fresh();
+  const agent = await w.agent("asker");
+  w.replyAs(
+    agent,
+    { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions: [{ question: "Which vendor?", options: ["Acme", "Globex"] }] })) },
+    { events: answer("NO_REPLY") },
+  );
+  // The owner-filed task's question goes to the owner as a wait, with no notice event of its own.
+  const task = await w.task(agent, { title: "ask and wait" });
+  await until("the ask waits on the owner", async () => (((await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner") ? true : undefined));
+  await w.settled(task);
+  expect((await w.events("notice.owner")).length).toBe(0);
+  // Woken while the question waits, a second asking notice is refused.
+  w.replyAs(agent, { events: calls(call("d1", "core__notify", { kind: "decision", text: "Which vendor, really?" })) }, { events: answer("NO_REPLY") });
+  await w.tx((x) => comment(x, task, { body: "Anything else?", by: { kind: "system" } }));
+  await until("the refused second question", async () => (outputs(w!, agent).length >= 2 ? true : undefined));
+  expect(outputs(w, agent).at(-1)).toStartWith("error: notify_limit: A question is already waiting for the owner's answer on this task.");
+  // Its wait expires (the state the kernel writes on expiry): the question is no longer open and must not hold the brake down.
+  const [row] = await w.q("select waiting_on->>'wait' as wait from core.tasks where id = $1", [task]);
+  expect(typeof row?.wait).toBe("string");
+  await w.q("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, '{\"expired\": true}'::jsonb)", [w.ws, row?.wait]);
+  await w.q("update core.tasks set status = 'open', waiting_on = null where id = $1", [task]);
+  w.replyAs(agent, { events: calls(call("d2", "core__notify", { kind: "decision", text: "Which vendor now?" })) }, { events: answer("NO_REPLY") });
+  await w.tx((x) => comment(x, task, { body: "Status again?", by: { kind: "system" } }));
+  await until("the question after expiry", async () => (outputs(w!, agent).length >= 3 ? true : undefined));
+  expect(outputs(w, agent).at(-1)).toContain("queued for the owner's channels");
+});
+
+test("a pending notice question also refuses an ask on the same task", async () => {
+  w = await fresh();
+  const agent = await w.agent("asker-after-notice");
+  w.replyAs(
+    agent,
+    {
+      events: calls(
+        call("d1", "core__notify", { kind: "decision", text: "Pick a vendor?" }),
+        call("a1", "core__ask", { question: "Which vendor?", questions: [{ question: "Which vendor?", options: ["Acme", "Globex"] }] }),
+      ),
+    },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent, { title: "ask after notice" });
+  await w.settled(task);
+  const out = outputs(w, agent);
+  expect(out[0]).toContain("queued for the owner's channels");
+  expect(out[1]).toStartWith("error: notify_limit: A question is already waiting for the owner's answer on this task.");
+  expect((await w.comments(task)).map((c) => c.body)).not.toContain("Which vendor?");
+
+  w.replyAs(agent, { events: calls(call("a2", "core__ask", { question: "Which vendor now?" })) }, { events: answer("NO_REPLY") });
+  await say(w, task, "Acme.");
+  await until("the ask after the owner's word", async () => {
+    const status = (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status;
+    return status === "waiting_owner" && outputs(w!, agent).length >= 3 ? true : undefined;
+  });
+  expect(outputs(w, agent)[2]).toContain("Asked.");
+  expect((await w.comments(task)).map((c) => c.body)).toContain("Which vendor now?");
+});
+
+test("a question notice that delivery marked duplicate does not hold the brake", async () => {
+  w = await fresh();
+  const agent = await w.agent("deduped");
+  w.replyAs(
+    agent,
+    {
+      events: calls(
+        call("n1", "core__notify", { kind: "alert", text: "Heads up.", dedupe_key: "shared-key" }),
+        call("n2", "core__notify", { kind: "decision", text: "Pick one?", dedupe_key: "shared-key" }),
+      ),
+    },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent, { title: "dedupe" });
+  await w.settled(task);
+  const discarded = (await w.events("notice.owner")).find((e) => (e.body as { text?: string }).text === "Pick one?");
+  expect(discarded).toBeDefined();
+  // The notification intake drops the second notice as a duplicate of the delivered alert's key.
+  await w.q(
+    "insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state) values ($1, $2, $3, 'decision', 'Pick one?', 'shared-key', 'duplicate')",
+    [w.ws, `${String(discarded?.source)}:${String(discarded?.source_id)}`, task],
+  );
+
+  w.replyAs(agent, { events: calls(call("n3", "core__notify", { kind: "decision", text: "Pick another?" })) }, { events: answer("NO_REPLY") });
+  await say(w, task, "Go on.");
+  await until("the later question", async () => (outputs(w!, agent).length >= 3 ? true : undefined));
+  expect(outputs(w, agent)[2]).toContain("queued for the owner's channels");
+});
+
 test("notify carries legacy's questions, detail and one-tap actions, about this task or another of the agent's own", async () => {
   w = await fresh();
   const agent = await w.agent("chaser");
   const other = await w.task(agent, { title: "my other part" });
   await w.settled(other);
   const otherNumber = Number((await w.q("select number from core.tasks where id = $1", [other]))[0]?.["number"]);
+  const third = await w.task(agent, { title: "third part" });
+  await w.settled(third);
+  const thirdNumber = Number((await w.q("select number from core.tasks where id = $1", [third]))[0]?.["number"]);
   const foreign = await w.task(await w.agent("someone"), { title: "not mine" });
   await w.settled(foreign);
   const foreignNumber = Number((await w.q("select number from core.tasks where id = $1", [foreign]))[0]?.["number"]);
@@ -62,7 +250,7 @@ test("notify carries legacy's questions, detail and one-tap actions, about this 
       events: calls(
         call("q1", "core__notify", { kind: "info", text: "Chase draft ready: Bo, the contract", detail: "Hi Bo,\nany news on the contract?", questions, task: otherNumber }),
         call("q2", "core__notify", { kind: "report", text: "Weekly numbers are in.", actions: ["Show me", "Later"] }),
-        call("q3", "core__notify", { kind: "info", text: "Two questions", questions: [{ question: "Which day?", options: ["Mon", "Tue"] }, { question: "Which rooms?", options: ["A", "B"], multi: true }] }),
+        call("q3", "core__notify", { kind: "info", text: "Two questions", task: thirdNumber, questions: [{ question: "Which day?", options: ["Mon", "Tue"] }, { question: "Which rooms?", options: ["A", "B"], multi: true }] }),
         call("q4", "core__notify", { kind: "info", text: "About someone else's task", task: foreignNumber }),
         // One-tap answers come as `questions` objects or `actions`: a plain list of labels is refused by the schema.
         call("q5", "core__notify", { kind: "decision", text: "Ship it?", questions: ["Yes", "No"] }),
@@ -80,7 +268,8 @@ test("notify carries legacy's questions, detail and one-tap actions, about this 
   expect(told[0]?.body).toMatchObject({ kind: "decision", text: "Chase draft ready: Bo, the contract\n\n> Hi Bo,\n> any news on the contract?\n\n**1. Send this chaser?**\n- a) Send (recommended)\n- b) Dismiss", questions: ["Send", "Dismiss"] });
   // Actions are the one-tap answers.
   expect(told[1]?.body).toMatchObject({ kind: "report", text: "Weekly numbers are in.", questions: ["Show me", "Later"] });
-  // Several questions are spelled out, with no taps.
+  // Several questions are spelled out, with no taps; they go on another task of the agent's.
+  expect(told[2]?.task).toBe(third);
   expect(told[2]?.body.questions).toBeUndefined();
   expect(told[2]?.body.text).toContain("**2. Which rooms?** (pick any)");
   expect(told).toHaveLength(3);

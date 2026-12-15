@@ -63,8 +63,8 @@ export const lockRevisions = (tx: Q, effectKey: string) => xact(tx, "hashtext('c
 export const lockHostRevisions = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext('core.revisions.host:' || $1)", [ws]);
 /** One notice's dedupe key. */
 export const lockNotice = (tx: Q, ws: WorkspaceId, key: string) => xactExt(tx, "$1", [`core.notices:${ws}:${key}`]);
-/** One agent's notices about one task (the per-task brake). */
-export const lockNotifyBrake = (tx: Q, ws: WorkspaceId, agent: AgentId, task: TaskId) => xactExt(tx, "$1", [`core.notify_brake:${ws}:${agent}:${task}`]);
+/** One task's owner notices (the per-task brake, across agents). */
+export const lockNotifyBrake = (tx: Q, ws: WorkspaceId, task: TaskId) => xactExt(tx, "$1", [`core.notify_brake:${ws}:${task}`]);
 /** One spend key (a task's or agent's ledger row). */
 export const lockSpendKey = (tx: Q, ws: WorkspaceId, key: string) => xactExt(tx, "'core.spend.key:' || $1 || ':' || $2", [ws, key]);
 /** Every admission of outsider work in the workspace (its senders' and conversations' rolling counts). Held alone. */

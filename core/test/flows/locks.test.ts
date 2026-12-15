@@ -35,7 +35,7 @@ const cases: [string, (tx: Q) => Promise<unknown>, string, unknown[]][] = [
   ["lockRevisions", (tx) => lockRevisions(tx, "save-1"), "hashtext('core.revisions:' || $1)", ["save-1"]],
   ["lockHostRevisions", (tx) => lockHostRevisions(tx, W), "hashtext('core.revisions.host:' || $1)", [W]],
   ["lockNotice", (tx) => lockNotice(tx, W, "k"), "hashtextextended($1, 0)", [`core.notices:${W}:k`]],
-  ["lockNotifyBrake", (tx) => lockNotifyBrake(tx, W, A, T), "hashtextextended($1, 0)", [`core.notify_brake:${W}:${A}:${T}`]],
+  ["lockNotifyBrake", (tx) => lockNotifyBrake(tx, W, T), "hashtextextended($1, 0)", [`core.notify_brake:${W}:${T}`]],
   ["lockSpendKey", (tx) => lockSpendKey(tx, W, "task:1"), "hashtextextended('core.spend.key:' || $1 || ':' || $2, 0)", [W, "task:1"]],
   ["lockOutsideAdmit", (tx) => lockOutsideAdmit(tx, W), "hashtext('core.outside.admit:' || $1)", [W]],
   ["lockOutsideSpend", (tx) => lockOutsideSpend(tx), "hashtext('core.outside.spend')", []],

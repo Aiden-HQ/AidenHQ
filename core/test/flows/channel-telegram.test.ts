@@ -137,7 +137,7 @@ test("the owner's Telegram message reaches the agent's chat, the answer goes bac
   // Asked on the Board, the agent asks back, and the owner answers on Telegram: the final answer goes to Telegram.
   w.bodies.set(aiden, async (a) => {
     const said = await a.ask("which", "Staging or production?");
-    return { reply: said === "expired" ? "No answer." : `Deploying to ${said.reply}.` };
+    return { reply: said === "expired" || "kind" in said ? "No answer." : `Deploying to ${said.reply}.` };
   });
   await w.tx((x) => comment(x, chat, { body: "Deploy it.", by: w.owner }));
   await until("the agent asks", async () => (await w.core.pass(), (await w.q("select status from core.tasks where id = $1", [chat]))[0]?.status === "waiting_owner"), 20_000);
@@ -186,7 +186,7 @@ test("a reply to one of the bot's notices goes to that notice's task and answers
   const worker = await w.agent("worker");
   w.bodies.set(worker, async (a) => {
     const said = await a.ask("which", "Staging or production?");
-    return { reply: said === "expired" ? "none" : `Chose ${said.reply}` };
+    return { reply: said === "expired" || "kind" in said ? "none" : `Chose ${said.reply}` };
   });
   const task = await w.task(worker, { title: "Deploy" });
   await until("the task asks", async () => (await w.core.pass(), (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner"), 20_000);

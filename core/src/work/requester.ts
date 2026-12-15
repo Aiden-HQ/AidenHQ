@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Actor, AgentId, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { alertOnly, checkOwnerCall, fleetWork, notOwners, type OwnerCall } from "./owner-call.ts";
-import type { Tx } from "../store/index.ts";
+import { lockNotifyBrake, type Tx } from "../store/index.ts";
 
 /** How an agent's question is routed: whether it is a checked owner call, and what its notice is about. */
 export type AskRoute = { ownerCall: boolean; ownerDecision?: boolean; subject?: string };
@@ -88,4 +88,53 @@ export async function questionRoute(w: { tx: Tx; ws: WorkspaceId }, task: TaskId
   const r = await requesterOf(w, task, { question: { ownerCall: false, ...(marked ? { ownerDecision: true } : {}) } });
   if (r.kind === "owner" && r.fleet) return notOwners();
   return marked ? { ownerCall: false, ownerDecision: true } : { ownerCall: false };
+}
+
+export const PENDING_QUESTION = "A question is already waiting for the owner's answer on this task. Nothing was sent; wait for their reply before asking again, and combine all open questions in one `ask` when you do.";
+
+/** Whether one unanswered question or decision is waiting on the owner: an open owner reply wait, or an asking notice no owner comment has answered. */
+export async function awaitingOwner(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<boolean> {
+  const { rowCount } = await tx.query(
+    `select 1 where exists (
+       select 1 from core.tasks t
+        where t.workspace_id = $1 and t.id = $2 and t.status = 'waiting_owner'
+          and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner'
+          and not exists (select 1 from core.wait_results r
+            where r.workspace_id = $1 and r.wait = t.waiting_on->>'wait' and r.payload->>'expired' = 'true')
+     ) or exists (
+       select 1 from events.log l
+        left join core.notices n on n.workspace_id = l.workspace_id and n.source = l.source || ':' || l.source_id
+        where l.workspace_id = $1 and l.kind = 'notice.owner' and l.task_id = $2
+          and (l.body->>'kind' = 'decision' or l.body ? 'questions')
+          -- Kernel write-approval cards carry body.decision and end on the write decision, never on an owner comment.
+          and not (l.body ? 'decision')
+          -- An ask's own notice follows the task's wait (checked above); without an open wait it no longer holds the brake.
+          and not (l.source = 'core' and l.source_id like 'requester:%')
+          -- Intake drops a duplicate or muted notice; one not yet in the ledger is still about to go.
+          and (n.id is null or n.state in ('queued', 'delivered', 'unknown'))
+          and not exists (
+            select 1 from core.comments c
+            left join events.log e on e.workspace_id = c.workspace_id and e.source = 'core' and e.source_id = 'comment:' || c.id::text
+            where c.workspace_id = $1 and c.task_id = $2 and c.authority = 'owner'
+              and c.author->>'kind' in ('user', 'connector') and not c.operator
+              and ((e.position is not null and e.position > l.position) or (e.position is null and c.at >= l.at))
+          )
+     )`,
+    [ws, task],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/** The refusal for a second owner question on a task; atomic because it takes the same task lock the notice brake uses. */
+export async function questionBrake(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<string | undefined> {
+  await lockNotifyBrake(tx, ws, task);
+  return (await awaitingOwner(tx, ws, task)) ? PENDING_QUESTION : undefined;
+}
+
+/** Who an ask goes to, and its refusal when the owner already has a question waiting on the task. */
+export async function questionTarget(w: { tx: Tx; ws: WorkspaceId }, task: TaskId, route: AskRoute | undefined): Promise<{ to: Route; refusal?: string }> {
+  const to = await requesterOf(w, task, { question: route });
+  if (to.kind !== "owner") return { to };
+  const refusal = await questionBrake(w.tx, w.ws, task);
+  return refusal ? { to, refusal } : { to };
 }

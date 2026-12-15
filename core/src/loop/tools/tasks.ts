@@ -228,6 +228,7 @@ export const TASK_HANDLERS = {
     if ("kind" in route) return error(route.code, route.why);
     const subject = subjectOf(p.owner);
     const r = await a.ask(name, `${p.question}${formMarker(p.questions)}`, { ownerCall: route.ownerCall, ...(route.ownerDecision ? { ownerDecision: true } : {}), ...(subject ? { subject } : {}) });
+    if (r !== "expired" && "kind" in r) return error(r.code, r.why);
     return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:
 ${fence(r.reply, "answer")}`);
   },

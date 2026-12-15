@@ -217,6 +217,22 @@ test("task_handoff: an owner's task goes back to them, the agent's part waits fo
   expect((await l.q("select assignee_agent_id, status from core.tasks where id = $1", [delegated.task]))[0]).toEqual({ assignee_agent_id: rhea, status: "waiting_owner" });
 }, 30_000);
 
+test("task_handoff on a part of the owner's task is refused while its question notice is pending", async () => {
+  const l = (w = await fresh());
+  const rhea = await l.agent("rhea");
+  const owners = await ownerTask(l, "Plan the offsite");
+  const { task, out } = await run(
+    l,
+    rhea,
+    () => agentTask(l, rhea, { title: "my part", parent: owners, by: { kind: "agent", agent: rhea, attempt: AttemptId.parse("x") }, authority: "owner" }),
+    ["notify", { kind: "decision", text: "Which venue?" }],
+    ["task_handoff", { comment: "Drafted; send it?" }],
+  );
+  expect(out[0]).toContain("queued for the owner's channels");
+  expect(out[1]).toStartWith("error: notify_limit: A question is already waiting for the owner's answer on this task.");
+  expect((await l.comments(task)).map((c) => c.body)).not.toContain("Drafted; send it?");
+}, 30_000);
+
 test("ask refuses a whitespace-only question", async () => {
   const l = (w = await fresh());
   const rhea = await l.agent("rhea");

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { engineUpkeep } from "../../src/engine/index.ts";
+import { recordNotice } from "../../src/events/index.ts";
 import { assign, comment, createTask, fleetStatus, ONE_RUN, reopen, retry, startScheduler, stop, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -363,6 +364,22 @@ test("a replayed ask finds the stored answer", async () => {
   expect((await w.attempts(kid)).map((r) => r.state)).toEqual(["failed", "done"]);
   expect(got.at(-1)).toEqual({ reply: "repo-x" });
   expect((await w.q("select 1 from core.inputs where body->>'kind' = 'child.needs'")).length).toBe(1);
+});
+
+test("an ask is refused while a question notice waits on the owner", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  let answer: unknown;
+  w.bodies.set(a, async (ctx) => {
+    if (!assigned(ctx)) return {};
+    await w.tx((x) => recordNotice(x.tx, x.ws, { source: "core", key: "pending-question", actor: { kind: "system" }, task: ctx.task, notice: { kind: "decision", text: "Which vendor?" } }));
+    answer = await ctx.ask("q", "Which vendor?");
+    return {};
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  expect(answer).toEqual({ kind: "refused", code: "notify_limit", why: expect.stringContaining("A question is already waiting for the owner's answer on this task.") });
+  expect((await w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(0);
 });
 
 test("a refused run is an authority decision: its agent still holds the task, and the owner is told nothing", async () => {

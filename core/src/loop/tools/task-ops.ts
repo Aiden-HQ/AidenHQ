@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
-import { AgentId, TaskId, Actor, type Authority, type Refusal, ownerSaid, CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
+import { AgentId, TaskId, Actor, type Authority, type Refusal, ownerSaid, CLOSED_TASK, OPEN_TASK, refuse } from "../../kinds/index.ts";
 
 
-import { assign, comment, ownerGate, questionRoute, subjectOf, block, chatTask, claimOnce, createTask, claimEffect, edit, merge, plan, recordEffect, recur, runNow, snooze, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
+import { assign, comment, ownerGate, questionBrake, questionRoute, questionTarget, subjectOf, block, chatTask, claimOnce, createTask, claimEffect, edit, merge, plan, recordEffect, recur, runNow, snooze, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
 import { cap } from "../fence.ts";
 import { error, formMarker, ok, infoByNumber, type Handlers, choicesText, infoById, type Info, task, answer, isRefusal, refused, LIST_MAX } from "../core-kit.ts";
 import { ownerId } from "../../identity/index.ts";
@@ -24,13 +24,15 @@ const asked = async (w: W, effect: { key: string; item: string }, comment: strin
  * A question that waits on its answer without holding the run: the comment, the task's open ask (with its one-tap form), the
  * requester told, and the task waiting on the reply, which wakes it. A Codex turn's `ask` is this, and so is a handoff of a task that stays the agent's.
  */
-export async function askAndWait(w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }, t: { id: TaskId; number: number }, q: { question: string; route: AskRoute }): Promise<void> {
+export async function askAndWait(w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }, t: { id: TaskId; number: number }, q: { question: string; route: AskRoute }): Promise<Refusal | undefined> {
   const { question, route } = q;
+  const target = await questionTarget(w, t.id, route);
+  if (target.refusal) return refuse("notify_limit", target.refusal);
   await asked(w, by.effect, await comment(w, t.id, { body: question, by: by.actor }));
   const wait = `handoff:${by.effect.key}`;
   const body = { kind: "child.needs", child: t.id, number: t.number, question };
   const notice = { ...askNotice(question, wait), ...(route.subject ? { subject: route.subject } : {}) };
-  const requester = await tellRequester(w, t.id, { question: route }, { key: wait, item: by.effect.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice, by: by.actor, authority: by.authority });
+  const requester = await tellRequester(w, t.id, { question: route }, { key: wait, item: by.effect.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice, by: by.actor, authority: by.authority, to: target.to });
   await waitOn(w, t.id, { kind: "reply", wait, requester });
 }
 const closed = (t: Info) => t.status === "done" || t.status === "cancelled";
@@ -133,6 +135,8 @@ export const TASK_OPS = {
           // A task the fleet put on the owner's board is still fleet work: its question passes the same gate.
           const bad = await ownerGate(w.tx, ws, { task: parent.id, call: raw.owner, asks: true });
           if (bad) return bad;
+          const stop = await questionBrake(w.tx, ws, t.id);
+          if (stop) return refuse("notify_limit", stop);
           await asked(w, by.effect, await comment(w, t.id, { body: p.comment, by: by.actor }));
           await waitOn(w, t.id, { kind: "reply", wait: `handoff:${by.effect.key}`, requester: { kind: "owner" } });
           return { text: `task #${t.number} waits for the owner's reply; end your turn` };
@@ -145,7 +149,8 @@ export const TASK_OPS = {
         const route = await questionRoute(w, t.id, raw.owner);
         if ("kind" in route) return route;
         const subject = subjectOf(raw.owner);
-        await askAndWait(w, by, t, { question: p.comment, route: { ownerCall: route.ownerCall, ...(subject ? { subject } : {}) } });
+        const stop = await askAndWait(w, by, t, { question: p.comment, route: { ownerCall: route.ownerCall, ...(subject ? { subject } : {}) } });
+        if (isRefusal(stop)) return stop;
         return { text: `task #${t.number} stays yours and waits for the answer; end your turn` };
       }),
     );

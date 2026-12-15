@@ -426,8 +426,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if ("kind" in route) return `error: ${route.code}: ${route.why}`;
         const n = Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number);
         const subject = subjectOf(p.owner);
-        await askAndWait(w, by, { id: a.task, number: n }, { question: `${p.question}${formMarker(p.questions)}`, route: { ownerCall: route.ownerCall, ...(route.ownerDecision ? { ownerDecision: true } : {}), ...(subject ? { subject } : {}) } });
-        return null;
+        const stop = await askAndWait(w, by, { id: a.task, number: n }, { question: `${p.question}${formMarker(p.questions)}`, route: { ownerCall: route.ownerCall, ...(route.ownerDecision ? { ownerDecision: true } : {}), ...(subject ? { subject } : {}) } });
+        return stop ? `error: ${stop.code}: ${stop.why}` : null;
       }),
     );
     if (refused) return { output: refused, moved: false };
