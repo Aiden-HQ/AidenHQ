@@ -135,8 +135,11 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   const fetchImpl = o.fetchImpl ?? fetch;
   const now = o.now ?? Date.now;
   const api = o.api ?? API;
-  const installs = new Map<string, { id: number | null; permissions: Record<string, string>; at: number }>();
+  type Install = { id: number | null; permissions: Record<string, string>; at: number };
+  const installs = new Map<string, Install>();
+  const installsPending = new Map<string, Promise<Install>>();
   const tokens = new Map<string, { token: string; expiresAt: Date }>();
+  const tokensPending = new Map<string, Promise<{ token: string; expiresAt: Date } | undefined>>();
   // What the owner's sign-in sees of a repository (`null`: not at all; else whether it may push), by sign-in and repository.
   const seen = new Map<string, { push: boolean | null; at: number }>();
   // Writes GitHub refused for a permission the token lacked, by App, repository, operation and permissions: told once, not retried until REFUSAL_MS passes.
@@ -161,6 +164,14 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     const json: unknown = await res.json().catch(() => ({}));
     return { status: res.status, json };
   };
+  // Concurrent asks for the same credential share one GitHub call instead of each minting its own.
+  const single = <T>(pending: Map<string, Promise<T>>, k: string, make: () => Promise<T>): Promise<T> => {
+    const hit = pending.get(k);
+    if (hit) return hit;
+    const p = make().finally(() => pending.delete(k));
+    pending.set(k, p);
+    return p;
+  };
   // One App's credentials for a lookup and its mint, so a token is never labelled with an App that didn't make it.
   type Creds = ReturnType<typeof creds>;
   const installation = async (repo: string, c: Creds = creds()): Promise<{ id: number | null; permissions: Record<string, string> }> => {
@@ -169,14 +180,16 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     const k = `${c.id}:${repo.toLowerCase()}`;
     const hit = installs.get(k);
     if (hit && now() - hit.at < (hit.id === null ? MISS_MS : LOOKUP_MS)) return hit;
-    const r = await call("GET", `/repos/${owner}/${name}/installation`, appJwt(c.id, c.key, now()));
-    // GitHub refuses the App's own JWT: the id and key don't make a working App (deleted on GitHub, or a key it revoked).
-    if (r.status === 401) throw new AppGap("broken", `GitHub refused the ${names.label}'s key (it said 401): it may have been deleted or its key revoked`);
-    if (r.status !== 200 && r.status !== 404) throw new Error(`the GitHub App could not look up ${repo}'s installation (GitHub said ${r.status})`);
-    const got = r.status === 200 ? Installation.parse(r.json) : undefined;
-    const found = { id: got?.id ?? null, permissions: got?.permissions ?? {}, at: now() };
-    installs.set(k, found);
-    return found;
+    return single(installsPending, k, async () => {
+      const r = await call("GET", `/repos/${owner}/${name}/installation`, appJwt(c.id, c.key, now()));
+      // GitHub refuses the App's own JWT: the id and key don't make a working App (deleted on GitHub, or a key it revoked).
+      if (r.status === 401) throw new AppGap("broken", `GitHub refused the ${names.label}'s key (it said 401): it may have been deleted or its key revoked`);
+      if (r.status !== 200 && r.status !== 404) throw new Error(`the GitHub App could not look up ${repo}'s installation (GitHub said ${r.status})`);
+      const got = r.status === 200 ? Installation.parse(r.json) : undefined;
+      const found = { id: got?.id ?? null, permissions: got?.permissions ?? {}, at: now() };
+      installs.set(k, found);
+      return found;
+    });
   };
   // A token narrowed to this one repository and these permissions; undefined where the installation is gone or GitHub
   // says it does not grant them (the cached lookup is dropped, so the next one reads it again).
@@ -187,20 +200,22 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     const k = `${c.id}:${repo.toLowerCase()}:${JSON.stringify(Object.entries(permissions).sort())}`;
     const hit = tokens.get(k);
     if (hit && hit.expiresAt.getTime() - now() > TOKEN_SLACK_MS) return hit;
-    const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions });
-    // A gone installation is a definite no; any other refusal (a 422 may be abuse protection) says nothing about coverage.
-    if (r.status === 404) {
-      forget(repo);
-      return undefined;
-    }
-    if (r.status !== 201) {
-      forget(repo);
-      throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
-    }
-    const t = Token.parse(r.json);
-    const minted = { token: t.token, expiresAt: new Date(Date.parse(t.expires_at) || now() + 3_600_000) };
-    tokens.set(k, minted);
-    return minted;
+    return single(tokensPending, k, async () => {
+      const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions });
+      // A gone installation is a definite no; any other refusal (a 422 may be abuse protection) says nothing about coverage.
+      if (r.status === 404) {
+        forget(repo);
+        return undefined;
+      }
+      if (r.status !== 201) {
+        forget(repo);
+        throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
+      }
+      const t = Token.parse(r.json);
+      const minted = { token: t.token, expiresAt: new Date(Date.parse(t.expires_at) || now() + 3_600_000) };
+      tokens.set(k, minted);
+      return minted;
+    });
   };
   const LEVEL: Record<string, number> = { read: 1, write: 2, admin: 3 };
   const forget = (repo: string) => {
