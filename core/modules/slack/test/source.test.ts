@@ -1425,3 +1425,25 @@ test("the history poll stages a message's files (an over-10 MB file is omitted) 
   await fetchScope(env, channel, { since: ISO(NOW - 3_600_000) }, again.page.state?.set ?? {});
   expect(staged).toHaveLength(2);
 });
+
+test("the ten-file cap counts files actually staged, not earlier omitted ones", async () => {
+  const ts = "1765000001.000100";
+  const staged: string[] = [];
+  const host = {
+    http: { fetch: async () => ({ status: 200, headers: {}, body: "", body_base64: Buffer.from("image").toString("base64") }) },
+    host: async (fn: string, args: unknown) => {
+      expect(fn).toBe("files.stage");
+      const key = String((args as { key: string }).key);
+      staged.push(key);
+      return { key };
+    },
+  } as unknown as Pick<HostApi, "http" | "host">; // as: the fake host this one helper needs
+  const files = [
+    { id: "BIG", name: "big.mov", mimetype: "video/quicktime", size: 10 * 1024 * 1024 + 1, url_private: "https://files.slack.com/files-pri/T1-BIG/big.mov" },
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `F${i}`, name: `f${i}.png`, mimetype: "image/png", size: 4, url_private: `https://files.slack.com/files-pri/T1-F${i}/f${i}.png` })),
+  ];
+  const r = await stageFiles(host, { message: { files }, channel: "C1", ts });
+  expect(r?.staged.map((f) => f.key)).toEqual(files.slice(1).map((f) => fileKey("C1", ts, f.id)));
+  expect(r?.omitted).toEqual([{ key: fileKey("C1", ts, "BIG"), name: "big.mov", why: "over 10 MB, the most a task can hold" }]);
+  expect(staged).toHaveLength(10);
+});

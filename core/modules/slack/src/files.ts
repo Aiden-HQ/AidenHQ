@@ -50,8 +50,8 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
   const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
   const results: (Entry | undefined)[] = new Array(candidates.length);
   let next = 0;
-  const one = async (index: number, f: Obj, key: string, name: string): Promise<Entry> => {
-    if (index >= FILES_MAX) return { key, name, staged: false, why: "a task holds at most 10 files" };
+  let stagedCount = 0;
+  const one = async (f: Obj, key: string, name: string): Promise<Entry> => {
     const listed = typeof f.size === "number" ? f.size : typeof f.size === "string" ? Number(f.size) : NaN;
     const size = Number.isFinite(listed) ? listed : 0;
     if (size > STAGED_MAX) return { key, name, staged: false, why: tooBig };
@@ -60,6 +60,7 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
     let why = failed;
     let denied = false;
     let timed = false;
+    let data: string | undefined;
     for (const auth of auths) {
       if (deadline !== undefined && Date.now() >= deadline) {
         timed = true;
@@ -68,15 +69,14 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
       const left = deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
       try {
         const res = await ctx.http.fetch({ url, ...auth, answer: "base64", ...(left === undefined ? {} : { timeout_ms: left }) });
-        const data = res.body_base64 ?? "";
-        if (res.status < 200 || res.status >= 300 || !data) {
+        const got = res.body_base64 ?? "";
+        if (res.status < 200 || res.status >= 300 || !got) {
           if (auth.secret && (res.status === 401 || res.status === 403)) denied = true;
           why = failed;
           continue;
         }
-        if (Buffer.from(data, "base64").length > STAGED_MAX) return { key, name, staged: false, why: tooBig };
-        await ctx.host("files.stage", { key, name, mime: mimeOf(f), data_base64: data });
-        return { key, name, staged: true };
+        data = got;
+        break;
       } catch {
         if (deadline !== undefined && Date.now() >= deadline) {
           timed = true;
@@ -85,14 +85,24 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
         why = failed;
       }
     }
-    return { key, name, staged: false, why: timed ? timedOut : denied ? appDenied : why };
+    if (!data) return { key, name, staged: false, why: timed ? timedOut : denied ? appDenied : why };
+    if (Buffer.from(data, "base64").length > STAGED_MAX) return { key, name, staged: false, why: tooBig };
+    if (stagedCount >= FILES_MAX) return { key, name, staged: false, why: "a task holds at most 10 files" };
+    stagedCount++;
+    try {
+      await ctx.host("files.stage", { key, name, mime: mimeOf(f), data_base64: data });
+      return { key, name, staged: true };
+    } catch {
+      stagedCount--;
+      return { key, name, staged: false, why: failed };
+    }
   };
   const worker = async () => {
     for (;;) {
       const index = next++;
       const c = candidates[index];
       if (!c) return;
-      results[index] = await one(index, c.f, c.key, c.name);
+      results[index] = await one(c.f, c.key, c.name);
     }
   };
   await Promise.all(Array.from({ length: Math.min(IN_FLIGHT, candidates.length) }, worker));
