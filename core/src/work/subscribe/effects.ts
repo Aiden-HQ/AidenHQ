@@ -521,7 +521,8 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         await toModule(e.event, k, e.body ?? null);
         break;
       case "call":
-        if (result && result.kind !== "ok") await refused(e, `${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`);
+        // A call whose result is unknown stays retryable for the module that named it (`ref`), which hears `call.outcome` and tries again.
+        if (result && result.kind !== "ok" && !(result.kind === "unknown" && e.ref !== undefined)) await refused(e, `${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`);
         // The module hears how a call it named (`ref`) ended: its own emitted event, once per effect.
         if (result && e.ref !== undefined) {
           const outcome = result.kind === "ok" ? "delivered" : result.kind;

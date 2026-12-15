@@ -371,3 +371,46 @@ test("an upgrade problem is recorded by the event delivery and filed by the work
   expect(await onDeploy([problem])).toEqual([]);
   expect(await pass("9004")).toEqual([]);
 }, 60_000);
+
+test("a product-issue call outcome retries only when it ended unknown for this problem and pass", async () => {
+  g = await pool("bare");
+  const w = g;
+  const fingerprint = "product-bug:upgrade-module-x";
+  const row = async () => (await w.h.db.owner.pool.query('select sent from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows[0];
+  await w.h.db.owner.pool.query('insert into "mod_github".upgrade_problems (position, fingerprint, args, sent) values ($1, $2, $3, $4)', ["9001", fingerprint, "{}", "9002"]);
+  const outcome = (position: string, pass: string, ref: string, body: Record<string, unknown>) =>
+    deliver(w, [{ position, kind: "call.outcome", body: { position: pass, ref, connection: "github", tool: "github_product_issue", ...body } }]);
+  // Another fingerprint, pass or tool does not clear this row.
+  await outcome("9100", "9002", "product-bug:other", { outcome: "unknown" });
+  await outcome("9101", "9003", fingerprint, { outcome: "unknown" });
+  await outcome("9102", "9002", fingerprint, { outcome: "unknown", tool: "pr_open" });
+  expect((await row())?.sent).toBe("9002");
+  // Delivered, refused and failed are definitive: the problem stays sent.
+  for (const [position, outcomeName] of [["9103", "delivered"], ["9104", "refused"], ["9105", "failed"]] as const) {
+    await outcome(position, "9002", fingerprint, { outcome: outcomeName, ...(outcomeName === "delivered" ? {} : { why: "nope" }) });
+    expect((await row())?.sent).toBe("9002");
+  }
+  // Unknown for this problem and the pass that recorded it makes the next tick ask for the work pass again.
+  expect(await outcome("9106", "9002", fingerprint, { outcome: "unknown" })).toEqual([]);
+  expect((await row())?.sent).toBeNull();
+  const tick = (await deliver(w, [{ position: "9107", kind: "github.tick", body: { name: "churn", slot: "s" } }])) as unknown as { position: string; kind: string; event?: string; body?: unknown }[];
+  expect(tick).toContainEqual({ position: "9107", kind: "emit", event: "github.due", body: {} });
+}, 60_000);
+
+test("two problems with the same fingerprint are claimed one pass at a time", async () => {
+  g = await pool("bare");
+  const w = g;
+  const fingerprint = "product-bug:upgrade-same";
+  const args = JSON.stringify({ fingerprint, title: "Same", body: "Same", evidence: { module: "x", version: "1.0.0", reproduction: "r", log: "l" } });
+  await w.h.db.owner.pool.query('insert into "mod_github".upgrade_problems (position, fingerprint, args) values ($1, $2, $3), ($4, $2, $3)', ["9001", fingerprint, args, "9002"]);
+  const pass = async (position: string) =>
+    (await deliver(w, [{ position, kind: "github.due", body: {} }])) as unknown as { kind: string; ref?: string; position: string }[];
+  const rows = async () => (await w.h.db.owner.pool.query('select position, sent from "mod_github".upgrade_problems where fingerprint = $1 order by position', [fingerprint])).rows;
+  // The first pass claims only one row; running that same pass again returns the same call.
+  expect((await pass("9003")).map((e) => [e.kind, e.ref])).toEqual([["call", fingerprint]]);
+  expect((await pass("9003")).map((e) => [e.kind, e.ref])).toEqual([["call", fingerprint]]);
+  expect(await rows()).toEqual([{ position: "9001", sent: "9003" }, { position: "9002", sent: null }]);
+  // The next pass claims the second row.
+  expect((await pass("9004")).map((e) => [e.kind, e.ref])).toEqual([["call", fingerprint]]);
+  expect(await rows()).toEqual([{ position: "9001", sent: "9003" }, { position: "9002", sent: "9004" }]);
+}, 60_000);

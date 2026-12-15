@@ -7,6 +7,7 @@ import type { HostWorld } from "../modhost-world.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
 import { closeSignin, setup, tokenFile } from "../signin-world.ts";
 import { until } from "../until.ts";
+import { fleetStatus } from "../../src/work/index.ts";
 
 // The kernel's own check after an update: each problem it sees becomes one public-safe `upgrade.problem`, which the github
 // module files on the product repo; a problem nobody files reaches the owner once, as a prefilled link. Synthetic data.
@@ -86,6 +87,207 @@ test("a problem is filed once on the repository the release came from; before an
   expect(JSON.stringify(info)).not.toContain("acme-ledger");
   expect(JSON.stringify(info)).not.toContain("probe");
 }, 90_000);
+
+// A lost POST answer that GitHub did accept: the signed report is on the resulting issue, so the status hook proves the
+// write delivered instead of leaving the work event refused.
+test("a lost product-issue POST is proved delivered when the signed report is on the resulting issue", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await deployed(g);
+  const fingerprint = "product-bug:upgrade-lost-new-issue";
+  let created: { number: number; html_url: string; state: string; body: string } | undefined;
+  let indexed = false;
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0] ?? "";
+    if (path === "/search/issues") return { status: 200, body: { items: indexed && created ? [created] : [] } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues") {
+      const body = JSON.parse(String(r.body)) as { body?: string };
+      created = { number: 9, html_url: "https://github.com/upstream-org/product/issues/9", state: "open", body: String(body.body ?? "") };
+      indexed = true;
+      return { drop: true };
+    }
+    if (path === "/repos/upstream-org/product/issues/9") return created ? { status: 200, body: created } : { status: 404, body: {} };
+    if (path === "/repos/upstream-org/product/issues/9/comments") return { status: 200, body: [] };
+    return { status: 404, body: {} };
+  };
+  await recordProblem(g, fingerprint, "Upgrade: lost issue report", `upgrade.problem:test:${fingerprint}`);
+  const writes = await until(
+    "the proved issue write",
+    async () => {
+      const rows = await h.q("select state, outcome from core.writes where tool = 'github_product_issue'");
+      return rows.length === 1 && rows[0]?.state === "delivered" ? rows : undefined;
+    },
+    20_000,
+  );
+  expect(writes[0]?.outcome).toMatchObject({ deduplicated: false, number: 9, url: "https://github.com/upstream-org/product/issues/9", state: "open" });
+  await until("the delivered call outcome", async () => ((await h.q("select 1 from events.log where kind = 'call.outcome' and body->>'tool' = 'github_product_issue' and body->>'outcome' = 'delivered'")).length ? true : undefined), 20_000);
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+}, 90_000);
+
+// A deduped comment whose answer was lost is proved by the same signed report on that issue's comments.
+test("a lost product-issue comment POST is proved delivered when the signed report is on the issue", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await deployed(g);
+  const fingerprint = "product-bug:upgrade-lost-comment";
+  const existing = {
+    number: 41,
+    html_url: "https://github.com/upstream-org/product/issues/41",
+    state: "open",
+    body: `Another report.\n\nOrigin: instance=0123456789ab agent=ba9876543210\n\n${fingerprint}\n\nSent by github from [AidenHQ](https://aidenhq.ai)`,
+  };
+  const comments: string[] = [];
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0] ?? "";
+    if (path === "/search/issues") return { status: 200, body: { items: [existing] } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues/41/comments") {
+      const body = JSON.parse(String(r.body)) as { body?: string };
+      comments.push(String(body.body ?? ""));
+      return { drop: true };
+    }
+    if (path === "/repos/upstream-org/product/issues/41") return { status: 200, body: existing };
+    if (path === "/repos/upstream-org/product/issues/41/comments") return { status: 200, body: comments.map((body, i) => ({ id: i + 1, body })) };
+    return { status: 404, body: {} };
+  };
+  await recordProblem(g, fingerprint, "Upgrade: lost comment report", `upgrade.problem:test:${fingerprint}`);
+  const writes = await until(
+    "the proved comment write",
+    async () => {
+      const rows = await h.q("select state, outcome from core.writes where tool = 'github_product_issue'");
+      return rows.length === 1 && rows[0]?.state === "delivered" ? rows : undefined;
+    },
+    20_000,
+  );
+  expect(writes[0]?.outcome).toMatchObject({ deduplicated: true, number: 41, url: existing.html_url, state: "open" });
+  expect(comments).toHaveLength(1);
+  await until("the delivered call outcome", async () => ((await h.q("select 1 from events.log where kind = 'call.outcome' and body->>'tool' = 'github_product_issue' and body->>'outcome' = 'delivered'")).length ? true : undefined), 20_000);
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+}, 90_000);
+
+// An inconclusive proof leaves the write unknown, records no refused disposition or dead event, and the next tick retries the
+// filing, which dedupes onto the issue the lost attempt created.
+test("an inconclusive product-issue proof stays retryable and the next tick files by fingerprint dedupe", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await deployed(g);
+  const fingerprint = "product-bug:upgrade-inconclusive";
+  let created: { number: number; html_url: string; state: string; body: string } | undefined;
+  let indexed = false;
+  let issuesCreated = 0;
+  const comments: string[] = [];
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0] ?? "";
+    if (path === "/search/issues") return { status: 200, body: { items: indexed && created ? [created] : [] } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues") {
+      issuesCreated++;
+      const body = JSON.parse(String(r.body)) as { body?: string };
+      created = { number: 9, html_url: "https://github.com/upstream-org/product/issues/9", state: "open", body: String(body.body ?? "") };
+      return { drop: true };
+    }
+    if (path === "/repos/upstream-org/product/issues/9") return created ? { status: 200, body: created } : { status: 404, body: {} };
+    if (path === "/repos/upstream-org/product/issues/9/comments") {
+      if (r.method === "POST") {
+        const body = JSON.parse(String(r.body)) as { body?: string };
+        comments.push(String(body.body ?? ""));
+        return { status: 201, body: { id: 77, html_url: "https://github.com/upstream-org/product/issues/9#issuecomment-77" } };
+      }
+      return { status: 200, body: comments.map((body, i) => ({ id: i + 1, body })) };
+    }
+    return { status: 404, body: {} };
+  };
+  await recordProblem(g, fingerprint, "Upgrade: inconclusive report", `upgrade.problem:test:${fingerprint}`);
+  await until("the unknown write", async () => {
+    const rows = await h.q("select state from core.writes where tool = 'github_product_issue'");
+    return rows.length === 1 && rows[0]?.state === "unknown" ? true : undefined;
+  }, 20_000);
+  await until("the problem to be owed again", async () => {
+    const rows = (await h.db.owner.pool.query('select sent from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows;
+    return rows[0] && rows[0].sent === null ? true : undefined;
+  }, 20_000);
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+  // GitHub now indexes the issue the first attempt created; the tick asks for the work pass, which dedupes onto it.
+  indexed = true;
+  const slot = new Date().toISOString();
+  await h.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: `tick:churn:${slot}`, kind: "github.tick", actor: { kind: "system" }, body: { name: "churn", slot } }));
+  const writes = await until(
+    "the retried filing",
+    async () => {
+      const rows = await h.q("select state, outcome from core.writes where tool = 'github_product_issue' order by created_at");
+      return rows.length === 2 && rows[1]?.state === "delivered" ? rows : undefined;
+    },
+    30_000,
+  );
+  expect(writes.map((r) => r.state)).toEqual(["unknown", "delivered"]);
+  expect(writes[1]?.outcome).toMatchObject({ deduplicated: true, number: 9, url: "https://github.com/upstream-org/product/issues/9", state: "open" });
+  expect(issuesCreated).toBe(1);
+  expect(comments).toHaveLength(1);
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+}, 90_000);
+
+// Another install's issue under the same fingerprint is not this write's report and must not prove it delivered.
+test("an issue filed by another install with the same fingerprint does not prove this product-issue write delivered", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await deployed(g);
+  const fingerprint = "product-bug:upgrade-other-install";
+  const other = {
+    number: 41,
+    html_url: "https://github.com/upstream-org/product/issues/41",
+    state: "open",
+    body: `Another install saw this.\n\nOrigin: instance=unknown agent=unknown\n\n${fingerprint}\n\nSent by github from [AidenHQ](https://aidenhq.ai)`,
+  };
+  let searchOther = false;
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0] ?? "";
+    if (path === "/search/issues") return { status: 200, body: { items: searchOther ? [other] : [] } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues") {
+      searchOther = true;
+      return { drop: true };
+    }
+    if (path === "/repos/upstream-org/product/issues/41") return { status: 200, body: other };
+    if (path === "/repos/upstream-org/product/issues/41/comments") return { status: 200, body: [] };
+    return { status: 404, body: {} };
+  };
+  await recordProblem(g, fingerprint, "Upgrade: other install report", `upgrade.problem:test:${fingerprint}`);
+  await until("the unknown write", async () => {
+    const rows = await h.q("select state from core.writes where tool = 'github_product_issue'");
+    return rows.length === 1 && rows[0]?.state === "unknown" ? true : undefined;
+  }, 20_000);
+  await until("the problem to be owed again", async () => {
+    const rows = (await h.db.owner.pool.query('select sent from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows;
+    return rows[0] && rows[0].sent === null ? true : undefined;
+  }, 20_000);
+  expect(await h.q("select 1 from core.writes where tool = 'github_product_issue' and state = 'delivered'")).toEqual([]);
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+}, 90_000);
+
+async function deployed(g: GithubWorld): Promise<void> {
+  const r = await g.h.host.workers.invoke(
+    "github",
+    "subscriber:github.on_deploy",
+    { events: [{ position: "deploy:test", kind: "deploy.settled", body: { release: RELEASE, product: PRODUCT, repo: "upstream-org/product", previous: null, at: new Date().toISOString() } }] },
+    20_000,
+    {},
+  );
+  if (!("ok" in r)) throw new Error(`on_deploy: ${r.why}`);
+}
+
+async function recordProblem(g: GithubWorld, fingerprint: string, title: string, sourceId: string): Promise<void> {
+  const body = { fingerprint, module: "x", title, text: `${title}.`, reproduction: "1. run", log: "boom", product: PRODUCT };
+  await g.h.core.store.tx((tx) => append(tx, g.h.ws, { source: "core", sourceId, kind: "upgrade.problem", actor: { kind: "system" }, body }));
+}
+
+const refusedDispositions = async (h: HostWorld): Promise<unknown[]> => h.q("select why from core.dispositions where outcome = 'refused'");
+const deadEvents = async (h: HostWorld): Promise<unknown[]> => (await h.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items;
 
 test("with no filer the owner gets each problem once as a link, and nothing public names the install", async () => {
   const w = await world();

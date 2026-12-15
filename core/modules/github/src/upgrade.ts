@@ -37,7 +37,19 @@ export async function onProblems(input: unknown, ctx: HostApi, now = Date.now())
 /** The work pass: each recorded problem as its call, at the pass's `position`. */
 export async function problemCalls(ctx: HostApi, position: string): Promise<Call[]> {
   await ctx.db.query("delete from upgrade_problems where at < now() - interval '7 days'");
-  const { rows } = await ctx.db.query("select position, fingerprint, args from upgrade_problems where sent is null or sent = $1 order by position::bigint limit 50", [position]);
+  // One row per fingerprint per pass: an outcome names only its ref and this pass, so two same-fingerprint rows in one pass could not be told apart.
+  const { rows } = await ctx.db.query(
+    `select position, fingerprint, args
+       from (
+         select position, fingerprint, args, row_number() over (partition by fingerprint order by (sent = $1) desc nulls last, position::bigint) as n
+           from upgrade_problems
+          where sent is null or sent = $1
+       ) picked
+      where n = 1
+      order by position::bigint
+      limit 50`,
+    [position],
+  );
   if (rows.length) await ctx.db.query("update upgrade_problems set sent = $1 where position = any($2::text[]) and sent is null", [position, rows.map((r) => String(r.position))]);
   return rows.map((r) => ({ position, kind: "call", connection: "github", tool: "github_product_issue", ref: String(r.fingerprint), args: r.args }));
 }
@@ -46,4 +58,14 @@ export async function problemCalls(ctx: HostApi, position: string): Promise<Call
 export async function problemsOwed(ctx: HostApi, position: string): Promise<Wake[]> {
   const owed = await ctx.db.query("select 1 from upgrade_problems where sent is null limit 1");
   return owed.rowCount ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+}
+
+const Outcome = z.object({ position: z.string().optional(), ref: z.string().optional(), connection: z.string().optional(), tool: z.string().optional(), outcome: z.string().optional() }).loose();
+
+/** A `github_product_issue` call that ended unknown is retried by the next tick; delivered or definite refusals stay sent. */
+export async function onProblemOutcome(q: (sql: string, params?: unknown[]) => Promise<unknown>, body: unknown): Promise<void> {
+  const o = Outcome.safeParse(body);
+  if (!o.success || o.data.connection !== "github" || o.data.tool !== "github_product_issue" || o.data.outcome !== "unknown" || o.data.ref === undefined || o.data.position === undefined) return;
+  // Only the problem this pass recorded: a late outcome never clears a later pass's claim.
+  await q("update upgrade_problems set sent = null where fingerprint = $1 and sent = $2", [o.data.ref, o.data.position]);
 }

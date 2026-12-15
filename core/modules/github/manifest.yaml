@@ -810,10 +810,10 @@ prompts:
 # a problem the kernel's check found after an update (`upgrade.problem`) is recorded (database only) and filed as a product bug by the work pass.
 subscribes:
   github:
-    # The feed's events (database only: the waits, and the merges queued for churn) and, as the work pass, `github.tick` (churn counts, re-runs) and `github.due` (an upgrade problem to file).
+    # The feed's events (database only: the waits, and the merges queued for churn), the work pass (`github.tick`: churn counts, re-runs; `github.due`: an upgrade problem to file), and how this module's own calls ended.
     handler: on_wait
     filter:
-      kind: [pull_request.closed, issues.closed, codehost.pr_changed, push, github.tick, github.due]
+      kind: [pull_request.closed, issues.closed, codehost.pr_changed, push, github.tick, github.due, call.outcome]
       resource: "*"
   core:
     handler: on_deploy

@@ -3,7 +3,7 @@ import { numberedRef, z, type HostApi } from "@aidenhq/core-sdk";
 import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
-import { read, write, type Read, type Write } from "./tool.ts";
+import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // The product-bug pipeline: a report goes only to the owner's product repo (the
 // github_product_repo setting), deduped by its normalised fingerprint, with owner data rewritten out (and anything the
@@ -114,30 +114,130 @@ export async function instanceOrigin(ctx: HostApi): Promise<string | undefined> 
 
 type Hit = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
 
-/** Issues whose body or comments carry the fingerprint (GitHub search is fuzzy: each hit is verified). */
-async function byFingerprint(gh: GitHub, owner: string, repo: string, fingerprint: string): Promise<Hit[]> {
+async function searchByFingerprint(gh: GitHub, owner: string, repo: string, fingerprint: string): Promise<Hit[]> {
   const r = await gh.get<{ items?: Hit[] }>("/search/issues", { q: `repo:${owner}/${repo} is:issue in:body,comments "${fingerprint}"`, per_page: 20 });
+  return r.items ?? [];
+}
+
+/** Whether any page of the issue's comments matches; undefined when the scan reaches its 2,000-comment cap with no match. */
+async function commentsMatch(gh: GitHub, owner: string, repo: string, number: number, matches: (text: unknown) => boolean): Promise<boolean | undefined> {
+  for (let page = 1; page <= 20; page++) {
+    const comments = await gh.get<{ body?: string | null }[]>(`/repos/${owner}/${repo}/issues/${number}/comments`, { per_page: 100, page });
+    if (comments.some((x) => matches(x.body))) return true;
+    if (comments.length < 100) return false;
+  }
+  return undefined;
+}
+
+/** Issues whose body or comments carry the fingerprint as its marker. GitHub search is fuzzy: each hit is verified. */
+async function byFingerprint(gh: GitHub, owner: string, repo: string, fingerprint: string): Promise<Hit[]> {
+  const carries = (text: unknown) => carriesFingerprint(text, fingerprint);
   const out: Hit[] = [];
-  for (const i of r.items ?? []) {
-    if (carriesFingerprint(i.body, fingerprint)) {
+  for (const i of await searchByFingerprint(gh, owner, repo, fingerprint)) {
+    if (carries(i.body)) {
       out.push(i);
       continue;
     }
-    // Every page of its comments; past the cap with no match the scan stopped short, so it fails rather than open a duplicate.
-    let found = false;
-    let complete = false;
-    for (let page = 1; page <= 20 && !found; page++) {
-      const comments = await gh.get<{ body?: string | null }[]>(`/repos/${owner}/${repo}/issues/${i.number}/comments`, { per_page: 100, page });
-      found = comments.some((x) => carriesFingerprint(x.body, fingerprint));
-      if (comments.length < 100) {
-        complete = true;
-        break;
-      }
-    }
-    if (!found && !complete) throw new Error(`#${i.number}: more than 2000 comments to check; cannot tell whether it carries ${fingerprint}`);
+    const found = await commentsMatch(gh, owner, repo, i.number, carries);
+    if (found === undefined) throw new Error(`#${i.number}: more than 2000 comments to check; cannot tell whether it carries ${fingerprint}`);
     if (found) out.push(i);
   }
   return out;
+}
+
+const ProofReport = z.looseObject({
+  deduplicated: z.boolean(),
+  number: z.number().int().positive().optional(),
+  url: z.string().optional(),
+  state: z.string().optional(),
+  reopened: z.boolean().optional(),
+  via: z.literal("comments_on").optional(),
+});
+const ProofPlan = z.looseObject({
+  requests: z.array(z.looseObject({ path: z.union([z.string(), z.array(z.unknown())]).optional() })).optional(),
+  report: ProofReport.optional(),
+});
+const ProofArgs = z.looseObject({ fingerprint: z.string().min(1), body: z.string().min(1) });
+const ProofIssue = z.looseObject({ number: z.number().int().positive(), html_url: z.string(), state: z.string(), body: z.string().nullable().optional() });
+type ProofHit = z.infer<typeof ProofIssue>;
+
+const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").trim();
+
+function pathOf(path: unknown): string | undefined {
+  if (typeof path === "string") {
+    try {
+      return new URL(path).pathname;
+    } catch {
+      return path;
+    }
+  }
+  if (!Array.isArray(path)) return undefined;
+  const joined = path.map((part) => (typeof part === "string" ? part : "")).join("");
+  try {
+    return new URL(joined).pathname;
+  } catch {
+    return joined;
+  }
+}
+
+function planTarget(plan: z.infer<typeof ProofPlan>): { owner: string; name: string; number?: number } | undefined {
+  for (const req of plan.requests ?? []) {
+    const m = pathOf(req.path)?.match(/\/repos\/([^/]+)\/([^/]+)\/issues(?:\/(\d+))?/);
+    if (m) return { owner: m[1] ?? "", name: m[2] ?? "", ...(m[3] ? { number: Number(m[3]) } : {}) };
+  }
+  return undefined;
+}
+
+/** Whether text is exactly this write's signed report, apart from transport line endings and edge whitespace. */
+function reportMatcher(body: string): (text: unknown) => boolean {
+  const expected = plainText(body);
+  return (text) => typeof text === "string" && plainText(text) === expected;
+}
+
+type ProductProof = { deduplicated: boolean; number: number; url: string; state: string; reopened?: true; via?: "comments_on" };
+
+/** What a `github_product_issue` write whose answer was lost did: this write's signed report is on the resulting issue or
+ *  comment (the issue its plan names, or one carrying the report found by fingerprint). A report another install filed
+ *  under the same fingerprint is not this write's. */
+export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx): Promise<ProductProof | undefined> {
+  const a = ProofArgs.safeParse(args);
+  const p = ProofPlan.safeParse(rendered);
+  if (!a.success || !p.success || !p.data.report) return undefined;
+  let fingerprint: string;
+  try {
+    fingerprint = normaliseFingerprint(a.data.fingerprint);
+  } catch {
+    return undefined;
+  }
+  if (!carriesFingerprint(a.data.body, fingerprint)) return undefined;
+  const matches = reportMatcher(a.data.body);
+  const target = planTarget(p.data);
+  if (!target) return undefined;
+  const { owner, name } = target;
+  const report = p.data.report;
+  const result = (issue: ProofHit): ProductProof => ({
+    deduplicated: report.deduplicated,
+    number: report.number ?? issue.number,
+    url: report.url ?? issue.html_url,
+    state: report.state ?? issue.state,
+    ...(report.reopened === true ? { reopened: true as const } : {}),
+    ...(report.via === "comments_on" ? { via: "comments_on" as const } : {}),
+  });
+  const number = report.number ?? target.number;
+  if (number !== undefined) {
+    const issue = ProofIssue.safeParse(await c.gh.get(`/repos/${owner}/${name}/issues/${number}`));
+    if (!issue.success) return undefined;
+    if (matches(issue.data.body)) return result(issue.data);
+    return (await commentsMatch(c.gh, owner, name, number, matches)) === true ? result(issue.data) : undefined;
+  }
+  for (const hit of await searchByFingerprint(c.gh, owner, name, fingerprint)) {
+    const issue = ProofIssue.safeParse(await c.gh.get(`/repos/${owner}/${name}/issues/${hit.number}`));
+    if (!issue.success) continue;
+    const there = matches(issue.data.body) || (await commentsMatch(c.gh, owner, name, hit.number, matches)) === true;
+    if (!there) continue;
+    return result(issue.data);
+  }
+  return undefined;
 }
 
 function commentsOnTarget(owner: string, repo: string, raw: string): number {
