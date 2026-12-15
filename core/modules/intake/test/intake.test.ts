@@ -515,6 +515,15 @@ test("a malformed decision comes back refused with why and the rest stand; a mal
   expect(listed.items.some((i) => i.item === "slack:vow")).toBe(true);
   expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:vow", outcome: "owner", title: "Send Dana the deck", body: "You promised Dana the deck." }] })).ok).toMatchObject({ decided: 1 });
   expect(await ops(h, "slack:vow")).toEqual([expect.objectContaining({ labels: ["todo"] })]);
+  // An empty waiting list on a non-waiting outcome is treated as absent; a non-empty or malformed value is still refused.
+  await seedItem(h, "slack:empty", ev("empty"), "slack:D4:empty");
+  await seedItem(h, "slack:empty-none", ev("empty-none"), "slack:D4:empty-none");
+  await seedItem(h, "slack:null", ev("null"), "slack:D4:null");
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:empty", outcome: "owner", title: "Reply to Dana", body: "Dana asks.", waiting: [] }] })).ok).toMatchObject({ decided: 1 });
+  expect(await ops(h, "slack:empty")).toEqual([expect.objectContaining({ op: "create", owner: true, title: "Reply to Dana" })]);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:empty-none", outcome: "nothing", waiting: [] }] })).ok).toMatchObject({ decided: 1 });
+  expect(await sql(h, "select outcome from intake.items where id = 'slack:empty-none'")).toEqual([{ outcome: "nothing" }]);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:null", outcome: "owner", title: "Reply to Dana", body: "Dana asks.", waiting: null }] })).ok).toMatchObject({ decided: 0, refused: [{ item: "slack:null", why: expect.stringContaining("waiting entries go with outcome waiting") }] });
   // A call with no decisions at all is refused with why: the kernel reads a refusal, not a delivery it cannot see.
   const bare = await h.host.workers.invoke("intake", "tool:intake.intake_decide", { decisions: [] }, 20_000, { bound: { connection: "intake", account: "default" }, ref: run() as never });
   expect(bare).toMatchObject({ error: "refused", why: expect.stringContaining("decisions is required") });

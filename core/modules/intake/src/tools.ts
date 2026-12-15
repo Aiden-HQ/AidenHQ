@@ -167,7 +167,7 @@ function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
     if (outcome === "note" && !task) return bad("a note names its open task's number");
     if (d.task !== undefined && task === undefined) return bad("task is the task's number");
     // Something the owner waits on is its own outcome, never part of an owner task.
-    if (outcome !== "waiting" && d.waiting !== undefined) return bad(`waiting entries go with outcome waiting (a promise made to the owner, or the owner's ask of someone), not ${outcome}`);
+    if (outcome !== "waiting" && d.waiting !== undefined && !(Array.isArray(d.waiting) && d.waiting.length === 0)) return bad(`waiting entries go with outcome waiting (a promise made to the owner, or the owner's ask of someone), not ${outcome}`);
     // Intake files the task itself, once, under the item's own key: the agent gives its words.
     const title = typeof d.title === "string" ? d.title.trim().slice(0, TITLE_MAX) : "";
     const body = typeof d.body === "string" ? d.body.trim().slice(0, BODY_MAX) : "";
