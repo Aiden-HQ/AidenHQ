@@ -32,7 +32,7 @@ function dayLabel(iso: string): string {
 /** Whom "@" offers: the teammates (hidden staff never). */
 export const matesOf = (roster: RosterAgent[]): Mate[] => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate?.job, face: a.teammate?.face ?? null }));
 export function useMates(): Mate[] {
-  const roster = useQuery(QUERIES.chatAgents).data?.roster;
+  const roster = useQuery(QUERIES.roster).data?.roster;
   return useMemo(() => matesOf(roster ?? []), [roster]);
 }
 

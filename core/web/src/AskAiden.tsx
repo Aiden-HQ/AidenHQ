@@ -71,7 +71,7 @@ function AskPanel() {
     return () => window.removeEventListener("aidenhq:ask", h);
   }, []);
   const mates = useMates();
-  const rosterQuery = useQuery(QUERIES.chatAgents);
+  const rosterQuery = useQuery(QUERIES.roster);
   const roster = rosterQuery.data?.roster ?? [];
   const matched = roster.find((r) => r.key === store.agent);
   const agent = matched ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
@@ -98,7 +98,7 @@ function AskPanel() {
     if (!m) return false;
     const at = store.nav;
     // A typed "@name" stays the recipient while the roster loads: wait for it (a failed read refuses the send, keeping the words).
-    const team = rosterQuery.data ?? (await load(QUERIES.chatAgents));
+    const team = rosterQuery.data ?? (await load(QUERIES.roster));
     const to = matesOf(team.roster).find((x) => x.name.replace(/\s+/g, "").toLowerCase() === m[1]!.toLowerCase());
     if (!to) return false;
     // A handoff carries words only: refuse before anything is uploaded to Aiden's chat.
