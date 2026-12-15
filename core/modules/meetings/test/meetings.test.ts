@@ -172,8 +172,8 @@ test("an ambiguous match waits for the owner's pick, and an off-calendar meeting
   expect(refusedPublish).toEqual({ refused: "this source is not matched to a meeting: nothing may be written" });
   expect(pick).toMatchObject({ status: "matched", event_id: "evt-2" });
   expect(((scanAfter?.work ?? []) as Dict[])[0]?.next_step).toMatch(/meeting_publish/);
-  // The matcher never overrides the owner's answer.
-  const [rematch] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } }]);
+  // The matcher never overrides the owner's answer while the owner's event is still offered.
+  const [rematch] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT, OTHER] } }]);
   expect(rematch).toMatchObject({ status: "matched", event_id: "evt-2" });
 
   const [empty] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-empty" } }]);
