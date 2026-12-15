@@ -138,7 +138,8 @@ test("a publication that predates `mine` files only the owner's own actions, nev
 
 test("a Drive document the log announced is an owed file until it is registered at that revision, and nothing is read from Drive meanwhile", async () => {
   h = await fresh("on-drive");
-  const event = (id: string, at: string, revision?: string, modified = true) => ({ position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id, object: id, text: "Launch review - Transcript", ...(revision ? { revision } : {}), data: { file_id: id, account: "owner@example.test", mime_type: "application/vnd.google-apps.document", ...(modified ? { modified_time: at } : {}) } } });
+  let position = 0;
+  const event = (id: string, at: string, revision?: string, modified = true) => ({ position: String(++position), source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id, object: id, text: "Launch review - Transcript", ...(revision ? { revision } : {}), data: { file_id: id, account: "owner@example.test", mime_type: "application/vnd.google-apps.document", ...(modified ? { modified_time: at } : {}) } } });
   // A Drive feed carries every file: only a Google Doc named as Meet names its transcript or Gemini notes is Meetings' to read.
   const other = (id: string, text: string, mime: string) => ({ ...event(id, "2026-12-07T06:50:00Z", "r1"), body: { id, object: id, text, revision: "r1", data: { file_id: id, mime_type: mime, modified_time: "2026-12-07T06:50:00Z" } } });
   await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [other("budget", "Budget", "application/vnd.google-apps.document"), other("sheet", "Launch review - Transcript", "application/vnd.google-apps.spreadsheet"), other("notes", "Launch review - Notes by Gemini", "application/vnd.google-apps.document")] }, 20_000);
@@ -162,7 +163,8 @@ test("a Drive document the log announced is an owed file until it is registered 
 
 test("a genuinely newer announced revision is due once, and the read of it settles the file", async () => {
   h = await fresh("newer-revision");
-  const announced = (revision: string, at: string, modified = true) => ({ position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id: "doc-rev", object: "doc-rev", text: "Launch review - Transcript", revision, data: { file_id: "doc-rev", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", ...(modified ? { modified_time: at } : {}) } } });
+  let position = 0;
+  const announced = (revision: string, at: string, modified = true) => ({ position: String(++position), source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id: "doc-rev", object: "doc-rev", text: "Launch review - Transcript", revision, data: { file_id: "doc-rev", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", ...(modified ? { modified_time: at } : {}) } } });
   await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [announced("r1", "2026-12-07T06:50:00Z")] }, 20_000);
   await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
   expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files")).toEqual([{ next_at: null, listed_revision: "r1", read_revision: "r1" }]);
@@ -217,6 +219,46 @@ test("an announced file no run registers is re-claimed after its backoff, not at
   await store(h, "update mod_meetings.files set next_at = now() - interval '1 second'");
   await work("3");
   expect(await store(h, "select claim, fails from mod_meetings.files")).toEqual([{ claim: "3", fails: 2 }]);
+}, 90_000);
+
+test("a retried due batch replays the enqueue for rows it already claimed", async () => {
+  h = await fresh("delivery-retry");
+  await store(h, `insert into mod_meetings.sources (id, file_id, version, title, modified_at, content, content_hash, status, next_at)
+    values ('retry-source', 'doc-retry', 'r1', 'Launch review', '2026-12-07T06:50:00Z', 'Meeting text', 'hash-retry', 'pending', '-infinity')`);
+  const due = { position: "991", source: "meetings", connection: "meetings", kind: "meetings.due", actor: { kind: "system" }, at: "2026-12-07T07:00:00Z", body: {} };
+  const deliver = async () => {
+    const r = await h.host.workers.invoke("meetings", "subscriber:meetings.own", { events: [due] }, 20_000);
+    if (!("ok" in r)) throw new Error(`subscriber failed: ${r.why}`);
+    return r.value;
+  };
+  const first = await deliver();
+  expect(first).toEqual([expect.objectContaining({ position: "991", kind: "enqueue", routine: "meetings.meeting-work" })]);
+  expect(await deliver()).toEqual(first);
+  expect(await store(h, "select position, effects from mod_meetings.deliveries")).toEqual([{ position: "own|991", effects: first }]);
+  expect(await store(h, "select claim from mod_meetings.sources where id = 'retry-source'")).toEqual([{ claim: "991" }]);
+}, 60_000);
+
+test("a retried due batch replays a publication's task filings after backing it off", async () => {
+  h = await fresh("publication-delivery-retry");
+  const [registered] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(registered?.source_id);
+  await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } }]);
+  await startedDaysAgo(h, "evt-1", 3);
+  await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } }]);
+  const due = { position: "992", source: "meetings", connection: "meetings", kind: "meetings.due", actor: { kind: "system" }, at: "2026-12-07T07:00:00Z", body: {} };
+  const deliver = async () => {
+    const r = await h.host.workers.invoke("meetings", "subscriber:meetings.own", { events: [due] }, 20_000);
+    if (!("ok" in r)) throw new Error(`subscriber failed: ${r.why}`);
+    return r.value;
+  };
+  const first = await deliver();
+  expect(first).toEqual([
+    expect.objectContaining({ position: "992", kind: "create_task", title: "Send the budget to finance" }),
+    expect.objectContaining({ position: "992", kind: "create_task", title: "Dana Example: Book the venue for the offsite" }),
+  ]);
+  expect(await deliver()).toEqual(first);
+  expect(await store(h, "select fails, next_at > now() as waits from mod_meetings.publications")).toEqual([{ fails: 1, waits: true }]);
+  expect(await store(h, "select effects from mod_meetings.deliveries where position = 'own|992'")).toEqual([{ effects: first }]);
 }, 90_000);
 
 test("a refusal after a read keeps the file owed for its scheduled retry", async () => {

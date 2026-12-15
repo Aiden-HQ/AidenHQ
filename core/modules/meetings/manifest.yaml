@@ -33,6 +33,9 @@ calls:
   tools:
     google_workspace: [drive_read_file]
 migrations: true
+# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 worker: { entry: src/worker.ts }
 sources:
   meetings: { connection: meetings, reads: [meeting_actions] }
