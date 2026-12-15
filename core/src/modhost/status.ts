@@ -116,7 +116,8 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   // A connected report never moves the newest success backwards, and a line-only one does not move it at all.
   const lastOk = s.forget ? null : s.status === "connected" ? (s.lastOkAt !== undefined ? s.lastOkAt : s.keepSuccess ? was.last_ok_at : was.last_ok_at && at < was.last_ok_at ? was.last_ok_at : at) : was.last_ok_at;
   if (!changed && same(lastOk, was.last_ok_at)) return { changed: false };
-  if (!(was.status === "problem" && was.problem === HANGING_PROBLEM && next.status === "problem" && next.problem === HANGING_PROBLEM)) hangReadings.delete(`${ws}/${connection}`);
+  // A fresh hang mark starts with no observations from an earlier episode; the readings survive a restore until its transaction commits.
+  if (!(was.status === "problem" && was.problem === HANGING_PROBLEM) && next.status === "problem" && next.problem === HANGING_PROBLEM) hangReadings.delete(`${ws}/${connection}`);
   await tx.query(
     "update core.connections set status = $3, problem = $4, account = $5, lines = $6, connected_at = $7, last_ok_at = $8, unbound = $9, outage_since = $10, app_refused = $11 where workspace_id = $1 and name = $2",
     [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), connectedAt, lastOk, s.unbound === true, outageSince, appRefused],
@@ -201,9 +202,7 @@ function stepHealth(base: HealthBase, failures: FailureStreak | undefined, h: { 
 
 /** The saved state when a module answers, with the vendor observations made during the hang applied in order. */
 export function reconciledStatus(ws: WorkspaceId, connection: string, prior: StatusReport): StatusReport {
-  const key = `${ws}/${connection}`;
-  const readings = hangReadings.get(key);
-  hangReadings.delete(key);
+  const readings = hangReadings.get(`${ws}/${connection}`);
   if (!readings?.length) return prior;
   let state: HealthBase & { problem: string | null } = {
     status: prior.status,
@@ -230,6 +229,11 @@ export function reconciledStatus(ws: WorkspaceId, connection: string, prior: Sta
     if (state.status === "problem" && state.outage_since) return { status: "problem", problem: state.problem, outage: true, outageSince: state.outage_since, observedAt: Date.now() };
   }
   return prior;
+}
+
+/** Drops the vendor observations kept for connections whose hang restore committed. */
+export function forgetHangReadings(ws: WorkspaceId, connections: Iterable<string>): void {
+  for (const connection of connections) hangReadings.delete(`${ws}/${connection}`);
 }
 
 /**

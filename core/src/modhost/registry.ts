@@ -18,7 +18,7 @@ export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
-import { HANGING_PROBLEM, reconciledStatus, reportModuleStatus, reportStatus, type StatusReport } from "./status.ts";
+import { forgetHangReadings, HANGING_PROBLEM, reconciledStatus, reportModuleStatus, reportStatus, type StatusReport } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
 import { dropParked, parkSubscriptions } from "../work/index.ts";
 
@@ -233,6 +233,7 @@ const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" 
 
 /** A module that answered again clears the kernel's hanging mark, restoring each connection's saved pre-hang state (with any vendor health observed since) or its transport's current state. */
 export async function restoreModuleStatus(store: Store, ws: WorkspaceId, m: LoadedModule, before?: ReadonlyMap<string, StatusReport>): Promise<void> {
+  const restored: string[] = [];
   await store.tx(async (tx) => {
     const { rows } = await tx.query(
       `select name from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and problem = $3 order by name collate "C" for update`,
@@ -240,6 +241,7 @@ export async function restoreModuleStatus(store: Store, ws: WorkspaceId, m: Load
     );
     for (const r of rows) {
       const name = z.string().parse(r.name);
+      restored.push(name);
       const prior = before?.get(name);
       if (prior) await reportStatus(tx, ws, name, reconciledStatus(ws, name, prior));
       else {
@@ -248,6 +250,7 @@ export async function restoreModuleStatus(store: Store, ws: WorkspaceId, m: Load
       }
     }
   });
+  forgetHangReadings(ws, restored);
 }
 
 // One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
