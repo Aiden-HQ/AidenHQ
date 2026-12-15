@@ -198,7 +198,7 @@ test("a migration-deletions list past the bound keeps every file's declaration i
     addedMigration(path, Array.from({ length: 100 }, (_, i) => `delete from rows_${i} where id in (${"1,".repeat(60)}0);`));
   const first = block("core/migrations/0006_first.sql");
   const second = block("core/migrations/0007_second.sql");
-  const filler = "+// ordinary line\n".repeat(10_000);
+  const filler = addedMigration("core/src/filler.ts", Array.from({ length: 10_000 }, () => "// ordinary line"));
   const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), first + filler + second);
   await r(target);
   expect(asked.length).toBe(2);
@@ -206,6 +206,16 @@ test("a migration-deletions list past the bound keeps every file's declaration i
   expect(sectionOf(asked[0]!)).toContain("- delete from rows_0 ");
   expect(sectionOf(asked[1]!)).toContain("core/migrations/0007_second.sql");
   expect(sectionOf(asked[1]!)).toContain("- delete from rows_99 ");
+});
+
+test("a single part's oversized deletion list is declared by file instead of dropped", async () => {
+  const lines = Array.from({ length: 200 }, (_, i) => `delete from rows_${i} where id in (${"1,".repeat(60)}0);`);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), addedMigration("core/migrations/0010_many.sql", lines));
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("every data deletion added in the migration files below is declared");
+  expect(section).toContain("core/migrations/0010_many.sql: 200 data deletions declared");
+  expect(section).not.toContain("unknown");
 });
 
 test("dropped columns and schemas are declared, while dropped constraints are not", async () => {

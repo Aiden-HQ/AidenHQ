@@ -22,6 +22,7 @@ const DATA_DELETION_START = /^(?:delete\s+from|truncate|drop\s+(?:table|schema)|
 const PROCEDURAL_SQL = /^(?:do|create\s+(?:or\s+replace\s+)?(?:function|procedure))\b/i;
 const DYNAMIC_SQL = /\bexecute\b|\bformat\s*\(/i;
 const STATEMENT_MAX = 1_000;
+const COMPACT_MAX = 160;
 const DELETIONS_MAX = 20_000;
 
 function migrationPath(line: string): string | undefined {
@@ -269,16 +270,27 @@ function migrationDeletions(diff: string): MigrationFile[] {
   return [...found].map(([path, statements]) => ({ path, statements, ...(spans.get(path) ?? { start: 0, end: diff.length }) }));
 }
 
-function deletionList(files: MigrationFile[]): string {
+function deletionList(files: MigrationFile[], statementMax = STATEMENT_MAX): string {
   return files
-    .map(({ path, statements }) => `${path}:\n${statements.map((statement) => `- ${cap(statement, STATEMENT_MAX)}`).join("\n")}`)
+    .map(({ path, statements }) => `${path}:\n${statements.map((statement) => `- ${cap(statement, statementMax)}`).join("\n")}`)
     .join("\n\n");
 }
 
-function migrationSection(unreadable: boolean, listing: string): string {
+function migrationSection(unreadable: boolean, files: MigrationFile[]): string {
   if (unreadable) return `${MIGRATIONS_HEADING}\n\n(unknown: the release diff could not be read)`;
-  if (!listing) return `${MIGRATIONS_HEADING}\n\n(none)`;
-  return `${MIGRATIONS_HEADING}\n\n${fence(listing, "migration_deletions")}`;
+  if (!files.length) return `${MIGRATIONS_HEADING}\n\n(none)`;
+  const full = deletionList(files);
+  if (full.length <= DELETIONS_MAX) return `${MIGRATIONS_HEADING}\n\n${fence(full, "migration_deletions")}`;
+  const compact = deletionList(files, COMPACT_MAX);
+  if (compact.length <= DELETIONS_MAX) return `${MIGRATIONS_HEADING}\n\n${fence(compact, "migration_deletions")}`;
+  // Too many statements to show: declare every deletion in these files by file so none looks undeclared, and keep the section bounded.
+  const count = files.reduce((n, file) => n + file.statements.length, 0);
+  const declared = files.map(({ path, statements }) => `${path}: ${statements.length} data deletion${statements.length === 1 ? "" : "s"} declared`).join("\n");
+  if (declared.length > DELETIONS_MAX) {
+    const summary = `${files.length} migration files, ${count} data deletion${count === 1 ? "" : "s"} declared`;
+    return `${MIGRATIONS_HEADING}\n\nThe list exceeded ${DELETIONS_MAX} characters; every data deletion added in the release's new or changed migration files is declared.\n\n${fence(summary, "migration_deletions")}`;
+  }
+  return `${MIGRATIONS_HEADING}\n\nThe list was too large to show in full; every data deletion added in the migration files below is declared.\n\n${fence(declared, "migration_deletions")}`;
 }
 
 type UpdateReviewerDeps = {
@@ -349,7 +361,7 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
       const label = parts.length > 1 ? `part ${n + 1} of ${parts.length}` : "whole";
       const deletions = migrationSection(
         unreadable,
-        shareDeletions ? allDeletions : deletionList(migrationFiles.filter((file) => file.start < part.end && file.end > part.start)),
+        shareDeletions ? migrationFiles : migrationFiles.filter((file) => file.start < part.end && file.end > part.start),
       );
       const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n${deletions}\n\n## The change (${label})\n\n${fence(part.text, "diff")}`;
       const v = await judge(d, input, squash(`${card}\n${manifest}\n${deletions}\n${part.text}`), bounded);
