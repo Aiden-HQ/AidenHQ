@@ -23,7 +23,7 @@ const Appended = z.union([z.object({ position: z.string() }), z.object({ duplica
 const Fetched = z.object({ status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), body_base64: z.string().exactOptional(), app: z.string().exactOptional() });
 const Handle = z.object({ handle: z.string() });
 
-type Live = { abort: AbortController; deadline: number; onFrame?: (frame: unknown) => void; named?: Map<string, (frame: unknown) => void> };
+type Live = { abort: AbortController; deadline: number; onFrame?: (frame: unknown) => void; named?: Map<string, (frame: unknown) => void>; idle?: ReturnType<typeof setTimeout> };
 
 // Finds the handler an op names, or says why there is none.
 function handlerFor(def: ModuleDef, op: string): ((input: unknown, ctx: HostApi) => unknown) | string {
@@ -177,6 +177,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       if (at !== undefined) answer(id, { error: { code: ERR.later, message: err instanceof Error ? err.message : String(err), data: { at } } });
       else answer(id, { error: { code: isRefused(err) ? ERR.declined : err instanceof HostError ? err.code : ERR.failed, message: err instanceof Error ? err.message : String(err) } });
     } finally {
+      clearTimeout(l.idle);
       live.delete(inv.call);
     }
   };
@@ -203,10 +204,16 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       const p = pending.get(res.data.id);
       if (!p) return;
       pending.delete(res.data.id);
+      const l = live.get(p.call);
       exec(p.call, true);
       // A host call that found no usable credential for its account is the same authorization signal a source's read raises.
       if ("error" in res.data) p.reject(res.data.error.code === ERR.unauthorized ? new NeedsAuthorization({ cause: "expired", message: res.data.error.message.slice(0, 1000) }) : new HostError(res.data.error.code, res.data.error.message));
       else p.resolve(res.data.result);
+      // The handler resumes in a microtask: if it yields to the event loop, this marks the call idle; a synchronous block never reaches it.
+      if (l) {
+        clearTimeout(l.idle);
+        l.idle = setTimeout(() => exec(p.call, false), 0);
+      }
     }
   }
 
