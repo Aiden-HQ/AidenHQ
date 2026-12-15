@@ -200,7 +200,6 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
     } else if (PROCEDURAL_SQL.test(statement)) {
       for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
       if (!chunk.dollars.length) for (const body of chunk.quotes) out.push(...bodyDeletions(body.text, body.start));
-      if (DATA_DELETION.test(chunk.code)) out.push({ text: statement, start, end: chunk.end });
     } else if (DATA_DELETION.test(chunk.code)) {
       out.push({ text: statement, start, end: chunk.end });
     }
@@ -333,26 +332,27 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
     const manifest = t.manifest ? JSON.stringify(t.manifest, null, 1) : "";
     // A long change is read in bounded parts, each judged on its own; any rejection stops the update. Past the part limit the
     // unread remainder is named in the recorded reason, so the approval never claims coverage it did not have.
-    const parts: string[] = [];
-    for (let i = 0; i < diff.length && parts.length < MAX_PARTS; i += DIFF_MAX) parts.push(diff.slice(i, i + DIFF_MAX));
-    if (!parts.length) parts.push("");
+    const parts: { text: string; start: number; end: number }[] = [];
+    for (let i = 0; i < diff.length && parts.length < MAX_PARTS; i += DIFF_MAX) {
+      parts.push({ text: diff.slice(i, i + DIFF_MAX), start: i, end: Math.min(i + DIFF_MAX, diff.length) });
+    }
+    if (!parts.length) parts.push({ text: "", start: 0, end: 0 });
     const unread = Math.max(0, diff.length - MAX_PARTS * DIFF_MAX);
     let last = "";
     // A part the reviewer could not read (or, for the owner's Retry, a diff that could not be fetched again) leaves the whole
     // unread: a retry of a refusal must not treat it as approved (review.ts keeps the refusal on a fail-open retry).
     let failed = unreadable && t.ownerRequested === true;
     let escalated: { decision: "approve" | "reject" | "escalate"; reason: string; failOpen?: boolean } | undefined;
-    for (const [n, shown] of parts.entries()) {
+    for (const [n, part] of parts.entries()) {
       // Out of time: the parts left unread make the whole unread (a Retry keeps its refusal), never an approval it didn't earn.
       if (remaining() <= 0) { failed = true; break; }
       const label = parts.length > 1 ? `part ${n + 1} of ${parts.length}` : "whole";
-      const from = n * DIFF_MAX;
       const deletions = migrationSection(
         unreadable,
-        shareDeletions ? allDeletions : deletionList(migrationFiles.filter((file) => file.start < from + DIFF_MAX && file.end > from)),
+        shareDeletions ? allDeletions : deletionList(migrationFiles.filter((file) => file.start < part.end && file.end > part.start)),
       );
-      const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n${deletions}\n\n## The change (${label})\n\n${fence(shown, "diff")}`;
-      const v = await judge(d, input, squash(`${card}\n${manifest}\n${deletions}\n${shown}`), bounded);
+      const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n${deletions}\n\n## The change (${label})\n\n${fence(part.text, "diff")}`;
+      const v = await judge(d, input, squash(`${card}\n${manifest}\n${deletions}\n${part.text}`), bounded);
       // A rejection stops at once; an escalation is kept while the remaining parts are still read (a later part may reject).
       if (v.decision === "reject") return v;
       if (v.decision === "escalate") escalated ??= v;
