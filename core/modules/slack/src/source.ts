@@ -120,8 +120,8 @@ export type Env = {
   // The same with the bot token of the agent app an entry (`slack:app:<app id>`) names.
   entryApi(entry: string, method: string, params?: Record<string, string>): Promise<Obj>;
   read(name: string, params: unknown[]): Promise<Obj[]>;
-  // Stage one message's files with the bound sign-in (the history poll is bound); keys already attempted in this scope are skipped.
-  stage(m: Obj, channel: string, ts: string, skip: ReadonlySet<string>): Promise<StagedFiles | undefined>;
+  // Stage one message's files with the bound sign-in (the history poll is bound); keys whose revision was already staged are skipped.
+  stage(m: Obj, channel: string, ts: string, skip: (key: string) => boolean): Promise<StagedFiles | undefined>;
   // Whether the kernel holds an ask still waiting for its reply in a thread of this team's channel.
   openAsk(team: string, channel: string, thread: string): Promise<boolean>;
   // The account's Slack team (vendor identity, the rows' `team_id`), its address and the signed-in user there. `refresh`
@@ -382,6 +382,12 @@ const GONE_THREAD = /thread_not_found/;
 
 type State = Record<string, unknown>;
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+// The file keys a scope staged, each with the edit revision it was staged for ("" when unedited).
+const fileRevisions = (v: unknown): Map<string, string> => {
+  const out = new Map<string, string>();
+  if (isObj(v)) for (const [k, rev] of Object.entries(v)) if (typeof rev === "string") out.set(k, rev);
+  return out;
+};
 
 export const pinsScope = (team: string): string => `reactions:${team}`;
 const PIN = "pin:";
@@ -484,16 +490,22 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   const items: Item[] = [];
   const seen = new Set(first ? [] : held("seen"));
   const threads = new Set(first ? [] : held("threads"));
-  const stagedFiles = new Set(held("files"));
-  const rememberFile = (key: string) => {
-    stagedFiles.add(key);
+  const stagedFiles = fileRevisions(state[key("files")]);
+  const rememberFile = (file: string, revision: string) => {
+    stagedFiles.delete(file);
+    stagedFiles.set(file, revision);
     while (stagedFiles.size > FILES_KEPT) {
-      const oldest = stagedFiles.values().next().value;
+      const oldest = stagedFiles.keys().next().value;
       if (oldest === undefined) break;
       stagedFiles.delete(oldest);
     }
   };
-  const filesState = (): Record<string, Json> => (stagedFiles.size ? { [key("files")]: [...stagedFiles] } : {});
+  const filesState = (): Record<string, Json> => {
+    if (!stagedFiles.size) return {};
+    const files: Record<string, Json> = {};
+    for (const [file, revision] of stagedFiles) files[file] = revision;
+    return { [key("files")]: files };
+  };
   let newest = first ? 0 : Number(held("newest")[0] ?? 0);
   const readFrom = first ? tsAt(now) : (held("readFrom")[0] ?? tsAt(now));
   const context = memoized(env.read);
@@ -511,10 +523,11 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     const keep = !w.tombstone && !(direct && carriesCode(m));
     if (keep) await route.observe?.(mentionText(m));
     // A file shared in a message is downloaded and staged here, while the read is bound to the sign-in (the live feed does the
-    // same in its listen); one that cannot be staged is named as omitted and never fails the message. An edit is a new event
-    // revision, so its files are staged again rather than skipped as already seen.
-    const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, isObj(m.edited) ? new Set<string>() : stagedFiles) : undefined;
-    for (const f of staged ? [...staged.staged, ...staged.omitted] : []) rememberFile(f.key);
+    // same in its listen); one that cannot be staged is named as omitted and never fails the message. Each key remembers the
+    // edit revision it was staged for: a new revision stages again, and a re-read of the same revision skips.
+    const revision = isObj(m.edited) ? (str(m.edited.ts) ?? "") : "";
+    const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, (file) => stagedFiles.get(file) === revision) : undefined;
+    for (const f of staged ? [...staged.staged, ...staged.omitted] : []) rememberFile(f.key, revision);
     // A channel's size is asked once a message needs it, so a quiet poll costs no call.
     if (keep && conversationKind(type) === "channel" && route.size === undefined) route.size = (await channelSizeOf(askAs, paired, channel, now)).size;
     const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread, ...(staged ? { media: staged } : {}) }), channel, ts, owner) : null;

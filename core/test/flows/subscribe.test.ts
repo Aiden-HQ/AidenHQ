@@ -2121,7 +2121,8 @@ test("a create_task attaches the files its module staged, once, and records omit
         files: ["message:11:0", "message:12:0", "message:99:0"],
         omitted: [{ name: "big.mov", why: "over 10 MB, the most a task can hold" }],
       }));
-    await s.send({ id: "f1", text: "one" });
+    const files = ["message:11:0", "message:12:0", "message:99:0"].map((key) => ({ key, name: `${key}.jpg` }));
+    await s.send({ id: "f1", text: "one", data: { files } });
     await drained(s, sub);
     const task = await taskBy(s, "files from the source");
     expect(await s.w.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [task])).toEqual([{ name: "message:11:0.jpg", text: "one" }]);
@@ -2135,10 +2136,13 @@ test("a create_task attaches the files its module staged, once, and records omit
     // A second filing under the same key comes back as the same task and attaches its new staged file there.
     await stage("watcher", "message:13:0", "two");
     s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "again", key: "files:1", files: ["message:13:0"] }));
-    await s.send({ id: "f2", text: "two" });
+    await s.send({ id: "f2", text: "two", data: { files: [{ key: "message:13:0", name: "message:13:0.jpg" }] } });
     await drained(s, sub);
     expect(await s.w.q("select id from core.tasks where title = 'files from the source'")).toHaveLength(1);
     expect(await s.w.q("select name from core.attachments where task_id = $1 order by name", [task])).toEqual([{ name: "message:11:0.jpg" }, { name: "message:13:0.jpg" }]);
+    // A new filing onto the existing task wakes its assignee with what arrived.
+    expect(await notes()).toHaveLength(2);
+    expect((await notes()).some((b) => b.includes("Files attached: message:13:0.jpg"))).toBe(true);
   }));
 
 test("a reply to an agent's chat lands on its chat task, and names one target", () =>

@@ -1385,10 +1385,14 @@ test("the history poll stages a message's files (an over-10 MB file is omitted) 
   ]);
   expect(staged).toEqual([{ key: fileKey(channel, ts, "F1"), name: "shot.png", mime: "image/png", data_base64: Buffer.from("image bytes").toString("base64") }]);
   // The scope remembers the followed keys, so the next pass over the overlap does not download them again.
-  expect((r.page.state?.set as Record<string, unknown> | undefined)?.["live.files"]).toEqual([fileKey(channel, ts, "F1"), fileKey(channel, ts, "F2")]);
+  expect((r.page.state?.set as Record<string, unknown> | undefined)?.["live.files"]).toEqual({ [fileKey(channel, ts, "F1")]: "", [fileKey(channel, ts, "F2")]: "" });
   // An edit is a new event revision: its files are staged again rather than skipped as already seen.
   edited = true;
   const again = await fetchScope(env, channel, { since: ISO(NOW - 3_600_000) }, r.page.state?.set ?? {});
   expect("page" in again && again.page.items[0]?.events?.[0]?.revision).toBe("1765000000.000200");
+  expect(staged).toHaveLength(2);
+  if (!("page" in again)) throw new Error("no page");
+  // A later pass over the same edited revision skips the keys it already staged.
+  await fetchScope(env, channel, { since: ISO(NOW - 3_600_000) }, again.page.state?.set ?? {});
   expect(staged).toHaveLength(2);
 });

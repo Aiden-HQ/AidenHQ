@@ -56,7 +56,8 @@ export function effectOf<T extends z.ZodType<string>>(task: T) {
     // not stage, named with why, which the task records as a limitation.
     z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1).optional(), owner: z.literal(true).optional(), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), key: FilingKey.optional(), dedupe_closed: z.literal(true).optional(), evidence: z.record(z.string(), z.unknown()).optional(), attach: z.union([FilingKey, z.strictObject({ task })]).optional(), role: z.enum(["owner", "evidence"]).optional(), labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(), priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(), files: z.array(z.string().min(1).max(200)).min(1).max(10).optional(), omitted: z.array(OmittedFile).min(1).max(100).optional(), of: OfPositions.optional() })
       .refine((e) => (e.agent === undefined) !== (e.owner === undefined), "a task names one assignee: `agent` or `owner: true`")
-      .refine((e) => (e.attach === undefined && e.role === undefined) || e.key !== undefined, "`attach` and `role` go with a `key`"),
+      .refine((e) => (e.attach === undefined && e.role === undefined) || e.key !== undefined, "`attach` and `role` go with a `key`")
+      .refine((e) => e.attach === undefined || (e.files === undefined && e.omitted === undefined), "`files` and `omitted` go with a new task, not an `attach`"),
     // `open_only`: the note lands only while the task is open (checked under its lock); a closed task refuses it and the module
     // hears so as its own `comment.outcome` event (`{ position, task, outcome: "refused", why }`).
     // `of` (here, on `comment_marked` and on `create_task`): the source events the note is for, whose request policy it carries.

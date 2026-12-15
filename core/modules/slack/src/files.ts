@@ -18,15 +18,15 @@ const mimeOf = (f: Obj): string => {
 const tooBig = "over 10 MB, the most a task can hold";
 const failed = "couldn't be downloaded from Slack";
 
-// One message's files as staged and omitted entries. Keys already attempted for this scope are skipped.
-export async function stageFiles(ctx: StageHost, m: Obj, channel: string, ts: string, skip?: ReadonlySet<string>): Promise<StagedFiles | undefined> {
+// One message's files as staged and omitted entries. Keys already attempted for this message revision are skipped.
+export async function stageFiles(ctx: StageHost, m: Obj, channel: string, ts: string, skip?: (key: string) => boolean): Promise<StagedFiles | undefined> {
   const list = objs(m.files);
   if (!list.length) return undefined;
   const staged: StagedFiles["staged"] = [];
   const omitted: StagedFiles["omitted"] = [];
   for (const [i, f] of list.entries()) {
     const key = fileKey(channel, ts, str(f.id) ?? `i${i}`);
-    if (skip?.has(key)) continue;
+    if (skip?.(key)) continue;
     const name = fileNameOf(f, i);
     if (staged.length >= FILES_MAX) {
       omitted.push({ key, name, why: "a task holds at most 10 files" });
@@ -64,7 +64,7 @@ export async function stageFiles(ctx: StageHost, m: Obj, channel: string, ts: st
 }
 
 // A Slack Events API body's files, staged before the delivery is pushed. An edit's message holds its own files.
-export async function stageEnvelope(ctx: StageHost, payload: Obj, skip?: ReadonlySet<string>): Promise<Obj> {
+export async function stageEnvelope(ctx: StageHost, payload: Obj, skip?: (key: string) => boolean): Promise<Obj> {
   const ev = isObj(payload.event) ? payload.event : undefined;
   if (!ev) return payload;
   const channel = str(ev.channel);

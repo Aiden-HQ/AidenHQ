@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { effectOf } from "../../../sdk/src/effects.ts";
 import { append, lockHead, recordNotice } from "../../events/index.ts";
-import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, TaskId, UNBOUND, UserId, WorkspaceId, type Provenance, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
+import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, isMap, TaskId, UNBOUND, UserId, WorkspaceId, type Provenance, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
 import { lockNumbering, type Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
 import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFor, chatTask, close, comment, createTask, enqueue, eventConversation, filed, mismatched, notice, stop, type Conversation, type W } from "../tasks.ts";
@@ -52,8 +52,15 @@ export type ApplyCtx = {
   closesLabelled: readonly string[];
   // The module that declares a source connection: the one whose bound run staged that source's files.
   ownerOf?: (connection: string) => string | undefined;
-  verifyOf: (tx: Tx, ws: WorkspaceId, positions: string[]) => Promise<{ actors: Actor[]; missing: string[]; connections: string[] }>;
+  verifyOf: (tx: Tx, ws: WorkspaceId, positions: string[]) => Promise<{ actors: Actor[]; missing: string[]; connections: string[]; files: string[] }>;
 };
+
+// The staged file keys a source event names in its data (`data.files`: `{ key, name }` for staged, `{ name, why }` for omitted).
+export function eventFileKeys(body: unknown): string[] {
+  const data = isMap(body) && isMap(body.data) ? body.data : undefined;
+  const list = data && Array.isArray(data.files) ? data.files : [];
+  return list.flatMap((f) => (isMap(f) && typeof f.key === "string" ? [f.key] : []));
+}
 
 // The task rows a batch's effects end or comment on, locked in one stable order before anything in the batch takes the
 // event head: the order every transaction takes (a task, then the numbering, then the head). `close_keyed` and the
@@ -316,15 +323,24 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           },
         });
         if (attachment) {
-          const modules = await stagedModules(w, ev, e.of, ctx, s.module);
-          const attached = e.files?.length ? await attachStaged(w, task, modules, e.files, { key: `${k}:files`, item, by: ev.actor }) : { missing: [] };
+          const staged = await stagedFilesOf(w, ev, e.of, ctx);
+          const attached = e.files?.length ? await attachStaged(w, task, staged.modules, staged.files, e.files, { key: `${k}:files`, item, by: ev.actor }) : { missing: [], attached: [] };
           const omitted = e.omitted ?? [];
-          if (omitted.length || attached.missing.length) {
+          const note = attachmentNote(omitted, attached.missing);
+          if (!created && (attached.attached.length || omitted.length || attached.missing.length)) {
+            // A new filing onto an existing task wakes its assignee and names what arrived (or why it did not).
+            const arrived = attached.attached.length ? `Files attached: ${attached.attached.join(", ")}` : "";
             await comment(w, task, {
-              body: attachmentNote(omitted, attached.missing),
+              body: [arrived, omitted.length || attached.missing.length ? note : ""].filter(Boolean).join("\n\n"),
               by: { kind: "system" },
               effect: { key: `${k}:files:note`, item },
-              hold: created && agent !== undefined,
+            });
+          } else if (created && (omitted.length || attached.missing.length)) {
+            await comment(w, task, {
+              body: note,
+              by: { kind: "system" },
+              effect: { key: `${k}:files:note`, item },
+              hold: true,
             });
           }
           // The held first input (and the limitation comment, when there is one) runs together once the batch is in. The task
@@ -457,7 +473,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const assignee = AgentId.nullable().parse(row?.rows[0]?.assignee_agent_id ?? null);
         if (assignee) targets.set(`${assignee}:${task}`, { agent: assignee, task });
         if (e.passed !== undefined && ev.actor.kind === "connector") await comment(w, task, { body: e.passed, by: { ...ev.actor, attestedOwner: false }, effect: { key: `${rk}:passed`, item }, hold: true });
-        if (e.files) await attachStaged(w, task, [s.module], e.files, { key: `${rk}:files`, item, by: ev.actor, conversation });
+        if (e.files) await attachStaged(w, task, [s.module], undefined, e.files, { key: `${rk}:files`, item, by: ev.actor, conversation });
         await comment(w, task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
         landed.set(e.position, task);
         await outcome({ outcome: "applied" });
@@ -573,12 +589,15 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
 }
 
 
-// The modules whose bound source runs read the event this effect answers, or the source events its `of` names: the only
-// ones whose staged files `create_task` may attach. Derived from the source connections by the kernel, never the effect.
-async function stagedModules(w: W, ev: Delivered, of: string[] | undefined, ctx: ApplyCtx, own: string): Promise<string[]> {
-  const connections = of?.length ? (await ctx.verifyOf(w.tx, w.ws, of)).connections : ev.connection ? [ev.connection] : [];
-  const modules = [...new Set(connections.map((c) => ctx.ownerOf?.(c)).filter((m): m is string => typeof m === "string" && m.length > 0))];
-  return modules.length ? modules : [own];
+// The staging modules and staged file keys the verified source events name: the only modules and keys `create_task` may attach.
+// Derived by the kernel from the source connections and the events' `data.files`, never from the effect.
+async function stagedFilesOf(w: W, ev: Delivered, of: string[] | undefined, ctx: ApplyCtx): Promise<{ modules: string[]; files: Set<string> }> {
+  if (of?.length) {
+    const v = await ctx.verifyOf(w.tx, w.ws, of);
+    return { modules: [...new Set(v.connections.map((c) => ctx.ownerOf?.(c)).filter((m): m is string => typeof m === "string" && m.length > 0))], files: new Set(v.files) };
+  }
+  const owner = ev.connection ? ctx.ownerOf?.(ev.connection) : undefined;
+  return { modules: owner ? [owner] : [], files: new Set(eventFileKeys(ev.body)) };
 }
 
 // One visible line per file that did not reach the task: the ones the source omitted, and staged keys no longer held.
@@ -593,13 +612,14 @@ function attachmentNote(omitted: readonly { name: string; why: string }[], missi
 // The files a module's source staged under these keys, attached to the task once per effect and then let go. A key no
 // longer staged (pruned after a day) attaches nothing; the caller records the missing keys. A check input (`checks.input`)
 // is never one. `modules` is the kernel's own owner of the source connection(s), never an effect's choice.
-async function attachStaged(w: W, task: TaskId, modules: string[], keys: string[], o: { key: string; item: string; by: Actor; conversation?: Conversation | undefined }): Promise<{ missing: string[] }> {
+async function attachStaged(w: W, task: TaskId, modules: string[], allowed: ReadonlySet<string> | undefined, keys: string[], o: { key: string; item: string; by: Actor; conversation?: Conversation | undefined }): Promise<{ missing: string[]; attached: string[] }> {
+  const requested = allowed ? keys.filter((key) => allowed.has(key)) : keys;
   const { rows } = await w.tx.query(
     "select distinct on (key) key, name, mime, bytes from core.staged_files where workspace_id = $1 and module = any($2::text[]) and key = any($3::text[]) and not starts_with(key, $4) order by key, array_position($2::text[], module)",
-    [w.ws, modules, keys, CHECK_INPUT_PREFIX],
+    [w.ws, modules, requested, CHECK_INPUT_PREFIX],
   );
   const byKey = new Map(z.array(z.object({ key: z.string(), name: z.string(), mime: z.string(), bytes: z.instanceof(Buffer) })).parse(rows).map((f) => [f.key, f]));
-  const files = keys.flatMap((key) => {
+  const files = requested.flatMap((key) => {
     const f = byKey.get(key);
     return f ? [f] : [];
   });
@@ -609,8 +629,8 @@ async function attachStaged(w: W, task: TaskId, modules: string[], keys: string[
     await replyToOwner(w, o.by.connection, { key: `${o.key}:missing`, dedupe: `${o.key}:missing`, task, text: "A file you sent expired before it reached its task. Please send it again.", where: o.conversation });
   }
   await attachOnce(w, task, files, o);
-  await w.tx.query("delete from core.staged_files where workspace_id = $1 and module = any($2::text[]) and key = any($3::text[]) and not starts_with(key, $4)", [w.ws, modules, keys, CHECK_INPUT_PREFIX]);
+  await w.tx.query("delete from core.staged_files where workspace_id = $1 and module = any($2::text[]) and key = any($3::text[]) and not starts_with(key, $4)", [w.ws, modules, requested, CHECK_INPUT_PREFIX]);
   const missing = fresh ? keys.filter((key) => !key.startsWith(CHECK_INPUT_PREFIX) && !byKey.has(key)) : [];
-  return { missing };
+  return { missing, attached: files.map((f) => f.name) };
 }
 
