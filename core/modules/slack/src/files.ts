@@ -52,12 +52,12 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
   let next = 0;
   let stagedCount = 0;
   const one = async (f: Obj, key: string, name: string): Promise<Entry> => {
+    if (stagedCount >= FILES_MAX) return { key, name, staged: false, why: "a task holds at most 10 files" };
     const listed = typeof f.size === "number" ? f.size : typeof f.size === "string" ? Number(f.size) : NaN;
     const size = Number.isFinite(listed) ? listed : 0;
     if (size > STAGED_MAX) return { key, name, staged: false, why: tooBig };
     const url = str(f.url_private_download) ?? str(f.url_private);
     if (!url) return { key, name, staged: false, why: "Slack gave no download link" };
-    let why = failed;
     let denied = false;
     let plainFailure = false;
     let timed = false;
@@ -72,9 +72,9 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
         const res = await ctx.http.fetch({ url, ...auth, answer: "base64", ...(left === undefined ? {} : { timeout_ms: left }) });
         const got = res.body_base64 ?? "";
         if (res.status < 200 || res.status >= 300 || !got) {
-          if (auth.secret && (res.status === 401 || res.status === 403)) denied = true;
-          else plainFailure = true;
-          why = failed;
+          const authDenied = res.status === 401 || res.status === 403;
+          if (auth.secret && authDenied) denied = true;
+          else if (!authDenied) plainFailure = true;
           continue;
         }
         data = got;
@@ -85,10 +85,9 @@ export async function stageFiles(ctx: StageHost, input: StageInput): Promise<Sta
           break;
         }
         plainFailure = true;
-        why = failed;
       }
     }
-    if (!data) return { key, name, staged: false, why: timed ? timedOut : denied && !plainFailure ? appDenied : why };
+    if (!data) return { key, name, staged: false, why: timed ? timedOut : denied && !plainFailure ? appDenied : failed };
     if (Buffer.from(data, "base64").length > STAGED_MAX) return { key, name, staged: false, why: tooBig };
     if (stagedCount >= FILES_MAX) return { key, name, staged: false, why: "a task holds at most 10 files" };
     stagedCount++;
