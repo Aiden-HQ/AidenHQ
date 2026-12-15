@@ -19,3 +19,13 @@ export function toPersonProblem(text: string): string | null {
   if (cmd) return "it tells the reader to run a root or shell command: describe the condition and what you did about it, never a command (the product resolves host work itself)";
   return null;
 }
+
+/** The first of a notice's named, owner-visible texts that may not be said to a person, labelled with where it sits and why. */
+export function firstPersonProblem(fields: readonly [label: string, text: string | undefined][]): string | null {
+  for (const [label, text] of fields) {
+    if (text === undefined) continue;
+    const problem = toPersonProblem(text);
+    if (problem) return `${label} may not go out as written: ${problem}`;
+  }
+  return null;
+}

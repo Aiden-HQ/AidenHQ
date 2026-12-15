@@ -337,9 +337,11 @@ test("not signed in still lists tools, each answering how to connect", async () 
   await w.q("update core.connections set status = 'needs_connect' where name = 'exmail'");
   const listed = await w.q("select t.tool from core.grants g join core.tools t using (workspace_id, connection, tool) where g.agent_id = $1 and g.connection = 'exmail' order by t.tool", [agent]);
   expect(listed.map((r) => r.tool)).toContain("send_message");
-  const { result } = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
+  const { result, task } = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
   expect(result).toEqual({ kind: "refused", code: "not_connected", why: "exmail is not connected: connect it on the Connections page" });
   expect(v.calls).toEqual([]);
+  // The refusal stays with the calling agent: the owner is never paged to connect.
+  expect(await w.q("select 1 from events.log where workspace_id = $1 and task_id = $2 and kind = 'notice.owner'", [w.ws, task])).toEqual([]);
 }, 30_000);
 
 test("owner review escalates without the AI hook, and none skips review", async () => {
