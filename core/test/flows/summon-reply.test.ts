@@ -521,6 +521,8 @@ test("Slack: a DM, or a private channel the app is not in, falls back to the own
     expect(await slackWrites(s)).toEqual(["slack_bot:failed", "slack_user:delivered"]);
     // The same words, signed once, went to the owner's account.
     expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => `${x.connection}:${String((x.args as { text: string }).text)}`)).toEqual([`slack_bot:${signed("Through the owner.")}`, `slack_user:${signed("Through the owner.")}`]);
+    // The failed first leg is not news: the reply went out through the fallback.
+    expect(await s.lw.q("select 1 from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'")).toEqual([]);
   }
 });
 

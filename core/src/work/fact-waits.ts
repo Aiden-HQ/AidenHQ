@@ -100,7 +100,7 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
     },
     async writeFailed(tx, ws, write, o) {
       const { rows } = await tx.query(
-        `select t.id as task, t.number, w.connection, w.tool, w.authority, g.name as agent, a.work_item
+        `select t.id as task, t.number, w.connection, w.tool, w.authority, w.policy_id is not null as bound, g.name as agent, a.work_item
          from core.writes w
          join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
          left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
@@ -109,10 +109,12 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
         [ws, write],
       );
       if (!rows[0]) return;
-      const r = z.object({ task: TaskId, number: z.coerce.number(), connection: z.string(), tool: z.string(), authority: Authority, agent: z.string().nullable(), work_item: z.string().nullable() }).parse(rows[0]);
+      const r = z.object({ task: TaskId, number: z.coerce.number(), connection: z.string(), tool: z.string(), authority: Authority, bound: z.boolean(), agent: z.string().nullable(), work_item: z.string().nullable() }).parse(rows[0]);
       const tool = `${r.connection}.${r.tool}`;
       const agent = r.agent ?? "its agent";
-      const reason = (o.error.trim() || "the vendor refused the write").slice(0, 500);
+      // A request policy withholds a vendor's words from everyone downstream of its run (`releaseResult`).
+      const detail = r.bound ? "the call did not complete" : o.error.trim() || "the vendor refused the write";
+      const reason = detail.slice(0, 500);
       const why = `${tool} did not happen (nothing was sent) for ${agent.slice(0, 80)}: ${reason}`;
       const text = `Task #${r.number}: ${agent.slice(0, 80)}'s ${tool} did not happen (nothing was sent): ${reason}`;
       await tellRequester(at(tx, ws), r.task, "failure", {

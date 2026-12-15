@@ -327,11 +327,12 @@ export function createWrites(d: WriteDeps) {
   const move = async (tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState; task_id: TaskId | null }, e: WriteEvent, actor: Actor, outcome?: unknown, body?: { by: "reviewer" }): Promise<void> => {
     await d.asks.settleAskOfWrite(tx, ws, { id: w.id, state: await moveRow(tx, ws, w, e, actor, outcome, body) });
   };
-  // A write the vendor ended failed: its transition and the requester's one notice commit together. A routed send's first
-  // leg the vendor proved unreachable goes on to its second leg, so only a final leg with no fallback tells the requester.
+  // A write the vendor ended failed: its transition and the requester's one notice commit together. A conversation reply
+  // reports through its own reply path, and a routed send's first leg the vendor proved unreachable goes on to its second
+  // leg, so only a final leg with no fallback tells the requester.
   const failed = async (tx: Tx, ws: WorkspaceId, w: WriteRow, from: WriteState, e: WriteEvent, actor: Actor, outcome: unknown, unreached: boolean): Promise<void> => {
     if (w.task_id) await lockTask(tx, ws, w.task_id);
-    const notify = w.task_id !== null && !(unreached && w.rules?.pin !== undefined && w.rules.pin !== "none");
+    const notify = w.task_id !== null && w.rules?.destination === undefined && !(unreached && w.rules?.pin !== undefined && w.rules.pin !== "none");
     if (notify) await lockNumbering(tx, ws);
     await move(tx, ws, { id: w.id, state: from, task_id: w.task_id }, e, actor, outcome);
     if (unreached) await tx.query("update core.writes set unreached = true where workspace_id = $1 and id = $2", [ws, w.id]);
