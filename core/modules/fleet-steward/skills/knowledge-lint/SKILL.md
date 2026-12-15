@@ -15,7 +15,8 @@ tools: [ core.team, core.fleet_status, core.owner_profile, core.task_search, cor
 4. **Corrections and the profile:** the owner's corrections of the week (your reviews and log). A working-style correction
    for all agents is a profile fix: the decision in one line, sent to `chief-of-staff` (`task_create`, marker
    `profile:<slug>`), who records it. Check `owner_profile` first: a line already there is no fix.
-5. **Report:** one `task_create` for the owner (marker `librarian-report:<ISO week>`, title "Librarian weekly report: <date>")
-   with non-empty sections **Done**, **Needs the owner**, **Proposed rule and profile fixes** (their task numbers) and
-   **Needs a tool**. If it is new, one `notify` (`kind: info`): a one-line headline and its number.
+5. **Report:** one `task_create` for the owner, passing `report: true`, with marker `librarian-report:<ISO week>`, title
+   "Librarian weekly report: <date>" and non-empty sections **Done**, **Needs the owner**, **Proposed rule and profile
+   fixes** (their task numbers) and **Needs a tool**. If it is new, one `notify` (`kind: info`): a one-line headline and its
+   number.
 6. `task_close` with counts.
