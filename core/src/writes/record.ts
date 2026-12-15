@@ -327,16 +327,37 @@ export function createWrites(d: WriteDeps) {
   const move = async (tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState; task_id: TaskId | null }, e: WriteEvent, actor: Actor, outcome?: unknown, body?: { by: "reviewer" }): Promise<void> => {
     await d.asks.settleAskOfWrite(tx, ws, { id: w.id, state: await moveRow(tx, ws, w, e, actor, outcome, body) });
   };
+  const tellsRequester = (w: Pick<WriteRow, "task_id" | "rules">) => w.task_id !== null && w.rules?.destination === undefined;
   // A write the vendor ended failed: its transition and the requester's one notice commit together. A conversation reply
   // reports through its own reply path, and a routed send's first leg the vendor proved unreachable goes on to its second
   // leg, so only a final leg with no fallback tells the requester.
   const failed = async (tx: Tx, ws: WorkspaceId, w: WriteRow, from: WriteState, e: WriteEvent, actor: Actor, outcome: unknown, unreached: boolean): Promise<void> => {
     if (w.task_id) await lockTask(tx, ws, w.task_id);
-    const notify = w.task_id !== null && w.rules?.destination === undefined && !(unreached && w.rules?.pin !== undefined && w.rules.pin !== "none");
+    const notify = tellsRequester(w) && !(unreached && w.rules?.pin !== undefined && w.rules.pin !== "none");
     if (notify) await lockNumbering(tx, ws);
     await move(tx, ws, { id: w.id, state: from, task_id: w.task_id }, e, actor, outcome);
     if (unreached) await tx.query("update core.writes set unreached = true where workspace_id = $1 and id = $2", [ws, w.id]);
     if (notify) await d.taskWaits.writeFailed(tx, ws, w.id, { error: typeof outcome === "string" ? outcome : "", by: actor });
+  };
+  // A routed send's first leg stays quiet while its fallback can still own the outcome. If the fallback is refused or gone,
+  // report the first leg instead, once, after checking the fallback's persisted state under the shared task lock.
+  const notifyNextLegRefused = async (ws: WorkspaceId, o: { first: string; nextLeg: string | null; by: Actor }): Promise<void> => {
+    await store.tx(async (tx) => {
+      const held = await tx.query("select id, task_id from core.writes where workspace_id = $1 and effect_key = $2", [ws, o.first]);
+      if (!held.rows[0]?.task_id) return;
+      const id = WriteId.parse(held.rows[0].id);
+      await lockTask(tx, ws, TaskId.parse(held.rows[0].task_id));
+      const w = await loadWrite(tx, ws, id);
+      const suppressed = w.state === "failed" && w.unreached && w.rules?.pin !== undefined && w.rules.pin !== "none";
+      if (!suppressed || !tellsRequester(w)) return;
+      if (o.nextLeg) {
+        const nextLeg = await tx.query("select state from core.writes where workspace_id = $1 and effect_key = $2", [ws, o.nextLeg]);
+        const state = WriteRow.shape.state.optional().parse(nextLeg.rows[0]?.state);
+        if (state !== undefined && state !== "refused" && state !== "cancelled") return;
+      }
+      await lockNumbering(tx, ws);
+      await d.taskWaits.writeFailed(tx, ws, id, { error: typeof w.outcome === "string" ? w.outcome : "", by: o.by });
+    });
   };
   const ports = d.ports ?? defaultPorts;
 
@@ -1023,7 +1044,14 @@ export function createWrites(d: WriteDeps) {
 
   // A write whose delivery is unknown becomes `delivered` or `failed`, by the owner's word or by proof (`settleUnknown`). Sending
   // again is a new write, never this one replayed. Returns the self-task holding the write, and the run's key when an earlier kernel's run waits.
-  async function resolve(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", actor: Actor, detail: unknown): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null; connection: string } | Refusal> {
+  async function resolve(
+    tx: Tx,
+    ws: WorkspaceId,
+    id: string,
+    outcome: "delivered" | "failed",
+    actor: Actor,
+    o: { detail: unknown; notify?: boolean },
+  ): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null; connection: string } | Refusal> {
     // The write's task, then the self-task holding the write: parent before child, as closing a parent locks.
     const of = await tx.query("select task_id, wait_task from core.writes where workspace_id = $1 and id = $2", [ws, id]);
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
@@ -1039,7 +1067,8 @@ export function createWrites(d: WriteDeps) {
     const task = TaskId.nullable().parse(rows[0].task_id);
     const waitTask = TaskId.nullable().parse(rows[0].wait_task);
     const origKey = z.string().nullable().parse(rows[0].origin_key);
-    await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, detail);
+    if (o.notify && outcome === "failed") await lockNumbering(tx, ws);
+    await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, o.detail);
     await event(tx, ws, "delivery.resolved", id, actor, task, { outcome });
     return {
       task,
@@ -1088,7 +1117,7 @@ export function createWrites(d: WriteDeps) {
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device resolves a delivery");
     const actor: Actor = { kind: "user", user };
     // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
-    const r = await resolve(tx, ws, id, outcome, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
+    const r = await resolve(tx, ws, id, outcome, actor, { detail: outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered" });
     if ("kind" in r) return r;
     await deliver(tx, ws, id, r, outcome, actor);
     return { id };
@@ -1107,10 +1136,13 @@ export function createWrites(d: WriteDeps) {
       return s.status;
     }
     const proved = s.status;
+    const reason = typeof s.result === "string" ? s.result : "the module proved it was not delivered";
+    const notify = proved === "failed" && tellsRequester(w);
     return store.tx(async (tx) => {
-      const r = await resolve(tx, ws, id, proved, { kind: "system" }, proved === "delivered" ? (s.result ?? { resolvedBy: "proof" }) : typeof s.result === "string" ? s.result : "the module proved it was not delivered");
+      const r = await resolve(tx, ws, id, proved, { kind: "system" }, { detail: proved === "delivered" ? (s.result ?? { resolvedBy: "proof" }) : reason, notify });
       if ("kind" in r) return (await loadWrite(tx, ws, id)).state === "delivered" ? "delivered" : "failed";
       await deliver(tx, ws, id, r, proved, { kind: "system" });
+      if (notify) await d.taskWaits.writeFailed(tx, ws, id, { error: reason, by: { kind: "system" } });
       return proved;
     });
   }
@@ -1142,7 +1174,7 @@ export function createWrites(d: WriteDeps) {
   // The system's word on an unknown delivery, from proof read at the vendor: the same transition as the owner's, with the proof as its
   // outcome. It wakes no run; the caller closes the self-task that held the write (the returned `waitTask`).
   async function settleUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", proof: string): Promise<{ waitTask: TaskId | null } | Refusal> {
-    const r = await resolve(tx, ws, id, outcome, { kind: "system" }, outcome === "delivered" ? { resolvedBy: "proof", proof } : proof);
+    const r = await resolve(tx, ws, id, outcome, { kind: "system" }, { detail: outcome === "delivered" ? { resolvedBy: "proof", proof } : proof });
     return "kind" in r ? r : { waitTask: r.waitTask };
   }
 
@@ -1209,6 +1241,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, releaseParked };
+  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, releaseParked, notifyNextLegRefused };
 }
 export type Writes = ReturnType<typeof createWrites>;

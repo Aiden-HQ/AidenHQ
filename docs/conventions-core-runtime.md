@@ -33,8 +33,9 @@ cite them) for any change under `core/` that touches them; the other areas are `
   reconciler (`core/test/flows/writes.test.ts`). A write owned by an attempt that ends `failed` at the vendor tells its task's
   requester once per write (`child.failed`, key `write-failed:<id>`, saying the action did not happen and the tool, with the
   vendor's reason unless a request policy binds the write), except a conversation reply (its own reply path reports it) and a
-  routed send's first leg that failed `unreached` while its second leg goes on; `refused`, `cancelled` and `unknown` delivery
-  tell no one this way.
+  routed send's first leg that failed `unreached` while a fallback write owns the outcome; a refused or absent fallback reports
+  that first leg once. A later vendor proof that an `unknown` write failed tells the requester then; `refused`, `cancelled`
+  and unresolved `unknown` delivery tell no one this way.
   Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.zdr-one-builder]** MUST: one provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries

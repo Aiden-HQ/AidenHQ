@@ -623,6 +623,7 @@ export async function startCore(
         ...(deps.replyExpiryMs ? { replyExpiryMs: deps.replyExpiryMs } : {}),
         model: (a: Parameters<typeof modelStep>[1]) => modelStep(store, a, { limits, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }),
         tool: (a: Parameters<typeof w.toolStep>[0]) => w.toolStep(a),
+        notifyNextLegRefused: w.notifyNextLegRefused,
         replyTo: (tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, attempt?: string) => summonReplyTo(tx, ws, task, agent, summonOf, attempt),
         accountOf: deps.accountOf ?? (async (c: string) => (host?.credentials.signsIn(c) ? ((await host.credentials.accounts(c)).find((a) => a.isDefault)?.account ?? null) : undefined)),
       };

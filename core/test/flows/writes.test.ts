@@ -722,8 +722,9 @@ const ownerAlerts = () =>
 
 // A parent agent delegates to a child whose granted `chat.send` write answers as the fake vendor is told; the child answers and
 // leaves its task open, as an agent that reports and moves on does.
-async function delegated(o: { access?: "write" | "destructive"; execute: Parameters<typeof vendor>[0]; review?: ReviewHook }) {
+async function delegated(o: { access?: "write" | "destructive"; execute: Parameters<typeof vendor>[0]; review?: ReviewHook; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
   const v = vendor(o.execute);
+  if (o.proof) v.proof.now = o.proof;
   w = await world({ executor: v.executor, ...(o.review ? { review: o.review } : {}) });
   const parent = await w.agent("parent");
   const child = await w.agent("mailer");
@@ -732,6 +733,7 @@ async function delegated(o: { access?: "write" | "destructive"; execute: Paramet
   w.bodies.set(parent, async () => ({}));
   const results: ToolResult[] = [];
   w.bodies.set(child, async (a) => {
+    if (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "wait.ended")) return {};
     results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" } }));
     return {};
   });
@@ -742,6 +744,7 @@ async function delegated(o: { access?: "write" | "destructive"; execute: Paramet
     child,
     ptask,
     results,
+    proof: v.proof,
     byParent: (title = "send the message") => w.tx((x) => createTask(x, { title, assignee: { agent: child }, parent: ptask, by: as(parent), authority: "owner" })),
     byOwner: (title = "send the message") => w.task(child, { title }),
   };
@@ -772,6 +775,25 @@ test("a delegated task's failed write tells the agent that asked once, naming th
   expect(why).toContain("nothing was sent");
   expect(why).toContain("not_in_channel");
   expect(await ownerAlerts()).toEqual([]);
+});
+
+test("a delegated write the vendor later proves failed tells the agent that asked once", async () => {
+  const d = await delegated({
+    execute: async () => ({ outcome: "unknown", why: "timed out after sending" }),
+    proof: "unknown",
+  });
+  const kid = await d.byParent();
+  await w.settled(kid);
+  const row = await until("the unknown write", async () => (await writes(kid)).find((r) => r.state === "unknown"));
+  d.proof.now = { state: "failed", error: "not_in_channel after timeout" };
+  expect(await w.core.writes.proveUnknown(w.ws, row.id)).toBe("failed");
+  await w.settled(kid, 2);
+  await w.core.writes.proveUnknown(w.ws, row.id);
+  await w.core.writes.proveUnknowns();
+  const told = await failedInputs(d.parent, d.ptask);
+  expect(told).toHaveLength(1);
+  expect(told[0]?.key).toBe(`write-failed:${row.id}`);
+  expect(String(told[0]?.body.why)).toContain("not_in_channel after timeout");
 });
 
 test("the owner is alerted once when the owner asked and the delegated write fails", async () => {
@@ -855,12 +877,16 @@ const SECOND_LEG = "owner.post";
 
 // A routed send (`sends.route`): the first leg runs the bot's post, the second the owner's, each only where the vendor proves the
 // first could not reach the destination.
-async function routed(o: { first: Answer; second?: Answer }) {
+async function routed(o: { first: Answer; second?: Answer; onFirst?: () => Promise<void> }) {
   const sent: string[] = [];
   const executor: Executor = {
     execute: async (c) => {
       sent.push(`${c.connection}.${c.tool}`);
-      return c.connection === "bot" ? o.first : (o.second ?? { outcome: "delivered", result: { ts: "1.2" } });
+      if (c.connection === "bot") {
+        await o.onFirst?.();
+        return o.first;
+      }
+      return o.second ?? { outcome: "delivered", result: { ts: "1.2" } };
     },
     status: async () => "unsupported",
   };
@@ -894,6 +920,32 @@ test("a routed send's first leg that cannot reach stays quiet while the second l
   await w.core.writes.reconcileSends();
   await w.core.pass();
   expect(await ownerAlerts()).toEqual([]);
+});
+
+test("a routed send reports its first-leg failure when the fallback is refused before it can run", async () => {
+  const r = await routed({
+    first: { outcome: "failed", error: "not_in_channel", unreached: true },
+    onFirst: async () => {
+      await w.q("delete from core.grants where workspace_id = $1 and connection = 'routed' and tool = 'post'", [w.ws]);
+    },
+  });
+  const kid = await r.task();
+  await w.settled(kid);
+  const rows = await until("the failed first leg", async () => {
+    const x = await w.q("select id, connection, tool, state, unreached from core.writes where task_id = $1 order by created_at", [kid]);
+    return x.length === 1 && String(x[0]?.state) === "failed" ? x : undefined;
+  });
+  expect(r.sent).toEqual([FIRST_LEG]);
+  await w.core.pass();
+  await w.core.writes.reconcileSends();
+  await w.core.pass();
+  const alerts = await ownerAlerts();
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]?.key).toBe(`requester:write-failed:${String(rows[0]?.id)}`);
+  const text = String(alerts[0]?.body.text);
+  expect(text).toContain("bot.post");
+  expect(text).toContain("nothing was sent");
+  expect(text).toContain("not_in_channel");
 });
 
 test("a routed send whose second leg fails tells the requester once for that final write", async () => {
