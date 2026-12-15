@@ -327,8 +327,12 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
               hold: created && agent !== undefined,
             });
           }
-          // The held first input (and the limitation comment, when there is one) runs together once the batch is in.
-          if (created && agent !== undefined) targets.set(`${agent}:${task}`, { agent, task });
+          // The held first input (and the limitation comment, when there is one) runs together once the batch is in. The task
+          // may have been routed to another member of a team address, so wake its actual assignee.
+          if (created) {
+            const assignee = AgentId.nullable().parse((await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.assignee_agent_id);
+            if (assignee) targets.set(`${assignee}:${task}`, { agent: assignee, task });
+          }
         }
         break;
       }

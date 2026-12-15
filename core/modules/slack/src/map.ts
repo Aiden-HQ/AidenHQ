@@ -397,7 +397,9 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const dm = type === "im" || type === "mpim";
   const author = str(ev.user) ?? str(ev.bot_id);
   const bot = subtype === "bot_message" || Boolean(str(ev.bot_id) || str(ev.app_id));
-  const target = addressedTo(mentions, type, channel, { human: !subtype && !bot && HUMAN.test(str(ev.user) ?? ""), route });
+  // A human's file share or broadcast reply is still a person's message (addressed like a plain one).
+  const human = !bot && HUMAN.test(str(ev.user) ?? "") && (!subtype || OWN_SUBTYPES.has(subtype));
+  const target = addressedTo(mentions, type, channel, { human, route });
   const inChannel = type ? CHANNEL_TYPES.has(type) : /^[CG]/.test(channel);
   const root = str(ev.thread_ts);
   const thread = inChannel ? (root ?? ts) : root && root !== ts ? root : undefined;

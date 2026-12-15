@@ -511,8 +511,9 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     const keep = !w.tombstone && !(direct && carriesCode(m));
     if (keep) await route.observe?.(mentionText(m));
     // A file shared in a message is downloaded and staged here, while the read is bound to the sign-in (the live feed does the
-    // same in its listen); one that cannot be staged is named as omitted and never fails the message.
-    const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, stagedFiles) : undefined;
+    // same in its listen); one that cannot be staged is named as omitted and never fails the message. An edit is a new event
+    // revision, so its files are staged again rather than skipped as already seen.
+    const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, isObj(m.edited) ? new Set<string>() : stagedFiles) : undefined;
     for (const f of staged ? [...staged.staged, ...staged.omitted] : []) rememberFile(f.key);
     // A channel's size is asked once a message needs it, so a quiet poll costs no call.
     if (keep && conversationKind(type) === "channel" && route.size === undefined) route.size = (await channelSizeOf(askAs, paired, channel, now)).size;

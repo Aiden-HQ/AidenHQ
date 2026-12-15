@@ -206,6 +206,9 @@ test("a file_share message maps its files: staged keys with a caption, omitted e
   expect(eventOf(body("look at this", { media }), "UOWNER", undefined)?.event).toMatchObject({ id: `C1:${ts}`, text: "look at this", data: { files: expectFiles } });
   // Without a caption the file names become the text, and the message is not dropped.
   expect(eventOf(body("", { media }), "UOWNER", undefined)?.event).toMatchObject({ id: `C1:${ts}`, text: "shot.png\nbig.mov", data: { files: expectFiles } });
+  // A human's file share in an agent's DM is addressed to that agent.
+  const dm = eventOf({ ...body("", { media }), event: { ...body("", { media }).event, channel: "D5", channel_type: "im", user: "U12345" } }, "UOWNER", { team: "T1", dm: { to: "ada", entry: "slack:app:A2APP" } });
+  expect(dm?.event).toMatchObject({ to_agent: "ada", entry: "slack:app:A2APP" });
   // The signed HTTP route cannot stage: every file is named as omitted, with why.
   expect(eventOf(body("look at this"), "UOWNER", undefined)?.event.data?.files).toEqual([
     { name: "shot.png", why: "not downloaded from Slack" },
