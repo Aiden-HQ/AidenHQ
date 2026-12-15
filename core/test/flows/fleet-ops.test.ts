@@ -609,6 +609,16 @@ test("a Fleet Steward-filed Operator ask posts into the chief's chat and relays 
   expect(texts(l, other).at(-1)).toContain("not_operator_channel");
   expect((await l.q("select chat_task from core.agents where workspace_id = $1 and id = $2", [l.ws, other]))[0]?.chat_task).toBeNull();
 
+  // A second root leaves the operator no single lead chat to read, so chat_post refuses rather than reporting an unread post.
+  await l.q("update core.agents set reports_to = null where workspace_id = $1 and id = $2", [l.ws, other]);
+  l.replyAs(chief, { events: calls(call("x1", "core__chat_post", {})) }, { events: answer("Not the lead.") });
+  const askTwoRoots = await operatorAsk("Operator ask: sudo systemctl restart gocryptfs", "Run it.\n\nDone when: active.", chief);
+  await l.settled(askTwoRoots);
+  expect(texts(l, chief).at(-1)).toContain("not_operator_channel");
+  expect((await l.comments(chat)).length).toBe(2);
+  expect(await l.events("notice.owner")).toHaveLength(1);
+  await l.q("update core.agents set reports_to = $2 where workspace_id = $1 and id = $3", [l.ws, chief, other]);
+
   // Any other Fleet Steward-filed task gains no route to the owner through chat_post.
   l.replyAs(chief, { events: calls(call("w1", "core__chat_post", {})) }, { events: answer("No.") });
   const otherTask = await l.tx((t) => createTask(t, { title: "Decide for the owner: install gocryptfs", body: "The owner's call.", assignee: { agent: chief }, parent: fix, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));

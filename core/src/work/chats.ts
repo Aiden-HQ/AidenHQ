@@ -56,27 +56,10 @@ export async function recordChatReply(w: Pick<W, "tx" | "ws" | "taskLink">, o: {
   });
 }
 
-// The operator channel is the lead agent's chat: the one agent nobody manages (the operator session reads its chat
-// task). A settler's manager is that lead in the default team; with no such link, a lone enabled non-internal lead.
-async function operatorChannelAgent(w: Pick<W, "tx" | "ws">, settler: AgentId): Promise<AgentId | undefined> {
-  const settlerRow = (await w.tx.query("select reports_to from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, settler])).rows[0];
-  const reportsTo = AgentId.nullable().parse(settlerRow?.reports_to ?? null);
-  if (reportsTo) {
-    let cur: AgentId | null = reportsTo;
-    const seen = new Set<string>();
-    for (let i = 0; cur && i < 20; i++) {
-      if (seen.has(cur)) return undefined;
-      seen.add(cur);
-      const a = z.object({ reports_to: AgentId.nullable(), enabled: z.boolean(), internal: z.boolean() }).optional().parse(
-        (await w.tx.query("select reports_to, enabled, internal from core.agents where workspace_id = $1 and id = $2", [w.ws, cur])).rows[0],
-      );
-      if (!a || !a.enabled || a.internal) return undefined;
-      if (!a.reports_to) return AgentId.parse(cur);
-      cur = a.reports_to;
-    }
-    return undefined;
-  }
-  const { rows } = await w.tx.query("select id from core.agents where workspace_id = $1 and reports_to is null and enabled and not internal and not settler", [w.ws]);
+// The operator channel is the lead agent's chat: the operator session's `tick` and unnamed `ask` read the chat of the
+// sole agent with no manager. Another root means there is no single chat for them to read.
+async function operatorChannelAgent(w: Pick<W, "tx" | "ws">): Promise<AgentId | undefined> {
+  const { rows } = await w.tx.query("select id from core.agents where workspace_id = $1 and reports_to is null", [w.ws]);
   return rows.length === 1 ? AgentId.parse(rows[0].id) : undefined;
 }
 
@@ -113,7 +96,7 @@ export async function postOperatorAsk(w: W, by: { actor: Actor; effect: { key: s
   if (!t) return refuse("not_operator_ask", "only a Fleet Steward-filed Operator ask task can post to the operator channel");
   if (t.assignee_agent_id !== o.agent) return refuse("not_your_task", "only the task's assignee may post its operator ask");
   if (!(await fleetWork(w.tx, w.ws, o.task, o.agent))) return refuse("not_operator_ask", "only Fleet Steward work can post to the operator channel");
-  const lead = await operatorChannelAgent(w, t.settler);
+  const lead = await operatorChannelAgent(w);
   if (!lead || lead !== o.agent) return refuse("not_operator_channel", "only the lead agent (the operator channel's own agent) may post an operator ask there");
   const chat = await quietChatTask(w, lead, by.actor);
   if (!chat) return refuse("agent_off", "the operator channel's agent is turned off");
