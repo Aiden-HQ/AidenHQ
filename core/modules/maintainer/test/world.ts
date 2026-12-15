@@ -1,6 +1,6 @@
 // Loads the real Maintainer beside stand-ins for the modules it names. The github stand-in answers the three trust reads from a
 // table the test sets, so the subscriber's rules are under test, not GitHub's.
-import type { HostWorld } from "../../../test/modhost-world.ts";
+import { holdModule, type HostWorld } from "../../../test/modhost-world.ts";
 import { CHIEF_OF_STAFF, moduleWorld, type Stub } from "../../../test/module-world.ts";
 
 // The stand-in answers by number so a test needs no state: an odd issue number's label event is trusted (13's timeline is too
@@ -90,6 +90,7 @@ settings:
 /** `github`: the github stand-in's source (default GITHUB above); the evals' replay passes one answering from recorded traffic, with the `repos` its `maintainer_repos` setting holds. */
 export async function maintainerWorld(github = GITHUB, repos: unknown[] = REPOS): Promise<HostWorld> {
   const h = await moduleWorld({ module: "maintainer", stubs: STUBS(github) });
+  await holdModule(h, "maintainer");
   const [cur] = await h.core.settings.read(h.ws, [{ kind: "setting", key: "maintainer_repos" }]);
   const saved = await h.core.settings.save(h.ws, { changes: [{ subject: { kind: "setting", key: "maintainer_repos" }, value: { repos }, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
   if ("kind" in saved) throw new Error(`saving maintainer_repos: ${saved.why}`);
