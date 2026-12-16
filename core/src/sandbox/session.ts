@@ -60,7 +60,7 @@ const LIBRARY_SCHEMA = {
           agent: { type: "string", description: "skills: your own key" },
           add: { type: "array", items: { type: "string" }, description: "skills: skill ids (<module>.<name>) to give yourself" },
           remove: { type: "array", items: { type: "string" }, description: "skills: skill ids to take off your list" },
-          key: { type: "string", description: "routine_def: the routine's key; it is saved as <your key>-<key>" },
+          key: { type: "string", description: "routine_def: the routine's key; an existing bare library routine you own is edited in place, while a new routine is saved as <your key>-<key>" },
           routine: { ...ROUTINE_SCHEMA, description: "routine_def: the routine's manifest entry; its agent is you" },
           delete: { type: "boolean", description: "routine_def: true removes your routine" },
         },
@@ -123,7 +123,7 @@ const CODE_TOOLS = [
     access: "destructive",
     fenced: true,
     description:
-      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. It becomes a commit on the instance's local `library` module (a routine your own module already declares is edited in that module) that the AI reviewer reads first (with everything else the module would run that its running pin lacks), and the module is pinned at it once it lands (a change that did not take effect says so).",
+      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. An existing bare library routine you own is edited in place; a new routine is saved as `<your key>-<key>`; a routine your own module already declares is edited in that module. It becomes a commit on the instance's local module that the AI reviewer reads first (with everything else the module would run that its running pin lacks), and the module is pinned at it once it lands (a change that did not take effect says so).",
     schema: LIBRARY_SCHEMA,
   },
   // An agent's own run (ADR 0024) publishes a branch its computer uploaded: `aidenhq publish` in the computer uploads it and calls these.

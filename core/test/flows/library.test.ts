@@ -19,6 +19,8 @@ import { until } from "../until.ts";
 const SKILL = "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n";
 
 const ADD_SKILL = { kind: "skills", add: ["library.owner-taste"] };
+const LIBRARY_HEAD = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n";
+const BARE_LIBRARY = `${LIBRARY_HEAD}routines:\n  inbox-cleanup-2h-weekdays:\n    title: Inbox cleanup\n    agent: ui-reviewer\n    description: Old description\n    schedules:\n      - schedule: '0 9 * * 1-5'\n`;
 const DESIGN = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
 const STALE = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: library\ndescription: The agents' own skills.\n";
 
@@ -99,6 +101,39 @@ test("a routine key with `_` is accepted, and another agent's routine under the 
   const held = await libraryRig({ files: { "modules/library/manifest.yaml": mine.replace("agent: ui-reviewer", "agent: other") } });
   expect(refusal(await held.change({ ...routine, routine: { title: "Y", description: "d" } }))).toBe("bad_routine");
 }, 90_000);
+
+test("an existing bare library routine owned by the caller is edited in place, while a new key is still prefixed", async () => {
+  const r = await libraryRig({ files: { "modules/library/manifest.yaml": BARE_LIBRARY } });
+  const out = await r.change(
+    { kind: "routine_def", key: "inbox-cleanup-2h-weekdays", routine: { title: "Inbox cleanup", description: "Use the new brief.", schedules: [{ schedule: "30 8 * * 1-5" }] } },
+    { kind: "routine_def", key: "weekly-digest", routine: { title: "Weekly digest", description: "Send the weekly digest.", schedules: [{ schedule: "0 9 * * 1" }] } },
+  );
+  expect(out.kind).toBe("ok");
+  expect(await r.manifest()).toMatchObject({
+    routines: {
+      "inbox-cleanup-2h-weekdays": { title: "Inbox cleanup", agent: "ui-reviewer", description: "Use the new brief.", schedules: [{ schedule: "30 8 * * 1-5" }] },
+      "ui-reviewer-weekly-digest": { title: "Weekly digest", agent: "ui-reviewer", description: "Send the weekly digest.", schedules: [{ schedule: "0 9 * * 1" }] },
+    },
+  });
+  expect(await r.at("modules/library/manifest.yaml")).not.toContain("ui-reviewer-inbox-cleanup-2h-weekdays");
+}, 90_000);
+
+test("an existing bare library routine not owned by the caller is refused without changing the manifest", async () => {
+  const foreign = await libraryRig({ files: { "modules/library/manifest.yaml": BARE_LIBRARY.replace("agent: ui-reviewer", "agent: inbox-agent") } });
+  const before = await foreign.at("modules/library/manifest.yaml");
+  const out = await foreign.change({ kind: "routine_def", key: "inbox-cleanup-2h-weekdays", routine: { title: "Inbox cleanup", description: "Change it.", schedules: [{ schedule: "0 9 * * 1-5" }] } });
+  expect(refusal(out)).toBe("bad_routine");
+  expect(out.why).toContain("inbox-agent");
+  expect(await foreign.at("modules/library/manifest.yaml")).toBe(before);
+  expect(before).not.toContain("ui-reviewer-inbox-cleanup-2h-weekdays");
+
+  const malformed = await libraryRig({ files: { "modules/library/manifest.yaml": `${LIBRARY_HEAD}routines:\n  inbox-cleanup-2h-weekdays: null\n` } });
+  const was = await malformed.at("modules/library/manifest.yaml");
+  const bad = await malformed.change({ kind: "routine_def", key: "inbox-cleanup-2h-weekdays", routine: { title: "Inbox cleanup", description: "Change it.", schedules: [{ schedule: "0 9 * * 1-5" }] } });
+  expect(refusal(bad)).toBe("bad_routine");
+  expect(await malformed.at("modules/library/manifest.yaml")).toBe(was);
+  expect(was).not.toContain("ui-reviewer-inbox-cleanup-2h-weekdays");
+}, 120_000);
 
 const refused: { title: string; changes: unknown[]; code: string; files?: Record<string, string | Uint8Array>; exec?: string[] }[] = [
   { title: "another agent's skill list", changes: [{ kind: "skills", agent: "someone-else", add: ["library.a"] }], code: "not_yourself" },

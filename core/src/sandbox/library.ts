@@ -100,11 +100,15 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
       else delete added[caller.key];
       lines.push(`skills for ${caller.key}`);
     } else {
-      const full = `${caller.key}-${ch.key}`;
+      const bare = Object.hasOwn(routines, ch.key);
+      const full = bare ? ch.key : `${caller.key}-${ch.key}`;
       const had = routines[full];
       if ((ch.delete === true) === (ch.routine !== undefined)) return refuse("bad_routine", "routine_def: a routine, or delete: true");
-      // A routine key another agent holds is that agent's, to update or to delete (hyphens make joined keys ambiguous).
-      if (had !== undefined && !(isMap(had) && had.agent === caller.key)) return refuse("bad_routine", `routine ${full} belongs to ${String(isMap(had) ? had.agent : "another agent")}`);
+      // An existing bare library key is edited in place; otherwise the caller's joined `<agent>-<key>` is the target.
+      if ((bare || had !== undefined) && !(isMap(had) && had.agent === caller.key)) {
+        const owner = isMap(had) && had.agent !== undefined ? String(had.agent) : "another agent";
+        return refuse("bad_routine", `routine ${full} belongs to ${owner}`);
+      }
       if (ch.delete) {
         if (had === undefined) return refuse("bad_routine", `there is no routine ${full}`);
         delete routines[full];
