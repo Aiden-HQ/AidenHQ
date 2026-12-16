@@ -34,6 +34,7 @@ export default { tools: { google_workspace: {
     if (a.id === "doc-1") return a.offset === 0
       ? { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(0, half), truncated: true, next_offset: half }
       : { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(half), truncated: false };
+    if (a.id === "doc-ist") return { file: { ...file("doc-ist", "Atlas (2026-06-16 22:29 IST) - Notes by Gemini"), modifiedTime: "2026-06-16T17:10:00.000Z" }, revision: "r1", text: "Atlas notes: Dana Example agreed the launch plan.", truncated: false };
     if (a.id === "doc-rev") {
       revReads++;
       const text = revReads === 1 ? T : T + "\\nSam Owner: I will also draft the press note. (read " + revReads + ")";
