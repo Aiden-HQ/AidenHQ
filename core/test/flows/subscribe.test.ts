@@ -1618,16 +1618,19 @@ test("another module's routine does not adopt a standing task by title", () =>
     expect(after).not.toBe(before);
   }));
 
-test("Day 0 history never wakes an event routine, while a live event does and a module subscription still hears both", () =>
+test("Day 0 history wakes only a history routine, while a live event wakes both and a module subscription hears both", () =>
   run(async (s) => {
     const r = await routine(s, "calendar", "aria.calendar-replies");
+    const historian = await routine(s, "historian", "inbox-zero.inbox-zero", { history: true });
     await s.sub();
     await s.send({ id: "old", text: "invoice from last week", day0: true });
     await s.w.core.pass();
     expect(await r.task()).toBeNull();
+    expect(await routineIds(s, await historian.task())).toEqual(["old"]);
     await s.send({ id: "new", text: "invoice reply" });
     await s.w.core.pass();
     expect(await routineIds(s, await r.task())).toEqual(["new"]);
+    expect(await routineIds(s, await historian.task())).toEqual(["old", "new"]);
     expect(s.handled.flat().map((e) => e.sourceId)).toEqual(["old", "new"]);
   }));
 
