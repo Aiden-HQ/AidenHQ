@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { argsDigest } from "@aidenhq/core-sdk";
-import { append, pagedSince } from "../events/index.ts";
+import { append, LOG_DAYS, pagedSince } from "../events/index.ts";
 import { AGENT_FAILED, onceEvery, type WorkspaceId, log } from "../kinds/index.ts";
 import { CAP_REFUSAL } from "../policy/index.ts";
 import { singleFlight } from "../proc/index.ts";
@@ -25,6 +25,8 @@ import type { OwnerNotice } from "./review.ts";
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
 
 const DAY_MS = 86_400_000;
+/** Keep pre-migration rows whose filing outcome may still be in the event log. */
+const EVENT_LOG_MS = LOG_DAYS * DAY_MS;
 /** Matches the github module's seven-day cleanup of its recorded upgrade-problem retries. */
 const RETRY_WINDOW_MS = 7 * DAY_MS;
 /** How often the check runs while a release is in its first day. */
@@ -289,7 +291,9 @@ const Pending = z.object({ release: z.string(), fingerprints: z.array(z.string()
 export function upgradeProblems(d: ProblemDeps) {
   const due = onceEvery(PASS_MS, () => d.now().getTime());
   const q = async (sql: string, params: unknown[]) => (await d.store.pool.query(sql, params)).rows;
-  const hasFiling = `(p.filing_digest is not null or exists (
+  // A pre-migration row has no digest; an absent outcome only proves it was never filed while the event log would still
+  // hold it, so recent rows count while older ones may have been filed before their outcome was pruned.
+  const hasFiling = `(p.filing_digest is not null or p.at > $4 or exists (
     select 1 from events.log e
      where e.workspace_id = p.workspace_id and e.kind = 'call.outcome' and e.position > p.position
        and e.body->>'ref' = p.fingerprint and e.body->>'connection' = 'github' and e.body->>'tool' = 'github_product_issue'
@@ -599,7 +603,7 @@ export function upgradeProblems(d: ProblemDeps) {
       `select p.scope, p.fingerprint, p.body, p.at, p.position, p.retry_seen, p.filing_digest, p.filed from core.upgrade_problems p
         where p.workspace_id = $1 and p.scope = $2 and p.fingerprint = any($3::text[]) and ${hasFiling}
         order by p.at, p.fingerprint`,
-      [d.ws, release, wanted],
+      [d.ws, release, wanted, new Date(now.getTime() - EVENT_LOG_MS)],
     );
     const { evaluated, pending, active } = await observe(rows, now);
     const dropped = evaluated.filter((row) => row.retry && row.fresh && active).map((row) => String(row.fingerprint));
@@ -649,7 +653,7 @@ export function upgradeProblems(d: ProblemDeps) {
       `select p.scope, p.fingerprint, p.body, p.at, p.position, p.notice_revision, p.retry_seen, p.filing_digest, p.filed from core.upgrade_problems p
         where p.workspace_id = $1 and p.scope = $2 and not p.told and p.at <= $3 and ${hasFiling}
        order by p.at, p.fingerprint`,
-      [d.ws, scope, new Date(now.getTime() - FILE_WAIT_MS)],
+      [d.ws, scope, new Date(now.getTime() - FILE_WAIT_MS), new Date(now.getTime() - EVENT_LOG_MS)],
     );
     if (!rows.length) return;
     const { evaluated, pending, active } = await observe(rows, now);

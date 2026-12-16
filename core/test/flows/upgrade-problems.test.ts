@@ -556,6 +556,54 @@ test("a legacy problem with no retained filing outcome does not trigger a duplic
   expect(await w.q("select 1 from events.log where kind = 'notice.owner' and body->>'kind' = 'info'")).toHaveLength(0);
 }, 60_000);
 
+test("a pre-migration problem without an outcome gets its fallback link and backfills its digest", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, params = []) => (await w.db.owner.pool.query(sql, params)).rows;
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected')", [w.ws]);
+  await opened(owner);
+  const fingerprint = "product-bug:upgrade-module-kit-pre-migration";
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit-pre-migration', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws]);
+  await owner(
+    "insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at, position) values ($1, $2, $3, $4, now() - interval '11 minutes', 0)",
+    [w.ws, RELEASE, fingerprint, JSON.stringify({ fingerprint, module: "kit-pre-migration", title: "Upgrade: kit-pre-migration", text: "after updating", reproduction: "r", log: "l", product: PRODUCT })],
+  );
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "AidenHQ/AidenHQ", now: () => new Date() });
+  await check.run(RELEASE, PRODUCT);
+  expect(await owner("select filing_digest from core.upgrade_problems where workspace_id = $1 and scope = $2 and fingerprint = $3", [w.ws, RELEASE, fingerprint])).toEqual([{ filing_digest: expect.any(String) }]);
+  const notice = (await w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'"))[0];
+  const text = decodeURIComponent(String((notice?.body as { text?: string } | undefined)?.text ?? ""));
+  expect(text).toContain(`Fingerprint: ${fingerprint}`);
+  expect(text).toContain("the filing hasn't reported an outcome yet");
+}, 60_000);
+
+test("a held notice for a pre-migration problem without an outcome still revalidates", async () => {
+  let upgrade: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({
+    upgradeReview: (x) => {
+      upgrade = upgradeProblems({ store: x.store, ws: x.ws, owner: ownerNotice(x.store, x.ws, "info"), repo: () => "AidenHQ/AidenHQ", now: x.now });
+      return upgrade.revalidateNotice;
+    },
+  });
+  close = g.close;
+  const w = g.h;
+  const check = upgrade!;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  const fingerprint = "product-bug:upgrade-module-kit-legacy-held";
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit-legacy-held', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws]);
+  await owner(
+    "insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at, position) values ($1, $2, $3, $4, now() - interval '11 minutes', 0)",
+    [w.ws, RELEASE, fingerprint, JSON.stringify({ fingerprint, module: "kit-legacy-held", title: "Upgrade: kit-legacy-held", text: "legacy", reproduction: "r", log: "l", product: PRODUCT, baseline: [] })],
+  );
+  const revalidated = await check.revalidateNotice({ subject: `upgrade-problems:${JSON.stringify([RELEASE, fingerprint])}`, source: "core:notice:upgrade-problems:test", text: "" });
+  expect(revalidated && "text" in revalidated).toBe(true);
+  const text = revalidated && "text" in revalidated ? decodeURIComponent(revalidated.text) : "";
+  expect(text).toContain(`Fingerprint: ${fingerprint}`);
+  expect(await owner("select filing_digest from core.upgrade_problems where workspace_id = $1 and scope = $2 and fingerprint = $3", [w.ws, RELEASE, fingerprint])).toEqual([{ filing_digest: expect.any(String) }]);
+}, 60_000);
+
 test("the owner fallback says GitHub isn't connected only when it is not connected", async () => {
   const w = await world();
   close = w.close;
