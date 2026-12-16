@@ -407,6 +407,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const renewal = r.signIn && healthOf(answer.status) === "rejected" ? await renewOn401(d.credentials, r.signIn.connection, r.signIn.sent, startedAt) : undefined;
       // Not renewed for an outage of the token endpoint: a failure the module retries, never a sign-in it must ask for.
       if (renewal && "outage" in renewal) throw new Error(`the vendor refused the sign-in and it can't be renewed now: ${renewal.outage}`);
+      // A refused renewal proves the sign-in is dead: the module still gets its 401, and a failed probe reports the refusal.
+      if (renewal && "refused" in renewal) call.unauthorized = true;
       const renewed = renewal && "sent" in renewal ? renewal.sent : undefined;
       if (r.signIn && renewed) {
         // The replacement for the same account the request went as; a path token sits in the path, so that request is made again.

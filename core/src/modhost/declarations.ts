@@ -11,7 +11,7 @@ import { AgentModels } from "../models/index.ts";
 import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
 import type { Tx } from "../store/index.ts";
-import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
+import { readTeams, refreshStandingTask, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import { TIER, type LoadedModule } from "./module.ts";
 import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 
@@ -246,6 +246,8 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
 const routineNeeds = (listed: readonly string[] | undefined): string[] => (listed ?? []).filter((raw) => !optional(raw));
 
 const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
+// A previous template may name a shape the current schema has since changed: only its title and body matter here.
+const FiledTemplate = z.object({ title: z.string(), body: z.string().default("") });
 
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
@@ -437,6 +439,9 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     for (const [i, line] of lines.entries()) {
       const key = i === 0 ? `${m.name}.${rkey}` : `${m.name}.${rkey}#${i + 1}`;
       const first = i === 0;
+      const prev = first
+        ? FiledTemplate.safeParse((await tx.query("select task_template from core.schedules where workspace_id = $1 and module = $2 and key = $3", [ws, m.name, key])).rows[0]?.task_template)
+        : undefined;
       const next = nextSlot(line.cron, line.tz, o.now());
       const up = await tx.query(
         `insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, needs, after_connect, after_setup, trial, paused)
@@ -454,6 +459,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       if (first && event) {
         await syncRoutineSubscription(tx, ws, { routine: key, agent: AgentId.parse(agentId), filter: event.filter, schedule: row.id, ...(event.history ? { history: true } : {}) });
       }
+      if (prev?.success) await refreshStandingTask(tx, ws, { routine: key, schedule: row.id, prev: prev.data, next: { title: r.title, body: r.description } });
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
       const rezoned = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, line.tz)) === "written" && row.tz !== line.tz;
       if (tools) await narrowOpen(c, row.id, tools, !man.recipe);

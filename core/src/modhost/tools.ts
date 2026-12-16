@@ -50,7 +50,7 @@ type ToolHost = {
   ports: ToolPorts;
   // A read module code makes as its caller: prepared and capped like an agent's, within the caller's own call.
   // `parent` absent: a read on its own (a sign-in's probe), bounded by the connection's timeout, or by `own` (a recheck's deadline and end).
-  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number }): Promise<ToolResult>;
+  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number; probe?: true }): Promise<ToolResult>;
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
   // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
@@ -78,7 +78,8 @@ const Declared = z.record(z.string(), z.record(z.string(), z.object({ descriptio
 const said = (r: ToolResult): string | undefined => (r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : undefined);
 
 
-const invokeFailure = (r: Exclude<InvokeResult, { ok: true }>): ToolResult => (r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why, ...(r.retryAt === undefined ? {} : { retryAt: r.retryAt }) });
+const invokeFailure = (r: Exclude<InvokeResult, { ok: true }>): ToolResult =>
+  r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why, ...(r.unauthorized ? { unauthorized: true as const } : {}), ...(r.retryAt === undefined ? {} : { retryAt: r.retryAt }) };
 
 /** The text an MCP tool result carries: its text parts, and anything else as JSON. */
 export function mcpText(result: unknown): string {
@@ -168,7 +169,7 @@ const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties
 // A deadline and a signal for one call and every stage of it: a module's own call bounds a read it makes, and ending
 // that call ends the read at whatever stage it is in.
 // `observedAt`: when a check whose probe this read is began, so what the exchange shows is ordered with the check's own report.
-type Bounds = { deadline: number; signal: AbortSignal; observedAt?: number };
+type Bounds = { deadline: number; signal: AbortSignal; observedAt?: number; probe?: true };
 
 /** An MCP server's complete tools/list, page by page (at most 50); undefined when it can't be had whole, so a partial
  *  list never counts as the vendor's. */
@@ -220,7 +221,8 @@ export function createToolHost(d: Deps): ToolHost {
     // An agent never presses the owner's setup action; the executor holds the same line for every other origin.
     if (ref && ownerOnly(o.m, c.connection, c.tool)) return refuse("owner_only", `${c.connection}.${c.tool} is the owner's own setup action`);
     if (typeof rows[0].drift === "string") return refuse("tool_disabled", rows[0].drift);
-    if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it on ${CONNECTIONS_PAGE}`);
+    // A sign-in check's health probe tests a stored needs_connect row; every other read waits for a reconnect.
+    if (rows[0].status === "needs_connect" && b?.probe !== true) return refuse("not_connected", `${c.connection} is not connected: connect it on ${CONNECTIONS_PAGE}`);
     let args = c.args;
     let account: string | undefined;
     // A connection that sends a secret map's entries has its account pinned by the module's own hook from who is asking: an
@@ -335,7 +337,10 @@ export function createToolHost(d: Deps): ToolHost {
     const first = each[0]?.r;
     if (first?.kind === "refused" && each.every((e) => e.r.kind === "refused" && e.r.code === first.code)) return first;
     // No account answering is a failure, so a check reading the sweep never takes all-failed as healthy.
-    if (each.every((e) => e.r.kind !== "ok")) return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${said(r) ?? "unknown"}`).join("; ") };
+    if (each.every((e) => e.r.kind !== "ok")) {
+      const unauthorized = each.every((e) => e.r.kind === "failed" && e.r.unauthorized === true);
+      return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${said(r) ?? "unknown"}`).join("; "), ...(unauthorized ? { unauthorized: true as const } : {}) };
+    }
     const rows = each.map(({ account, r }) => (r.kind === "ok" ? { account, result: r.result } : { account, error: said(r) ?? "the answer is unknown" }));
     // Every account keeps its label and a way to continue: past the model's share, an account's answer is replaced by how
     // to read it alone, never cut off with the accounts after it.
@@ -365,7 +370,7 @@ export function createToolHost(d: Deps): ToolHost {
     let { r, status } = await get(cred.headers);
     if (status === 401 && cred.account !== undefined && cred.value !== undefined) {
       const renewal = await renewOn401(d.credentials, connection, { headers: cred.headers, account: cred.account, value: cred.value }, startedAt);
-      if (!("sent" in renewal)) return r;
+      if (!("sent" in renewal)) return "refused" in renewal && r.kind === "failed" ? { ...r, unauthorized: true } : r;
       ({ r, status } = await get(renewal.sent.headers));
       if (status === 401) await d.credentials.observe?.(connection, "unavailable", startedAt, "the API refused a renewed sign-in (401)", cred.account);
     }
@@ -527,8 +532,8 @@ export function createToolHost(d: Deps): ToolHost {
 
   // A read module code makes lives within its caller's call: never started after it, ended the moment it ends.
   // With no caller (a sign-in's probe), the read runs on its own with the connection's timeout.
-  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number }): Promise<ToolResult> => {
-    if (!parent) return readIn(ref, c, own ? { deadline: Date.now() + (own.timeoutMs ?? timeoutOf(c.connection)), signal: own.signal ?? new AbortController().signal, ...(own.observedAt === undefined ? {} : { observedAt: own.observedAt }) } : undefined, by);
+  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number; probe?: true }): Promise<ToolResult> => {
+    if (!parent) return readIn(ref, c, own ? { deadline: Date.now() + (own.timeoutMs ?? timeoutOf(c.connection)), signal: own.signal ?? new AbortController().signal, ...(own.observedAt === undefined ? {} : { observedAt: own.observedAt }), ...(own.probe === true ? { probe: true as const } : {}) } : undefined, by);
     if (parent.ended || Date.now() >= parent.deadline) return cancelled();
     const stop = new AbortController();
     const hook = () => stop.abort();

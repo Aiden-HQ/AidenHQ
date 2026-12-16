@@ -855,7 +855,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.deviceWaitMs ? { deviceWaitMs: o.deviceWaitMs } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args, bounds) => toolHost.readFor(undefined, { connection, tool, args }, undefined, undefined, bounds),
-    ping: (connection, bounds) => mcp.request(connection, "default", "tools/list", {}, { write: false, ...bounds }).then((r) => r.kind === "ok" || r.kind === "rpc_error"),
+    ping: (connection, bounds) =>
+      mcp.request(connection, "default", "tools/list", {}, { write: false, ...bounds }).then((r) =>
+        r.kind === "ok" || r.kind === "rpc_error" ? "ok" : (r.kind === "http" && r.status === 401) || (r.kind === "not_sent" && r.unauthorized === true) ? "refused" : "unavailable",
+      ),
     setting: (module, key) => declaredSetting.get(module, key),
     saveSecret: (module, name, value) => secrets.ownerSave(module, name, value, { issued: true }),
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),

@@ -24,12 +24,19 @@ export type HarnessOpts = {
   // The turn's agent-message text as it streams, for the kernel's live preview; never kept.
   delta?(text: string): void;
 };
-/** `poll` answers the comments not yet read, held open a while for one to arrive; `read` says which the turn has read. */
-export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: string }[]>; read(ids: string[]): Promise<void> };
+/** `poll` answers the comments not yet read, held open a while for one to arrive; `read` says which the turn has read; `rotated` says the resumed thread was replaced by a fresh one. */
+export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: string }[]>; read(ids: string[]): Promise<void>; rotated(): Promise<void> };
 // `steps`: the work a Codex turn did in its box (commands, file changes, web searches), never its MCP calls (the kernel counts those).
 // `resetAt`: when the plan limit a failed Claude Code turn met resets.
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string };
+// `contextOverflow`: the harness classified a failed turn as terminal context-window exhaustion (never a retryable notification):
+// the agent may start a fresh thread, and a failure that keeps the session despite overflow wording does not set it.
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
+
+// A model refusing a thread because it no longer fits its context window: Codex's `contextWindowExceeded`, the provider code
+// `context_length_exceeded`, or maximum-context wording. Generic request and transient failures do not match.
+const CONTEXT_OVERFLOW = /context(?:_|-|\s)*(?:window|length)(?:_|-|\s)*(?:limit(?:_|-|\s)*)?exceed(?:ed|s)?|ran out of room in the model'?s context window|prompt is too long|(?:maximum|max)[\s-]+context[\s-]+(?:length|window)|prompt exceeded the maximum context budget|exceed(?:ed|s)?\s+(?:(?:a|the|this)\s+)?(?:model'?s\s+|model\s+)?context[\s-]+(?:window|length)/i;
+export const contextOverflow = (said: string): boolean => CONTEXT_OVERFLOW.test(said);
 
 // An adapter writes the session id here the moment it knows it, so the next run on the volume resumes the thread.
 const SESSION_FILE = "aidenhq-session";
