@@ -199,7 +199,7 @@ test("a resumed thread that ran out of room reruns once fresh with the full prom
   const seed = fakeHarness();
   const first = await agentRun(agentSpec(), b, seed.harness);
   const overflow = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
-  const rerun = fakeHarness([(o) => ({ exit: "failed", final: overflow, session: o.resume, steps: 2, commands: [{ cmd: "npm test", at: new Date().toISOString(), ms: 120, exit: 0 }] })]);
+  const rerun = fakeHarness([(o) => ({ exit: "failed", final: overflow, session: o.resume, contextOverflow: true, steps: 2, commands: [{ cmd: "npm test", at: new Date().toISOString(), ms: 120, exit: 0 }] })]);
   const retried = await agentRun(agentSpec(), b, rerun.harness);
   expect(rerun.calls.map((c) => [c.resume !== null, c.prompt])).toEqual([[true, "short"], [false, "FULL"]]);
   expect(retried).toMatchObject({ exit: "done", final: "said", steps: 2 });
@@ -217,8 +217,8 @@ test("a resumed thread that ran out of room reruns once fresh with the full prom
 
   // Both attempts overflowing ends the run: no third attempt and no session comes back.
   const twice = fakeHarness([
-    (o) => ({ exit: "failed", final: overflow, session: o.resume }),
-    () => ({ exit: "failed", final: overflow, session: "thread-fresh" }),
+    (o) => ({ exit: "failed", final: overflow, session: o.resume, contextOverflow: true }),
+    () => ({ exit: "failed", final: overflow, session: "thread-fresh", contextOverflow: true }),
   ]);
   const stopped = await agentRun(agentSpec(), b, twice.harness);
   expect(twice.calls.map((c) => c.resume !== null)).toEqual([true, false]);
@@ -232,24 +232,73 @@ test("a fresh retry after context overflow sees the comments the interrupted tur
   const first = await agentRun(agentSpec(), b, seed.harness);
   const overflow = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
   const calls: { resume: string | null; prompt: string }[] = [];
-  const inbox: Inbox = { poll: async () => [{ id: "c1", text: "Also check staging." }], read: async () => {} };
+  const events: string[] = [];
+  const inbox: Inbox = { poll: async () => [{ id: "c1", text: "Also check staging." }], read: async () => {}, rotated: async () => void events.push("rotated") };
   const harness: Harness = {
     name: "codex",
     async run(_spec, o) {
       calls.push({ resume: o.resume, prompt: o.prompt });
+      events.push(`attempt:${o.resume !== null}`);
       if (calls.length === 1) {
         const got = (await o.inbox?.poll(new AbortController().signal)) ?? [];
         await o.inbox?.read(got.map((c) => c.id));
-        return { exit: "failed", final: overflow, session: o.resume };
+        return { exit: "failed", final: overflow, session: o.resume, contextOverflow: true };
       }
       return { exit: "done", final: "said", session: "thread-fresh" };
     },
   };
   const result = await runAgent(agentSpec(), { ...b, token: "tok", harness, deadline: new Date(Date.now() + 30_000), abort: new AbortController().signal, progress() {}, log() {}, bundle, inbox });
   expect(calls.map((c) => c.resume)).toEqual([first.harnessSession, null]);
+  expect(events).toEqual(["attempt:true", "rotated", "attempt:false"]);
   expect(calls[1]?.prompt).toContain("FULL");
   expect(calls[1]?.prompt).toContain("Also check staging.");
   expect(result).toMatchObject({ exit: "done", final: "said" });
+});
+
+test("a resumed spec whose volume has no session tells the kernel it rotated before the fresh thread starts", async () => {
+  const b = box();
+  const events: string[] = [];
+  const inbox: Inbox = { poll: async () => [], read: async () => {}, rotated: async () => void events.push("rotated") };
+  const harness: Harness = {
+    name: "codex",
+    async run(_spec, o) {
+      events.push(`attempt:${o.resume !== null}`);
+      return { exit: "done", final: "said", session: "thread-new" };
+    },
+  };
+  await runAgent(agentSpec(), { ...b, token: "tok", harness, deadline: new Date(Date.now() + 30_000), abort: new AbortController().signal, progress() {}, log() {}, bundle, inbox });
+  expect(events).toEqual(["rotated", "attempt:false"]);
+});
+
+test("a retryable context-window notification that ends the process keeps the thread and does not rotate", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  mkdirSync(home, { recursive: true });
+  saveSession(home, "thr-1");
+  const saved = { path: process.env.PATH, mode: process.env.FAKE_CODEX_MODE };
+  process.env.PATH = `${fakeBin}:${saved.path}`;
+  process.env.FAKE_CODEX_MODE = "context-overflow-retryable";
+  let rotated = 0;
+  const inbox: Inbox = {
+    poll: (signal) => new Promise((ok) => (signal.aborted ? ok([]) : (signal.addEventListener("abort", () => ok([]), { once: true }), void setTimeout(() => ok([]), 1_000)))),
+    read: async () => {},
+    rotated: async () => void rotated++,
+  };
+  try {
+    const result = await runAgent(agentSpec({ kernelUrl: KERNEL }), {
+      ...b, token: "tok", harness: codex, deadline: new Date(Date.now() + 30_000), abort: new AbortController().signal,
+      progress() {}, log() {}, bundle: async () => {}, inbox,
+    });
+    expect(rotated).toBe(0);
+    expect(result).toMatchObject({ exit: "harness_failed", harnessSession: "thr-1" });
+    expect(result.why).toContain("contextWindowExceeded");
+    expect(loadSession(home)).toBe("thr-1");
+  } finally {
+    if (saved.path === undefined) delete process.env.PATH;
+    else process.env.PATH = saved.path;
+    if (saved.mode === undefined) delete process.env.FAKE_CODEX_MODE;
+    else process.env.FAKE_CODEX_MODE = saved.mode;
+  }
 });
 
 test("a plan run or a fresh thread that overflows clears the thread without a second process", async () => {
@@ -259,13 +308,13 @@ test("a plan run or a fresh thread that overflows clears the thread without a se
   // A plan session on a resumed thread clears the thread for the next attempt instead of spending its whole budget again.
   mkdirSync(home, { recursive: true });
   saveSession(home, "claude-thread");
-  const plan = fakeHarness([(o) => ({ exit: "failed", final: overflow, session: o.resume })]);
+  const plan = fakeHarness([(o) => ({ exit: "failed", final: overflow, session: o.resume, contextOverflow: true })]);
   const planFailed = await agentRun(agentSpec({ harness: "claude", plan: { budgetUsd: 5 } }), b, plan.harness);
   expect(plan.calls.map((c) => c.resume)).toEqual(["claude-thread"]);
   expect(planFailed).toMatchObject({ exit: "harness_failed", why: overflow, harnessSession: null });
   expect(loadSession(home)).toBeNull();
   // A fresh thread that overflows also leaves no session for the next run to resume.
-  const fresh = fakeHarness([() => ({ exit: "failed", final: overflow, session: "claude-fresh" })]);
+  const fresh = fakeHarness([() => ({ exit: "failed", final: overflow, session: "claude-fresh", contextOverflow: true })]);
   const freshFailed = await agentRun(agentSpec({ harness: "claude", plan: { budgetUsd: 5 } }), b, fresh.harness);
   expect(fresh.calls).toHaveLength(1);
   expect(freshFailed).toMatchObject({ exit: "harness_failed", why: overflow, harnessSession: null });
@@ -418,6 +467,7 @@ function scripted(batches: ({ id: string; text: string }[] | Error)[]) {
     async read(ids) {
       acked.push(ids);
     },
+    async rotated() {},
   };
   return { inbox, acked, polls };
 }
@@ -511,6 +561,7 @@ test("the run records what the turn read, across reconnects, and polls the kerne
       if (u.pathname === "/mcp") return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
       if (u.pathname === "/input") return Response.json({ comments: seen.filter((s) => s.url.startsWith("GET /input")).length === 1 ? [{ id: "c1", text: "hello" }] : [] });
       if (u.pathname === "/input/ack") return Response.json({ read: 1 });
+      if (u.pathname === "/input/rotated") return Response.json({ rotated: true });
       return new Response("no", { status: 404 });
     },
   });
@@ -522,6 +573,7 @@ test("the run records what the turn read, across reconnects, and polls the kerne
       async run(_s, o) {
         const got = await o.inbox?.poll(new AbortController().signal);
         await o.inbox?.read((got ?? []).map((c) => c.id));
+        await o.inbox?.rotated();
         return { exit: "done", final: "said", session: "t" };
       },
     };
@@ -532,6 +584,7 @@ test("the run records what the turn read, across reconnects, and polls the kerne
     expect(SessionResult.parse(r).steered).toEqual(["c1"]);
     expect(seen.filter((s) => s.url.startsWith("GET /input") || s.url.startsWith("POST /input")).every((s) => s.auth === "Bearer box-token")).toBe(true);
     expect(seen.find((s) => s.url === "POST /input/ack")?.body).toEqual({ ids: ["c1"] });
+    expect(seen.some((s) => s.url === "POST /input/rotated")).toBe(true);
     expect(seen.some((s) => s.url === "GET /input?wait=20")).toBe(true);
   } finally {
     void kernel.stop(true);

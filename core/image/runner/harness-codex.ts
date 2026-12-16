@@ -271,7 +271,7 @@ export const codex: Harness = {
     const failed = (final: string, overflow: boolean): HarnessResult => {
       if (overflow) {
         forgetSession(o.stateDir);
-        return withTimes({ exit: "failed", final: overflowText(final, true), session: null, steps });
+        return withTimes({ exit: "failed", final: overflowText(final, true), session: null, steps, contextOverflow: true });
       }
       return withTimes({ exit: "failed", final, session, steps });
     };

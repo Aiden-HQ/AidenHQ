@@ -58,6 +58,8 @@ export const RunState = z.object({
   answers: z.record(z.string(), z.object({ text: z.string(), isError: z.boolean() })).optional(),
   // The comments the box's turn has read (steered into it mid-run), by generation: the run's work item covers them once the box ends done.
   read: z.object({ gen: z.number().int(), ids: z.array(z.string()) }).optional(),
+  // The generation in which the box replaced its resumed thread with a fresh one: earlier turns' reads are not held by it.
+  rotated: z.number().int().optional(),
   // The run's tool calls, and how many of its latest in a row were answered with an error: a run that ends on a run of
   // failing calls did not get its work done.
   calls: z.number().int().default(0),

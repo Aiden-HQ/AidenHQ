@@ -83,11 +83,16 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
   };
   // What the box's turn has read in a generation: a replacement box starts over, and is handed them again.
   const readIn = (box: { state: RunState } | undefined, gen: number) => (box?.state.read?.gen === gen ? box.state.read.ids : []);
-  // What the run's earlier turns read (a chat's continuation resumes their thread, which holds those words already).
+  // What the run's earlier turns read on the thread this box resumes: only boxes that carried the same harness session. A thread
+  // that rotated (a new session) holds none of an earlier thread's reads.
   const readBefore = async (tx: Tx, c: { ws: string; item: string; sandbox: string }) => {
     const { rows } = await tx.query(
       `select e.run_state from core.sandboxes e, core.sandboxes s
-       where s.workspace_id = $1 and s.id = $3 and e.workspace_id = s.workspace_id and e.work_item = $2 and e.spec->>'mode' = 'agent' and e.created_at < s.created_at`,
+       where s.workspace_id = $1 and s.id = $3 and e.workspace_id = s.workspace_id and e.work_item = $2 and e.spec->>'mode' = 'agent' and e.created_at < s.created_at
+         and e.result->>'harnessSession' is not null
+         and e.result->>'harnessSession' = (select p.result->>'harnessSession' from core.sandboxes p
+           where p.workspace_id = $1 and p.work_item = $2 and p.spec->>'mode' = 'agent' and p.created_at < s.created_at
+             and p.result->>'harnessSession' is not null order by p.created_at desc limit 1)`,
       [c.ws, c.item, c.sandbox],
     );
     return rows.flatMap((r) => RunState.parse(r.run_state ?? {}).read?.ids ?? []);
@@ -96,7 +101,7 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
   // on a fresh thread (the first, or one that rotated) has none of what the earlier turns read.
   const readSoFar = async (tx: Tx, c: { ws: string; item: string; sandbox: string }, gen: number) => {
     const box = await boxOf(tx, c.ws, c.sandbox);
-    return new Set([...readIn(box, gen), ...(box?.fresh ? [] : await readBefore(tx, c))]);
+    return new Set([...readIn(box, gen), ...(box?.fresh || box?.state.rotated === gen ? [] : await readBefore(tx, c))]);
   };
   return {
     async next(c) {
@@ -140,6 +145,18 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
         const next = { ...box.state, read: { gen: c.gen, ids: [...new Set([...readIn(box, c.gen), ...hand])] } };
         await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [c.ws, c.sandbox, JSON.stringify(next)]);
         return hand.length;
+      });
+    },
+    async rotated(c) {
+      return store.tx(async (tx) => {
+        if (!c.item) return undefined;
+        await lock(tx, c);
+        const box = await boxOf(tx, c.ws, c.sandbox, true);
+        if (!box || box.gen !== c.gen || !box.live) return false;
+        if (box.state.rotated !== c.gen) {
+          await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [c.ws, c.sandbox, JSON.stringify({ ...box.state, rotated: c.gen })]);
+        }
+        return true;
       });
     },
     async settle(a, sandbox) {
