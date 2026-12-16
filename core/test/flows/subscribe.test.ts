@@ -1988,9 +1988,9 @@ const asking = async (s: S, wait = "o:reply:q") => {
   return { agent, task };
 };
 const comments = async (s: S, task: TaskId) => (await s.w.q("select body from core.comments where task_id = $1 and kind = 'comment' order by at", [task])).map((r) => r.body as string);
-const outcomes = async (s: S, kind: string) => (await s.w.q("select source, body from events.log where kind = $1 order by position", [kind])).map((r) => ({ source: String(r.source), ...(r.body as { outcome: string; why?: string; position?: string }) }));
+const outcomes = async (s: S, kind: string) => (await s.w.q("select source, body from events.log where kind = $1 order by position", [kind])).map((r) => ({ source: String(r.source), ...(r.body as { outcome: string; why?: string; position?: string; task?: string | null }) }));
 
-test("a button's reply is exact: a question since answered refuses it, where typed words still land as a message", () =>
+test("a button's reply is exact: a question since answered is guarded as stale, where typed words still land as a message", () =>
   run(async (s) => {
     const task = await s.w.task(await s.w.agent("asker2"), { title: "asked once" });
     await s.w.settled(task);
@@ -2000,7 +2000,14 @@ test("a button's reply is exact: a question since answered refuses it, where typ
     await s.send({ id: "t1", text: "tap", owner: true });
     await s.send({ id: "t2", text: "typed", owner: true });
     await drained(s, sub);
-    expect(await s.refused()).toEqual([expect.stringContaining("no longer open")]);
+    expect(await s.refused()).toEqual([]);
+    expect(await outcomes(s, "reply.outcome")).toEqual([
+      { source: "watcher", position: String(await s.position("t1")), task, outcome: "refused", why: expect.stringContaining("no longer open") },
+      { source: "watcher", position: String(await s.position("t2")), task, outcome: "applied" },
+    ]);
+    const told = (await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner'")).map((r) => r.text);
+    expect(told).toEqual([expect.stringMatching(/question is no longer open.*reply wasn't applied/i)]);
+    expect(told.join(" ")).not.toContain("didn't reach its task");
     expect(await comments(s, task)).toEqual(["typed"]);
   }));
 
@@ -2008,10 +2015,14 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
   run(async (s) => {
     const { task } = await asking(s);
     const sub = await s.sub();
-    const replyYes = (e: Delivered) => ({ kind: "reply", position: e.position, task, wait: text(e) === "stale" ? "o:reply:old" : "o:reply:q", body: "yes" });
+    const replyYes = (e: Delivered) => {
+      const t = text(e);
+      return { kind: "reply", position: e.position, task, wait: t === "stale" || t === "exact" ? "o:reply:old" : "o:reply:q", ...(t === "exact" ? { exact: true } : {}), body: "yes" };
+    };
     s.ref.handle = async (events) => events.map(replyYes);
     await s.send({ id: "n1", text: "now" });
     await s.send({ id: "s1", text: "stale", owner: true });
+    await s.send({ id: "e1", text: "exact", owner: true });
     await drained(s, sub);
     expect(await s.refused()).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("waits on the owner's answer to another question")]);
     expect(await s.w.q("select 1 from core.comments where task_id = $1", [task])).toEqual([]);
@@ -2032,17 +2043,22 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
     expect(replies.map((o) => [o.source, o.outcome, o.position])).toEqual([
       ["watcher", "refused", String(await s.position("n1"))],
       ["watcher", "refused", String(await s.position("s1"))],
+      ["watcher", "refused", String(await s.position("e1"))],
       ["other", "refused", String(await s.position("x1"))],
       ["watcher", "applied", String(await s.position("o1"))],
     ]);
     expect(await s.w.q("select 1 from events.log where kind = 'reply.outcome' and actor->>'kind' <> 'system'")).toEqual([]);
     expect(replies[1]?.why).toContain("another question");
+    expect(replies[2]).toMatchObject({ outcome: "refused", why: expect.stringContaining("another question") });
     // The owner hears where they wrote that the stale answer did not land.
-    expect((await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner'")).map((r) => r.text)).toEqual([expect.stringContaining("didn't reach its task")]);
+    expect((await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner'")).map((r) => r.text)).toEqual([
+      expect.stringContaining("didn't reach its task"),
+      expect.stringContaining("question is no longer open"),
+    ]);
     // The owner replaying the event whose reply landed adds no second reply and no second receipt.
     expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("o1"), s.w.owner)).toBeUndefined();
     expect(await s.w.q("select 1 from core.comments where task_id = $1", [task])).toHaveLength(1);
-    expect(await s.w.q("select 1 from events.log where kind = 'reply.outcome'")).toHaveLength(4);
+    expect(await s.w.q("select 1 from events.log where kind = 'reply.outcome'")).toHaveLength(5);
     // Once nothing waits, a reply to the old question still reaches its task, as the owner's word.
     await s.send({ id: "s2", text: "stale", owner: true });
     await drained(s, sub);
