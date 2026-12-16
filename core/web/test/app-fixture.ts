@@ -20,7 +20,7 @@ export const home: Of<typeof C.Home> = {
   since: { position: "0", from: "0", clamped: false, total: 0, items: [] }, team: [],
 };
 const roster: Of<typeof C.RosterAgent>[] = [
-  { id: "a1", key: "chief-of-staff", name: "Aiden", model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, module: null, own: true, title: "", description: "", now: [], lastTask: null, teammate: null, revs: { enabled: 1, max_parallel: 1, models: 1 } },
+  { id: "a1", key: "chief-of-staff", name: "Aiden", model: "m", reportsTo: null, internal: false, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, module: null, own: true, title: "", description: "", now: [], lastTask: null, teammate: null, revs: { enabled: 1, max_parallel: 1, models: 1 } },
 ];
 
 /** Mounts the board at `hash`; `routes` answers first (return undefined to fall through to the defaults). `strict`: under StrictMode, as main.tsx mounts it. */

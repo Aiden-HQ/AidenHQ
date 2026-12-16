@@ -317,8 +317,8 @@ function boardTools(): OwnerTool[] {
           } else {
             const r = await c.call("GET /api/agents");
             if (fail(r)) return r;
-            // The team's lead: the one agent that reports to no one (its chat is made on the first message). Anything else asks for a name.
-            const leads = r.roster.filter((x) => x.reportsTo === null);
+            // The team's lead: the sole enabled, non-internal agent that reports to no one (its chat is made on the first message).
+            const leads = r.roster.filter((x) => x.reportsTo === null && x.state !== "paused" && !x.internal);
             const lead = leads.length === 1 ? leads[0] : undefined;
             if (!lead) return refuse("name_an_agent", "name the agent to ask: `fleet` lists them");
             key = lead.key;

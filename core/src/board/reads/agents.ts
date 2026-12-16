@@ -32,6 +32,7 @@ const Roster = z.object({
   name: z.string(),
   model: z.string(),
   reports_to: z.string().nullable(),
+  internal: z.boolean(),
   enabled: z.boolean(),
   max_parallel: z.number(),
   chat_task: z.string().nullable(),
@@ -60,7 +61,7 @@ const QUEUED = `(select count(*) from core.pending p where p.workspace_id = g.wo
        and not exists (select 1 from core.attempts a where a.workspace_id = p.workspace_id and a.id = p.live_run and a.state = 'running'))`;
 const FAILING = `(select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and ${FAILED("p")})`;
 
-const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.max_parallel, g.chat_task, g.module, g.title, g.description,
+const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.internal, g.enabled, g.max_parallel, g.chat_task, g.module, g.title, g.description,
     (select m.tier from core.modules m where m.workspace_id = g.workspace_id and m.name = g.module) as module_tier,
     (select coalesce(json_agg(json_build_object('id', t.id, 'number', t.number, 'title', t.title) order by r.started_at), '[]'::json)
        from (select a.task_id, a.started_at from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is null order by a.started_at limit 3) r
@@ -113,6 +114,7 @@ export async function roster(tx: Tx, ws: WorkspaceId, only?: string, reg?: Regis
       name: r.name,
       model: r.model,
       reportsTo: r.reports_to,
+      internal: r.internal,
       state,
       ...(state === "failing" && r.last_why ? { stateNote: r.last_why } : {}),
       running: r.running,

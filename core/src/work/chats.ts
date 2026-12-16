@@ -2,6 +2,7 @@ import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { Actor, AgentId, maskOwnerText, ownerSaid, refuse, TaskId, type Refusal, ARMED, OPEN_TASK } from "../kinds/index.ts";
 import { cutTitle } from "../text/index.ts";
+import { leadAgent } from "./lead.ts";
 import { fleetWork } from "./owner-call.ts";
 import { authorityFor, comment, createTask, emit, quietChatTask, type W } from "./tasks.ts";
 
@@ -56,11 +57,10 @@ export async function recordChatReply(w: Pick<W, "tx" | "ws" | "taskLink">, o: {
   });
 }
 
-// The operator channel is the lead agent's chat: the operator session's `tick` and unnamed `ask` read the chat of the
-// sole agent with no manager. Another root means there is no single chat for them to read.
+// The operator channel is the lead agent's chat: tick, unnamed ask and chat_post share the same sole enabled,
+// non-internal root rule. Internal identities and disabled roots never count.
 async function operatorChannelAgent(w: Pick<W, "tx" | "ws">): Promise<AgentId | undefined> {
-  const { rows } = await w.tx.query("select id from core.agents where workspace_id = $1 and reports_to is null", [w.ws]);
-  return rows.length === 1 ? AgentId.parse(rows[0].id) : undefined;
+  return leadAgent(w.tx, w.ws);
 }
 
 type OperatorAskPosted = { chat: TaskId; number: number; relayed: boolean };

@@ -736,7 +736,7 @@ test("work the Steward files for the chief of staff that a decision settles goes
   expect(back.body.reply).toBe("Settled: the owner's decision covers it.");
 }, 30_000);
 
-test("a Fleet Steward-filed Operator ask posts into the chief's chat and relays to its connected channel, while fleet-work owner calls stay gated", async () => {
+test("a Fleet Steward-filed Operator ask posts into the chief's chat past internal and disabled roots, while fleet-work owner calls stay gated", async () => {
   const sent: { connection: string; tool: string; args: Record<string, unknown> }[] = [];
   const executor: Executor = {
     execute: async (c) => {
@@ -753,6 +753,10 @@ test("a Fleet Steward-filed Operator ask posts into the chief's chat and relays 
   const chief = await l.agent("chief-of-staff");
   const steward = await l.agent("fleet-steward", true);
   const other = await l.agent("engineer");
+  const internalRoot = await l.agent("core-box-proof");
+  const disabledRoot = await l.agent("disabled-root");
+  await l.q("update core.agents set internal = true where workspace_id = $1 and id = $2", [l.ws, internalRoot]);
+  await l.q("update core.agents set enabled = false where workspace_id = $1 and id = $2", [l.ws, disabledRoot]);
   await l.q("update core.agents set reports_to = $2 where id in ($1, $3)", [steward, chief, other]);
   await until("the test notice channel loads", async () => (await l!.q("select state from core.modules where workspace_id = $1 and name = 'ping'", [l!.ws]))[0]?.state === "loaded" || undefined, 20_000);
   await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'ping'", [l.ws]);

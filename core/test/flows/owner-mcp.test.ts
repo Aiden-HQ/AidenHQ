@@ -168,6 +168,24 @@ test("ask reaches a teammate before it has a chat", async () => {
   ]);
 });
 
+test("an unnamed ask ignores internal and paused roots", async () => {
+  const x = await plain();
+  const chief = await x.w.agent("chief-of-staff");
+  const internal = await x.w.agent("core-box-proof");
+  const paused = await x.w.agent("paused-root");
+  await x.w.q("update core.agents set internal = true where workspace_id = $1 and id = $2", [x.w.ws, internal]);
+  await x.w.q("update core.agents set enabled = false where workspace_id = $1 and id = $2", [x.w.ws, paused]);
+  x.w.bodies.set(chief, async () => ({ reply: "Yes." }));
+
+  const roster = z.object({ roster: z.array(z.object({ key: z.string(), internal: z.boolean() }).loose()) }).parse((await x.call("GET", "/api/agents")).body).roster;
+  expect(roster.find((agent) => agent.key === "core-box-proof")?.internal).toBe(true);
+
+  const asked = z.object({ chat: z.string(), replied: z.boolean(), reply: z.string().nullable() }).parse(await x.data("ask", { text: "Are you the lead?", wait_seconds: 20 }));
+  const chat = String((await x.w.q("select chat_task from core.agents where workspace_id = $1 and id = $2", [x.w.ws, chief]))[0]?.chat_task);
+  const number = Number((await x.w.q("select number from core.tasks where workspace_id = $1 and id = $2", [x.w.ws, chat]))[0]?.number);
+  expect(asked).toMatchObject({ chat: `T-${number}`, replied: true, reply: "Yes." });
+});
+
 test("attach_file puts the owner's file on the task, and status reads the needs-you rows from an offset", async () => {
   const x = await plain();
   const mine = await created(x, { title: "Design reference", assignee: "me", bucket: "today" });

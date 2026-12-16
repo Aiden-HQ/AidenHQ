@@ -66,6 +66,13 @@ function fitted(v: unknown, first: Record<string, unknown> = {}): string {
   return text;
 }
 
+// Search the values a person can see, never JSON property names such as `internal` that every row carries.
+function valuesText(value: unknown): string {
+  if (Array.isArray(value)) return value.map(valuesText).join(" ");
+  if (value !== null && typeof value === "object") return Object.values(value).map(valuesText).join(" ");
+  return value == null ? "" : String(value);
+}
+
 export const FLEET_HANDLERS = {
   fleet_status: async ({ e, a, store, ws, name }, p) => {
     if (p.cursor !== undefined && p.agent === undefined) return error("bad_args", "cursor pages one agent's runs and traces: pass its `agent` key too");
@@ -173,7 +180,7 @@ export const FLEET_HANDLERS = {
     }
     const all = await read((tx) => fleetCatalog(tx, ws));
     const q = p.query?.toLowerCase();
-    const keep = (rows: unknown[]) => (q ? rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q)) : rows);
+    const keep = (rows: unknown[]) => (q ? rows.filter((r) => valuesText(r).toLowerCase().includes(q)) : rows);
     const sections = p.section ? [p.section] : CATALOG_SECTIONS;
     const catalog = z.record(z.string(), z.array(z.unknown())).parse(all);
     return ok(JSON.stringify(Object.fromEntries(sections.map((s) => [s, keep(catalog[s] ?? [])]))));

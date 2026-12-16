@@ -12,6 +12,7 @@ export { Selector } from "@aidenhq/core-sdk";
 export { HandlerBreach, HandlerRetry, WorkerRestarted, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
 export { resync, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription } from "./subscribe/routines.ts";
 export { postOperatorAsk, settleChat, sideChat, startChat } from "./chats.ts";
+export { leadAgent } from "./lead.ts";
 export { assign, attach, attachOnce, authorityFor, chatTask, close, comment, conversationChat, conversationKey, correct, createAgent, createTask, emit, enqueue, eventConversation, notice, recur, reopen, resumeWait, retry, startsWork, stop, stopRecurring, unblock, tellRequester, waitOn, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 export { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
 export { resumeCapped, resumeInstallLimit } from "./capped.ts";

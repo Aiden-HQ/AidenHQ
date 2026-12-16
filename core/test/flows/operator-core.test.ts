@@ -60,6 +60,10 @@ test("sign in once, then msg posts as the operator and wakes the agent, reopenin
   expect(JSON.parse(readFileSync(join(dir, "tokens.json"), "utf8")).refresh_token).toEqual(expect.any(String));
 
   const chief = await w.agent("chief-of-staff");
+  const internal = await w.agent("core-box-proof");
+  const paused = await w.agent("paused-root");
+  await w.q("update core.agents set internal = true where workspace_id = $1 and id = $2", [w.ws, internal]);
+  await w.q("update core.agents set enabled = false where workspace_id = $1 and id = $2", [w.ws, paused]);
   let n = 0;
   w.bodies.set(chief, async () => ({ reply: `heard ${++n}` }));
   const chatOf = async () => String((await w.q("select chat_task from core.agents where id = $1", [chief]))[0]?.chat_task);
