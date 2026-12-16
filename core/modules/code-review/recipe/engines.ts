@@ -398,8 +398,9 @@ function parseAnchored(line: string): ParsedFinding | undefined {
   const first = SEVERITY_FIRST.exec(rest);
   const firstSeverity = first ? severityOf(first[1]!) : undefined;
   if (first && firstSeverity) {
-    const boldLabel = first[1]!.startsWith("**");
+    const boldLabel = rest.startsWith("**");
     for (const location of locationCandidates(rest, first[0].length, true)) {
+      if (!first[0].includes(":") && !fileLike(location)) continue;
       const c = contextAt(rest, location.end);
       if (boldLabel) {
         // A bold severity label before a dash may be a prefix: when the location after it is itself followed by a severity
@@ -407,7 +408,6 @@ function parseAnchored(line: string): ParsedFinding | undefined {
         const tail = severityTail(rest.slice(c.at));
         if (tail) return { location, severity: tail.severity, context: c.context, text: tail.text };
       }
-      if (!first[0].includes(":") && !fileLike(location)) continue;
       const text = COLON_TEXT.exec(rest.slice(c.at))?.[1]?.trim();
       if (text) return { location, severity: firstSeverity, context: c.context, text };
     }
