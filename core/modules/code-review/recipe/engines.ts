@@ -190,8 +190,19 @@ async function codex({ model, effort, root, base, head, minutes, scratch }: Engi
 
 // ---- claude-code ----
 
-/** The severity words the skill uses, and a table cell holding only one of them. */
+/** The severity words the skill uses. */
 const SEVERITY = /^(important|pre_existing|nit)$/i;
+/** One severity token wrapped in backticks or bold, as the skill writes it after a colon. */
+const WRAPPED_SEVERITY_TOKEN = String.raw`(?:\*\*[A-Za-z_]+\*\*|\x60[A-Za-z_]+\x60)`;
+/** One severity token as the skill writes it, optionally wrapped; severityOf validates it. */
+const SEVERITY_TOKEN = String.raw`(?:${WRAPPED_SEVERITY_TOKEN}|[A-Za-z_]+)`;
+/** Normalize one severity token: trim, unwrap one matching Markdown pair (backticks or `**`), then validate it exactly. */
+function severityOf(token: string): string | undefined {
+  let s = token.trim();
+  if (s.length >= 4 && s.startsWith("**") && s.endsWith("**")) s = s.slice(2, -2);
+  else if (s.length >= 2 && s.startsWith("`") && s.endsWith("`")) s = s.slice(1, -1);
+  return SEVERITY.test(s) ? s.toLowerCase() : undefined;
+}
 /** A markdown table row and a cell holding only `path:line`. */
 const TABLE_ROW = /^\s*\|(.+)\|\s*$/;
 const LOCATION_CELL = /^`?([^\s`:][^`:]*?):(\d+)(?:-\d+)?`?$/;
@@ -218,13 +229,13 @@ const PREFIX = /^(?:#{1,6}\s+|\d+[.)]\s+|[-*+]\s+|\*\*[^*\n]+\*\*\s*[-*+]\s+)\s*
 /** A sibling-level numbered or bulleted list marker, whose located item with no severity is an unreadable finding. */
 const LIST_MARKER = /^(?:\d+[.)]|[-*+])[ \t]+/;
 /** The severity-first form: `important: path:line — text`, `important path:line — text` or `nit — path:line — text`. */
-const SEVERITY_FIRST = /^(important|pre_existing|nit)(?:[ \t]*:[ \t]*|[ \t]+(?:[—–-]+[ \t]*)?|[ \t]*[—–-]+[ \t]+)/i;
-/** `path:line — severity — text`, `path:line — severity: text`, or `path:line — severity` with text below. */
-const DASH_SEVERITY = /^\s*[—–-]+\s*(important|pre_existing|nit)(?:\s*(?:[—–-]+|:)\s*(\S.*)|\s*:?\s*)$/i;
+const SEVERITY_FIRST = new RegExp(`^(${SEVERITY_TOKEN})(?:[ \\t]*:[ \\t]*|[ \\t]+(?:[—–-]+[ \\t]*)?|[ \\t]*[—–-]+[ \\t]+)`);
+/** `path:line — severity — text`, `path:line — severity: text`, `path:line: `wrapped` severity: text`, or a severity with text below. */
+const SEVERITY_TAIL = new RegExp(String.raw`^\s*(?:[—–-]+\s*(${SEVERITY_TOKEN})|:\s*(${WRAPPED_SEVERITY_TOKEN}))(?:\s*(?:[—–-]+|:)\s*(\S.*)|\s*:?\s*)$`);
 /** The text after a severity-first location: `: text` or `— text`. */
 const COLON_TEXT = /^\s*(?:[—–-]+|:)\s*(\S.*)$/;
-/** An anchored bare location followed by a dash and a severity word, even when the rest is malformed. */
-const NEAR_FINDING = /^\s*[—–-]+\s*(?:important|pre_existing|nit)\b/i;
+/** An anchored bare location followed by a separator and a severity word, even when the rest is malformed. */
+const NEAR_FINDING = new RegExp(String.raw`^\s*(?:[—–-]+\s*(${SEVERITY_TOKEN})|:\s*(${WRAPPED_SEVERITY_TOKEN}))`);
 
 interface Located {
   path: string;
@@ -266,6 +277,9 @@ function fenceMask(lines: string[]): boolean[] {
 function withoutPrefixes(line: string): string {
   let rest = line.replace(/^\s+/, "");
   for (;;) {
+    // A bold severity followed by a dash is a severity-first finding, not a bold label before a bulleted line.
+    const bold = /^\*\*([^*\n]+)\*\*\s*[—–-]\s+/.exec(rest);
+    if (bold && severityOf(bold[1]!)) return rest;
     const m = PREFIX.exec(rest);
     if (!m) return rest;
     rest = rest.slice(m[0].length);
@@ -364,24 +378,45 @@ function contextAt(s: string, at: number): { context?: string | undefined; at: n
   return context ? { context, at: open + context.length } : { at };
 }
 
+/** The severity and optional text after a location or its context. */
+function severityTail(tail: string): { severity: string; text?: string | undefined } | undefined {
+  const m = SEVERITY_TAIL.exec(tail);
+  if (!m) return undefined;
+  const severity = severityOf(m[1] ?? m[2] ?? "");
+  return severity ? { severity, text: m[3]?.trim() } : undefined;
+}
+
+/** Whether a tail after a location starts a finding's severity with a malformed remainder. */
+function nearFinding(tail: string): boolean {
+  const m = NEAR_FINDING.exec(tail);
+  return m ? severityOf(m[1] ?? m[2] ?? "") !== undefined : false;
+}
+
 /** A finding line anchored at its start (after layout prefixes): either severity-first or location-first. */
 function parseAnchored(line: string): ParsedFinding | undefined {
   const rest = withoutPrefixes(line);
   const first = SEVERITY_FIRST.exec(rest);
-  if (first) {
-    const colon = first[0].includes(":");
+  const firstSeverity = first ? severityOf(first[1]!) : undefined;
+  if (first && firstSeverity) {
+    const boldLabel = rest.startsWith("**");
     for (const location of locationCandidates(rest, first[0].length, true)) {
-      if (!colon && !fileLike(location)) continue;
+      if (!first[0].includes(":") && !fileLike(location)) continue;
       const c = contextAt(rest, location.end);
+      if (boldLabel) {
+        // A bold severity label before a dash may be a prefix: when the location after it is itself followed by a severity
+        // (`**important** - a.js:10 — important`), the location-first form keeps the explanation below it.
+        const tail = severityTail(rest.slice(c.at));
+        if (tail) return { location, severity: tail.severity, context: c.context, text: tail.text };
+      }
       const text = COLON_TEXT.exec(rest.slice(c.at))?.[1]?.trim();
-      if (text) return { location, severity: first[1]!.toLowerCase(), context: c.context, text };
+      if (text) return { location, severity: firstSeverity, context: c.context, text };
     }
     return undefined;
   }
   for (const location of locationCandidates(rest, 0, true)) {
     const c = contextAt(rest, location.end);
-    const tail = DASH_SEVERITY.exec(rest.slice(c.at));
-    if (tail) return { location, severity: tail[1]!.toLowerCase(), context: c.context, text: tail[2]?.trim() };
+    const tail = severityTail(rest.slice(c.at));
+    if (tail) return { location, severity: tail.severity, context: c.context, text: tail.text };
   }
   return undefined;
 }
@@ -409,9 +444,9 @@ function parseLine(line: string): ParsedFinding | undefined {
   const rest = withoutPrefixes(line);
   for (const location of introLocations(rest)) {
     const c = contextAt(rest, location.end);
-    const tail = DASH_SEVERITY.exec(rest.slice(c.at));
+    const tail = severityTail(rest.slice(c.at));
     if (!tail) continue;
-    return { location, severity: tail[1]!.toLowerCase(), context: c.context, text: tail[2]?.trim() };
+    return { location, severity: tail.severity, context: c.context, text: tail.text };
   }
   return undefined;
 }
@@ -420,7 +455,7 @@ function parseLine(line: string): ParsedFinding | undefined {
 function malformedLine(line: string): boolean {
   const rest = withoutPrefixes(line);
   const first = SEVERITY_FIRST.exec(rest);
-  if (first) {
+  if (first && severityOf(first[1]!)) {
     return locationCandidates(rest, first[0].length, true).some((location) => {
       const c = contextAt(rest, location.end);
       return fileLike(location) && /^\s*(?:[—–-]+|:)?\s*$/.test(rest.slice(c.at));
@@ -428,11 +463,11 @@ function malformedLine(line: string): boolean {
   }
   for (const location of locationCandidates(rest, 0, true)) {
     const c = contextAt(rest, location.end);
-    if (NEAR_FINDING.test(rest.slice(c.at))) return true;
+    if (nearFinding(rest.slice(c.at))) return true;
   }
   for (const location of introLocations(rest)) {
     const c = contextAt(rest, location.end);
-    if (NEAR_FINDING.test(rest.slice(c.at))) return true;
+    if (nearFinding(rest.slice(c.at))) return true;
   }
   return false;
 }
@@ -441,7 +476,8 @@ function malformedLine(line: string): boolean {
 function severitylessListLineMatching(line: string, matches: (location: Located) => boolean): boolean {
   if (!LIST_MARKER.test(line)) return false;
   const rest = withoutPrefixes(line);
-  if (SEVERITY_FIRST.test(rest)) return false;
+  const first = SEVERITY_FIRST.exec(rest);
+  if (first && severityOf(first[1]!)) return false;
   return locationCandidates(rest, 0, true).some((location) => {
     const c = contextAt(rest, location.end);
     return COLON_TEXT.test(rest.slice(c.at)) && matches(location);
@@ -470,12 +506,13 @@ function tableLine(line: string, rel: (p: string) => string): RawFinding | undef
   const cells = row[1]!.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
   const at = cells.findIndex((c) => LOCATION_CELL.test(c));
   if (at < 0) return undefined;
-  const sevAt = cells.findIndex((c, i) => i !== at && SEVERITY.test(c));
+  const severities = cells.map((c) => severityOf(c));
+  const sevAt = severities.findIndex((s, i) => i !== at && s !== undefined);
   if (sevAt < 0) return undefined;
   const why = cells.filter((c, i) => i !== at && i !== sevAt && c).join(" — ");
   if (!why) return undefined;
   const m = LOCATION_CELL.exec(cells[at]!)!;
-  return { severity: cells[sevAt]!.toLowerCase(), path: rel(m[1]!), line: Number(m[2]), title: titleOf(why), why };
+  return { severity: severities[sevAt]!, path: rel(m[1]!), line: Number(m[2]), title: titleOf(why), why };
 }
 
 /** A JSON findings array from the skill's answer. */
@@ -487,7 +524,7 @@ function jsonFindings(source: string, rel: (p: string) => string): EngineResult 
     // as: an untyped JSON value read for the fields this code uses; each is checked where it is used (clean)
     const x = (f ?? {}) as { file?: unknown; line?: unknown; summary?: unknown; failure_scenario?: unknown; severity?: unknown };
     const summary = String(x.summary ?? "");
-    return { severity: String(x.severity ?? "").toLowerCase(), path: rel(String(x.file ?? "")), line: Number(x.line), title: titleOf(summary), why: x.failure_scenario ? `${summary}\n\nFailure scenario: ${String(x.failure_scenario)}` : summary };
+    return { severity: severityOf(String(x.severity ?? "")) ?? "", path: rel(String(x.file ?? "")), line: Number(x.line), title: titleOf(summary), why: x.failure_scenario ? `${summary}\n\nFailure scenario: ${String(x.failure_scenario)}` : summary };
   }) };
 }
 

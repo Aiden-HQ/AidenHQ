@@ -341,6 +341,45 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
     assert.deepEqual(skillFindings(line, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.end_line, f.why]), [want], `captured shape parses: ${line}`);
   }
   assert.equal(skillFindings(scratchShape, (p) => p.startsWith(scratchPrefix) ? p.slice(scratchPrefix.length) : p)?.findings[0]?.path, "core/src/sources/fleet-lists.ts", "a scratch-prefixed absolute path maps repo-relative through rel");
+  // Markdown-wrapped severity tokens are normalized at every severity position; unknown severities and malformed tails stay no review.
+  const reopened = "1. `core/src/work/fleet.ts` (`decodeReviewCursor`, `isAgentReviewCursor`): `important`: the handler's `bad_cursor` check depends on `isAgentReviewCursor` returning false for garbage input.";
+  const wrapped: { line: string; want: [string, string, number, number | undefined, string] }[] = [
+    { line: reopened, want: ["important", "core/src/work/fleet.ts", 1, undefined, "(`decodeReviewCursor`, `isAgentReviewCursor`) the handler's `bad_cursor` check depends on `isAgentReviewCursor` returning false for garbage input."] },
+    { line: "- `core/src/work/fleet.ts` (`isAgentReviewCursor`): `important`: a caret may hide invalid input.", want: ["important", "core/src/work/fleet.ts", 1, undefined, "(`isAgentReviewCursor`) a caret may hide invalid input."] },
+    { line: "core/src/work/fleet.ts:10: **important**: text here.", want: ["important", "core/src/work/fleet.ts", 10, undefined, "text here."] },
+    { line: "core/src/work/fleet.ts:10 — **important**: text here.", want: ["important", "core/src/work/fleet.ts", 10, undefined, "text here."] },
+    { line: "core/src/work/fleet.ts:10 — `important` — text here.", want: ["important", "core/src/work/fleet.ts", 10, undefined, "text here."] },
+    { line: "core/src/work/fleet.ts:10 — **important** — text here.", want: ["important", "core/src/work/fleet.ts", 10, undefined, "text here."] },
+    { line: "`important`: core/src/work/fleet.ts:10 — text here.", want: ["important", "core/src/work/fleet.ts", 10, undefined, "text here."] },
+    { line: "**important**: core/src/work/fleet.ts:10 — text here.", want: ["important", "core/src/work/fleet.ts", 10, undefined, "text here."] },
+    { line: "**important** - core/src/work/fleet.ts:10 — text here.", want: ["important", "core/src/work/fleet.ts", 10, undefined, "text here."] },
+    { line: "**important** + core/src/work/fleet.ts:10 — important — text here.", want: ["important", "core/src/work/fleet.ts", 10, undefined, "text here."] },
+    { line: "core/src/work/fleet.ts:10 — important — text here.", want: ["important", "core/src/work/fleet.ts", 10, undefined, "text here."] },
+  ];
+  for (const { line, want } of wrapped) {
+    assert.deepEqual(skillFindings(line, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.end_line, f.why]), [want], `markdown-wrapped severity parses: ${line}`);
+  }
+  // A bold severity label before a location-first line: the severity after the location stays the finding's, with any
+  // explanation below it kept.
+  const boldLabelAnswer = ["**important** - a.js:10 — important", "The explanation below the location."].join("\n");
+  assert.deepEqual(skillFindings(boldLabelAnswer, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "a.js", 10, "The explanation below the location."]], "a bold severity label before a location-first line keeps the explanation below it");
+  assert.deepEqual(skillFindings("**important** - a.js:10 — important — inline text here.", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "a.js", 10, "inline text here."]], "a bold severity label before a location-first line takes the location's severity");
+  assert.deepEqual(skillFindings("**important** - a.js:10 — `important`\nThe explanation below it.", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "a.js", 10, "The explanation below it."]], "a bold severity label before a wrapped location-first severity keeps the explanation below it");
+  assert.equal(skillFindings("**important** foo — important\nThe explanation below it.", (p) => p), undefined, "a bold severity label with a non-file location is rejected even with a severity tail");
+  assert.equal(skillFindings("**important** note: `important`\nThe explanation below it.", (p) => p), undefined, "a bold severity label with a wrapped tail severity still requires a file-like location");
+  const reopenedAnswer = [reopened, "2. `core/src/work/fleet.ts` (`isAgentReviewCursor`): `important`: a caret may hide invalid input."].join("\n");
+  assert.deepEqual(skillFindings(reopenedAnswer, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line]), [["important", "core/src/work/fleet.ts", 1], ["important", "core/src/work/fleet.ts", 1]], "the reopened numbered answer parses both findings");
+  assert.equal(skillFindings("core/src/work/fleet.ts:10 — bogus — text here.", (p) => p), undefined, "an unknown severity is not a finding");
+  assert.equal(skillFindings("core/src/work/fleet.ts:10 — `bogus` — text here.", (p) => p), undefined, "an unknown backticked severity is not a finding");
+  assert.equal(skillFindings("core/src/work/fleet.ts:10 — **bogus** — text here.", (p) => p), undefined, "an unknown bold severity is not a finding");
+  assert.equal(skillFindings("core/src/work/fleet.ts:10: important: text here.", (p) => p), undefined, "an unwrapped severity after a colon is not a finding");
+  assert.equal(skillFindings("core/src/work/fleet.ts:10 — `important** — text here.", (p) => p), undefined, "a mismatched markdown wrapper on a severity is not a finding");
+  assert.equal(skillFindings("core/src/work/fleet.ts:10 — **`important`** — text here.", (p) => p), undefined, "a double-wrapped severity is not a finding");
+  assert.equal(skillFindings("core/src/work/fleet.ts:10 — `important`", (p) => p), undefined, "a wrapped severity with no finding text is not a finding");
+  assert.equal(skillFindings("core/src/work/fleet.ts:10 — `important` something wrong", (p) => p), undefined, "a malformed wrapped severity tail is not a finding");
+  const malformedWrappedBeside = skillFindings("a.js:2 — important — Off by one.\ncore/src/work/fleet.ts:10 — `important` something wrong", (p) => p);
+  assert.deepEqual(malformedWrappedBeside?.findings.map((f) => [f.path, f.line]), [["a.js", 2]], "a malformed wrapped severity tail is kept beside the readable finding");
+  assert.equal(malformedWrappedBeside?.incomplete, "1 unreadable finding in Claude Code's answer", "a malformed wrapped severity tail marks the answer incomplete");
   assert.deepEqual(skillFindings("nit-handler.ts:12 — important — Wrong default.", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "nit-handler.ts", 12, "Wrong default."]], "a hyphenated filename is not misread as severity-first");
   const noSeverityShape = "1. `core/modules/ship/src/work.ts` (paused branch, `if (cfg.paused) return out.map(...)`): this early return now sits before `delete from due where repo = $1 and number = $2`...";
   assert.equal(skillFindings(noSeverityShape, (p) => p), undefined, "a severity-less numbered location still fails closed");
