@@ -1,7 +1,7 @@
 import { disposition, type Disposition } from "../models/index.ts";
 import type { AgentRunEnd } from "../sandbox/index.ts";
 import type { Unfinished } from "../work/index.ts";
-import type { RunState } from "./codex-tools.ts";
+import { setRunOutcome, type RunState } from "./codex-tools.ts";
 import type { RunEndCode } from "../kinds/index.ts";
 import { checkedNote } from "./dispatch.ts";
 import { head } from "./fence.ts";
@@ -108,11 +108,13 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   return { notice: `**Stopped before finishing:** the agent ended without a reply.${withNote} ${AGAIN}`, failed: end.exit === "done" ? "ended without a reply" : `ended ${end.exit}${end.why ? `: ${head(end.why, 300)}` : ""}`, code: endCode(end.exit), ...close };
 }
 
-export type Carried = Pick<RunState, "close" | "closeNote" | "reported" | "worked" | "reads" | "wrote" | "calls" | "failing" | "looped" | "created"> & { steps: number };
+export type Carried = Pick<RunState, "close" | "closeNote" | "retryLater" | "reported" | "worked" | "reads" | "wrote" | "calls" | "failing" | "looped" | "created"> & { steps: number };
 /** What a run's turns so far did, carried into the next turn's state: a close, its note, a report, work, reads, calls and steps. */
-export const carryOf = (s: RunState, steps: number): Carried => ({ close: s.close, closeNote: s.closeNote, reported: s.reported, worked: s.worked, reads: s.reads, ...(s.wrote ? { wrote: true as const } : {}), calls: s.calls, failing: s.failing, created: s.created, ...(s.looped ? { looped: s.looped } : {}), steps });
+export const carryOf = (s: RunState, steps: number): Carried => ({ close: s.close, closeNote: s.closeNote, retryLater: s.retryLater, reported: s.reported, worked: s.worked, reads: s.reads, ...(s.wrote ? { wrote: true as const } : {}), calls: s.calls, failing: s.failing, created: s.created, ...(s.looped ? { looped: s.looped } : {}), steps });
 /** A turn's own state with what the turns before it carried: the turn's own close wins, the rest adds up. */
 export function mergeRunState(carried: Carried | undefined, own: RunState): RunState {
   if (!carried) return own;
-  return { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}), calls: own.calls + carried.calls, created: own.created + carried.created, failing: own.failing === own.calls ? carried.failing + own.failing : own.failing, ...(own.looped || carried.looped ? { looped: own.looped ?? carried.looped } : {}) };
+  const outcome = own.retryLater !== undefined ? { retryLater: own.retryLater } : own.close !== undefined ? { close: own.close, closeNote: own.closeNote } : carried.retryLater !== undefined ? { retryLater: carried.retryLater } : carried.close !== undefined ? { close: carried.close, closeNote: carried.closeNote } : {};
+  const merged = setRunOutcome({ ...own }, outcome);
+  return { ...merged, reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}), calls: own.calls + carried.calls, created: own.created + carried.created, failing: own.failing === own.calls ? carried.failing + own.failing : own.failing, ...(own.looped || carried.looped ? { looped: own.looped ?? carried.looped } : {}) };
 }

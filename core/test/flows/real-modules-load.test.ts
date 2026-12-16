@@ -284,6 +284,7 @@ describe("on the real modules' boot", () => {
     const Row = z.object({ connection: z.string(), tool: z.string() });
     const tools = (await w.q("select distinct connection, tool from core.tools where workspace_id = $1", [w.ws])).map((r) => Row.parse(r));
     const always = (settler: boolean) => coreTools().filter((t) => !t.granted || (settler && t.settler)).map((t) => `core.${t.view.tool}`);
+    const outcomes = coreTools().filter((t) => t.outcome).map((t) => `core.${t.view.tool}`);
     const vocabulary = new Set([...tools.map((t) => t.tool), ...always(true).map((t) => t.slice(5)), ...LEGACY].filter((n) => n.includes("_")));
     const agents = z
       .array(z.object({ id: z.string(), key: z.string(), handbook: z.string(), skills: z.array(z.string()), settler: z.boolean() }))
@@ -303,7 +304,7 @@ describe("on the real modules' boot", () => {
         .parse(await w.q("select key, task_template from core.schedules where workspace_id = $1 and agent_id = $2", [w.ws, a.id]));
       for (const r of routines) {
         // A scoped routine run is offered what its scope names (plus its outcome tools), whatever the agent holds.
-        const scope = r.task_template.tools ? new Set([...r.task_template.tools, "core.report", "core.task_close"]) : offered;
+        const scope = r.task_template.tools ? new Set([...r.task_template.tools, ...outcomes]) : offered;
         check(`routine ${r.key ?? r.task_template.title}`, `${r.task_template.title}\n${r.task_template.body ?? ""}`, scope);
       }
     }

@@ -25,6 +25,8 @@ type CallOutcome = {
   // A core tool closed this run's own task, with its note; or said this run's reply (a parentless `report`).
   close?: Status;
   closeNote?: string;
+  // A core tool ended this run unfinished with a retry later; its note becomes the attempt's failure reason.
+  retryLater?: string;
   reply?: string;
   images?: string[];
   // The call armed a wake of this task: a reminder, a blocker, a Codex turn's question, or a tool whose answer says `armed: true` (a module's wait).
@@ -102,6 +104,7 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
       output: tool.fenced && !r.error ? fence(fitText(r.text, TOOL_RESULT_MAX), `core.${tool.tool}`) : r.text,
       moved: !r.error,
       ...(r.close ? { close: r.close, ...(r.note !== undefined ? { closeNote: r.note } : {}) } : {}),
+      ...(r.retryLater !== undefined ? { retryLater: r.retryLater } : {}),
       ...(r.reply ? { reply: r.reply } : {}),
       ...(r.images ? { images: r.images } : {}),
       ...(!r.error && core.arms ? { armed: true as const } : {}),

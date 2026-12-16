@@ -100,7 +100,7 @@ export type ToolEnv = Ports & {
 // `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
 // `images`: data URLs the model sees after this batch of calls (the Responses `input_image` part).
 // `reply`: words that are this run's reply when it ends with no final of its own (a `report` on a task with no parent).
-export type CoreResult = { text: string; error?: true; close?: Status; note?: string; images?: string[]; reply?: string };
+export type CoreResult = { text: string; error?: true; close?: Status; note?: string; images?: string[]; reply?: string; retryLater?: string };
 
 export const error = (code: string, why: string): CoreResult => ({ text: `error: ${code}: ${why}`, error: true });
 export const ok = (text: string): CoreResult => ({ text });
@@ -153,7 +153,7 @@ export type Handler<K extends CoreToolName> = (c: CoreCall, p: Args<K>) => Promi
 /** A handler for every declared core tool: the compiler checks none is missing. */
 export type Handlers = { [K in CoreToolName]: Handler<K> };
 /** A core tool as the context offers it: its view, and who is offered it beyond a recipe's scope. */
-export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean };
+export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean; noChat: boolean };
 
 /** Choices as plain text, wherever the reader answers in words (every notice channel, an owner's task handed back to them):
  *  numbered, each option lettered, the first marked recommended. */

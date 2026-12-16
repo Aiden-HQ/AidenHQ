@@ -105,10 +105,11 @@ export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: st
  * - `provider`: the model provider's error, typed by its outcome (`disposition` in models): a `transient` or `ambiguous` one resumes
  *   like an interruption, any other (quota, auth, request, model_unavailable) parks and its requester hears once.
  * - `failed`: anything repeatable or unknown. It parks: newer input or an explicit Retry runs it again, and its requester hears once.
+ *   `retry_later` (the agent asked to leave the item unfinished) resumes the same item after the backoff instead.
  * `code`: how it ended, the literal its body picked where it stopped (product telemetry counts runs by it; `why` is words).
  */
 export type Unfinished = { why: string; code: RunEndCode; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date; disposition?: "resume" | "park" };
-const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" || (u.cause === "provider" && u.disposition === "resume") ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
+const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" || u.code === "retry_later" || (u.cause === "provider" && u.disposition === "resume") ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
 type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;

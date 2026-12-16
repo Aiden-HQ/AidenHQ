@@ -34,6 +34,7 @@ const RELEASED_MAX = 64;
 export const RunState = z.object({
   close: z.enum(["done", "cancelled"]).optional(),
   closeNote: z.string().optional(),
+  retryLater: z.string().optional(),
   reported: z.string().optional(),
   worked: z.boolean().default(false),
   // A call armed a wake of this task (dispatch's `armed`).
@@ -74,6 +75,19 @@ export const RunState = z.object({
   unrecorded: z.literal(true).optional(),
 });
 export type RunState = z.infer<typeof RunState>;
+
+/** Sets a run's terminal outcome, keeping retry-later and close mutually exclusive; a later outcome replaces an earlier one. */
+export function setRunOutcome(s: RunState, o: Pick<RunState, "close" | "closeNote" | "retryLater">): RunState {
+  delete s.close;
+  delete s.closeNote;
+  delete s.retryLater;
+  if (o.retryLater !== undefined) s.retryLater = o.retryLater;
+  else if (o.close !== undefined) {
+    s.close = o.close;
+    if (o.closeNote !== undefined) s.closeNote = o.closeNote;
+  }
+  return s;
+}
 
 // The journal of a box's calls, a row per step (`core.sandbox_answers`): a retried request is not applied twice and reads its first
 // answer back rather than running its handler again against newer state (the advisor cap, a counter, a list that has since moved on).
@@ -380,17 +394,13 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       if (id !== undefined && !(await journal(tx, caller, s, step, r.images?.length ? undefined : { text: r.output, isError: !r.moved }))) return false;
       // Counted and recorded with its journal entry: a retry after a crash finds both or neither.
       await counts(tx, caller, s, { call: c.call, out: { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) }, rec: { ...c.rec, ms, ...(r.failure ? { failure: r.failure } : {}) } });
-      // The latest close stands whole: a later one with no note drops an earlier note.
-      if (r.close) {
-        s.close = r.close;
-        if (r.closeNote === undefined) delete s.closeNote;
-        else s.closeNote = r.closeNote;
-      }
+      // The latest outcome stands whole: retry-later and close clear each other, and a close with no note drops its earlier note.
+      if (r.close || r.retryLater !== undefined) setRunOutcome(s, { close: r.close, closeNote: r.closeNote, retryLater: r.retryLater });
       if (flush) delete s.reported;
       if (r.reply) s.reported = s.reported ? `${s.reported}\n\n${r.reply}` : r.reply;
       if (r.moved && !(tool.connection === "core" && coreToolOf(tool.tool)?.status)) s.worked = true;
       if (r.moved) {
-        const did = callKind(tool, parsed.data, r.close !== undefined || r.reply !== undefined);
+        const did = callKind(tool, parsed.data, r.close !== undefined || r.retryLater !== undefined || r.reply !== undefined);
         if (did.read) s.reads = [...new Set([...(s.reads ?? []), did.read])].slice(-50);
         if (did.wrote) s.wrote = true;
       }

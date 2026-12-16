@@ -220,7 +220,11 @@ export async function loopWorld(
       }
     }
     await w.tx(async (t) => {
-      const ended = await t.tx.query("update core.sandboxes set state = 'exited', result = $2, ended_at = now() where id = $1 returning envelope::text as envelope", [b.id, JSON.stringify({ exit: "done", final, harnessSession: `thread-${b.agent}` })]);
+      // A fresh launch starts a new harness session; a resume carries the thread's last one.
+      const box = (await t.tx.query("select task_id, spec->>'fresh' = 'true' as fresh from core.sandboxes where id = $1", [b.id])).rows[0];
+      const prior = box?.fresh ? undefined : (await t.tx.query("select result->>'harnessSession' as s from core.sandboxes where workspace_id = $1 and task_id = $2 and kind = 'session' and id <> $3 and result->>'harnessSession' is not null order by created_at desc limit 1", [w.ws, box?.task_id, b.id])).rows[0]?.s;
+      const harnessSession = typeof prior === "string" ? prior : `thread-${b.id}`;
+      const ended = await t.tx.query("update core.sandboxes set state = 'exited', result = $2, ended_at = now() where id = $1 returning envelope::text as envelope", [b.id, JSON.stringify({ exit: "done", final, harnessSession })]);
       // Its spend settles as the reconciler settles a box that ended (a scripted box spends nothing of its own).
       const envelope = ended.rows[0]?.envelope;
       if (envelope) await closeEnvelope(t.tx, { ws: WorkspaceId.parse(w.ws), id: String(envelope) });

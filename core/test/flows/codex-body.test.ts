@@ -387,6 +387,32 @@ test("a box killed for memory before any step resumes once by itself; a second k
   expect((await l.q("select outcome->>'code' as code from core.attempts where task_id = $1 order by started_at", [task])).map((r) => r.code)).toEqual(["lost", "lost"]);
 }, 40_000);
 
+test("a retry-later request stands when the box then fails", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const task = await l.task(agent, { title: "Retry after failure" });
+  const b = await box(l, task, 1);
+  await ends(l, b, { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: null }, { calls: 1, retryLater: "gmail_read_thread failed", worked: true, created: 0 });
+  await l.settled(task);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "gmail_read_thread failed", code: "retry_later" }]);
+  const p = await l.pending(agent, task);
+  expect([p?.failed_rev, p?.acked, p?.item !== null, new Date(String(p?.due_at)).getTime() > Date.now()]).toEqual([null, "0", true, true]);
+  expect(await l.comments(task)).toEqual([]);
+}, 30_000);
+
+test("a retry-later request wins over a provider pause that ends the turn", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const task = await l.task(agent, { title: "Retry on pause" });
+  const b = await box(l, task, 1);
+  await ends(l, b, { exit: "harness_failed", final: "", why: "model calls are paused", harnessSession: "thread-p" }, { calls: 1, retryLater: "gmail_read_thread failed", paused: { kind: "auth", message: "key refused" }, worked: true, created: 0 });
+  await l.settled(task);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "gmail_read_thread failed", code: "retry_later" }]);
+  const p = await l.pending(agent, task);
+  expect([p?.failed_rev, p?.acked, p?.item !== null, new Date(String(p?.due_at)).getTime() > Date.now()]).toEqual([null, "0", true, true]);
+  expect(await l.events("notice.owner")).toEqual([]);
+}, 30_000);
+
 // A box that never reached the launcher's listener: a host firewall, so the run ends at once as such and its item parks.
 test("a box that could not reach the server's listener fails as listener_unreachable, says the firewall, and parks", async () => {
   const l = await codexWorld();
