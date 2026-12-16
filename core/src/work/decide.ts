@@ -236,9 +236,8 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       const owed = p.revision > (p.item && p.item.toRev > p.acked ? p.item.toRev : p.acked);
       const awaiting = p.item !== null && p.liveRun === null && p.failedRev === null;
       const revision = p.revision + 1n;
-      // A new item takes its first input even when due later (it does not spawn until dueAt); a retried item takes the new
-      // input only when every earlier unacked input is due and it is due too.
-      const dueRev = p.item === null ? revision : p.dueRev === p.revision && e.due <= e.now ? revision : p.dueRev;
+      // Every unacked input joins the contiguous due prefix only when every earlier unacked input and it are due.
+      const dueRev = p.dueRev === p.revision && e.due <= e.now ? revision : p.dueRev;
       // Awaiting retry keeps its retry deadline; otherwise owed input keeps the earlier deadline; else the new input's.
       const next = { ...p, revision, dueRev, dueAt: awaiting ? p.dueAt : owed && p.dueAt < e.due ? p.dueAt : e.due };
       return e.hold ? { state: next, effects } : spawnIfDue(next, e.now, effects);

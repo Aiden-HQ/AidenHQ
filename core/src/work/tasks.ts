@@ -127,7 +127,7 @@ async function loadPending(w: W, agent: AgentId, task: TaskId, at: Date): Promis
       )
     ).rows[0],
   );
-  return { agent, task, revision: r.revision, acked: r.acked, dueRev: item ? due.due_rev : r.revision, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off, targetGone: r.target_gone };
+  return { agent, task, revision: r.revision, acked: r.acked, dueRev: due.due_rev, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off, targetGone: r.target_gone };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.

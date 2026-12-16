@@ -88,6 +88,74 @@ const inputsOf = async (agent: AgentId, task: TaskId) => (await w.q("select key,
 const as = (agent: AgentId): Actor => ({ kind: "agent", agent, attempt: AttemptId.parse(randomUUID()) });
 const status = async (task: TaskId) => String((await w.q("select status from core.tasks where id = $1", [task]))[0]?.status);
 
+test("new work claims only the contiguous due prefix and keeps later input for its slot", async () => {
+  w = await shared();
+  const a = await w.agent("a");
+  const Label = z.object({ label: z.string() });
+  const started = latch();
+  const release = latch();
+  const seen: string[][] = [];
+  w.bodies.set(a, async (ctx) => {
+    const labels = ctx.inputs.flatMap((input) => {
+      const body = Label.safeParse(input.body);
+      return body.success ? [body.data.label] : [];
+    });
+    if (labels.length === 0) return {};
+    seen.push(labels);
+    if (seen.length === 1) {
+      started.resolve();
+      await release.promise;
+    }
+    return {};
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  const now = Math.ceil((Date.now() + w.clock.offsetMs) / 1_000) * 1_000;
+  const firstDue = new Date(now + 120_000);
+  const secondDue = new Date(firstDue.getTime() + 120_000);
+  const thirdDue = new Date(secondDue.getTime() + 120_000);
+  const queued = (label: string, due: Date) =>
+    w.tx((x) =>
+      enqueue(x, {
+        agent: a,
+        task,
+        key: `due:${label}`,
+        due,
+        input: { sender: w.owner, authority: "owner", body: { label } },
+      }),
+    );
+
+  await queued("first", firstDue);
+  await queued("second", secondDue);
+  await w.core.pass();
+  expect(seen).toEqual([]);
+
+  w.clock.offsetMs += firstDue.getTime() - (Date.now() + w.clock.offsetMs) + 1_000;
+  await w.core.pass();
+  await started.promise;
+  expect(seen).toEqual([["first"]]);
+  await queued("third", thirdDue);
+  release.resolve();
+  await w.settled(task, 2);
+  const waiting = await w.pending(a, task);
+  expect(String(waiting?.acked)).toBe("2");
+  expect(waiting?.item).toBeNull();
+  expect(new Date(String(waiting?.due_at)).getTime()).toBe(secondDue.getTime());
+
+  w.clock.offsetMs += secondDue.getTime() - (Date.now() + w.clock.offsetMs) + 1_000;
+  await w.core.pass();
+  await w.settled(task, 3);
+  expect(seen).toEqual([["first"], ["second"]]);
+  const next = await w.pending(a, task);
+  expect(new Date(String(next?.due_at)).getTime()).toBe(thirdDue.getTime());
+
+  w.clock.offsetMs += thirdDue.getTime() - (Date.now() + w.clock.offsetMs) + 1_000;
+  await w.core.pass();
+  await w.settled(task, 4);
+  expect(seen).toEqual([["first"], ["second"], ["third"]]);
+  expect((await w.attempts(task)).map((run) => String(run.handled))).toEqual(["1", "2", "3", "4"]);
+});
+
 // A child still at work: its run ends armed (a timed wake past any clock step here). A run that ends idle leaves a dead end, which
 // its requester hears of (`child.unarmed`) from the unarmed check beside a later pass, blocked on it or not: a wake at no set time.
 const working: AttemptBody = async (ctx) => {
