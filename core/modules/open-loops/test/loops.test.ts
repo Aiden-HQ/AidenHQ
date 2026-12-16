@@ -185,6 +185,8 @@ test("a conversation that cannot be read keeps the loop owed, backs off for a da
   const waiting = await obligation(x, "test:e");
   expect(waiting.claim).toBe(claim);
   expect(waiting.fails).toBe(failed.fails);
+  // Restore the lease so a background work pass cannot reclaim the row once the reread makes it due.
+  await rows(x, "update mod_open_loops.obligations set claim_until = now() + interval '30 minutes' where key = $1", ["test:e"]);
   // A successful reread under the same claim clears the failure and restores the normal retry schedule.
   await rows(x, "update mod_open_loops.obligations set resource = 'C1' where key = $1", ["test:e"]);
   const [recovered] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
@@ -285,8 +287,8 @@ test("the same promise restated elsewhere joins the loop: its origin is evidence
   const x = h;
   await waitingOn(x, "s");
   await settled(x, "the task becomes a row", async () => Boolean(await obligation(x, "test:s")));
-  // Judged once: not due until the quiet days pass.
-  await rows(x, "update mod_open_loops.obligations set judged_at = now(), next_at = now() + interval '2 days' where key = $1", ["test:s"]);
+  // Judged once: not due until the quiet days pass; drop any claim a background pass took right after adoption.
+  await rows(x, "update mod_open_loops.obligations set judged_at = now(), next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:s"]);
   const before = await obligation(x, "test:s");
   // A producer's `same` decision: an evidence filing on the open obligation, with the later message's origin as the vendor gives it.
   const origin = { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t9", message: "owner@example.com:m9", url: "https://mail.example/t9", at: "2026-12-02T09:00:00Z" };
@@ -360,8 +362,6 @@ test("a date-only due date is that day on the owner's clock, an explicit offset 
 test("event handlers make no host calls: on_task and on_item queue the event and ask for the work pass", async () => {
   h = await loopsWorld();
   const x = h;
-  await waitingOn(x, "host-free");
-  await settled(x, "the obligation row exists", async () => Boolean(await obligation(x, "test:host-free")));
   const { ctx, hostCalls } = strictModuleApi(x, "open-loops", 5_000);
   const item = { position: "950000", source: "slack", connection: "slack", kind: "message", at: "2026-12-02T09:00:00Z", body: { resource: "C1", id: "C1:host-free", object: "C1:host-free", thread: "1700000000.000100", author: "u-sam", text: "x" } };
   expect(await handle("on_item", { events: [item] }, ctx)).toEqual([{ position: "950000", kind: "emit", event: "open-loops.due", body: {} }]);
