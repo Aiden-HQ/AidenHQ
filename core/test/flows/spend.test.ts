@@ -633,7 +633,7 @@ test("a retried task refused again at the install limit backs off instead of spi
   }
 });
 
-test("install spend-limit refusals page once per episode, and again after a successful call or limit change", async () => {
+test("install spend-limit refusals page once per episode, and again after the cooldown or a limit change", async () => {
   const limits: Limits = { dayUsd: 0, monthUsd: 1000, taskUsd: 100 };
   const x = await world({ limits });
   w = x;
@@ -651,6 +651,7 @@ test("install spend-limit refusals page once per episode, and again after a succ
   let told = await notices();
   expect(told).toHaveLength(1);
   expect(told[0]?.subject).toMatch(/^spend-limit:/);
+  const subject = z.string().parse(told[0]?.subject);
   // A delivery whose outcome is unknown is not a page: the next refusal records a fresh page.
   const first = z.object({ source_id: z.string(), body: z.object({ subject: z.string(), text: z.string() }) }).parse((await x.events("notice.owner"))[0]);
   await x.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject) values ($1, $2, 'alert', $3, $4, 'unknown', $5)", [x.ws, `core:${first.source_id}`, first.body.text, `unknown-${first.source_id}`, first.body.subject]);
@@ -658,16 +659,21 @@ test("install spend-limit refusals page once per episode, and again after a succ
   await x.settled(resent);
   told = await notices();
   expect(told).toHaveLength(2);
-  // A successful model call re-arms the alert for a later refusal.
+  // A successful model call does not re-arm the alert inside the cooldown.
   limits.dayUsd = 100;
   const ok = await x.task(a, { title: "Success" });
   await x.settled(ok);
   limits.dayUsd = 0;
   const afterSuccess = await x.task(a, { title: "Refused after success" });
   await x.settled(afterSuccess);
+  expect(await notices()).toHaveLength(2);
+  // After the cooldown, a refusal pages again.
+  await x.q("update events.log set at = now() - interval '16 minutes' where kind = 'notice.owner' and body->>'subject' = $1", [subject]);
+  const afterCooldown = await x.task(a, { title: "Refused after cooldown" });
+  await x.settled(afterCooldown);
   told = await notices();
   expect(told).toHaveLength(3);
-  // A limit change re-arms it too, even with no successful call in between.
+  // A limit change re-arms it immediately, even inside the cooldown.
   await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "spend_day_usd" }, value: 150, base: 0 }], "board");
   const changed = await x.task(a, { title: "Refused after limit change" });
   await x.settled(changed);

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { lockHead, pagedSince, recordNotice } from "../events/index.ts";
 import { refuse, OPEN_TASK, PARKED, STANDING, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
@@ -43,6 +44,7 @@ export const spendLimitNotice = (number: number, agent: string): string =>
 /** The subject every install spend-limit owner page carries, with the effective day and month limits appended. */
 const SPEND_LIMIT_SUBJECT = "spend-limit";
 const SPEND_LIMIT_PREFIX = `${SPEND_LIMIT_SUBJECT}:`;
+const SPEND_LIMIT_COOLDOWN_MS = 15 * 60_000;
 const SPEND_LIMIT_TEXT = new RegExp(`^Task #\\d+: .*'s ${SPEND_LIMIT_REFUSAL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 const SPEND_LIMIT_TEXT_LIKE = `%${SPEND_LIMIT_REFUSAL}`;
 const isSpendLimitNotice = (subject: string | null, text: string): boolean =>
@@ -51,8 +53,8 @@ const isSpendLimitNotice = (subject: string | null, text: string): boolean =>
 /**
  * The owner page a run refused at the install's spend limit records: once per install-limit episode, across every
  * producer (an attempt ending refused, a box's gateway refusal, and a tool's refused call), so a burst of refusals pages
- * once. A later episode after a successful model call or a limit change is told again; the episode key includes that
- * boundary, and `recordNotice`'s event key makes concurrent producers one notice.
+ * once. A later page is told again after a limit change or once 15 minutes have passed since the last page; the subject
+ * carries the effective limits, and the per-subject lock keeps concurrent producers to one page.
  */
 export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskId; agent: AgentId; attempt: AttemptId }): Promise<void> {
   // The head first: an attempt's end already holds it and the dispatch path takes it here, so the lock order is the same
@@ -61,27 +63,25 @@ export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskI
   const { rows: episodeRows } = await tx.query(
     `select (select min(coalesce((s.value #>> '{}')::numeric, $1)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_day_usd') as day,
             (select min(coalesce((s.value #>> '{}')::numeric, $2)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_month_usd') as month,
-            (select max(at + make_interval(secs => coalesce(latency_ms, 0) / 1000.0)) from core.spend where outcome = 'ok' or (outcome is null and status = 'settled' and cost_usd > 0)) as ok_at,
             (select max(r.at) from core.revisions r join core.revision_changes c on c.workspace_id = r.workspace_id and c.revision_id = r.id
-              where c.subject_key in ('setting:spend_day_usd', 'setting:spend_month_usd')) as changed_at`,
+              where c.subject_key in ('setting:spend_day_usd', 'setting:spend_month_usd')) as changed_at,
+            now() as now_at`,
     [SPEND_DEFAULTS.dayUsd, SPEND_DEFAULTS.monthUsd],
   );
-  const episode = z.object({ day: z.coerce.number(), month: z.coerce.number(), ok_at: z.date().nullable(), changed_at: z.date().nullable() }).parse(episodeRows[0]);
+  const episode = z.object({ day: z.coerce.number(), month: z.coerce.number(), changed_at: z.date().nullable(), now_at: z.date() }).parse(episodeRows[0]);
   const limits = `${episode.day}:${episode.month}`.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
-  const at = new Date(Math.max(episode.ok_at?.getTime() ?? 0, episode.changed_at?.getTime() ?? 0));
+  const since = new Date(Math.max(episode.changed_at?.getTime() ?? 0, episode.now_at.getTime() - SPEND_LIMIT_COOLDOWN_MS));
   const subject = `${SPEND_LIMIT_SUBJECT}:${limits}`;
   await lockSpendPage(tx, spendPageKey(ws, subject));
-  if (await pagedSince(tx, ws, [subject], at)) return;
-  // An unknown delivery is not a page: the next refusal tells the owner under a fresh key instead of colliding with it.
-  const prefix = `spend-limit:${at.getTime()}:${limits}`;
-  const { rows: pages } = await tx.query("select count(*)::int as n from core.notices where workspace_id = $1 and starts_with(source, $2)", [ws, `core:${prefix}:`]);
+  if (await pagedSince(tx, ws, [subject], since)) return;
   const { rows } = await tx.query(
     "select (select number from core.tasks where workspace_id = $1 and id = $2) as number, (select name from core.agents where workspace_id = $1 and id = $3) as agent",
     [ws, run.task, run.agent],
   );
+  // An unknown delivery is not a page: the next refusal tells the owner under a fresh key instead of colliding with it.
   await recordNotice(tx, ws, {
     source: "core",
-    key: `${prefix}:${z.number().parse(pages[0]?.n) + 1}`,
+    key: `spend-limit:${limits}:${randomUUID()}`,
     actor: { kind: "agent", agent: run.agent, attempt: run.attempt },
     task: run.task,
     notice: { kind: "alert", subject, text: spendLimitNotice(Number(rows[0]?.number), String(rows[0]?.agent ?? "its agent")) },
