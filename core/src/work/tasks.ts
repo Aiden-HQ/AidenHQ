@@ -1112,7 +1112,8 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
     await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, f.task]);
     const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
     // The wake carries the authority of the run that parked the task, and is keyed to this block, so a later one wakes again.
-    await enqueue(w, { agent: f.agent, task: f.task, key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`, input: { sender: by, authority: f.authority, body: { kind: "unblocked", last: number } } });
+    // It is a lifecycle fact, not work the closer started: it must keep the waiting task's own scope and policy.
+    await enqueue(w, { agent: f.agent, task: f.task, key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`, input: { sender: { kind: "system" }, authority: f.authority, body: { kind: "unblocked", last: number } } });
   }
   if (effect) await recordEffect(w, effect.key, task);
 }

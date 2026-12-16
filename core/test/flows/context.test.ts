@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { SandboxId, WorkspaceId, AgentId, AttemptId, PromptApplies, type Actor, type TaskId } from "../../src/kinds/index.ts";
 import { cap } from "../../src/loop/index.ts";
 import { loadSkills } from "../../src/modhost/index.ts";
-import { scopeOf } from "../../src/policy/index.ts";
-import { comment, createTask, enqueue, itemOwner, resumeWait, retry } from "../../src/work/index.ts";
+import { recordPolicy, scopeOf } from "../../src/policy/index.ts";
+import { block, comment, createTask, enqueue, itemOwner, resumeWait, retry } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -171,6 +171,72 @@ test("a recipe scope is the intersection of the task's and its inputs' tools", a
   expect(await scope()).toEqual([]);
   gate.resolve();
   await w.settled(task);
+});
+
+test("an unblocked wake keeps the waiting task's own scope when its blocker closes from an empty-scope run", async () => {
+  await start();
+  const waiter = await w.agent("waiter");
+  const closer = await w.agent("closer");
+  runs(waiter, 2);
+  const waiting = await w.task(waiter, { title: "waiting" });
+  await w.settled(waiting);
+  // The blocker's run has an empty recipe scope: it is offered only the outcome tools.
+  w.replyAs(closer, { events: calls(fnCall("c1", "core__task_close", JSON.stringify({ status: "done" }))) }, { events: answer("Done.") });
+  const blocker = await w.tx(async (x) => {
+    const id = await createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", tools: [] });
+    expect(await block(x, waiting, [id], { actor: w.owner, authority: "owner" })).toEqual({ ok: true });
+    return id;
+  });
+  await w.settled(blocker);
+  await w.settled(waiting, 2);
+  const number = Number((await w.q("select number from core.tasks where id = $1", [blocker]))[0]?.number);
+  expect(await w.q("select sender, authority, tools, policy_id, body from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
+    { sender: { kind: "system" }, authority: "owner", tools: null, policy_id: null, body: { kind: "unblocked", last: number } },
+  ]);
+  const served = w.served(waiter);
+  expect(served).toHaveLength(2);
+  expect(served[1]).toContain("core__task_get");
+  expect(served[1]).toContain("core__task_block");
+  expect(served[1]).toContain("core__remind_at");
+  expect(new Set(served[1])).toEqual(new Set(served[0]));
+});
+
+test("an unblocked wake is not dropped by the closing run's bound request policy", async () => {
+  await start();
+  const waiter = await w.agent("waiter");
+  const closer = await w.agent("closer");
+  await w.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'scheduling', 1, 'svc', 'addressed', 'anyone', 'Help them.', 'none', 'conversation')", [w.ws, closer]);
+  const policy = await w.tx((x) =>
+    recordPolicy(x.tx, x.ws, {
+      kind: "service",
+      provenance: "claim",
+      principal: { subject: { issuer: "slack:T1", id: "U-asker" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null },
+      agent: closer,
+      offer: { name: "scheduling", version: 1 },
+      uses: [],
+      gate: "none",
+      context: "conversation",
+      conversation: "slack|T1|C1|1.0",
+      budget: { sender: "slack:T1:U-asker", conversation: "slack|T1|C1|1.0" },
+    }),
+  );
+  runs(waiter, 2);
+  const waiting = await w.task(waiter, { title: "waiting" });
+  await w.settled(waiting);
+  w.replyAs(closer, { events: calls(fnCall("c1", "core__task_close", JSON.stringify({ status: "done" }))) }, { events: answer("Done.") });
+  const blocker = await w.tx(async (x) => {
+    const id = await createTask(x, { title: "bound blocker", assignee: { agent: closer }, by: { kind: "system" }, authority: "external", provenance: { policy: policy.id, ask: null } });
+    expect(await block(x, waiting, [id], { actor: w.owner, authority: "owner" })).toEqual({ ok: true });
+    return id;
+  });
+  await w.settled(blocker);
+  await w.settled(waiting, 2);
+  expect((await w.events("wake.dropped")).filter((e) => e.body.why === "policy_mismatch")).toEqual([]);
+  const number = Number((await w.q("select number from core.tasks where id = $1", [blocker]))[0]?.number);
+  expect(await w.q("select sender, tools, policy_id, body from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
+    { sender: { kind: "system" }, tools: null, policy_id: null, body: { kind: "unblocked", last: number } },
+  ]);
+  expect(w.served(waiter).at(-1)).toContain("core__task_get");
 });
 
 test("injected connector text gains nothing: it is fenced as data and its write is refused for want of the owner's authority", async () => {
