@@ -9,6 +9,7 @@ import { TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
 import type { ModuleHost } from "../../src/modhost/index.ts";
 import { consumerPorts } from "../../src/runtime/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
+import type { Store, Tx } from "../../src/store/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { assign, close, createTask, dropParked, enqueue, conversationChat, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, startScheduler, syncModuleSubscriptions, syncRoutineSubscription, HandlerBreach, HandlerRetry } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
@@ -2567,6 +2568,34 @@ test("a reply to an agent's chat lands on its chat task, and names one target", 
     expect(await s.refused()).toEqual([expect.stringContaining("names one task"), expect.stringContaining("names one task")]);
   }));
 
+// Pass-through wrapper keeps the real client identity for afterCommit while recording query results.
+function watchEventReads(store: Store, onRead: (sql: string, rows: unknown[]) => void): Store {
+  return {
+    ...store,
+    tx: <T>(fn: (tx: Tx) => Promise<T>): Promise<T> =>
+      store.tx(async (tx) => {
+        const original = tx.query;
+        Object.defineProperty(tx, "query", {
+          configurable: true,
+          writable: true,
+          value: async (sql: unknown, values?: unknown[]) => {
+            const result: unknown = await Reflect.apply(original, tx, [sql, values]);
+            if (typeof sql === "string") {
+              const parsed = z.object({ rows: z.array(z.unknown()) }).safeParse(result);
+              if (parsed.success) onRead(sql, parsed.data.rows);
+            }
+            return result;
+          },
+        });
+        try {
+          return await fn(tx);
+        } finally {
+          Object.defineProperty(tx, "query", { configurable: true, writable: true, value: original });
+        }
+      }),
+  };
+}
+
 type Held = {
   w: Awaited<ReturnType<typeof world>>;
   hostReboot(id: string): Promise<unknown>;
@@ -2591,7 +2620,9 @@ async function held(fn: (h: Held) => Promise<void>) {
 
 test("the router catches up at most its per-pass budget, and the rest on the next pass", () =>
   held(async (h) => {
-    for (let i = 0; i < 5; i++) await h.hostReboot(String(i));
+    // Connector messages reach routing (one transaction each), so maxEvents bounds them per pass.
+    const send = (id: string) => h.w.tx((x) => append(x.tx, x.ws, message({ id, text: "hello", owner: true, resource: "dm" })));
+    for (let i = 0; i < 5; i++) await send(String(i));
     const router = h.router({ maxEvents: 3, budgetMs: 60_000 });
     await router.pass();
     expect(await h.position()).toBe(3n);
@@ -2619,6 +2650,100 @@ test("a router pass that cannot advance its checkpoint writes no reach row", () 
     expect(await h.w.q("select after_position::text as after, through_position::text as through from core.event_reach where workspace_id = $1", [h.w.ws])).toEqual([{ after: "0", through: "1" }]);
   }));
 
+test("the router advances over a no-op burst in bulk, and a module receives the core event behind it", () =>
+  held(async (h) => {
+    const agent = await h.w.agent("worker");
+    const task = await h.w.task(agent, { title: "finish me" });
+    // Subscribed before the events, so the module lane reads them once the router's checkpoint moves over them.
+    await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_task", filter: { connection: "core", resource: "*", kind: ["task.done"] } }]));
+    const sub = z.string().parse((await h.w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_task'"))[0]?.id);
+    // The security source announces a finding as a connector event (with an empty externalId), which routeOne has nothing to route.
+    await h.w.tx(async (x) => {
+      for (let i = 0; i < 1000; i++) {
+        await append(x.tx, x.ws, {
+          source: "security",
+          sourceId: `security.finding:${i}`,
+          kind: "security.finding",
+          actor: { kind: "connector", connection: "security", externalId: "", attestedOwner: false },
+          body: { id: `finding:${i}`, resource: "repo:product", data: { target: "repo:product" } },
+        });
+      }
+      await append(x.tx, x.ws, {
+        source: "core",
+        sourceId: `task.done:${task}`,
+        kind: "task.done",
+        actor: { kind: "system" },
+        taskId: task,
+        body: { number: 1, data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] },
+      });
+    });
+    const head = BigInt(String((await h.w.q("select position from events.heads"))[0]?.position));
+    const router = h.router({ budgetMs: 60_000 });
+    const txs = spyOn(h.w.core.store, "tx");
+    let transactions = 0;
+    try {
+      await router.pass();
+      transactions = txs.mock.calls.length;
+    } finally {
+      txs.mockRestore();
+    }
+    // A handful of bounded batches move the checkpoint over the no-op burst and the core event, not one transaction per event.
+    expect(await h.position()).toBe(head);
+    expect(transactions).toBeLessThan(10);
+    // Module delivery reads only to the router checkpoint: the core event is delivered once it has moved.
+    const delivered: Delivered[][] = [];
+    const consumer = startConsumer(h.w.core.store, h.w.core.work, {
+      backstopMs: 60_000,
+      ports: {
+        workspace: h.w.ws,
+        subscribers: { handle: async (_module, _handler, events) => (delivered.push(events), []) },
+        callsOf: () => ({ tools: {} }),
+      },
+    });
+    try {
+      await consumer.pass();
+    } finally {
+      await consumer.close();
+    }
+    expect(BigInt(String((await h.w.q("select position from core.subscriptions where id = $1", [sub]))[0]?.position))).toBe(head);
+    expect(delivered.flat().map((e) => [e.kind, e.taskId])).toEqual([["task.done", task]]);
+  }));
+
+test("the router pages large no-op bodies without skipping the next routed message", () =>
+  held(async (h) => {
+    const large = "x".repeat(600_000);
+    await h.w.tx(async (x) => {
+      for (const index of [1, 2]) {
+        await append(x.tx, x.ws, {
+          source: "security",
+          sourceId: `security.finding:large:${index}`,
+          kind: "security.finding",
+          actor: { kind: "connector", connection: "security", externalId: "", attestedOwner: false },
+          body: { id: `finding:large:${index}`, resource: "repo:product", data: { target: "repo:product" }, text: large },
+        });
+      }
+      await append(x.tx, x.ws, {
+        source: "security",
+        sourceId: "security.finding:oversized",
+        kind: "security.finding",
+        actor: { kind: "connector", connection: "security", externalId: "", attestedOwner: false },
+        body: { id: "finding:oversized", resource: "repo:product", data: { target: "repo:product" }, text: "x".repeat(1_200_000) },
+      });
+    });
+    await h.w.tx((x) => append(x.tx, x.ws, message({ id: "after-large", text: "hello", owner: true, resource: "dm" })));
+    const head = BigInt(String((await h.w.q("select position from events.heads"))[0]?.position));
+    const reads: number[] = [];
+    const store = watchEventReads(h.w.core.store, (sql, rows) => {
+      if (!sql.includes('source_id as "sourceId"')) return;
+      reads.push(Buffer.byteLength(JSON.stringify(rows.map((row) => z.object({ body: z.unknown() }).parse(row).body))));
+    });
+    const router = startRouter({ ...h.w.core.work, store, summonOf: () => undefined, summonsOn: async () => true, signature: () => "" }, { budgetMs: 60_000 });
+    await router.pass();
+    expect(await h.position()).toBe(head);
+    // The byte budget keeps any full-row read under 1.5 MB, even with a body larger than the 1 MiB page budget.
+    expect(reads.some((bytes) => bytes > 1_000_000)).toBe(true);
+    expect(Math.max(...reads)).toBeLessThan(1_500_000);
+  }));
 test("module lanes deliver already-routed events while the pass's route is still blocked", () =>
   held(async (h) => {
     // Subscribed before the events, so the lane has them behind its cursor once the router's checkpoint moves over them.
