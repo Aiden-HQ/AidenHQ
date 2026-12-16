@@ -324,7 +324,7 @@ async function tick(argv) {
   const ids = [...new Set([...(process.env.AIDENHQ_TICK_TASKS ?? "").split(/[\s,]+/).filter(Boolean), ...argv].map(taskRef).filter(Boolean))];
   const agents = await roster();
   // The team's lead: the one agent that reports to no one (as `ask` resolves it); several leads means no single chat to show.
-  const leads = agents.filter((a) => a.reportsTo == null && a.state !== "paused" && a.internal === false);
+  const leads = agents.filter((a) => a.reportsTo == null && a.state !== "paused" && !a.internal);
   const page = leads.length === 1 ? await mcp("fleet", { agent: plain(leads[0].key) }) : {};
   const chat = plain(page.chatTask);
   if (chat) {

@@ -163,6 +163,15 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   expect(r.out[8]).toContain("not_quoted");
 }, 60_000);
 
+test("fleet_catalog searches row values, not shared field names", async () => {
+  const l = (w = await fresh());
+  const aiden = await l.agent("chief-of-staff");
+  await grantCore(l, aiden, "fleet_catalog");
+  const r = await run(l, aiden, () => agentTask(l, aiden, { title: "catalog" }), ["fleet_catalog", { section: "agents", query: "internal" }]);
+  expect(r.out[0]).not.toContain('"key":"chief-of-staff"');
+  expect(r.out[0]).toContain('"agents":[]');
+}, 30_000);
+
 test("words older than two hours never act now", async () => {
   const l = (w = await fresh());
   const aiden = await l.agent("chief-of-staff");
