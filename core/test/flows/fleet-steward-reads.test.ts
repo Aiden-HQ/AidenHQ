@@ -798,6 +798,43 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect([...seenRuns].some((one) => one.includes("after snapshot"))).toBe(false);
 });
 
+test("the agent review cursor defers a trace before trimming detail that fits on its own page", async () => {
+  w = await world();
+  const b = await w.agent("b");
+  const t = await quiet(w, b, "trace paging");
+  await run(w, b, t, { state: "failed", started: 10, ended: 10, why: "newer trace" });
+  await run(w, b, t, { state: "failed", started: 20, ended: 20, why: "older trace" });
+  const attempts = (await w.q("select id, work_item from core.attempts where agent_id = $1 and task_id = $2 and started_at > now() - interval '1 hour' order by started_at desc", [b, t])) as { id: string; work_item: string }[];
+  expect(attempts).toHaveLength(2);
+  // Each trace carries about 8k of failed-write detail: either fits a cursor page alone, but not both together.
+  for (const one of attempts) {
+    for (let i = 0; i < 6; i++) {
+      await w.q(
+        "insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, state, args, digest, effect_key, authority) values ($1, $2, $3, $4, $5, $6, 'refused', '{}', 'd', $7, 'owner')",
+        [w.ws, one.id, t, b, `conn-${"c".repeat(650)}`, `tool-${"t".repeat(650)}-${i}`, `k-${one.id}-${i}`],
+      );
+    }
+    await w.q("insert into core.model_outputs (workspace_id, work_item, step, output) values ($1, $2, 'm1', $3)", [w.ws, one.work_item, JSON.stringify({ text: "last words survive" })]);
+  }
+  const cursor = Buffer.from(JSON.stringify({ runs: [], traces: attempts.map((one) => one.id) })).toString("base64url");
+  const first = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "", cursor, now: new Date() }));
+  expect(JSON.stringify(first).length).toBeLessThanOrEqual(14_000);
+  expect(first?.traces).toHaveLength(1);
+  expect(first?.traces[0]).toMatchObject({ why: "newer trace", last_words: ["last words survive"] });
+  expect(first?.traces[0]?.failed_writes).toHaveLength(6);
+  expect(first?.traces[0]).not.toHaveProperty("truncated");
+  expect(first?.traces_more).toBe(true);
+  expect(first?.next_cursor).toEqual(expect.any(String));
+  const second = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "", cursor: first!.next_cursor!, now: new Date() }));
+  expect(JSON.stringify(second).length).toBeLessThanOrEqual(14_000);
+  expect(second?.traces).toHaveLength(1);
+  expect(second?.traces[0]).toMatchObject({ why: "older trace", last_words: ["last words survive"] });
+  expect(second?.traces[0]?.failed_writes).toHaveLength(6);
+  expect(second?.traces[0]).not.toHaveProperty("truncated");
+  expect(second?.traces_more).toBe(false);
+  expect(second?.next_cursor).toBeUndefined();
+}, 30_000);
+
 test("fleet_status accepts the agent review cursor", () => {
   const status = coreTools().find((one) => one.view.tool === "fleet_status")?.view;
   const schema = z.object({ properties: z.record(z.string(), z.unknown()) }).parse(status?.parameters);
