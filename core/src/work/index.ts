@@ -15,7 +15,7 @@ export { postOperatorAsk, settleChat, sideChat, startChat } from "./chats.ts";
 export { assign, attach, attachOnce, authorityFor, chatTask, close, comment, conversationChat, conversationKey, correct, createAgent, createTask, emit, enqueue, eventConversation, notice, recur, reopen, resumeWait, retry, startsWork, stop, stopRecurring, unblock, tellRequester, waitOn, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 export { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
 export { resumeCapped, resumeInstallLimit } from "./capped.ts";
-export { alertOnly, checkOwnerCall, fleetWork, needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, pageSpendLimit, signinPageKey, signinSubjects, subjectOf } from "./owner-call.ts";
+export { alertOnly, checkOwnerCall, fleetWork, needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, pageSpendLimit, signinPageKey, signinSubjects, spendLimitReview, subjectOf } from "./owner-call.ts";
 export { spendPageKey } from "./owner-call.ts"; // test seam: the episode page lock's key, so a flow proves page producers serialise on it
 export { awaitingOwner, PENDING_QUESTION, questionBrake, questionRoute, questionTarget, type AskRoute } from "./requester.ts";
 export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";

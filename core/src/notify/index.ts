@@ -25,8 +25,8 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
 
 type NoticeKind = (typeof NOTICE_KINDS)[number];
 type Notice = OwnerNotice & { source: string; task?: TaskId; at: Date };
-/** A held notice re-checked as the digest promotes it: its rebuilt text, `drop` when it no longer stands, undefined when it is not its kind. */
-export type HeldReview = (notice: { subject: string | null; source: string; text: string }) => Promise<{ text: string } | { drop: true } | undefined>;
+/** A held notice re-checked as the digest promotes it or a stale retry starts: its rebuilt text, `drop` when it no longer stands, undefined when it is not its kind. */
+export type HeldReview = (notice: { subject: string | null; source: string; text: string }, context: { id: string; stale: boolean }) => Promise<{ text: string } | { drop: true } | undefined>;
 /** A channel module's notice transport: its connection's declared `channel.send` tool, and its optional `typing` and
  *  `unpaired` tools. */
 export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string; byEntry?: Record<string, string> };
@@ -343,7 +343,7 @@ export function createNotices(d: Deps) {
       if (review) {
         const gone: string[] = [];
         for (const r of kept) {
-          const v = await review({ subject: r.subject, source: r.source, text: r.text });
+          const v = await review({ subject: r.subject, source: r.source, text: r.text }, { id: r.id, stale: false });
           if (v === undefined) continue;
           if ("drop" in v) gone.push(r.id);
           else {
@@ -444,7 +444,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     // A digest is the catch-up itself (one message a day), and a reply is the answer to what the owner asked: both go.
     if (n.source.startsWith("digest:") || n.kind === "reply") return false;
     if (n.kind !== "alert") return settle("digest");
-    const v = await d.review?.({ subject: n.subject, source: n.source, text: n.text });
+    const v = await d.review?.({ subject: n.subject, source: n.source, text: n.text }, { id: n.id, stale: true });
     if (!v) return false;
     if ("drop" in v) return settle("duplicate");
     n.text = v.text;

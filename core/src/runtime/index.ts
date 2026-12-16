@@ -27,7 +27,7 @@ import { applySchema, recordConnection, accountsHandler, connectAccount, disconn
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { askReview, askSeams, attemptHandler, boxAttempt, close, incidentPort, resumeCapped, resumeInstallLimit, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { askReview, askSeams, attemptHandler, boxAttempt, close, incidentPort, resumeCapped, resumeInstallLimit, spendLimitReview, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -642,9 +642,14 @@ export async function startCore(
     const ws = host.registry.ws;
     const wr = writes;
     const upgradeReview = deps.upgradeReview?.({ store, ws, settings, now: base.now });
-    // The one held-notice re-check, by source: an unanswered ask's digest line (`core:ask:`), else the upgrade problems'.
+    // The one held-notice re-check, by source: an unanswered ask's digest line (`core:ask:`), else spend limits, else the upgrade problems'.
     const asked = askReview(store, ws);
-    const review: HeldReview = (n) => (n.source.startsWith("core:ask:") ? asked(n) : (upgradeReview?.(n) ?? Promise.resolve(undefined)));
+    const spend = spendLimitReview(store, ws, limits);
+    const review: HeldReview = async (n, context) => {
+      if (n.source.startsWith("core:ask:")) return asked(n);
+      const spendReview = await spend(n, context);
+      return spendReview === undefined ? upgradeReview?.(n, context) : spendReview;
+    };
     notices = createNotices({
       store,
       ws,
