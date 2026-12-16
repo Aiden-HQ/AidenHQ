@@ -86,7 +86,7 @@ const RECHECK_POOL = 4;
 const BACKOFF_MIN = [1, 2, 4, 8, 16, 30];
 // What a check says of a vendor that is not answering: AidenHQ retries it, and a reconnect would not help.
 const RETRYING = "it is retried by itself; no need to reconnect";
-type Bounds = { timeoutMs?: number; signal?: AbortSignal; observedAt?: number };
+type Bounds = { timeoutMs?: number; signal?: AbortSignal; observedAt?: number; probe?: true };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const words = (err: unknown) => errText(err).slice(0, 300);
 const pathOf = (d: Decl) => d.callback_path ?? `/${d.id}/callback`;
@@ -95,7 +95,7 @@ const RETURN_TO = /^\/(?![/\\])[^\s\\]*$/;
 const StateRow = z.object({ connection: z.string(), account: z.string(), callback_path: z.string(), redirect_uri: z.string(), verifier: z.string(), client_id: z.string(), token_endpoint: z.string(), issuer: z.string(), binding: z.string(), return_to: z.string().nullable(), live: z.boolean() });
 const SavedClient = z.object({ client_id: z.string(), client_secret: z.string().optional(), redirect_uri: z.string(), issuer: z.string() });
 
-export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown, o?: Bounds): Promise<ToolResult>; /** An MCP connection with no probe: whether its server answers its tool list. */ ping?(connection: string, o?: Bounds): Promise<boolean>; shared?(module: string, idSecret: string): Promise<{ read_only: boolean; desktop: boolean } | undefined>; deviceWaitMs?(interval: number): number; /** A module's setting as saved, else its default (an `install`'s `when`). */ setting?(module: string, key: string): unknown; /** Saves a vendor-issued value as the module's secret (an `install`'s `save`). */ saveSecret?(module: string, name: string, value: string): Promise<{ ok: true } | Refusal> }): Signin {
+export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown, o?: Bounds): Promise<ToolResult>; /** An MCP connection with no probe: whether its server answers its tool list, refused its credential, or did not answer. */ ping?(connection: string, o?: Bounds): Promise<"ok" | "refused" | "unavailable">; shared?(module: string, idSecret: string): Promise<{ read_only: boolean; desktop: boolean } | undefined>; deviceWaitMs?(interval: number): number; /** A module's setting as saved, else its default (an `install`'s `when`). */ setting?(module: string, key: string): unknown; /** Saves a vendor-issued value as the module's secret (an `install`'s `save`). */ saveSecret?(module: string, name: string, value: string): Promise<{ ok: true } | Refusal> }): Signin {
   const net = { net: d.net };
   const devices = new Map<string, DeviceState & { cancel(): void }>();
 
@@ -383,18 +383,24 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     // The probe's start orders everything below: its own exchange, and this check's report of it.
     const probeAt = Date.now();
     const bounds = { ...o.bounds, observedAt: probeAt };
-    const probed = c.health
-      ? await d.probe(connection, c.health.tool, c.health.args ?? {}, bounds).then((r) => (r.kind === "ok" || (r.kind === "failed" && r.answered) ? true : r))
-      : c.transport.kind === "mcp" && d.ping
-        ? await d.ping(connection, bounds)
-        : undefined;
-    if (probed !== true) {
+    const probed = c.health ? await d.probe(connection, c.health.tool, c.health.args ?? {}, { ...bounds, probe: true }) : undefined;
+    const pinged = c.health ? undefined : c.transport.kind === "mcp" && d.ping ? await d.ping(connection, bounds) : undefined;
+    const answered = probed ? probed.kind === "ok" || (probed.kind === "failed" && probed.answered) : pinged === "ok";
+    if (!answered) {
       const { rows } = await d.store.pool.query("select status, problem, outage_since from core.connections where workspace_id = $1 and name = $2", [d.ws, connection]);
       const row = rows[0];
-      if (row?.status === "needs_connect") return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not connected`, fix: `reconnect it on ${CONNECTIONS_PAGE}` };
+      if (row?.status === "needs_connect") {
+        // Only a refused credential asks the owner to reconnect; an unanswered or local probe waits for another check.
+        const refused = (probed?.kind === "failed" && probed.unauthorized === true) || pinged === "refused";
+        if (refused) return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not connected`, fix: `reconnect it on ${CONNECTIONS_PAGE}` };
+        if (pinged === "unavailable" || (probed?.kind === "failed" && !probed.answered && hasUnavailableBlip(d.ws, connection, probeAt))) {
+          return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not answering`, fix: RETRYING, outage: true };
+        }
+        return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not connected`, fix: "it is checked again by itself", waiting: true };
+      }
       // A vendor not answering, or a row whose outage no probe can disprove: a saved credential is never proof it is back.
       if (row?.outage_since) return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not answering`, fix: RETRYING, outage: true };
-      if (probed === false) return { ok: false, problem: `${connection} did not list its tools`, fix: "it is checked again by itself" };
+      if (pinged !== undefined) return { ok: false, problem: `${connection} did not list its tools`, fix: "it is checked again by itself" };
       if (probed !== undefined) {
         const why = probed.kind === "failed" ? probed.error : probed.kind === "refused" ? probed.why : "no answer";
         const problem = `${c.health?.tool ?? "its probe"} failed: ${why.slice(0, 300)}`;
