@@ -124,7 +124,7 @@ routines:
     agent: open-loops
     concurrency: skip_if_active
     description: |
-      Today is {{date}}, now {{timestamp}}. Open loops are due. Follow your instructions with the claim your input names, then
+      Open loops are due. Follow your instructions with the claim your input names, then
       end your turn with a count summary (this task stays open for the next ones).
     event: { connection: open-loops, resource: "*", kind: [work] }
 labels:

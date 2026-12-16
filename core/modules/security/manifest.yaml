@@ -234,9 +234,9 @@ routines:
     title: Security scan triage
     agent: security-watch
     description: |
-      Today is {{date}}. The scanner finished a pass (or this is the daily check). Follow skill `security-triage`:
+      The scanner finished a pass (or this is the daily check). Follow skill `security-triage`:
       triage the new src_security rows since your cursor, verify each new high or critical finding, file fix tasks
-      (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then close this task with counts.
+      (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then end your turn with counts (this task stays open for the next events).
     concurrency: skip_if_active
     needs:
       - apps

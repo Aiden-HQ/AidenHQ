@@ -5,7 +5,7 @@ import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Act
 import type { SkipCode } from "../kinds/telemetry.ts";
 import { lowest } from "../policy/index.ts";
 import { lockDeclarations, tryLockRoutine, type Store, type Tx } from "../store/index.ts";
-import { dayIn, lastSlot, nextSlot, zoneOr } from "../schedule/index.ts";
+import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end, ONE_RUN, parkUnclaimed } from "./attempt.ts";
 import { serialPass, singleFlight, steps, within } from "../proc/index.ts";
 import { retain, type InWs } from "./retention.ts";
@@ -16,6 +16,7 @@ import { blocksAgentWork } from "./blocking.ts";
 import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
+import { renderRoutineBody } from "./routine-body.ts";
 import { drainUnarmed, sweepUnarmed } from "./unarmed.ts";
 
 const DAY = 86_400_000;
@@ -39,32 +40,13 @@ const Template = z.object({ title: z.string(), body: z.string().default(""), too
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string().nullable(), tz: z.string().nullable(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
-// A setting's value as a run's text: a list as its entries joined, a string as is, anything else as JSON.
-const asText = (v: unknown): string => (Array.isArray(v) ? v.map(asText).join(", ") : typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
-
-// The body a run reads: `{{date}}` and `{{timestamp}}` at the run's time in the schedule's zone, each `${settings.<key>}` as
-// saved now (else its declared default), in one pass, so no value's text is read as a placeholder.
-async function render(w: W, t: z.infer<typeof Template>, at: Date, tz: string | null): Promise<string> {
-  const keys = Object.keys(t.settings ?? {});
-  const saved = keys.length ? new Map((await w.tx.query("select key, value from core.settings where workspace_id = $1 and key = any($2)", [w.ws, keys])).rows.map((r) => [String(r.key), r.value])) : new Map<string, unknown>();
-  // A routine with no schedule line (its one-off runs) has no zone of its own: the install's time zone.
-  const zone = tz ?? zoneOr((await w.tx.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [w.ws])).rows[0]?.value)
-  const date = dayIn(zone, at);
-  return t.body.replace(/\{\{(date|timestamp)\}\}|\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (whole, word: string | undefined, key: string | undefined) => {
-    if (word === "date") return date;
-    if (word === "timestamp") return at.toISOString();
-    if (key !== undefined && t.settings && Object.hasOwn(t.settings, key)) return asText(saved.has(key) ? saved.get(key) : t.settings[key]);
-    return whole;
-  });
-}
-
 // One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `recipe.uses`), so the run is held to them.
 // A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
 async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, markers?: string[]) {
   const id = await createTask(w, {
     route: true,
     title: s.task_template.title,
-    body: await render(w, s.task_template, w.now(), s.tz),
+    body: await renderRoutineBody(w, s.task_template, w.now(), s.tz),
     assignee: { agent: s.agent_id },
     by: { kind: "schedule", schedule: s.id },
     authority: s.task_template.authority ?? "owner",
@@ -124,7 +106,7 @@ export async function runNow(w: W, schedule: string, b: { request: string; by: A
   const id = await createTask(w, {
     route: true,
     title: t.title,
-    body: await render(w, t, w.now(), s.data.tz),
+    body: await renderRoutineBody(w, t, w.now(), s.data.tz),
     ...(t.tools ? { tools: t.tools } : {}),
     assignee: { agent: s.data.agent_id },
     by: b.by,

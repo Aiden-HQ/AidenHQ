@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { read, type Logged } from "../../events/index.ts";
-import { Actor, AgentId, Authority, refuse, WorkspaceId, type Refusal, log } from "../../kinds/index.ts";
+import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal, log } from "../../kinds/index.ts";
 import type { Store, Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
 import { serialLane, serialPass } from "../../proc/index.ts";
@@ -12,7 +12,7 @@ import { matches, Selector, type SelectedEvent } from "@aidenhq/core-sdk";
 import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
 import { policyOfPositions } from "../../policy/index.ts";
 import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, EffectDeferred, eventFileKeys, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
-import { AGENT_COLS, AgentSub, behind, routineInput, routineTask, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText, withinWindow } from "./routines.ts";
+import { AGENT_COLS, AgentSub, behind, routineInput, routineTask, RoutineBusy, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText, withinWindow } from "./routines.ts";
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -321,24 +321,35 @@ function readGate(tx: Tx, ws: WorkspaceId, gate: ModuleGate, who: Reader, named:
 /**
  * An agent subscription's row under its lock, with the live pass's guards: `gone` when there is no row (or, with `skip`,
  * another pass holds it), `off` when it is not active or its fixed standing task belongs to another agent now (nothing is
- * queued for a former assignee; the share lock orders this against a reassignment). The row is locked before the schedule
- * that decides its due time is read, and the routine's lock is taken before the due time itself, so a slot that committed
- * first is seen. Both passes try that lock without waiting and return `busy` when a slot or a batch holds it, so one
+ * queued for a former assignee; the share lock orders this against a reassignment). A routine's lock is taken first
+ * (without waiting; a slot or batch working the routine defers the delivery), then its standing task row, then the
+ * subscription row, the order a module refresh takes them so a delivery refreshing the task body never deadlocks with
+ * one. Both passes try the routine lock without waiting and return `busy` when a slot or a batch holds it, so one
  * routine's work never holds up delivery to the rest.
  */
 async function lockedAgentSub(w: W, id: string, lock: "skip" | "wait"): Promise<z.infer<typeof AgentSub> | "gone" | "off" | "busy"> {
   const read = `select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`;
+  // An unlocked look first, so the standing task can be locked before the subscription row.
+  const pre = await w.tx.query("select s.schedule_id, s.routine, s.task_id from core.subscriptions s where s.workspace_id = $1 and s.id = $2", [w.ws, id]);
+  if (!pre.rowCount) return "gone";
+  const preSchedule = z.string().nullable().parse(pre.rows[0]?.schedule_id);
+  const preRoutine = z.string().nullable().parse(pre.rows[0]?.routine);
+  const preTask = TaskId.nullable().parse(pre.rows[0]?.task_id);
+  // The lock key is the schedule row's own module and key: a slot's `#2` line locks the same routine as its base row. A
+  // routine whose schedule row is gone is locked by its text, so a batch and a delivery still exclude each other.
+  const held = preSchedule ? await tryLockRoutineFor(w.tx, w.ws, preSchedule) : preRoutine ? await tryLockRoutineText(w.tx, w.ws, preRoutine) : true;
+  if (!held) return "busy";
+  if (preRoutine && preTask) await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, preTask]);
   const locked = await w.tx.query(
-    `select s.schedule_id, s.routine from core.subscriptions s where s.workspace_id = $1 and s.id = $2 for update of s${lock === "skip" ? " skip locked" : ""}`,
+    `select s.schedule_id, s.routine, s.task_id from core.subscriptions s where s.workspace_id = $1 and s.id = $2 for update of s${lock === "skip" ? " skip locked" : ""}`,
     [w.ws, id],
   );
   if (!locked.rowCount) return "gone";
-  // The lock key is the schedule row's own module and key: a slot's `#2` line locks the same routine as its base row. A
-  // routine whose schedule row is gone is locked by its text, so a batch and a delivery still exclude each other.
   const schedule = z.string().nullable().parse(locked.rows[0]?.schedule_id);
   const routine = z.string().nullable().parse(locked.rows[0]?.routine);
-  const held = schedule ? await tryLockRoutineFor(w.tx, w.ws, schedule) : routine ? await tryLockRoutineText(w.tx, w.ws, routine) : true;
-  if (!held) return "busy";
+  // A module refresh or another delivery may have moved the routine between the unlocked read and the row lock: the task
+  // locked would not be the one this pass acts on, so the next pass reads the row again.
+  if (schedule !== preSchedule || routine !== preRoutine || (preRoutine && TaskId.nullable().parse(locked.rows[0]?.task_id) !== preTask)) return "busy";
   const s = AgentSub.parse((await w.tx.query(read, [w.ws, id])).rows[0]);
   if (s.state !== "active") return "off";
   if (!s.routine && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [w.ws, s.task_id, s.agent_id])).rowCount) return "off";
@@ -398,7 +409,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (gap) return void (await behind(tx, s.workspace_id, s.id, after, prunedThrough));
       const { owed, refused, granted, settled } = await agentInputs(w, s, rows);
       if (owed.length) {
-        const task = sub.routine ? await routineTask(w, sub) : (sub.task_id ?? undefined);
+        let task: TaskId | undefined;
+        try {
+          task = sub.routine ? await routineTask(w, sub) : (sub.task_id ?? undefined);
+        } catch (err) {
+          // Its standing task is held by another transaction: leave the page for a later pass.
+          if (err instanceof RoutineBusy) return;
+          throw err;
+        }
         if (!task) return;
         // One page is one decision: every input is owed before the task's spawn is decided.
         for (const d of owed) await enqueue(w, { ...d, task, key: `event:${d.position}`, hold: true });
@@ -862,7 +880,13 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
           if (!kindOk || !sourceOk) return refuse("not_deliverable", "this subscription is not handed that event");
           const [d] = (await agentInputs(w, s, [e])).owed;
           if (!d) return refuse("not_deliverable", "this subscription is not handed that event");
-          const task = s.routine ? await routineTask(w, s) : (s.task_id ?? undefined);
+          let task: TaskId | undefined;
+          try {
+            task = s.routine ? await routineTask(w, s) : (s.task_id ?? undefined);
+          } catch (err) {
+            if (err instanceof RoutineBusy) return refuse("busy", "the routine's standing task is locked; replay it again");
+            throw err;
+          }
           if (!task) return refuse("not_deliverable", "this subscription is not handed that event");
           await enqueue(w, { ...d, task, key: `sub:${sub}:${at}:r${k}`, input: { ...d.input, body: { ...(typeof d.input.body === "object" ? d.input.body : {}), replayed: true } } });
           await record(tx);

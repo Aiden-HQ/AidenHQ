@@ -10,7 +10,7 @@ import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFo
 import { claimEffect, recordEffect } from "../../engine/index.ts";
 import { unarmedSql } from "../unarmed-sql.ts";
 import { lowest, policyOfFiling } from "../../policy/index.ts";
-import { agentByKey, ROUTINE_COLS, RoutineRow, routineInput, routineTask, standingTarget, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText } from "./routines.ts";
+import { agentByKey, ROUTINE_COLS, RoutineRow, routineInput, routineTask, RoutineBusy, standingTarget, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText } from "./routines.ts";
 import { ownerId } from "../../identity/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -93,7 +93,8 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
   const keyed = new Map<string, TaskId[]>();
   const targets: Targets = new Map();
   // A plain standing subscription (no routine) has no routine lock to order this batch against delivery: its row is
-  // locked first, the order delivery takes. A routine's row is locked after its task, as a module refresh takes them.
+  // locked first, the order delivery takes. A routine's row is locked after its task, as a module refresh and a routine
+  // delivery take them.
   const rows = new Set<string>();
   for (const { effect: e, n } of effects) {
     if (e.kind === "comment" || (e.kind === "enqueue" && e.task)) ids.add(e.task ?? "");
@@ -111,7 +112,7 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
     if (e.kind === "comment_marked" || e.kind === "close_marked") for (const id of await markedOpen(w, e.markers)) ids.add(id);
     // An enqueue to a routine's standing task locks that task here, with the batch's other task rows: its subscription
     // row is locked only later, in `applyEach`, so this batch takes a task before its subscription, the order a module
-    // refresh takes them (`writeRoutines` locks standing tasks, then updates their subscriptions).
+    // refresh and a routine delivery take them (`writeRoutines` locks standing tasks, then updates their subscriptions).
     if (e.kind === "enqueue" && !e.task) {
       const agent = await agentByKey(w, e.agent);
       const target = agent ? await standingTarget(w, agent, e.routine ?? null) : undefined;
@@ -260,7 +261,15 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           await refused(e, `routine ${sub.routine} may not run now (paused, its agent off, or a connection it needs disconnected)`);
           break;
         }
-        const target = e.task ?? (sub ? (sub.routine ? await routineTask(w, sub) : (sub.task_id ?? undefined)) : undefined);
+        let target = e.task;
+        if (!target && sub) {
+          try {
+            target = sub.routine ? await routineTask(w, sub) : (sub.task_id ?? undefined);
+          } catch (err) {
+            if (err instanceof RoutineBusy) throw new EffectDeferred("the routine's standing task is locked");
+            throw err;
+          }
+        }
         const task = target ? await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3", [w.ws, target, agent]) : undefined;
         if (!agent || !target || !task?.rowCount) {
           await refused(e, `no ${e.task ? `task ${e.task}` : e.routine ? `routine ${e.routine} task` : "one standing task"} assigned to ${e.agent}`);

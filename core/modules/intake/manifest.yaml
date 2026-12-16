@@ -84,8 +84,8 @@ routines:
     agent: inbox-agent
     concurrency: skip_if_active
     description: |
-      Today is {{date}}. Your user's email address is ${settings.owner_email}. Each input names its work: `intake.judgment`
-      (follow your skill triage) or `intake.owner_replied` (the owner wrote on a task Intake filed). Finish with a count line.
+      Each input names its work: `intake.judgment` (follow your skill triage) or `intake.owner_replied`
+      (the owner wrote on a task Intake filed). End your turn with a count line (this task stays open for the next inputs).
     event: { connection: intake, resource: "*", kind: [work] }
     # Its runs are held to these: Intake files every task its judgment decides (intake_decide, through its gate), so the run
     # itself never files one (no task_create, task_assign or notify), and reads what it judges.
