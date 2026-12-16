@@ -215,8 +215,10 @@ const SPACED_LOCATION = new RegExp(String.raw`^(${PATH_CHARS}(?:${PATH_CHARS}| )
 const LOCATION_TOKEN = new RegExp(PATH_TOKEN, "g");
 /** Layout prefixes before a finding: heading, bullet, numbered item or bold label plus bullet. */
 const PREFIX = /^(?:#{1,6}\s+|\d+[.)]\s+|[-*+]\s+|\*\*[^*\n]+\*\*\s*[-*+]\s+)\s*/;
-/** The severity-first form: `important: path:line — text`. */
-const SEVERITY_FIRST = /^(important|pre_existing|nit)\s*:\s*/i;
+/** A sibling-level numbered or bulleted list marker, whose located item with no severity is an unreadable finding. */
+const LIST_MARKER = /^(?:\d+[.)]|[-*+])[ \t]+/;
+/** The severity-first form: `important: path:line — text`, `important path:line — text` or `nit — path:line — text`. */
+const SEVERITY_FIRST = /^(important|pre_existing|nit)(?:[ \t]*:[ \t]*|[ \t]+(?:[—–-]+[ \t]*)?|[ \t]*[—–-]+[ \t]+)/i;
 /** `path:line — severity — text`, `path:line — severity: text`, or `path:line — severity` with text below. */
 const DASH_SEVERITY = /^\s*[—–-]+\s*(important|pre_existing|nit)(?:\s*(?:[—–-]+|:)\s*(\S.*)|\s*:?\s*)$/i;
 /** The text after a severity-first location: `: text` or `— text`. */
@@ -242,6 +244,8 @@ interface ParsedFinding {
 
 /** Whether a location is unmistakable in prose: it has a line, is backticked, or names a file path. */
 const fileLike = (location: Located) => location.hasLine || location.backticked || location.path.includes("/") || location.path.includes(".");
+/** Whether a location has path evidence without relying on backticks: a line, a directory or a file extension. */
+const pathLike = (location: Located) => location.hasLine || location.path.includes("/") || /\.[A-Za-z0-9_-]+$/.test(location.path);
 
 /** The lines that are a code fence or inside one, so an example never reads as a heading, table or finding. */
 function fenceMask(lines: string[]): boolean[] {
@@ -365,7 +369,9 @@ function parseAnchored(line: string): ParsedFinding | undefined {
   const rest = withoutPrefixes(line);
   const first = SEVERITY_FIRST.exec(rest);
   if (first) {
+    const colon = first[0].includes(":");
     for (const location of locationCandidates(rest, first[0].length, true)) {
+      if (!colon && !fileLike(location)) continue;
       const c = contextAt(rest, location.end);
       const text = COLON_TEXT.exec(rest.slice(c.at))?.[1]?.trim();
       if (text) return { location, severity: first[1]!.toLowerCase(), context: c.context, text };
@@ -410,8 +416,8 @@ function parseLine(line: string): ParsedFinding | undefined {
   return undefined;
 }
 
-/** A line that tried to name a located finding but still can't be read, so a readable answer beside it is marked incomplete. */
-function unreadableLine(line: string): boolean {
+/** A line that names a located finding with a severity-shaped tail but does not parse. */
+function malformedLine(line: string): boolean {
   const rest = withoutPrefixes(line);
   const first = SEVERITY_FIRST.exec(rest);
   if (first) {
@@ -429,6 +435,22 @@ function unreadableLine(line: string): boolean {
     if (NEAR_FINDING.test(rest.slice(c.at))) return true;
   }
   return false;
+}
+
+/** A sibling-level numbered or bulleted location with colon text and no severity: an unreadable finding attempt. */
+function severitylessListLine(line: string): boolean {
+  if (!LIST_MARKER.test(line)) return false;
+  const rest = withoutPrefixes(line);
+  if (SEVERITY_FIRST.test(rest)) return false;
+  return locationCandidates(rest, 0, true).some((location) => {
+    const c = contextAt(rest, location.end);
+    return pathLike(location) && COLON_TEXT.test(rest.slice(c.at));
+  });
+}
+
+/** A line that tried to name a located finding but still can't be read, so a readable answer beside it is marked incomplete. */
+function unreadableLine(line: string): boolean {
+  return malformedLine(line) || severitylessListLine(line);
 }
 
 /** A table row carrying `path:line`, a severity and the finding's text. */
@@ -490,15 +512,17 @@ export function skillFindings(message: string, rel: (p: string) => string): Engi
       // heading than the finding's own stays in it (`#### Failure scenario`), so its text isn't cut off.
       const own = headingLevel(lines[i]!);
       const below: string[] = [];
+      let end = lines.length;
       for (let j = i + 1; j < lines.length; j++) {
         const l = lines[j]!;
         const level = inFence[j] ? undefined : headingLevel(l);
-        if (!inFence[j] && (TABLE_ROW.test(l) || parseLine(l) || (level !== undefined && (own === undefined || level <= own)))) break;
+        if (!inFence[j] && (TABLE_ROW.test(l) || parseLine(l) || malformedLine(l) || severitylessListLine(l) || (level !== undefined && (own === undefined || level <= own)))) { end = j; break; }
         // Keep an example's indentation; prose loses the list's own indent.
         if (inFence[j]) below.push(l);
         else if (l.trim()) below.push(l.trim());
       }
       body = below.join("\n");
+      i = end - 1;
     }
     // A finding with no text has no title, and `findings.ts` drops it: not a readable finding.
     if (!body) { unreadable++; continue; }
