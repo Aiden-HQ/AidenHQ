@@ -671,7 +671,7 @@ test("slack create-app is an owner write, and the new app's credentials are save
   expect(manifest).toMatchObject({ oauth_config: { redirect_urls: ["http://localhost:3121/slack/callback", "https://0-signin.203-0-113-9.sslip.io/slack/callback"] } });
   // The app's new secrets are never recorded: only the kept fields of Slack's answer.
   const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
-  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP123" } }]);
+  expect(writes).toEqual([{ origin: { kind: "owner", user, args_digest: expect.any(String) }, state: "delivered", outcome: { ok: true, app_id: "A0APP123" } }]);
   // The client id and signing secret are the sign-in's and the webhook's now: nothing to copy by hand. The app's id is remembered,
   // so the sign-in installs its bot and the setup links open the app.
   expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret")]).toEqual(["1.2", SIGNING]);

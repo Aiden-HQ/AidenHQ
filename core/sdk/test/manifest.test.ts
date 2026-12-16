@@ -557,10 +557,10 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.7.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.7.0");
+  test("MODULE_API is 3.8.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.8.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.8.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.9.0" })).join()).toContain("core:");
   });
 });

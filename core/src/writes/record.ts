@@ -9,7 +9,7 @@ import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt, SIGN_AS, type SignAs } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
-import { defaultPorts, type AskSeams, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
+import { defaultPorts, type AskSeams, type Executor, type ResumeCheck, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 import { isOwner, ownerId } from "../identity/index.ts";
 import { toPersonProblem } from "../text/index.ts";
 
@@ -28,10 +28,12 @@ type WriteDeps = {
   // Kernel-composed receipts that may be written with no attempt (a tool on any connection when `connection` is absent).
   // Read at each write: a module turned on live brings its channel's tools.
   systemTools?: () => readonly { connection?: string; tool: string }[];
+  // A module's own kill switch, read when a resumed write is reauthorized.
+  pausedBy?: (module: string) => { key: string; default: boolean } | undefined;
   // `effect`, `account`, `gated` and `write` (the stored write a claim rechecks) are the request step's host facts.
   authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string; args?: unknown; via?: string; account?: string; destination?: string | null; effect?: string; gated?: boolean; write?: { policy: string | null; ask: string | null; capabilityVersion: number | null } }): Promise<Authorized | Refused>;
   // A module's own call outside an attempt, as its `calls.as` agent (E8).
-  authorizeAgent?(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string; of?: string[] }, call: { connection: string; tool: string; effect?: string }, authority: Authority): Promise<Authorized | Refused>;
+  authorizeAgent?(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string; of?: string[] }, call: { connection: string; tool: string; args?: unknown; account?: string; destination?: string | null; effect?: string }, authority: Authority): Promise<Authorized | Refused>;
   // The signature template, per workspace (settings binds it to `agent_signature`).
   signature(ws: WorkspaceId): string;
   // How a write goes at intent, read in the intent transaction (settings binds it to autonomy): run it, have the
@@ -91,6 +93,8 @@ const WriteRow = z.object({
   capability_version: z.number().nullable(),
 });
 type WriteRow = z.infer<typeof WriteRow>;
+const ModuleOrigin = z.object({ kind: z.literal("module"), module: z.string(), agent: z.string(), authority: Authority, app: z.string().optional(), of: z.array(z.string()).optional() }).loose();
+const OwnerOrigin = z.object({ kind: z.literal("owner"), user: UserId }).loose();
 const DecisionRow = z.object({
   id: z.string(),
   task_id: TaskId,
@@ -123,6 +127,7 @@ const Verdict = z.object({ decision: z.enum(["approve", "escalate", "reject"]), 
 // the signature it was signed with, whatever the template is by then.
 type Signed = { field: string; signature: string };
 type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string; signed: Signed | null; as: SignAs };
+type ResumeAuth = (tx: Tx, w: WriteRow) => Promise<string | undefined>;
 // The rules a write was recorded under; the claim refuses if the tool's rules changed since. A write recorded before
 // tools carried a `rule` (migration 0011) has none, and was made under what every tool then had: 'ai', 0011's default.
 // `via`: the routed tool whose grant authorized this leg (`ToolCall.via`): the claim and a resume authorize through it again.
@@ -402,9 +407,8 @@ export function createWrites(d: WriteDeps) {
   const signAsOf = async (tx: Tx, ws: WorkspaceId, call: ToolCall): Promise<SignAs> =>
     SignAsOf.parse((await tx.query("select sends->>'sign_as' as as from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool])).rows[0]?.as ?? "markdown");
 
-  // prepare, then sign, then render, outside any transaction (the ports may call the module host); the digest covers the
-  // logical args and the exact request, so the reviewer and a decision see what the vendor will get.
-  async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
+  // Prepare and sign the logical arguments, outside any transaction (the ports may call the module host).
+  async function prepareSigned(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<{ prepared: { args: unknown; account?: string }; as: SignAs; s: { kind: "signed"; args: unknown; signed: Signed | null } } | Refusal> {
     const prepared = await ports.prepare(ref, { ...call, ws });
     if ("kind" in prepared) return prepared;
     // What an agent says to people (its own step, before signing): never a root or shell command, never a template blank.
@@ -412,21 +416,31 @@ export function createWrites(d: WriteDeps) {
     if (said) return said;
     // The signature is written in the text format the tool declares (`sends.sign_as`), so its link renders in that channel.
     const as = signs ? await store.tx((tx) => signAsOf(tx, ws, call)) : "markdown";
-    let s = signed(prepared.args, signs, d.signature(ws), signer, as);
+    const s = signed(prepared.args, signs, d.signature(ws), signer, as);
     if (s.kind === "refused") return s;
-    const renderOf = (args: unknown) => (ports.render ? ports.render(ref, { connection: call.connection, tool: call.tool, args, ...(prepared.account ? { account: prepared.account } : {}) }) : Promise.resolve(undefined));
+    return { prepared, as, s };
+  }
+
+  // prepare, then sign, then render, outside any transaction (the ports may call the module host); the digest covers the
+  // logical args and the exact request, so the reviewer and a decision see what the vendor will get.
+  async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
+    const prepared = await prepareSigned(ws, ref, call, signs, signer);
+    if ("kind" in prepared) return prepared;
+    const { prepared: initial, as } = prepared;
+    let s = prepared.s;
+    const renderOf = (args: unknown) => (ports.render ? ports.render(ref, { connection: call.connection, tool: call.tool, args, ...(initial.account ? { account: initial.account } : {}) }) : Promise.resolve(undefined));
     let rendered = await renderOf(s.args);
     if (rendered && "kind" in rendered) return rendered;
     // A target the owner listed to take agent work as his own sign-in: the words go out as written, recorded as signed with no
     // signature (the write still names the agent that made it), and rendered again from them.
- if (rendered?.unsigned && s.signed) {
+    if (rendered?.unsigned && s.signed) {
       // Several texts (a review's line comments) come back without a receipt for each, so unsigned they would read as the owner's.
-      if (signedFieldsIn(prepared.args, s.signed.field).length > 1) return refuse("owner_one_text", `this write goes out unsigned as the owner's sign-in (a repository listed in github_human_repos), so it carries one text: put line comments in the review's body`);
-      s = { kind: "signed", args: prepared.args, signed: { field: s.signed.field, signature: "" } };
+      if (signedFieldsIn(initial.args, s.signed.field).length > 1) return refuse("owner_one_text", `this write goes out unsigned as the owner's sign-in (a repository listed in github_human_repos), so it carries one text: put line comments in the review's body`);
+      s = { kind: "signed", args: initial.args, signed: { field: s.signed.field, signature: "" } };
       rendered = await renderOf(s.args);
       if (rendered && "kind" in rendered) return rendered;
     }
-    const account = rendered?.account ?? prepared.account;
+    const account = rendered?.account ?? initial.account;
     // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
     const args: unknown = JSON.parse(JSON.stringify(s.args));
     const sent: unknown = rendered === undefined || rendered.rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
@@ -459,7 +473,7 @@ export function createWrites(d: WriteDeps) {
         owner.kind === "attempt" ? owner.ref.attempt : null,
         owner.kind === "attempt" ? owner.ref.task : null,
         owner.kind === "attempt" ? owner.ref.agent : null,
-        owner.kind === "attempt" ? null : JSON.stringify(owner),
+        owner.kind === "attempt" ? null : JSON.stringify({ ...owner, args_digest: argsDigest(r.call.args ?? null) }),
         r.call.connection,
         r.call.tool,
         r.account ?? null,
@@ -553,6 +567,7 @@ export function createWrites(d: WriteDeps) {
     actor: Actor,
     recheck: (tx: Tx, w: WriteRow) => Promise<Refusal | { kind: "decision"; id: string } | undefined>,
     claimant: string | null,
+    resumeAuth?: ResumeAuth,
   ): Promise<ToolResult | { kind: "decision"; id: string }> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state === "intent") {
@@ -568,22 +583,25 @@ export function createWrites(d: WriteDeps) {
       });
       if (refused) return refused;
       const out = await d.executor
-        .execute({
-          ws,
-          writeId: w.id,
-          connection: w.connection,
-          tool: w.tool,
-          ...(w.account ? { account: w.account } : {}),
-          args: w.args,
-          ...(w.rendered !== null ? { rendered: w.rendered } : {}),
-          effectKey: w.effect_key,
-        })
+        .execute(
+          {
+            ws,
+            writeId: w.id,
+            connection: w.connection,
+            tool: w.tool,
+            ...(w.account ? { account: w.account } : {}),
+            args: w.args,
+            ...(w.rendered !== null ? { rendered: w.rendered } : {}),
+            effectKey: w.effect_key,
+          },
+          resumeAuth ? async (tx) => resumeAuth(tx, w) : undefined,
+        )
         .catch((err: unknown): Awaited<ReturnType<Executor["execute"]>> => ({ outcome: "unknown", why: errText(err) }));
       return store.tx(async (tx) => {
         const sending = { ...w, state: "sending" as const };
         if (out.outcome === "delivered") await move(tx, ws, sending, { kind: "sent", ok: true }, actor, out.result ?? null);
         else if (out.outcome === "failed") await failed(tx, ws, w, "sending", { kind: "sent", ok: false }, actor, out.error, out.unreached === true);
-        else await move(tx, ws, sending, { kind: "lost", status: "unknown" }, actor, { why: out.why, ...(out.sent ? { sent: out.sent } : {}) });
+        else await move(tx, ws, sending, { kind: "lost", status: "unknown" }, actor, { why: out.why, ...(out.sent ? { sent: out.sent } : {}), ...(out.notAppliedFrom !== undefined ? { notAppliedFrom: out.notAppliedFrom } : {}) });
         return result(await loadWrite(tx, ws, id));
       });
     }
@@ -605,10 +623,80 @@ export function createWrites(d: WriteDeps) {
     return result(w);
   }
 
+  // A resumed suffix is a new vendor mutation after the write became unknown: reauthorize it under its current origin.
+  async function reauthorize(tx: Tx, ws: WorkspaceId, w: WriteRow, appLive?: (tx: Tx) => Promise<Refusal | undefined>): Promise<Refusal | undefined> {
+    if (w.state !== "unknown" && w.state !== "sending") return refuse("conflict", `the write is ${w.state}`);
+    if (w.origin === null) {
+      if (!w.attempt_id || !w.task_id || !w.agent_id) return refuse("stale_authority", "the write has no live attempt to resume");
+      const fence = z.number().int().parse((await tx.query("select fence from core.attempts where workspace_id = $1 and id = $2", [ws, w.attempt_id])).rows[0]?.fence);
+      const ref: AttemptRef = { ws, agent: w.agent_id, task: w.task_id, attempt: AttemptId.parse(w.attempt_id), fence, authority: w.authority };
+      const v = await d.authorize(tx, ref, storedCall(w));
+      if (v.kind === "refused") return v;
+      if (w.rules && !sameRules(v, w.rules)) return changed();
+      if (v.access === "read") return refuse("not_a_write", `${w.connection}.${w.tool} is now a read`);
+      if (w.ask_id !== null && v.boundReply && (await d.asks.reserveReply(tx, ws, w.ask_id, w.effect_key)) === "lost") return refuse("action_taken", "this ask was already answered");
+      if (d.gate) {
+        const approval = await approvalOf(tx, ws, w);
+        if (approval?.state !== "approved" && (await d.gate(tx, ws, recordOf(w))) !== "proceed") return refuse("awaiting_owner", "the install's autonomy setting holds this write for the owner");
+      }
+      return undefined;
+    }
+    if (w.origin.kind === "module") {
+      const o = ModuleOrigin.safeParse(w.origin);
+      if (!o.success || !d.authorizeAgent) return refuse("not_allowed", "the write's module origin cannot be reauthorized");
+      const v = await d.authorizeAgent(tx, ws, { module: o.data.module, agent: o.data.agent, ...(o.data.of ? { of: o.data.of } : {}) }, { connection: w.connection, tool: w.tool, args: w.args, account: w.account ?? "default", effect: w.effect_key, ...(w.rules?.destination ? { destination: w.rules.destination } : {}) }, o.data.authority);
+      if (v.kind === "refused") return v;
+      if (o.data.app !== undefined) {
+        if (!appLive) return refuse("app_revoked", "an app-origin write needs its live app authorization to resume");
+        const gone = await appLive(tx);
+        if (gone) return gone;
+      }
+      if (v.access === "read") return refuse("not_a_write", `${w.connection}.${w.tool} is now a read`);
+      if (v.access === "destructive" && v.rule !== "none" && w.rules?.gated !== true) return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
+      if (v.discloses) return refuse("review_refused", `${w.connection} ${w.tool} is seen beyond the workspace and needs an agent's reviewed attempt`);
+      const paused = d.pausedBy?.(o.data.module);
+      if (paused) {
+        const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, paused.key]);
+        if ((rows.length ? rows[0]?.value : paused.default) === true) return refuse("paused", `${o.data.module} is paused (${paused.key}): its own writes wait for the resume`);
+      }
+      if (d.route && (await d.route(tx, ws, v.access)) === "review_then_owner") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
+      return undefined;
+    }
+    if (w.origin.kind === "owner") {
+      const o = OwnerOrigin.safeParse(w.origin);
+      if (!o.success || !(await ownerOf(tx, ws, { user: o.data.user }))) return refuse("not_owner", "only the owner's own session starts this action");
+    } else if (w.origin.kind === "system") {
+      if (!(d.systemTools?.() ?? []).some((t) => t.tool === w.tool && (t.connection === undefined || t.connection === w.connection))) return refuse("not_allowed", `${w.connection} ${w.tool} is not a kernel receipt`);
+    } else {
+      return refuse("not_allowed", `a write from origin ${w.origin.kind} cannot resume`);
+    }
+    const { rows } = await tx.query("select sends->>'refuse' as why from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, w.connection, w.tool]);
+    return typeof rows[0]?.why === "string" ? refuse("tool_refuses", rows[0].why) : undefined;
+  }
+
+  // The durable resume claim: one proof or retry owns the approved remaining suffix; a concurrent claim leaves the write unknown.
+  async function claimResume(tx: Tx, ws: WorkspaceId, id: string, ownedSending = false): Promise<string | undefined> {
+    const claim = `resume:${randomUUID()}`;
+    const { rowCount } = await tx.query(
+      `update core.writes set claimed_by = $3, updated_at = now()
+       where workspace_id = $1 and id = $2 and state in ('unknown', 'sending')
+         and (claimed_by is null or claimed_by not like 'resume:%' or updated_at < now() - make_interval(secs => $4))
+         and ($5::boolean or state = 'unknown' or claimed_by like 'resume:%' or updated_at < now() - make_interval(secs => $4))`,
+      [ws, id, claim, ABANDONED_MS / 1000, ownedSending],
+    );
+    return rowCount ? undefined : "this write is already being resumed or sent";
+  }
+
   // What the executor proves about a claim no process is sending, with the vendor's result when it kept one. The
   // workspace goes with it, so an executor serving several workspaces proves only its own writes.
-  async function statusOf(ws: WorkspaceId, w: WriteRow): Promise<{ status: "delivered" | "failed" | "unknown" | "unsupported"; result?: unknown }> {
-    const s = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }) : "unsupported";
+  async function statusOf(ws: WorkspaceId, w: WriteRow, appLive?: (tx: Tx) => Promise<Refusal | undefined>): Promise<{ status: "delivered" | "failed" | "unknown" | "unsupported"; result?: unknown }> {
+    const resume: ResumeCheck = async (tx) => {
+      const fresh = await loadWrite(tx, ws, w.id);
+      const refused = await reauthorize(tx, ws, fresh, appLive);
+      if (refused) return refused.why;
+      return claimResume(tx, ws, fresh.id);
+    };
+    const s = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }, resume) : "unsupported";
     if (typeof s === "string") return { status: s };
     return s.state === "failed" ? { status: "failed", result: s.error } : { status: s.state, result: s.result };
   }
@@ -739,7 +827,7 @@ export function createWrites(d: WriteDeps) {
 
     // The claim's recheck: the stored write is what will be sent, so it is what gets authorized, under the rules it was
     // recorded and reviewed by; then the gate, for a write the owner did not approve.
-    const recheck = (f: Rules, detach: boolean) => async (tx: Tx, w: WriteRow): Promise<Refusal | { kind: "decision"; id: string } | undefined> => {
+    const authorizeWrite = async (f: Rules, tx: Tx, w: WriteRow, o: { allowDecision: boolean; detach?: boolean }): Promise<Refusal | { kind: "decision"; id: string } | undefined> => {
       // A write a self-task holds is claimed only by that task's attempt; any other caller leaves it untouched.
       if (w.wait_task && w.wait_task !== ref.task) return refuse("stale_authority", "a self-task holds this write");
       const approval = await approvalOf(tx, a.ws, w);
@@ -752,11 +840,18 @@ export function createWrites(d: WriteDeps) {
       if (!d.gate) return undefined;
       if (approved || (await d.gate(tx, a.ws, recordOf(w))) === "proceed") return undefined;
       if (w.policy_id !== null) return noCard;
-      return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", detach, "autonomy") };
+      if (!o.allowDecision) return refuse("awaiting_owner", "the install's autonomy setting holds this write for the owner");
+      return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", o.detach === true, "autonomy") };
+    };
+    const recheck = (f: Rules, detach: boolean) => (tx: Tx, w: WriteRow) => authorizeWrite(f, tx, w, { allowDecision: true, detach });
+    const resumeAuth = (f: Rules): ResumeAuth => async (tx, w) => {
+      const no = await authorizeWrite(f, tx, w, { allowDecision: false });
+      if (no) return no.kind === "refused" ? no.why : "the install's autonomy setting holds this write for the owner";
+      return claimResume(tx, a.ws, w.id, true);
     };
 
     // A write whose delivery is unknown: the owning module's proof is read now, and an outcome it proves settles the write. Anything
-    // else leaves it unknown (never sent again, no task made); the task is told once, and a task waiting on a tool whose module can
+    // else leaves it unknown (the write is not replayed, no task made); the task is told once, and a task waiting on a tool whose module can
     // prove it is woken, once, when the outcome is proven.
     const unproven = async (name: string, id: string): Promise<ToolResult> => {
       const proof = z.enum(["delivered", "failed", "unknown", "unsupported"]).parse(await a.step(`${name}:prove`, () => proveUnknown(a.ws, WriteId.parse(id))));
@@ -771,7 +866,7 @@ export function createWrites(d: WriteDeps) {
             const w = await loadWrite(tx, a.ws, id);
             if (w.state !== "unknown") return "settled";
             await d.taskWaits.report(tx, a.ws, a.task, {
-              body: `${w.connection}.${w.tool}: whether it was delivered is unknown, and nothing was sent again.${arm ? " This task runs again when the module proves the outcome." : ""}`,
+              body: `${w.connection}.${w.tool}: whether it was delivered is unknown, and the write was not replayed.${arm ? " This task runs again when the module proves the outcome." : ""}`,
               by: agent,
               key: `delivery:${id}:unknown`,
             });
@@ -823,7 +918,7 @@ export function createWrites(d: WriteDeps) {
         const r = ToolResultRow.parse(f.result);
         return r.kind === "failed" ? { kind: "failed", error: r.error, ...(r.unreached ? { unreached: true as const } : {}) } : r;
       }
-      const out = await a.step(`${name}:effect`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
+      const out = await a.step(`${name}:effect`, () => send(a.ws, id, agent, recheck(f, false), a.attempt, resumeAuth(f)));
       if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
       if (out.kind !== "unknown") return out;
       return unproven(name, id);
@@ -847,12 +942,12 @@ export function createWrites(d: WriteDeps) {
           if (go !== "go") return go;
         }
       }
-      let out = await a.step(`${name}:effect`, () => send(a.ws, f.id, agent, recheck(f, detach), a.attempt));
+      let out = await a.step(`${name}:effect`, () => send(a.ws, f.id, agent, recheck(f, detach), a.attempt, resumeAuth(f)));
       if (out.kind === "decision") {
         if (detach) return heldBy(f.id, "awaiting_owner");
         const go = await decided(`${name}:gate`, out.id);
         if (go !== "go") return go;
-        out = await a.step(`${name}:effect:approved`, () => send(a.ws, f.id, agent, recheck(f, detach), a.attempt));
+        out = await a.step(`${name}:effect:approved`, () => send(a.ws, f.id, agent, recheck(f, detach), a.attempt, resumeAuth(f)));
         if (out.kind === "decision") throw new Error(`write ${f.id} was escalated again after the owner approved it`);
       }
       if (out.kind !== "unknown") return out;
@@ -861,7 +956,8 @@ export function createWrites(d: WriteDeps) {
   }
 
   // A write with no attempt: the same record, executor and effect key, once per key; no review hook.
-  async function unattended(ws: WorkspaceId, owner: Exclude<Owner, { kind: "attempt" }>, key: string, call: ToolCall, origin: (tx: Tx) => Promise<Refusal | undefined>, claim: string | null = null): Promise<ToolResult> {
+  async function unattended(ws: WorkspaceId, owner: Exclude<Owner, { kind: "attempt" }>, key: string, call: ToolCall, origin: (tx: Tx) => Promise<Refusal | undefined>, claim: string | null = null, appLive?: (tx: Tx) => Promise<Refusal | undefined>): Promise<ToolResult> {
+    const signer = owner.kind === "module" ? (owner.app ?? owner.module) : SYSTEM_SIGNER;
     // The origin's own check, then the tool's declared refusal (`sends.<tool>.refuse`), which holds for every origin.
     const check = async (tx: Tx): Promise<Refusal | undefined> => {
       const refused = await origin(tx);
@@ -869,6 +965,48 @@ export function createWrites(d: WriteDeps) {
       const { rows } = await tx.query("select sends->>'refuse' as why from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
       return typeof rows[0]?.why === "string" ? refuse("tool_refuses", rows[0].why) : undefined;
     };
+    const resumeAuth: ResumeAuth = async (tx, w) => {
+      const fresh = await loadWrite(tx, ws, w.id);
+      const refused = await reauthorize(tx, ws, fresh, appLive);
+      return refused ? refused.why : claimResume(tx, ws, fresh.id, true);
+    };
+    // A retry of the same operation reuses its recorded write instead of rendering again: an existing unknown write is
+    // proved (and its approved remaining request resumed, if the module identifies one) rather than replayed.
+    const held = await store.tx(async (tx): Promise<Refusal | { id: string; origin: unknown; args: unknown; signed: unknown; signs: string | null } | undefined> => {
+      const refused = await check(tx);
+      if (refused) return refused;
+      const { rows } = await tx.query(
+        `select w.id, w.connection, w.tool, w.origin, w.args, w.signed, t.signs from core.writes w
+         left join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool
+         where w.workspace_id = $1 and w.effect_key = $2`,
+        [ws, key],
+      );
+      if (!rows[0]) return undefined;
+      if (rows[0].connection !== call.connection || rows[0].tool !== call.tool) return refuse("conflict", "this operation key already names a write for another tool");
+      return { id: z.string().parse(rows[0].id), origin: rows[0].origin, args: rows[0].args, signed: rows[0].signed, signs: z.string().nullable().parse(rows[0].signs ?? null) };
+    });
+    if (held && "kind" in held) return held;
+    if (held) {
+      const stored = z.looseObject({ args_digest: z.string().optional() }).safeParse(held.origin);
+      if (stored.success && stored.data.args_digest !== undefined) {
+        if (argsDigest(call.args ?? null) !== stored.data.args_digest) return refuse("conflict", "this operation key already recorded a different request");
+      } else {
+        // Writes recorded before the digest was kept are compared by their prepared arguments.
+        const signs = owner.kind === "owner" ? null : held.signs;
+        const prepared = await prepareSigned(ws, undefined, { ...call, effect: key }, signs, signer);
+        if ("kind" in prepared) return prepared;
+        const prior = z.object({ args: z.unknown(), signed: z.object({ field: z.string(), signature: z.string() }).nullable() }).parse({ args: held.args, signed: held.signed });
+        const next = JSON.parse(JSON.stringify(prepared.s.args)) as unknown;
+        const unsigned = prior.signed?.signature === "" && canonicalJson(JSON.parse(JSON.stringify(prepared.prepared.args))) === canonicalJson(prior.args);
+        if (canonicalJson(next) !== canonicalJson(prior.args) && !unsigned) return refuse("conflict", "this operation key already recorded a different request");
+      }
+      const id = WriteId.parse(held.id);
+      const out = await send(ws, id, actorOf(owner), check, claim, resumeAuth);
+      if (out.kind === "decision") throw new Error(`write ${id} with no attempt cannot wait on a decision`);
+      if (out.kind !== "unknown") return out;
+      const proved = await proveUnknown(ws, id, appLive).catch((err: unknown) => (log("error", "writes", `proving ${id} failed`, err), "unknown" as const));
+      return proved === "delivered" || proved === "failed" ? result(await store.tx((tx) => loadWrite(tx, ws, id))) : out;
+    }
     const signs = await store.tx(async (tx) => {
       const refused = await check(tx);
       if (refused) return refused;
@@ -878,12 +1016,12 @@ export function createWrites(d: WriteDeps) {
       return { kind: "signs" as const, field: owner.kind === "owner" ? null : z.string().nullable().parse(tool.rows[0]?.signs ?? null) };
     });
     if (signs.kind === "refused") return signs;
-    const r = await request(ws, undefined, { ...call, effect: key }, signs.field, owner.kind === "module" ? (owner.app ?? owner.module) : SYSTEM_SIGNER);
+    const r = await request(ws, undefined, { ...call, effect: key }, signs.field, signer);
     if (r.kind === "refused") return r;
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
     if (rec.kind === "refused") return rec;
-    const out = await send(ws, rec.id, actorOf(owner), check, claim);
+    const out = await send(ws, rec.id, actorOf(owner), check, claim, resumeAuth);
     if (out.kind === "decision") throw new Error(`write ${rec.id} with no attempt cannot wait on a decision`);
     return out;
   }
@@ -973,7 +1111,7 @@ export function createWrites(d: WriteDeps) {
       if (d.route && w.resumed !== true && (await d.route(tx, ws, v.access)) === "review_then_owner") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
       return undefined;
     };
-    return unattended(ws, owner, effect, call, check);
+    return unattended(ws, owner, effect, call, check, null, w.app?.live);
   }
 
   const lockDecisionTask = async (tx: Tx, ws: WorkspaceId, id: string): Promise<boolean> => {
@@ -1057,13 +1195,15 @@ export function createWrites(d: WriteDeps) {
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
     if (of.rows[0]?.wait_task) await lockTask(tx, ws, TaskId.parse(of.rows[0].wait_task));
     const { rows } = await tx.query(
-      `select w.task_id, w.wait_task, i.origin_key, w.connection from core.writes w
+      `select w.task_id, w.wait_task, i.origin_key, w.connection, w.claimed_by, w.updated_at from core.writes w
        left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
        left join core.work_items i on i.workspace_id = a.workspace_id and i.id = a.work_item
        where w.workspace_id = $1 and w.id = $2 and w.state = 'unknown' for update of w`,
       [ws, id],
     );
     if (!rows[0]) return refuse("not_unknown", "the write's delivery is not unknown");
+    const resuming = z.string().nullable().parse(rows[0].claimed_by)?.startsWith("resume:") === true && Date.now() - z.coerce.date().parse(rows[0].updated_at).getTime() < ABANDONED_MS;
+    if (actor.kind === "user" && resuming) return refuse("in_flight", "this write's missing request is being resumed");
     const task = TaskId.nullable().parse(rows[0].task_id);
     const waitTask = TaskId.nullable().parse(rows[0].wait_task);
     const origKey = z.string().nullable().parse(rows[0].origin_key);
@@ -1126,10 +1266,10 @@ export function createWrites(d: WriteDeps) {
   // The owning module's proof for an unknown write (its `hook:status`, through the executor): a proven outcome moves the write through
   // the same transition as the owner's word and reaches its waiters, once. An answer that proves nothing (inconclusive, no handler, a
   // vendor error) changes nothing, sends nothing and makes no task. Read outside any transaction; the move re-checks the state under the locks.
-  async function proveUnknown(ws: WorkspaceId, id: WriteId): Promise<"delivered" | "failed" | "unknown" | "unsupported"> {
+  async function proveUnknown(ws: WorkspaceId, id: WriteId, appLive?: (tx: Tx) => Promise<Refusal | undefined>): Promise<"delivered" | "failed" | "unknown" | "unsupported"> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state !== "unknown") return w.state === "delivered" || w.state === "failed" ? w.state : "unknown";
-    const s = await statusOf(ws, w).catch((err: unknown) => (log("error", "writes", `proving ${id} failed`, err), { status: "unknown" as const }));
+    const s = await statusOf(ws, w, appLive).catch((err: unknown) => (log("error", "writes", `proving ${id} failed`, err), { status: "unknown" as const }));
     if (s.status === "unknown" || s.status === "unsupported") {
       // Tried and nothing proven: the backlog pass tries each write once, the retry pass spaces the ones a task still waits on.
       await store.pool.query("update core.writes set proved_at = now() where workspace_id = $1 and id = $2 and state = 'unknown'", [ws, id]);

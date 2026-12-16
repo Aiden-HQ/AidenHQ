@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.8.0
 name: github
 title: GitHub
 description: "One GitHub sign-in (a code typed at github.com). Agents read and work in GitHub as you, labelled as AidenHQ: issues, pull requests, reviews, checks and code."
@@ -501,7 +501,7 @@ connections:
           only: { body: [body, state, state_reason, labels, assignees] }
           allowed:
             /state: [open, closed]
-            /state_reason: [completed, not_planned]
+            /state_reason: [completed, not_planned, reopened]
       github_pr_review:
         recheck: true
         signs: [body, "comments[].body"]
@@ -584,8 +584,10 @@ connections:
               - { at: title, route: "POST /repos/[^/]+/[^/]+/issues" }
               - { at: body, route: "POST /repos/[^/]+/[^/]+/issues(?:/\\d+/comments)?" }
               - { at: state, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
+              - { at: state_reason, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
           allowed:
             /state: [open]
+            /state_reason: [reopened]
       github_issue_label:
         none: changes an issue's labels; it carries no text
         verify:
@@ -605,7 +607,7 @@ connections:
           only: { body: [body, state, state_reason] }
           allowed:
             /state: [open, closed]
-            /state_reason: [completed, not_planned]
+            /state_reason: [completed, not_planned, reopened]
       # The Maintainer's verdict: a comment the code composes (citation line, explanation, marker), and the labels and close the
       # repo's settings call for. A sweep verdict's eligibility is read from GitHub again right before sending.
       github_issue_verdict:

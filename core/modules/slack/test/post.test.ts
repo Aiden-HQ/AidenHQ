@@ -24,7 +24,7 @@ async function send(o: { connection: "slack_bot" | "slack_user"; tool: string; c
   const args = { channel: o.channel, text: "Shipped.\n\nSent by Ada from [AidenHQ](https://aidenhq.ai)" };
   const rendered = slackPost(args);
   const account = o.connection === "slack_user" ? "T1" : null;
-  const row = { id: "w1", task_id: null, origin: { kind: "system" }, claimant: null, connection: o.connection, tool: o.tool, account, args, rendered, digest: "", effect_key: "e1", authority: "owner", signed: null, offered: true, drift: null, signs: null };
+  const row = { id: "w1", task_id: null, origin: { kind: "system" }, state: "intent", outcome: null, claimant: null, connection: o.connection, tool: o.tool, account, args, rendered, digest: "", effect_key: "e1", authority: "owner", signed: null, offered: true, drift: null, signs: null };
   row.digest = writeDigest(row);
   const store = { pool: { query: async (sql: string) => (sql.includes("from core.writes") ? { rows: [row] } : { rows: [{}] }) } };
   const paths: string[] = [];

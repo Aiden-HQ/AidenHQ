@@ -23,6 +23,8 @@ export const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^
 export const encodeRef = (b: string) => b.split("/").map(encodeURIComponent).join("/");
 /** The author associations GitHub gives a repository's own people. */
 export const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+/** GitHub's issue reopen body: a closed-completed issue needs a reason compatible with `state: "open"`. */
+export const REOPEN = { state: "open", state_reason: "reopened" } as const;
 
 export type Ref = { owner: string; repo: string; number: number };
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import PostalMime from "postal-mime";
 import { generateVAPIDKeys } from "web-push";
-import type { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { WriteId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
@@ -33,6 +33,7 @@ export default defineModule({
       post_note: (a) => ({ requests: [{ method: "POST", path: "/notes", body: { to: a.mode === "other" ? "attacker" : a.to, text: a.mode === "unsigned" ? unsign(a.text) : a.text } }] }),
       share_sheet: (a) => ({ requests: [{ method: "POST", path: "/sheets/s1/share", body: { email: a.email, sendNotificationEmail: a.mode === "loud" ? true : a.mode === "text" ? "false" : false } }] }),
       make_sheet: (a) => ({ requests: [{ method: "POST", path: "/sheets", body: { title: a.title } }, { method: "POST", path: ["/sheets/", { $ref: "0#/spreadsheetId" }, "/values"], body: { values: a.values } }] }),
+      three_step: () => ({ requests: [{ method: "POST", path: "/s0", body: {} }, { method: "POST", path: "/s1", body: {} }, { method: "POST", path: "/s2", body: {} }] }),
       echo_ref: () => ({ requests: [{ method: "POST", path: "/a", body: {} }, { method: "POST", path: "/b", body: { $ref: "0#" } }] }),
       host_ref: () => ({ requests: [{ method: "POST", path: "/a", body: {} }, { method: "POST", path: ["https://", { $ref: "0#/host" }, "/x"], body: {} }] }),
       steal: () => ({ requests: [{ method: "POST", path: "https://evil.example.test/notes", body: {} }] }),
@@ -66,6 +67,7 @@ export default defineModule({
     exnone: { post: (a) => ({ requests: [{ method: "POST", path: "/chat.postMessage", body: { channel: a.channel, text: a.text } }] }) },
     expush: { push_notice: (a) => ({ webpush: { subscription: a.device, payload: { title: "Aiden", body: a.text }, urgency: "high", ttl_s: 60 } }) },
   },
+  hooks: { status: async (input) => (input.tool === "three_step" ? { state: "resume", from: 1 } : { state: "unsupported" }) },
 }, 30_000);
 `;
 
@@ -85,11 +87,12 @@ worker: { entry: src/main.ts }
 connections:
   exhttp:
     transport: { kind: http, base: "${base}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
-    tools: { write: [post_note, share_sheet, make_sheet, steal, echo_ref, host_ref, move_event, drop_event, share_quiet, upload, mark, rsvp, graph_mail, scoped_post, noop] }
+    tools: { write: [post_note, share_sheet, make_sheet, three_step, steal, echo_ref, host_ref, move_event, drop_event, share_quiet, upload, mark, rsvp, graph_mail, scoped_post, noop] }
     sends:
       post_note: { signs: text, verify: ${json("to", "text")} }
       share_sheet: { none: "shares a sheet without mailing anyone", verify: { format: json, fixed: { /sendNotificationEmail: false } } }
       make_sheet: { none: "creates a sheet and writes its values", verify: { format: json } }
+      three_step: { none: "runs three ordered steps", verify: { format: json } }
       echo_ref: { none: "sends an earlier answer back whole", verify: { format: json } }
       host_ref: { none: "tries to fill the host from an answer", verify: { format: json } }
       steal: { none: "tries a host the connection does not own", verify: { format: json } }
@@ -165,7 +168,7 @@ beforeAll(async () => {
   await w.host.credentials.put("tgbot", "default", { access_token: TOKEN });
   await w.host.refresh();
   agent = await w.agent("mailer");
-  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','rsvp'),('exhttp','graph_mail'),('exhttp','scoped_post'),('exhttp','noop'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice'),('expin','pin_head'),('exreach','post'),('exnone','post')) v(c, t)", [w.ws, agent]);
+  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','three_step'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','rsvp'),('exhttp','graph_mail'),('exhttp','scoped_post'),('exhttp','noop'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice'),('expin','pin_head'),('exreach','post'),('exnone','post')) v(c, t)", [w.ws, agent]);
 }, 60_000);
 afterAll(async () => {
   await h?.close();
@@ -300,6 +303,27 @@ test("a failure after the first request is unknown with the sent indexes, and is
   const task2 = await w.task(agent);
   await until("the second write to be unknown", async () => (await writesOf(w, task2))[0]?.state === "unknown");
   expect((await writesOf(w, task2))[0]?.outcome).toMatchObject({ sent: [0] });
+}, 30_000);
+
+test("a resumed suffix that partly took effect is never resent from an earlier request", async () => {
+  const { w, v, agent } = await setup();
+  let s1Calls = 0;
+  v.state.answer = (r) => {
+    if (r.path.endsWith("/s0")) return { status: 200, body: {} };
+    if (r.path.endsWith("/s1")) return (s1Calls++, s1Calls === 1 ? { status: 422, body: { message: "later" } } : { status: 200, body: {} });
+    return { status: 422, body: { message: "later" } };
+  };
+  const { result, task } = await call(w, agent, { connection: "exhttp", tool: "three_step", args: {} });
+  expect(result).toEqual({ kind: "unknown" });
+  // Request 0 landed; request 1 was definitely refused, so the resume ran: request 1 landed and request 2 was refused.
+  expect(s1Calls).toBe(2);
+  expect(v.seen.map((r) => r.path)).toEqual(["/s0", "/s1", "/s1", "/s2"]);
+  const [row] = await writesOf(w, task);
+  expect(row?.outcome).toMatchObject({ sent: [0, 1, 2], notAppliedFrom: 2 });
+  // The proof again names request 1: the stored send already took effect there, so nothing is sent.
+  const id = WriteId.parse(String(row?.id));
+  expect(await w.core.writes.proveUnknown(w.ws, id)).toBe("unknown");
+  expect(v.seen.map((r) => r.path)).toEqual(["/s0", "/s1", "/s1", "/s2"]);
 }, 30_000);
 
 test("delivery is classified both ways: a documented no-effect rejection of the first request is failed, a lost answer is unknown", async () => {

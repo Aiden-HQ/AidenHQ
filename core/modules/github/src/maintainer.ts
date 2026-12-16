@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, labelIs, parseRepos, readMaintainedRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, type MaintainedRepo } from "@aidenhq/core-sdk/official";
-import { HttpError, MEMBERS, Refused, request, type GitHub } from "./client.ts";
+import { HttpError, MEMBERS, Refused, REOPEN, request, type GitHub } from "./client.ts";
 import { decisionGate, CITE_HELP } from "./decision-gate.ts";
 import { filedReport, instanceOrigin, signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
@@ -656,7 +656,7 @@ export const maintainerWrites: Record<string, Write> = {
       const requests = [];
       if (a.note !== undefined) outside(a.note, "comment");
       if (a.note !== undefined) requests.push(request("POST", `${base}/comments`, { body: a.note }));
-      requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : { state: "open" }));
+      requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : REOPEN));
       return { requests };
     },
     // The note as it will be posted: owner data replaced, as on every maintained repo's public text.

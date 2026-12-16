@@ -234,7 +234,7 @@ describe("docs comment writes", () => {
     const args = tool === "docs_reply" ? { document: doc, comment_id: "c1", content: "Thanks, done." } : { document: doc, content: "Please check this." };
     const rendered = await plans[tool]!(args, ctx);
     const row = {
-      id: "w1", task_id: null, origin: { kind: "owner" }, claimant: null, connection: CONNECTION, tool, account: null,
+      id: "w1", task_id: null, origin: { kind: "owner" }, state: "intent", outcome: null, claimant: null, connection: CONNECTION, tool, account: null,
       args, rendered, digest: "", effect_key: "e1", authority: "owner", signed: null, offered: true, drift: null, signs: "content",
     };
     row.digest = writeDigest(row);

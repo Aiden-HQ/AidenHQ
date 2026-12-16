@@ -28,7 +28,7 @@ import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from ".
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { askReview, askSeams, attemptHandler, boxAttempt, close, incidentPort, resumeCapped, resumeInstallLimit, spendLimitReview, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
-import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
+import { consumerGate, consumerPorts, pausedByOf, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindFactWaits } from "./fact-waits.ts";
@@ -430,10 +430,10 @@ export async function startCore(
   };
   const vendor = deps.executor ?? host?.executor ?? unwired;
   const executor: Executor = {
-    execute: (w) => coreTool(w)?.execute(w) ?? vendor.execute(w),
-    status: async (w) => {
+    execute: (w, resume) => coreTool(w)?.execute(w) ?? vendor.execute(w, resume),
+    status: async (w, resume) => {
       const own = coreOf(w.connection);
-      if (!own.length) return (await vendor.status?.(w)) ?? "unsupported";
+      if (!own.length) return (await vendor.status?.(w, resume)) ?? "unsupported";
       for (const t of own) {
         const s = await t.status(w);
         if (s !== undefined) return s;
@@ -591,6 +591,7 @@ export async function startCore(
         route: settings.route,
         ports: tools,
         systemTools,
+        pausedBy: (module) => pausedByOf(host, module),
         // A summoned task's reply into its own conversation is granted by the task itself (the claim the router filed it from).
         // A summons' 👀 is the kernel's receipt only: no grant reaches it, whatever the module lists it under.
         authorize: async (tx, ref, call) => {

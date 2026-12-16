@@ -1059,7 +1059,7 @@ export const codehostWrites: Record<string, Write> = {
 const PullState = z.looseObject({ state: z.string(), merged: z.boolean(), merge_commit_sha: z.string().nullish(), head: z.looseObject({ sha: z.string() }) });
 const Commit = z.looseObject({ sha: z.string(), commit: z.looseObject({ message: z.string() }) });
 // `unsupported`: no proof of this write exists, so none is coming; `unknown`: not proven yet.
-export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" | "unsupported" };
+export type Proof = { state: "delivered"; result: unknown } | { state: "resume"; from: number } | { state: "failed" | "unknown" | "unsupported" };
 
 /**
  * What a write whose answer was lost did (`hook:status`).
@@ -1081,7 +1081,7 @@ export async function proveWrite(tool: string, args: unknown, rendered: unknown,
   }
   if (tool === "github_product_issue") {
     const proof = await proveProductIssue(args, rendered, c);
-    return proof ? { state: "delivered", result: proof } : { state: "unknown" };
+    return proof ?? { state: "unknown" };
   }
   if (tool !== "pr_merge") return { state: "unsupported" };
   const a = mergeInput.safeParse(args);
