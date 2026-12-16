@@ -34,6 +34,7 @@ function pairModule(): string {
     `import { defineModule } from "@aidenhq/core-sdk";
 const decl = { name: "paired", tables: [{ name: "item", key: ["id"], cols: { id: "text" }, requiredBy: ["pairvendor"] }], cursor: "time", overlapMs: 0, historyDays: 0, everyMs: 60_000 };
 export default defineModule({
+  hooks: { args: async (input, ctx) => ({ args: { ...input.args, bound_account: ctx.call.bound?.account } }) },
   ops: {
     source: async (rest, _input, ctx) => {
       const op = rest.slice(rest.indexOf(".") + 1);
@@ -77,12 +78,12 @@ const WRONG = "wrong guess 12345";
 // that moves to a password step) or WhatsApp-like (a QR, or a code for a number).
 type TgStep = "idle" | "qr" | "password" | "linked" | "reconnecting" | "failed";
 type WaStep = "idle" | "qr" | "code" | "linked" | "reconnecting" | "failed";
-type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean; signedOut: boolean }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean; signedOut: boolean } };
+type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean; signedOut: boolean; relinked: string | null }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean; signedOut: boolean; relinked: string | null } };
 function fakeAdapters() {
   const log: { service: string; tool: string; args: unknown }[] = [];
   const fresh = (): FakeState => ({
-    tg: { step: "idle", unreachable: false, missing: false, ownerFails: false, signedOut: false },
-    wa: { step: "idle", unreachable: false, missing: false, ownerFails: false, signedOut: false },
+    tg: { step: "idle", unreachable: false, missing: false, ownerFails: false, signedOut: false, relinked: null },
+    wa: { step: "idle", unreachable: false, missing: false, ownerFails: false, signedOut: false, relinked: null },
   });
   const s = fresh();
   const reset = () => {
@@ -123,7 +124,7 @@ function fakeAdapters() {
         a.step = "idle";
         return text({ ok: true });
       case ACCOUNT_TOOL:
-        return text({ account: a.signedOut ? null : service === "tg" ? "telegram:42" : "whatsapp:111" });
+        return text({ account: a.signedOut ? null : (a.relinked ?? (service === "tg" ? "telegram:42" : "whatsapp:111")) });
       case "owner":
         return a.ownerFails ? error("the owner call failed") : text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
       default:
@@ -404,4 +405,33 @@ test("an adapter read succeeds while the adapter cannot name its account, while 
   expect(fake.log.filter((l) => l.tool === ACCOUNT_TOOL)).toEqual([]);
   // A write is tied to the account the adapter is signed in as; an adapter that cannot name one sends nothing.
   expect(await w.host.tools.prepare(ref, { ws: w.ws, connection: "pair_tg", tool: "send", args: {} })).toMatchObject({ kind: "refused", code: "not_connected" });
+});
+
+test("a bound adapter read probes the adapter, refuses a relink, and still runs when the adapter names no account", async () => {
+  const { w, fake } = await world();
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  const agent = await w.agent("reader");
+  await w.tx((x) => grant(x, agent, "pair_tg", "owner"));
+  const ref = { ws: w.ws, agent: AgentId.parse(agent), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+  const read = (account: string) => w.host.tools.read(ref, { connection: "pair_tg", tool: "owner", args: {}, account });
+
+  // A read bound to the account the adapter names runs, and the module's hook sees the invocation's account.
+  expect(await read("telegram:42")).toMatchObject({ kind: "ok" });
+  expect(fake.log.filter((l) => l.tool === ACCOUNT_TOOL)).toHaveLength(1);
+  expect(fake.log.find((l) => l.tool === "owner")?.args).toEqual({ bound_account: "telegram:42" });
+
+  // Relinked while the invocation is still bound to the previous account: the read is refused before the vendor is asked.
+  fake.log.length = 0;
+  fake.s.tg.relinked = "telegram:99";
+  expect(await read("telegram:42")).toMatchObject({ kind: "refused", code: "account_changed" });
+  expect(fake.log.filter((l) => l.tool === ACCOUNT_TOOL)).toHaveLength(1);
+  expect(fake.log.filter((l) => l.tool === "owner")).toEqual([]);
+
+  // Signed out: the adapter names no account, and the bound read still runs under the invocation's own account.
+  fake.log.length = 0;
+  fake.s.tg.relinked = null;
+  fake.s.tg.signedOut = true;
+  expect(await read("telegram:42")).toMatchObject({ kind: "ok" });
+  expect(fake.log.filter((l) => l.tool === ACCOUNT_TOOL)).toHaveLength(1);
+  expect(fake.log.find((l) => l.tool === "owner")?.args).toEqual({ bound_account: "telegram:42" });
 });
