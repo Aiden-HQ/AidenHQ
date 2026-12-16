@@ -94,69 +94,40 @@ export async function churnWork(ctx: HostApi, o: { by: number }): Promise<{ more
       more = await pending();
       break;
     }
-    let active: ReturnType<typeof rowOf>;
-    let due: ReturnType<typeof rowOf>;
     try {
-      active = rowOf(
+      const active = rowOf(
         (await passRead(ctx, "reading churn's active recount", () =>
           ctx.db.query(`select r.repo, r.queue_number as number, q.tries from churn_recount r join churn_queue q on q.repo = r.repo and q.number = r.queue_number order by q.queued_at limit 1`))).rows[0],
       );
-      due = active
+      const due = active
         ? undefined
         : rowOf(
             (await passRead(ctx, "reading churn's queue", () =>
               ctx.db.query(`select q.repo, q.number, q.tries from churn_queue q where q.retry_at <= now() and not exists (select 1 from churn_recount r where r.repo = q.repo) order by q.queued_at limit 1`))).rows[0],
           );
-    } catch (err) {
-      if (isPassCut(err)) {
-        more = true;
-        break;
-      }
-      throw err;
-    }
-    const row = active ?? due;
-    if (!row) break;
-    const { repo, number } = row;
-    if (!active) {
-      let counted = false;
-      try {
-        const result = await passRead(ctx, `reading ${repo}#${number}'s merge files`, () => readTool(ctx, "github", "flow_churn_merge", { repo, number }));
-        counted = z.object({ counted: z.boolean() }).parse(result).counted;
-      } catch (err) {
-        if (isPassCut(err)) {
-          more = true;
-          break;
-        }
-        const tries = row.tries + 1;
+      const row = active ?? due;
+      if (!row) break;
+      const { repo, number } = row;
+      if (!active) {
+        let counted = false;
         try {
+          const result = await passRead(ctx, `reading ${repo}#${number}'s merge files`, () => readTool(ctx, "github", "flow_churn_merge", { repo, number }));
+          counted = z.object({ counted: z.boolean() }).parse(result).counted;
+        } catch (err) {
+          if (isPassCut(err)) throw err;
+          const tries = row.tries + 1;
           await passTx(ctx, `backing off churn for ${repo}#${number}`, (q) =>
             q("update churn_queue set tries = $3, retry_at = now() + make_interval(mins => $4) where repo = $1 and number = $2", [repo, number, tries, backoff(tries - 1, { firstMs: 5, maxMs: 360 })]),
           );
-        } catch (e) {
-          if (isPassCut(e)) {
-            more = true;
-            break;
-          }
-          throw e;
+          console.error(`github: churn for ${repo}#${number} was not counted (try ${tries}): ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
+          rows++;
+          continue;
         }
-        console.error(`github: churn for ${repo}#${number} was not counted (try ${tries}): ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
-        rows++;
-        continue;
-      }
-      if (!counted) {
-        try {
+        if (!counted) {
           await passTx(ctx, `dropping uncounted churn for ${repo}#${number}`, (q) => q("delete from churn_queue where repo = $1 and number = $2", [repo, number]));
-        } catch (err) {
-          if (isPassCut(err)) {
-            more = true;
-            break;
-          }
-          throw err;
+          rows++;
+          continue;
         }
-        rows++;
-        continue;
-      }
-      try {
         await passTx(ctx, `snapshotting churn's window for ${repo}`, async (q) => {
           const made = await q("insert into churn_recount (repo, queue_number) values ($1, $2) on conflict (repo) do nothing returning repo", [repo, number]);
           if (!made.rowCount) return;
@@ -167,20 +138,20 @@ export async function churnWork(ctx: HostApi, o: { by: number }): Promise<{ more
             [repo, KEEP_DAYS],
           );
         });
-      } catch (err) {
-        if (isPassCut(err)) {
-          more = true;
-          break;
-        }
-        throw err;
       }
-    }
-    const run = await recountSteps(ctx, repo, { by: o.by, steps });
-    steps -= run.steps;
-    rows++;
-    if (!run.done) {
-      more = true;
-      break;
+      const run = await recountSteps(ctx, repo, { by: o.by, steps });
+      steps -= run.steps;
+      rows++;
+      if (!run.done) {
+        more = true;
+        break;
+      }
+    } catch (err) {
+      if (isPassCut(err)) {
+        more = true;
+        break;
+      }
+      throw err;
     }
   }
   return { more };
