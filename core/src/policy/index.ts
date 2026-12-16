@@ -5,7 +5,7 @@ export { readTotals, billedCall, cappedTasks, installLimitTasks, CAP_REFUSAL, ch
 export { scopeOf } from "./scope.ts";
 export { spendMeter } from "./meter.ts";
 export { openAskThread, outsideOf, policyFor, principalNow, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
-export { boundStart, OUTSIDE_ROUTE, pruneUsage } from "./limits.ts";
+export { boundStart, outsideBudgetExempt, OUTSIDE_ROUTE, pruneUsage } from "./limits.ts";
 export { outsideBudget, reserveCall, BOUND_CALLS, USAGE_DAYS, SPEND_DEFAULTS, SENDER_ASKS, CONVERSATION_TURNS_DAY, OUTSIDE_SHARE, BOUND_ATTEMPTS } from "./limits.ts"; // test seam: the limits' bounds and counters, pinned by request-limits.test.ts (BOUND_CALLS is L2's cap)
 export { askKeyOf, freshAsk, inputMismatch, isOutsiderMessage } from "./decide-background.ts";
 export { evidenced, evidencedText, releaseResult } from "./release.ts";

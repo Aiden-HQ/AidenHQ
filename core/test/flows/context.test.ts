@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { SandboxId, WorkspaceId, AgentId, AttemptId, PromptApplies, type Actor, type TaskId } from "../../src/kinds/index.ts";
 import { cap } from "../../src/loop/index.ts";
 import { loadSkills } from "../../src/modhost/index.ts";
-import { recordPolicy, scopeOf } from "../../src/policy/index.ts";
+import { recordAsk, recordPolicy, scopeOf } from "../../src/policy/index.ts";
 import { block, close, comment, createTask, enqueue, itemOwner, resumeWait, retry } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { external, world, type World } from "../fixture.ts";
@@ -467,6 +467,150 @@ test("repeated blocks reconcile scope and policy across all edges", async () => 
   const served = w.served(waiter).at(-1);
   expect(served).toContain("slack__read");
   expect(served).not.toContain("slack__post");
+});
+
+test("an unblocked wake from a pre-upgrade blocker keeps the closer's scope", async () => {
+  await start();
+  const waiter = await w.agent("waiter");
+  const closer = await w.agent("closer");
+  await tool("slack", "read");
+  await tool("slack", "post", { access: "write" });
+  await grant(waiter, "slack", "read");
+  await grant(waiter, "slack", "post");
+  w.replyAs(
+    waiter,
+    { events: calls(fnCall("r0", "core__task_get", "{}")) },
+    { events: answer("first") },
+    { events: calls(fnCall("s1", "slack__read", "{}")) },
+    { events: answer("resumed") },
+  );
+  const waiting = await w.task(waiter, { title: "waiting" });
+  await w.settled(waiting);
+  w.replyAs(closer, { events: calls(fnCall("c1", "core__task_close", JSON.stringify({ status: "done" }))) }, { events: answer("Done.") });
+  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", tools: ["core.task_close", "slack.read"], hold: true }));
+  // A blocker row from before context was recorded, or one an older kernel inserted during a rollout.
+  await w.q("insert into core.task_blockers (workspace_id, task_id, blocker_id, authority) values ($1, $2, $3, 'owner')", [w.ws, waiting, blocker]);
+  await w.tx((x) => comment(x, blocker, { body: "close it", by: w.owner }));
+  await w.settled(blocker);
+  await w.settled(waiting, 2);
+  const [wake] = await w.q("select sender, tools, body->>'kind' as kind from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting]);
+  expect(wake).toMatchObject({ sender: { kind: "agent", agent: closer }, tools: ["core.task_close", "slack.read"], kind: "unblocked" });
+  const served = w.served(waiter).at(-1);
+  expect(served).toContain("core__task_close");
+  expect(served).toContain("slack__read");
+  expect(served).not.toContain("slack__post");
+});
+
+test("repeated blocks under one service policy keep the latest ask", async () => {
+  await start();
+  const waiter = await w.agent("waiter");
+  const closer = await w.agent("closer");
+  const principal = { subject: { issuer: "slack:T1", id: "U-asker" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null };
+  await w.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'help', 1, 'svc', 'addressed', 'anyone', 'Help them.', 'none', 'conversation')", [w.ws, waiter]);
+  const policy = await w.tx((x) =>
+    recordPolicy(x.tx, x.ws, {
+      kind: "service",
+      provenance: "claim",
+      principal,
+      agent: waiter,
+      offer: { name: "help", version: 1 },
+      uses: [],
+      gate: "none",
+      context: "conversation",
+      conversation: "slack|T1|C1|1.0",
+      budget: { sender: "slack:T1:U-asker", conversation: "slack|T1|C1|1.0" },
+    }),
+  );
+  const first = await w.tx((x) => recordAsk(x.tx, x.ws, { key: "slack|first", position: 1n, principal, conversation: "slack|T1|C1|1.0", message: "first", at: new Date(), policy: policy.id }));
+  const second = await w.tx((x) => recordAsk(x.tx, x.ws, { key: "slack|second", position: 2n, principal, conversation: "slack|T1|C1|1.0", message: "second", at: new Date(), policy: policy.id }));
+  const waiting = await w.tx((x) => createTask(x, { title: "waiting", assignee: { agent: waiter }, by: { kind: "system" }, authority: "external", provenance: { policy: policy.id, ask: null }, quiet: true }));
+  const blocker = (title: string) => w.tx((x) => createTask(x, { title, parent: waiting, assignee: { agent: closer }, by: w.owner, authority: "owner", quiet: true }));
+  const [b1, b2] = [await blocker("blocker 1"), await blocker("blocker 2")];
+  const [n1, n2] = await Promise.all([b1, b2].map(async (id) => Number((await w.q("select number from core.tasks where id = $1", [id]))[0]?.number)));
+  w.replyAs(
+    waiter,
+    { events: calls(fnCall("b1", "core__task_block", JSON.stringify({ blocked_by: [n1] }))) },
+    { events: answer("blocked once") },
+    { events: calls(fnCall("b2", "core__task_block", JSON.stringify({ blocked_by: [n2] }))) },
+    { events: answer("blocked twice") },
+    { events: calls(fnCall("d1", "core__task_close", JSON.stringify({ status: "done" }))) },
+    { events: answer("resumed") },
+  );
+  const ask = (key: string, id: string) =>
+    w.tx((x) => enqueue(x, { agent: waiter, task: waiting, key, provenance: { policy: policy.id, ask: id }, input: { sender: { kind: "system" }, authority: "external", body: { kind: "comment", body: key } } }));
+  await ask("first", first.id);
+  await w.settled(waiting, 1);
+  expect(await w.q("select policy_id, ask_id from core.task_blockers where task_id = $1 and blocker_id = $2", [waiting, b1])).toEqual([{ policy_id: policy.id, ask_id: first.id }]);
+  await ask("second", second.id);
+  await w.settled(waiting, 2);
+  expect(await w.q("select policy_id, ask_id from core.task_blockers where task_id = $1 order by blocker_id", [waiting])).toEqual([
+    { policy_id: policy.id, ask_id: second.id },
+    { policy_id: policy.id, ask_id: second.id },
+  ]);
+  await w.tx((x) => close(x, b1, "done", w.owner));
+  await w.tx((x) => close(x, b2, "done", w.owner));
+  await w.settled(waiting, 3);
+  expect(await w.q("select policy_id, ask_id from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
+    { policy_id: policy.id, ask_id: second.id },
+  ]);
+});
+
+test("repeated blocks keep the stricter background budget in either order", async () => {
+  await start();
+  const waiter = await w.agent("waiter");
+  const closer = await w.agent("closer");
+  const principal = { subject: { issuer: "slack:T1", id: "U1" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null };
+  const record = (provenance: "filing" | "note") =>
+    w.tx((x) =>
+      recordPolicy(x.tx, x.ws, {
+        kind: "background",
+        provenance,
+        principal,
+        agent: waiter,
+        offer: null,
+        uses: [],
+        gate: "none",
+        context: "conversation",
+        conversation: `slack|T1|${provenance}|`,
+        budget: { sender: "slack:T1:U1", conversation: null },
+      }),
+    );
+  const note = await record("note");
+  const filing = await record("filing");
+  // Note sorts before filing, so the old UUID tie-breaker lost the stricter budget.
+  const noteId = "00000000-0000-4000-8000-000000000001";
+  const filingId = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+  await w.q("update core.request_policies set id = $2::uuid, root_id = $2::uuid where workspace_id = $1 and id = $3::uuid", [w.ws, noteId, note.id]);
+  await w.q("update core.request_policies set id = $2::uuid, root_id = $2::uuid where workspace_id = $1 and id = $3::uuid", [w.ws, filingId, filing.id]);
+  const blocker = (title: string) => w.tx((x) => createTask(x, { title, assignee: { agent: closer }, by: w.owner, authority: "owner", quiet: true }));
+  const probe = async (firstPolicy: string, secondPolicy: string) => {
+    const [b1, b2] = [await blocker("blocker 1"), await blocker("blocker 2")];
+    const [n1, n2] = await Promise.all([b1, b2].map(async (id) => Number((await w.q("select number from core.tasks where id = $1", [id]))[0]?.number)));
+    const waiting = await w.tx((x) => createTask(x, { title: "waiting", assignee: { agent: waiter }, by: w.owner, authority: "owner", quiet: true }));
+    w.replyAs(
+      waiter,
+      { events: calls(fnCall("b1", "core__task_block", JSON.stringify({ blocked_by: [n1] }))) },
+      { events: answer("first") },
+      { events: calls(fnCall("b2", "core__task_block", JSON.stringify({ blocked_by: [n2] }))) },
+      { events: answer("second") },
+      { events: calls(fnCall("r1", "core__task_get", "{}")) },
+      { events: answer("resumed") },
+    );
+    const send = (key: string, policy: string) =>
+      w.tx((x) => enqueue(x, { agent: waiter, task: waiting, key, provenance: { policy, ask: null }, input: { sender: { kind: "system" }, authority: "external", body: { kind: "comment", body: key } } }));
+    await send("first", firstPolicy);
+    await w.settled(waiting, 1);
+    await send("second", secondPolicy);
+    await w.settled(waiting, 2);
+    const kept = await w.q("select distinct policy_id from core.task_blockers where task_id = $1", [waiting]);
+    await w.tx((x) => close(x, b1, "done", w.owner));
+    await w.tx((x) => close(x, b2, "done", w.owner));
+    await w.settled(waiting, 3);
+    const woke = await w.q("select policy_id from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting]);
+    return { kept, woke };
+  };
+  expect(await probe(filingId, noteId)).toEqual({ kept: [{ policy_id: filingId }], woke: [{ policy_id: filingId }] });
+  expect(await probe(noteId, filingId)).toEqual({ kept: [{ policy_id: filingId }], woke: [{ policy_id: filingId }] });
 });
 
 test("injected connector text gains nothing: it is fenced as data and its write is refused for want of the owner's authority", async () => {
