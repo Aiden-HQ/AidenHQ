@@ -50,6 +50,8 @@ beforeEach(async () => {
     "delete from core.task_blockers",
     "update core.tasks set assignee_user_id = null, assignee_agent_id = (select id from core.agents a where a.workspace_id = $1 order by a.id limit 1), bucket = null, status = 'cancelled', waiting_on = null where assignee_user_id is not null and exists (select 1 from core.agents a where a.workspace_id = $1)",
   ]) await x.db.owner.pool.query(`${sql}${sql.includes(" where ") ? " and" : " where"} workspace_id = $1`, [x.ws]);
+  await x.db.owner.pool.query("delete from core.spend where workspace_id = $1", [x.ws]);
+  await x.db.owner.pool.query("delete from core.spend_days where workspace_id = $1", [x.ws]);
   await x.db.owner.pool.query('delete from "mod_slack".owner_dm');
   await setChannels(x, DEFAULT_CHANNELS);
 });
@@ -155,6 +157,16 @@ const pass = async (x: HostWorld) => {
 };
 const notices = (x: HostWorld) => x.q("select * from core.notices where workspace_id = $1 order by created_at", [x.ws]);
 const paths = () => (vendor?.seen ?? []).map((r) => r.path);
+const spendLimitText = (task: number, agent = "Tess") =>
+  `Task #${task}: ${agent}'s run was refused: the install's spend limit is reached (raise it in Settings to go on)`;
+const staleSpendAlert = async (x: HostWorld, o: { text: string; subject?: string | null; age: string }) => {
+  const source = `stale-spend:${++n}`;
+  await x.q(
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, at, channel, attempts, next_at, created_at, subject)
+     values ($1, $2, 'alert', $3, $2, 'queued', '{}', 0, null, 1, now() - interval '1 minute', now() - $4::interval, $5)`,
+    [x.ws, source, o.text, o.age, o.subject ?? null],
+  );
+};
 
 test("notify falls through on failure and stops on unknown", async () => {
   const { x, v } = await world();
@@ -308,6 +320,67 @@ test("a notice held past an outage is re-checked: a question still open goes, a 
   const rows = await notices(x);
   expect(rows.map((r) => [r.text, r.state])).toEqual([["Still open?", "delivered"], ["Already settled?", "duplicate"], ["Last night's report.", "digest"], ["The answer.", "delivered"]]);
   expect(v.seen.map((r) => String(JSON.parse(r.body.toString("utf8")).text)).sort()).toEqual(["Still open?", "The answer."]);
+});
+
+test("stale spend-limit alerts are dropped when the install has room, current and legacy", async () => {
+  const { x } = await world();
+  const current = spendLimitText(1300);
+  const legacy = spendLimitText(1301);
+  await staleSpendAlert(x, { text: current, subject: "spend-limit:50:1000", age: "4 hours" });
+  await staleSpendAlert(x, { text: legacy, subject: null, age: "3 hours" });
+  await pass(x);
+  expect((await notices(x)).map((r) => [r.text, r.state])).toEqual([
+    [current, "duplicate"],
+    [legacy, "duplicate"],
+  ]);
+  expect(paths()).toEqual([]);
+});
+
+test("a stale spend-limit backlog sends one alert while the limit is reached", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-test', 'call', 1, 'settled', 50, 50, now())",
+    [x.ws],
+  );
+  const oldest = spendLimitText(1310);
+  const middle = spendLimitText(1311);
+  const newest = spendLimitText(1312);
+  await staleSpendAlert(x, { text: oldest, subject: "spend-limit:50:1000", age: "5 hours" });
+  await staleSpendAlert(x, { text: middle, subject: null, age: "4 hours" });
+  await staleSpendAlert(x, { text: newest, subject: "spend-limit:50:1000", age: "3 hours" });
+  await pass(x);
+  const rows = await notices(x);
+  expect(rows.map((r) => r.state)).toEqual(["duplicate", "duplicate", "delivered"]);
+  expect(rows[2]?.text).toBe(newest);
+  expect(paths()).toHaveLength(1);
+});
+
+test("a stale spend-limit alert stands when the install cannot fund a minimum call", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-edge', 'call', 1, 'settled', 49.995, 49.995, now())",
+    [x.ws],
+  );
+  const text = spendLimitText(1320);
+  await staleSpendAlert(x, { text, subject: "spend-limit:50:1000", age: "3 hours" });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["delivered"]);
+  expect(paths()).toHaveLength(1);
+});
+
+test("a stale spend-limit alert drops when only running reservations hold the remaining room", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    `insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values
+     ($1, 'stale-spend-settled', 'call', 1, 'settled', 49.98, 49.98, now()),
+     ($1, 'stale-spend-held', 'call', 1, 'reserved', 0.05, null, now())`,
+    [x.ws],
+  );
+  const text = spendLimitText(1330);
+  await staleSpendAlert(x, { text, subject: "spend-limit:50:1000", age: "3 hours" });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["duplicate"]);
+  expect(paths()).toEqual([]);
 });
 
 test("typing is sent again while the chat run is live, and stops when it ends", async () => {

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { lockHead, pagedSince, recordNotice } from "../events/index.ts";
 import { refuse, STANDING, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
-import { SPEND_DEFAULTS, taskSpentUsd, TASK_USD } from "../policy/index.ts";
-import { lockSigninPage, lockSpendPage, type Tx } from "../store/index.ts";
+import { hasSpendRoom, SPEND_DEFAULTS, taskSpentUsd, TASK_USD, type LimitsOf } from "../policy/index.ts";
+import { lockSigninPage, lockSpendPage, type Store, type Tx } from "../store/index.ts";
 
 // What reaches the owner from the fleet is only what the owner alone can do, named by type and checked against live state
 // here, never a model's judgement that a call "is theirs" (owner, 2026-12-09: "why do I need to be bothered vs fleet
@@ -35,12 +35,18 @@ export const subjectOf = (call: OwnerCall | undefined): string | undefined => {
 /** The subject of a connection's need notice (or of the connection as a whole). */
 export const needSubject = (connection: string, need?: string): string => `connection:${connection}${need ? `:${need}` : ""}`;
 
+const SPEND_LIMIT_REFUSAL = "run was refused: the install's spend limit is reached (raise it in Settings to go on)";
 /** What a run refused at the install's spend limit tells the owner: the install's own cap is theirs to raise. */
 export const spendLimitNotice = (number: number, agent: string): string =>
-  `Task #${number}: ${agent.slice(0, 80)}'s run was refused: the install's spend limit is reached (raise it in Settings to go on)`;
+  `Task #${number}: ${agent.slice(0, 80)}'s ${SPEND_LIMIT_REFUSAL}`;
 
 /** The subject every install spend-limit owner page carries, with the effective day and month limits appended. */
 const SPEND_LIMIT_SUBJECT = "spend-limit";
+const SPEND_LIMIT_PREFIX = `${SPEND_LIMIT_SUBJECT}:`;
+const SPEND_LIMIT_TEXT = new RegExp(`^Task #\\d+: .*'s ${SPEND_LIMIT_REFUSAL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+const SPEND_LIMIT_TEXT_LIKE = `%${SPEND_LIMIT_REFUSAL}`;
+const isSpendLimitNotice = (subject: string | null, text: string): boolean =>
+  subject !== null ? subject.startsWith(SPEND_LIMIT_PREFIX) : SPEND_LIMIT_TEXT.test(text);
 
 /**
  * The owner page a run refused at the install's spend limit records: once per install-limit episode, across every
@@ -89,6 +95,61 @@ export const signinPageKey = (ws: WorkspaceId, signin: string): string => `core.
 
 /** The advisory-lock key that serialises an install spend-limit page across producers for one episode. */
 export const spendPageKey = (ws: WorkspaceId, subject: string): string => `core.spend-page:${ws}:${subject}`;
+
+const SpendAlert = z.object({
+  id: z.string(),
+  created_at: z.date(),
+  state: z.string(),
+  subject: z.string().nullable(),
+  text: z.string(),
+  at: z.number(),
+  channel: z.string().nullable(),
+});
+type SpendAlert = z.infer<typeof SpendAlert>;
+const later = (a: SpendAlert, b: SpendAlert): boolean =>
+  a.created_at.getTime() > b.created_at.getTime() || (a.created_at.getTime() === b.created_at.getTime() && a.id > b.id);
+type SpendReview = (notice: { subject: string | null; source: string; text: string }, context: { id: string; stale: boolean }) => Promise<{ text: string } | { drop: true } | undefined>;
+
+/**
+ * Re-checks a stale install spend-limit alert against live spend. When the day or month limit is still reached, one
+ * newest queued alert stands for the series and older unstarted queued copies, current-subject or legacy, settle as
+ * duplicates; when the install has room again, the alert does not stand. Other alerts return undefined.
+ */
+export function spendLimitReview(store: Store, ws: WorkspaceId, limits: LimitsOf): SpendReview {
+  return async (n, context) => {
+    if (!isSpendLimitNotice(n.subject, n.text)) return undefined;
+    return store.tx(async (tx) => {
+      const live = await limits(tx, ws);
+      if (await hasSpendRoom(tx, live)) return { drop: true };
+      if (!context.stale) return { text: n.text };
+      const rows = SpendAlert.array()
+        .parse(
+          (
+            await tx.query(
+              `select id, created_at, state, subject, text, at, channel from core.notices
+                where workspace_id = $1 and kind = 'alert' and state in ('queued', 'delivered')
+                  and (subject like $2 or (subject is null and text like $3))`,
+              [ws, `${SPEND_LIMIT_PREFIX}%`, SPEND_LIMIT_TEXT_LIKE],
+            )
+          ).rows,
+        )
+        .filter((r) => isSpendLimitNotice(r.subject, r.text));
+      const current = rows.find((r) => r.id === context.id);
+      if (!current) return { drop: true };
+      const others = rows.filter((r) => r.id !== current.id);
+      // A newer queued alert will stand for the series; only a newer delivery supersedes a stale row, since an older
+      // delivery may belong to an earlier episode.
+      if (others.some((r) => r.state === "queued" && later(r, current)) || others.some((r) => r.state === "delivered" && later(r, current))) return { drop: true };
+      // A peer already mid-send may still deliver, so leave it as the series' one and drop this row.
+      if (others.some((r) => r.state === "queued" && (r.at > 0 || r.channel !== null))) return { drop: true };
+      const duplicates = others.filter((r) => r.state === "queued" && r.at === 0 && r.channel === null).map((r) => r.id);
+      if (duplicates.length) {
+        await tx.query("update core.notices set state = 'duplicate' where workspace_id = $1 and state = 'queued' and id = any($2::uuid[])", [ws, duplicates]);
+      }
+      return { text: n.text };
+    });
+  };
+}
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =

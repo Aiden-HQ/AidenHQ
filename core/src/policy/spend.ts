@@ -411,6 +411,10 @@ export async function reconcileSpend(store: Store, trueUp?: TrueUp): Promise<voi
 // the install's day or month limit, or the task's cap, refuses.
 export const envelopeUsd = 5;
 const CENT = 0.01;
+/** Whether the live settled day and month totals leave room for one minimum call; running reservations are temporary. */
+export async function hasSpendRoom(tx: Tx, l: Limits): Promise<boolean> {
+  return fits(await readTotals(tx, l), CENT, l, true);
+}
 const envelopeStepUsd = 5;
 // `since`: a standing run's window, the owner-day start; its envelope and children count toward the task's cap from then
 // (a whole-life cap when absent), the same window the loop's own calls use.
