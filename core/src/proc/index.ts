@@ -71,7 +71,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
   type Listener = (why: string, code?: number | null) => void;
   const listeners = { up: new Set<Listener>(), down: new Set<Listener>() };
   let child: ChildProcess | undefined;
-  let lastSeen = Date.now();
+  let lastSeen = performance.now();
   let stopped = false;
   let delay = spec.backoff.firstMs;
   let restart: ReturnType<typeof setTimeout> | undefined;
@@ -86,7 +86,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
   };
   const again = (startedAt: number) => {
     if (stopped) return;
-    if (Date.now() - startedAt > STEADY_MS) delay = spec.backoff.firstMs;
+    if (performance.now() - startedAt > STEADY_MS) delay = spec.backoff.firstMs;
     restart = setTimeout(() => {
       restart = undefined;
       if (!stopped) start();
@@ -94,8 +94,8 @@ export function supervise(spec: SuperviseSpec): Supervised {
     delay = Math.min(delay * 2, spec.backoff.maxMs);
   };
   const start = () => {
-    lastSeen = Date.now();
-    const startedAt = Date.now();
+    lastSeen = performance.now();
+    const startedAt = performance.now();
     let c: ChildProcess;
     try {
       const argv = typeof spec.argv === "function" ? spec.argv() : spec.argv;
@@ -122,7 +122,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
       c.once("exit", () => liveGroups.delete(pid));
     }
     c.on("message", () => {
-      if (child === c) lastSeen = Date.now();
+      if (child === c) lastSeen = performance.now();
     });
     // One way down for every end: an exit, or a spawn that failed (no exit follows a missing binary or cwd).
     let ended = false;
@@ -155,8 +155,8 @@ export function supervise(spec: SuperviseSpec): Supervised {
     killLive(c);
   };
   const timer = setInterval(() => {
-    if (child && Date.now() - lastSeen > 2 * spec.livenessMs) {
-      lastSeen = Date.now();
+    if (child && performance.now() - lastSeen > 2 * spec.livenessMs) {
+      lastSeen = performance.now();
       kill(SILENT);
     }
   }, Math.min(100, spec.livenessMs));
@@ -167,7 +167,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
       if (child?.connected) child.send(JSON.stringify(msg));
     },
     alive() {
-      lastSeen = Date.now();
+      lastSeen = performance.now();
     },
     kill,
     on(ev, f) {

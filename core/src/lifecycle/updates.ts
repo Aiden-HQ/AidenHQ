@@ -13,7 +13,7 @@ import { raiseIncident, resolveIncident, type IncidentPort } from "../work/index
 import type { Settings, SettingsView } from "../settings/index.ts";
 import { lockSigninPage, type Store } from "../store/index.ts";
 import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
-import { checkNextRelease, type AddedModule, type NextRelease } from "./module-compat.ts";
+import { checkNextRelease, type AddedModule, type NextReleaseCheck } from "./module-compat.ts";
 import { upgradeProblems } from "./problems.ts";
 import { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
 import { compareLink, createUpdateLoop, httpCall, PRODUCT_REPO, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
@@ -90,7 +90,7 @@ export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
 }
 
 /** `added`: the loaded modules the install added (local and third-party), each with its declared module API range. */
-type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: KeyedBilling; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog" | "catalogErrors">; added?(): AddedModule[]; now?(): Date; /** The one upgrade check the kernel also hands its digest re-check. */ problems?: ReturnType<typeof upgradeProblems> };
+type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: KeyedBilling; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog" | "catalogErrors">; added?(): AddedModule[] | undefined; now?(): Date; /** The one upgrade check the kernel also hands its digest re-check. */ problems?: ReturnType<typeof upgradeProblems> };
 
 /** The loop's deps: the reviewer (a billed checker call), the owner notices and the durable refusals. */
 function loopDeps(d: Deps) {
@@ -130,7 +130,9 @@ function loopDeps(d: Deps) {
         repo: () => PRODUCT_REPO,
         now: d.now ?? (() => new Date()),
       }),
-    modules: { check: (next?: NextRelease) => checkNextRelease({ ws: d.ws, run: d.incidents, added: d.added?.() ?? [], ...(next ? { next } : {}) }) },
+    modules: {
+      check: (a: NextReleaseCheck) => checkNextRelease({ ws: d.ws, run: d.incidents, added: d.added?.(), ...a }),
+    },
     refusals: updateRefusals(d.store, d.ws),
     platform: () => d.view.get(d.ws, "exposure") === "gateway",
     now: d.now ?? (() => new Date()),

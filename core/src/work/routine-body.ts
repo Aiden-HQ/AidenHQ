@@ -15,6 +15,12 @@ export function routineTemplateFingerprint(t: { title: string; body: string; set
   return createHash("sha256").update(JSON.stringify({ title: t.title, body: t.body, settings })).digest("hex");
 }
 
+/** The rendered title and body a standing task was last filed with, so a refresh moves it only while it still carries
+ * them and a hand-edited task is left alone. */
+export function routineFiledFingerprint(filed: { title: string; body: string }): string {
+  return createHash("sha256").update(JSON.stringify([filed.title, filed.body])).digest("hex");
+}
+
 // The body a routine task reads: `{{date}}` and `{{timestamp}}` at the filing time in the schedule's zone, each
 // `${settings.<key>}` as saved now (else its declared default), in one pass, so no value's text is read as a placeholder.
 export async function renderRoutineBody(

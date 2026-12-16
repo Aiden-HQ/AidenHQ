@@ -5,7 +5,7 @@ import { lockHead } from "../../events/index.ts";
 import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
 import { lockNumbering, tryLockRoutine, type Store, type Tx } from "../../store/index.ts";
 import { routineModel } from "../routine-model.ts";
-import { renderRoutineBody, routineTemplateFingerprint } from "../routine-body.ts";
+import { renderRoutineBody, routineFiledFingerprint, routineTemplateFingerprint } from "../routine-body.ts";
 import { Selector } from "@aidenhq/core-sdk";
 import { applyPending, lockQuestions, authorityFor, close, createTask, emit, enqueue, type W, type WorkDeps } from "../tasks.ts";
 import { taskTitle } from "../../text/index.ts";
@@ -105,18 +105,19 @@ async function renderStandingTemplate(w: { tx: Tx; ws: WorkspaceId }, schedule: 
  * while holding the subscription row. */
 export class RoutineBusy extends Error {}
 
-// A new standing task keeps the routine identity a later re-registration compares: the routine key it was filed for and
-// its template's fingerprint.
-async function stampStandingIdentity(tx: Tx, ws: WorkspaceId, task: TaskId, routine: string | null, template: string): Promise<void> {
+// A new standing task keeps the routine identity a later re-registration compares: the routine key it was filed for, its
+// template's fingerprint and the rendered title and body it was filed with.
+async function stampStandingIdentity(tx: Tx, ws: WorkspaceId, task: TaskId, routine: string | null, template: string, filed: { title: string; body: string }): Promise<void> {
   await tx.query(
-    "update core.tasks set created_by = created_by || jsonb_build_object('routine', $3::text, 'routineTemplate', $4::text) where workspace_id = $1 and id = $2",
-    [ws, task, routine, template],
+    "update core.tasks set created_by = created_by || jsonb_build_object('routine', $3::text, 'routineTemplate', $4::text, 'routineFiled', $5::text) where workspace_id = $1 and id = $2",
+    [ws, task, routine, template, routineFiledFingerprint(filed)],
   );
 }
 
 // An open standing task brought in line with what its routine renders now: its filed title and body (so an upgrade's new
 // instructions and a changed setting reach the task the routine already files into) and the routine identity a later
-// re-registration compares. The edit event its live views follow is emitted only when the title or body changed.
+// re-registration compares. A task that no longer holds the title and body the routine last filed was edited by its
+// owner and keeps them; the edit event its live views follow is emitted only when the title or body changed.
 async function refreshStandingTask(
   tx: Tx,
   ws: WorkspaceId,
@@ -128,19 +129,35 @@ async function refreshStandingTask(
   template: string,
 ): Promise<void> {
   const cur = await tx.query(
-    `select t.title, t.body, t.created_by->>'routine' as routine, t.created_by->>'routineTemplate' as template from core.tasks t
+    `select t.title, t.body, t.created_by->>'routine' as routine, t.created_by->>'routineTemplate' as template,
+            t.created_by->>'routineFiled' as filed
+       from core.tasks t
       where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and ${OPEN_TASK("t")} for no key update`,
     [ws, task, agent],
   );
   if (!cur.rowCount) return;
-  const row = z.object({ title: z.string(), body: z.string(), routine: z.string().nullable(), template: z.string().nullable() }).parse(cur.rows[0]);
+  const row = z
+    .object({ title: z.string(), body: z.string(), routine: z.string().nullable(), template: z.string().nullable(), filed: z.string().nullable() })
+    .parse(cur.rows[0]);
+  const edited = row.routine !== null && row.filed !== null && row.filed !== routineFiledFingerprint({ title: row.title, body: row.body });
+  if (edited) {
+    // The owner's text stays; only the routine identity follows the routine so a re-registration still adopts it.
+    if (row.routine === routine && row.template === template) return;
+    await tx.query(
+      "update core.tasks set created_by = created_by || jsonb_build_object('routine', $4::text, 'routineTemplate', $5::text) where workspace_id = $1 and id = $2 and assignee_agent_id = $3",
+      [ws, task, agent, routine, template],
+    );
+    return;
+  }
   const fields = [...(row.title !== filed.title ? ["title"] : []), ...(row.body !== filed.body ? ["body"] : [])];
-  if (!fields.length && row.routine === routine && row.template === template) return;
+  const fingerprint = routineFiledFingerprint(filed);
+  if (!fields.length && row.routine === routine && row.template === template && row.filed === fingerprint) return;
   await tx.query(
-    `update core.tasks t set title = $4, body = $5, created_by = t.created_by || jsonb_build_object('routine', $6::text, 'routineTemplate', $7::text),
-        updated_at = case when $8::boolean then now() else t.updated_at end
+    `update core.tasks t set title = $4, body = $5,
+        created_by = t.created_by || jsonb_build_object('routine', $6::text, 'routineTemplate', $7::text, 'routineFiled', $8::text),
+        updated_at = case when $9::boolean then now() else t.updated_at end
       where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3`,
-    [ws, task, agent, filed.title, filed.body, routine, template, fields.length > 0],
+    [ws, task, agent, filed.title, filed.body, routine, template, fingerprint, fields.length > 0],
   );
   if (fields.length) await emit({ tx, ws }, "task.edited", { ...(schedule ? { actor: { kind: "schedule" as const, schedule } } : {}), task, body: { fields } });
 }
@@ -226,6 +243,7 @@ export async function routineTask(
   const rendered = await renderStandingTemplate(w, s.schedule_id, w.now());
   if (!rendered) return undefined;
   const { t, body } = rendered;
+  const filed = standingFiled(t, body);
   // A row that lost its task (a load that dropped it, a rename) carries on the open task its predecessor left.
   const adopted = await adoptStandingTask(w.tx, w.ws, { ...s, routine }, t, body, { busy: true });
   if (adopted) return adopted;
@@ -233,7 +251,7 @@ export async function routineTask(
   const left = TaskId.nullable().optional().parse((await w.tx.query("select handoff_from from core.subscriptions where workspace_id = $1 and id = $2", [w.ws, s.id])).rows[0]?.handoff_from);
   if (left) await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, left]);
   const task = await createTask(w, { title: t.title, body, assignee: { agent: s.agent_id }, by: { kind: "schedule", schedule: s.schedule_id, standing: true }, authority: "owner", ...(t.tools ? { tools: t.tools } : {}), ...(s.due_at ? { due: s.due_at } : {}), hold: true });
-  await stampStandingIdentity(w.tx, w.ws, task, routine, routineTemplateFingerprint(t));
+  await stampStandingIdentity(w.tx, w.ws, task, routine, routineTemplateFingerprint(t), filed);
   await routineModel(w, task, s.schedule_id);
   // The routine moved to another agent (`handoff_from`): the standing task it left is handed over here, in the same transaction
   // that names the new one, so a routine never has two.

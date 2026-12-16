@@ -99,8 +99,8 @@ const OUTSIDE_SPEND = `select coalesce(sum(case when s.status = 'estimated' then
   from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
   where (s.policy_id is not null or s.component = '${OUTSIDE_ROUTE}') and s.at >= $2::timestamptz`;
 
-// Triage of an outsider's own item (a background policy that is not a task's: no filing, no derived child) is counted, never refused.
-const countedOnly = (p: RequestPolicy) => p.kind === "background" && p.provenance !== "filing" && p.provenance !== "derived";
+/** Triage of an outsider's own item (a background policy that is not a task's: no filing, no derived child) is counted, never refused. */
+export const outsideBudgetExempt = (p: Pick<RequestPolicy, "kind" | "provenance">) => p.kind === "background" && p.provenance !== "filing" && p.provenance !== "derived";
 
 /**
  * The shared outsider spend share, under `lockOutsideSpend`, for what a reservation attributed to `policy` adds to each window: work attributed to
@@ -109,7 +109,7 @@ const countedOnly = (p: RequestPolicy) => p.kind === "background" && p.provenanc
 export async function outsideBudget(tx: Tx, _ws: WorkspaceId, policy: RequestPolicy, delta: { day: number; month: number }): Promise<LimitVerdict> {
   // Taken first by triage too, so a refused reservation never misses the triage spend still being recorded.
   await lockOutsideSpend(tx);
-  if (countedOnly(policy)) return OK;
+  if (outsideBudgetExempt(policy)) return OK;
   return outsideShare(tx, delta);
 }
 

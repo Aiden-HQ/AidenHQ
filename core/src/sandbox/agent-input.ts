@@ -15,6 +15,8 @@ export type AgentInbox = {
   next(caller: Caller): Promise<AgentInput[] | undefined>;
   /** Marks `ids` read, only those `next` would hand out now (an unbroken run from the oldest); how many were. */
   read(caller: Caller, ids: string[]): Promise<number | undefined>;
+  /** Marks this box's generation as having started a fresh thread: earlier boxes' reads are no longer held by its thread. False when the generation is no longer live, undefined when the attempt holds no item. */
+  rotated(caller: Caller): Promise<boolean | undefined>;
 };
 
 /** A long poll is held this long at most (a box asks again at once). */
@@ -158,4 +160,15 @@ export async function serveAck(caller: SandboxCaller, req: Request, o: { inbox: 
   if (!body.success) return status(400, "send {ids: [comment ids]}");
   const read = await o.inbox.read({ ...caller, ref }, body.data.ids);
   return read === undefined ? status(503, "the run is between attempts; retry shortly") : Response.json({ read }, { headers: { "cache-control": "no-store" } });
+}
+
+/** `POST /input/rotated`: the box replaced its resumed thread with a fresh one, so its earlier turns' reads are handed again. */
+export async function serveRotated(caller: SandboxCaller, o: { inbox: AgentInbox }): Promise<Response> {
+  const ref = caller.ref;
+  if (caller.kind !== "session") return status(403, "forbidden");
+  if (!ref) return status(503, "the run is between attempts; retry shortly");
+  const marked = await o.inbox.rotated({ ...caller, ref });
+  if (marked === undefined) return status(503, "the run is between attempts; retry shortly");
+  if (!marked) return status(409, "this box's generation is over");
+  return Response.json({ rotated: true }, { headers: { "cache-control": "no-store" } });
 }

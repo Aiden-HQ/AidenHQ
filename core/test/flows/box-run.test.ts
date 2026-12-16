@@ -126,6 +126,7 @@ function inputRoutes(l: LoopWorld, read: (token: string) => { id: SandboxId; gen
   return {
     ask: (token: string, query = "?wait=0", key?: string) => route("GET", "/sandbox/input").handler(new Request(`http://k/sandbox/input${query}`, { headers: headers(token, key) }), {}),
     ack: (ids: string[], token = "good") => route("POST", "/sandbox/input/ack").handler(new Request("http://k/sandbox/input/ack", { method: "POST", headers: headers(token), body: JSON.stringify({ ids }) }), {}),
+    rotated: (token = "good") => route("POST", "/sandbox/input/rotated").handler(new Request("http://k/sandbox/input/rotated", { method: "POST", headers: headers(token) }), {}),
   };
 }
 
@@ -269,7 +270,7 @@ test("the box's input routes answer only an agent box of the live attempt, for t
   const task = await l.task(aiden, { title: "Check the deploy" });
   const b = await box(l, task);
   const gen = Number((await l.q("select gen from core.sandboxes where id = $1", [b.id]))[0]?.gen);
-  const { ask, ack } = inputRoutes(l, (token) => (token === "good" ? { id: b.id, gen } : token === "old" ? { id: b.id, gen: gen + 1 } : undefined));
+  const { ask, ack, rotated } = inputRoutes(l, (token) => (token === "good" ? { id: b.id, gen } : token === "old" ? { id: b.id, gen: gen + 1 } : undefined));
 
   const said = await l.tx((x) => comment(x, task, { body: "Also check staging.", by: l.owner }));
   // Only the launcher's listener reaches it, and only a token that resolves now, for its own generation.
@@ -289,6 +290,12 @@ test("the box's input routes answer only an agent box of the live attempt, for t
   expect((await ack(["not-a-comment"])).status).toBe(400);
   const read = await ack([said]);
   expect(await read.json()).toEqual({ read: 1 });
+  // A fresh thread in this generation is recorded once and is idempotent.
+  const firstRotation = await rotated();
+  expect(firstRotation.status).toBe(200);
+  expect(await firstRotation.json()).toEqual({ rotated: true });
+  expect((await rotated()).status).toBe(200);
+  expect((await rotated("old")).status).toBe(410);
   const idle = Date.now();
   expect(((await (await ask("good", "?wait=1")).json()) as { comments: unknown[] }).comments).toEqual([]);
   expect(Date.now() - idle).toBeGreaterThanOrEqual(900);
@@ -310,7 +317,7 @@ test("a held input ask looks once, waits for a comment on its own task, and look
   const gen = Number((await l.q("select gen from core.sandboxes where id = $1", [b.id]))[0]?.gen);
   const real = inboxOf(l);
   let looks = 0, looked = 0;
-  const inbox: AgentInbox = { next: async (c) => { looks++; const r = await real.next(c); looked++; return r; }, read: (c, ids) => real.read(c, ids) };
+  const inbox: AgentInbox = { next: async (c) => { looks++; const r = await real.next(c); looked++; return r; }, read: (c, ids) => real.read(c, ids), rotated: (c) => real.rotated(c) };
   const { ask } = inputRoutes(l, () => ({ id: b.id, gen }), { inbox });
 
   const held = ask("good", "?wait=20");
@@ -612,6 +619,7 @@ async function continued(l: LoopWorld) {
   const b1 = await box(l, made.task);
   const said = await l.tx((x) => comment(x, made.task, { body: "and yesterday?", by: l.owner }));
   expect(await inboxOf(l).read(await b1.caller(), [said])).toBe(1);
+  await l.q("update core.sandboxes set result = $2 where id = $1", [b1.id, JSON.stringify({ exit: "done", final: "", harnessSession: "s1", steered: [said] })]);
   const item = String((await l.q("select item from core.pending where task_id = $1", [made.task]))[0]?.item);
   await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, SECOND, item, aiden, made.task]);
   return { aiden, task: made.task, b1, said, item };
@@ -641,4 +649,51 @@ test("what an earlier turn of the run read counts as answered when a later turn 
   // The second turn read nothing itself; the thread it resumed holds the comment the first read.
   expect(await settle(a, SECOND)).toBe(1);
   expect(Number((await l.q("select to_rev from core.work_items where id = $1", [item]))[0]?.to_rev) - Number(before)).toBe(1);
+}, 30_000);
+
+test("a turn that rotates its thread mid-run is handed the comments earlier turns read, and settles them only once it reads them", async () => {
+  const l = await codexWorld();
+  const { aiden, task, item, said } = await continued(l);
+  const second = await l.core.store.tx((tx) => sandboxCaller(tx, { id: SECOND, gen: 1 }));
+  if (!second?.ref) throw new Error("no live attempt");
+  const inbox = inboxOf(l);
+  // The resumed thread holds what the earlier turn read: nothing is handed again.
+  expect(await inbox.next({ ...second, ref: second.ref })).toEqual([]);
+  // The runner started a fresh thread: the earlier turn's comment is handed again, and counts as answered only once read.
+  expect(await inbox.rotated({ ...second, ref: second.ref })).toBe(true);
+  expect((await inbox.next({ ...second, ref: second.ref }))?.map((c) => c.id)).toEqual([said]);
+  const attempt = String((await l.q("select id from core.attempts where task_id = $1 and state = 'running'", [task]))[0]?.id);
+  const settle = l.core.agentInbox && "settle" in l.core.agentInbox ? l.core.agentInbox.settle : undefined;
+  if (typeof settle !== "function") throw new Error("the inbox settles nothing");
+  const a = { ws: l.ws, agent: aiden, task, attempt, item, authority: "owner" };
+  expect(await settle(a, SECOND)).toBe(0);
+  expect(await inbox.read({ ...second, ref: second.ref }, [said])).toBe(1);
+  expect(await settle(a, SECOND)).toBe(1);
+  // A repeated rotation signal is harmless and the comment read on the fresh thread is not handed again.
+  expect(await inbox.rotated({ ...second, ref: second.ref })).toBe(true);
+  expect(await inbox.next({ ...second, ref: second.ref })).toEqual([]);
+}, 30_000);
+
+test("a turn after a thread rotation does not inherit reads from the thread it replaced", async () => {
+  const l = await codexWorld();
+  const { aiden, task, item, said } = await continued(l);
+  const inbox = inboxOf(l);
+  const second = await l.core.store.tx((tx) => sandboxCaller(tx, { id: SECOND, gen: 1 }));
+  if (!second?.ref) throw new Error("no live attempt");
+  expect(await inbox.rotated({ ...second, ref: second.ref })).toBe(true);
+  expect((await inbox.next({ ...second, ref: second.ref }))?.map((c) => c.id)).toEqual([said]);
+  // The rotated thread ended on its own new session without reading the old thread's comment.
+  await l.q("update core.sandboxes set result = $2 where id = $1", [SECOND, JSON.stringify({ exit: "done", final: "", harnessSession: "s2", resumed: false })]);
+  const THIRD = SandboxId.parse("sbx_abcdefabcdefabcdefabcdef");
+  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, THIRD, item, aiden, task]);
+  const third = await l.core.store.tx((tx) => sandboxCaller(tx, { id: THIRD, gen: 1 }));
+  if (!third?.ref) throw new Error("no live attempt");
+  expect((await inbox.next({ ...third, ref: third.ref }))?.map((c) => c.id)).toEqual([said]);
+  // Once the fresh thread reads it, a further turn on that thread holds it.
+  expect(await inbox.read({ ...second, ref: second.ref }, [said])).toBe(1);
+  const FOURTH = SandboxId.parse("sbx_1234567890abcdef12345678");
+  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, FOURTH, item, aiden, task]);
+  const fourth = await l.core.store.tx((tx) => sandboxCaller(tx, { id: FOURTH, gen: 1 }));
+  if (!fourth?.ref) throw new Error("no live attempt");
+  expect(await inbox.next({ ...fourth, ref: fourth.ref })).toEqual([]);
 }, 30_000);

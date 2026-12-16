@@ -2,7 +2,11 @@
 // notifies as Codex does. FAKE_CODEX_MODE: `steer` (a steer is read at once; the turn completes once FAKE_CODEX_STEERS were),
 // `refuse` (every steer is refused), `unread` (a steer is accepted, never read, and the turn completes), `missing` (the pinned
 // registry answers a tool the thread's catalog lacks with a failed function-call output), `missing-provider` (the provider refuses
-// it in an error notification), `reads-marker` (a tool's own output is the refusal text exactly, and the turn completes).
+// it in an error notification), `reads-marker` (a tool's own output is the refusal text exactly, and the turn completes),
+// `context-overflow` (the turn fails with Codex's context-window refusal), `context-overflow-info` (the structured
+// `codexErrorInfo` alone names it), `context-overflow-rpc` (turn/start rejects with maximum-context wording),
+// `context-overflow-exit` (the error notification ends the process), `context-overflow-retryable` (a retryable overflow
+// notification ends the process), `request-failure` (an unrelated request refusal).
 // `missing` and `missing-provider` never complete the turn. The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
 // params are appended to FAKE_CODEX_LOG.
 import { appendFileSync } from "node:fs";
@@ -32,6 +36,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (m.id === undefined) continue;
   switch (m.method) {
     case "turn/start":
+      if (mode === "context-overflow-rpc") {
+        send({ id: m.id, error: { code: -32600, message: "This endpoint's maximum context length is 1048576 tokens." } });
+        break;
+      }
       send({ id: m.id, result: { turn: { id: "turn-1" } } });
       send({ method: "turn/started", params: { turn: { id: "turn-1" } } });
       if (mode === "missing") {
@@ -49,6 +57,24 @@ for await (const line of createInterface({ input: process.stdin })) {
         // A tool's own output, even the refusal text exactly: its call id is the model's, so it is not the registry's answer.
         if (raw) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", call_id: "call-1", output: "unsupported call: core__task_get" } } });
         setTimeout(finish, hold);
+        break;
+      }
+      if (mode === "context-overflow" || mode === "context-overflow-info" || mode === "context-overflow-exit" || mode === "context-overflow-retryable") {
+        const message = mode === "context-overflow-info" ? "the model refused this turn" : "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+        const error = { message, codexErrorInfo: "contextWindowExceeded" };
+        const willRetry = mode === "context-overflow-retryable";
+        send({ method: "error", params: { error, threadId: "thr-1", turnId: "turn-1", willRetry } });
+        if (mode === "context-overflow-exit" || willRetry) {
+          setTimeout(() => process.exit(1), 50);
+          break;
+        }
+        send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "failed", error } } });
+        break;
+      }
+      if (mode === "request-failure") {
+        const error = { message: "the provider rejected the request: context deadline exceeded", codexErrorInfo: "badRequest" };
+        send({ method: "error", params: { error, threadId: "thr-1", turnId: "turn-1", willRetry: false } });
+        send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "failed", error } } });
         break;
       }
       // Codex 0.166.0's items: started, then completed with a status. Only what finished is progress (a failed MCP call is not),

@@ -439,17 +439,22 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const task = e.task ?? (chatAgent && e.wait === undefined ? await chatTask(w, chatAgent, ev.actor, conversation) : undefined);
         const row = task ? await w.tx.query("select assignee_agent_id, waiting_on from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]) : undefined;
         const waitingOn = z.object({ kind: z.string(), wait: z.string(), requester: z.object({ kind: z.string() }).optional() }).nullable().catch(null).parse(row?.rows[0]?.waiting_on ?? null);
-        const why = !via
+        const ownerWaiting = waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner";
+        const badTarget = !via
           ? "its event does not carry the owner's authority"
           : (e.task === undefined) === (e.agent === undefined) || (e.agent !== undefined && e.wait !== undefined)
             ? "a reply names one task, or one agent's chat without a wait"
             : !task || !row?.rowCount || (e.agent !== undefined && row.rows[0]?.assignee_agent_id !== chatAgent)
               ? e.agent !== undefined ? `agent ${e.agent} has no chat it is assigned` : `no task ${e.task}`
-              : e.task !== undefined && waitingOn?.wait !== e.wait && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
-                ? `task ${task} waits on the owner's answer to another question`
-                : e.exact === true && e.wait !== undefined && waitingOn?.wait !== e.wait
-                  ? `that question is no longer open on task ${task}`
-                  : undefined;
+              : undefined;
+        // An exact press answering a question the task no longer waits on is a stale button, not a failed reply.
+        const staleExact = badTarget === undefined && e.exact === true && e.wait !== undefined && (!ownerWaiting || waitingOn?.wait !== e.wait);
+        const otherQuestion = ownerWaiting && e.task !== undefined && waitingOn?.wait !== e.wait;
+        const why = badTarget ?? (otherQuestion
+          ? `task ${task} waits on the owner's answer to another question`
+          : staleExact
+            ? `that question is no longer open on task ${task}`
+            : undefined);
         // One reply per event and ordinal, whoever delivers it: a replay of an event whose reply already landed adds nothing.
         const rk = `sub:${s.id}:${e.position}:${n}:reply`;
         if ((await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, rk])).rowCount) break;
@@ -458,10 +463,18 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           toModule(RECEIPT, `${rk}:${o.outcome}`, { position: e.position, task: task ?? null, ...o });
         if (why || !task) {
           const reason = why ?? "no task";
-          await refused(e, `reply refused: ${reason}`);
+          if (!staleExact) await refused(e, `reply refused: ${reason}`);
           await outcome({ outcome: "refused", why: reason });
           // The owner hears it where they wrote, so their words are never dropped without a word: in their thread when it is one.
-          if (via) await replyToOwner(w, via, { key: `${rk}:refused`, dedupe: rk, task, text: "That didn't reach its task. Reply to the newest message about it, or write on the Board.", where: conversation });
+          if (via) await replyToOwner(w, via, {
+            key: `${rk}:refused`,
+            dedupe: rk,
+            task,
+            text: staleExact
+              ? "That question is no longer open, so your reply wasn't applied. Reply to the newest message about it, or write on the Board."
+              : "That didn't reach its task. Reply to the newest message about it, or write on the Board.",
+            where: conversation,
+          });
           break;
         }
         const assignee = AgentId.nullable().parse(row?.rows[0]?.assignee_agent_id ?? null);

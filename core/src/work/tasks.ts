@@ -566,7 +566,7 @@ const delivered = (body: unknown): boolean => {
   return kind === "event" || kind === "subscriber";
 };
 
-async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
+export async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
   if (by.kind !== "agent") return null;
   const { rows } = await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, by.attempt]);
   const item = z.string().optional().parse(rows[0]?.work_item);
@@ -1112,7 +1112,16 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
     await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, f.task]);
     const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
     // The wake carries the authority of the run that parked the task, and is keyed to this block, so a later one wakes again.
-    await enqueue(w, { agent: f.agent, task: f.task, key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`, input: { sender: by, authority: f.authority, body: { kind: "unblocked", last: number } } });
+    // A recorded edge carries the waiting run's context, never the closer's. An edge without recorded context falls back to
+    // the closer as sender (the pre-PR behavior), so an upgrade cannot widen a wait whose context is unknown.
+    await enqueue(w, {
+      agent: f.agent,
+      task: f.task,
+      key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`,
+      ...(f.tools ? { tools: f.tools } : {}),
+      ...(f.policy || f.ask ? { provenance: { policy: f.policy, ask: f.ask } } : {}),
+      input: { sender: f.context_recorded ? { kind: "system" } : by, authority: f.authority, body: { kind: "unblocked", last: number } },
+    });
   }
   if (effect) await recordEffect(w, effect.key, task);
 }
@@ -1150,13 +1159,15 @@ export async function unblock(w: W, task: TaskId): Promise<number> {
   return gone;
 }
 
-type Freed = { task: TaskId; agent: AgentId | null; authority: Authority; since: Date; still: boolean };
+type Freed = { task: TaskId; agent: AgentId | null; authority: Authority; since: Date; still: boolean; tools: string[] | null; policy: string | null; ask: string | null; context_recorded: boolean };
 // The close of `closed`: its own waits go, and every edge it held goes; `still` says whether that task waits on another open task.
 async function releaseEdges(w: W, closed: TaskId): Promise<Freed[]> {
   await w.tx.query("delete from core.task_blockers where workspace_id = $1 and task_id = $2", [w.ws, closed]);
-  const freed = await w.tx.query("delete from core.task_blockers where workspace_id = $1 and blocker_id = $2 returning task_id, authority, since", [w.ws, closed]);
+  const freed = await w.tx.query("delete from core.task_blockers where workspace_id = $1 and blocker_id = $2 returning task_id, authority, since, tools, policy_id, ask_id, context_recorded", [w.ws, closed]);
   const out: Freed[] = [];
-  for (const f of freed.rows.map((r) => z.object({ task_id: TaskId, authority: Authority, since: z.date() }).parse(r)).sort((a, b) => a.task_id.localeCompare(b.task_id))) {
+  for (const f of freed.rows
+    .map((r) => z.object({ task_id: TaskId, authority: Authority, since: z.date(), tools: z.array(z.string()).nullable(), policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable(), context_recorded: z.boolean() }).parse(r))
+    .sort((a, b) => a.task_id.localeCompare(b.task_id))) {
     const { rows } = await w.tx.query(
       `select t.assignee_agent_id, t.status, exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as still
        from core.tasks t where t.workspace_id = $1 and t.id = $2`,
@@ -1166,7 +1177,9 @@ async function releaseEdges(w: W, closed: TaskId): Promise<Freed[]> {
     if (t.status === "done" || t.status === "cancelled") continue;
     // Its last edge going is a change to the task (search lists a blocked task by it).
     if (!t.still) await emit(w, "task.unblocked", { actor: { kind: "system" }, task: f.task_id });
-    out.push({ task: f.task_id, agent: t.assignee_agent_id, authority: f.authority, since: f.since, still: t.still });
+    // An unknown legacy edge taints the rest of the wait: its context is still unknown when the last blocker closes.
+    if (t.still && !f.context_recorded) await w.tx.query("update core.task_blockers set context_recorded = false where workspace_id = $1 and task_id = $2", [w.ws, f.task_id]);
+    out.push({ task: f.task_id, agent: t.assignee_agent_id, authority: f.authority, since: f.since, still: t.still, tools: f.tools, policy: f.policy_id, ask: f.ask_id, context_recorded: f.context_recorded });
   }
   return out;
 }
