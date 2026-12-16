@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { argsDigest } from "@aidenhq/core-sdk";
-import { append, pagedSince } from "../events/index.ts";
+import { append, LOG_DAYS, pagedSince } from "../events/index.ts";
 import { AGENT_FAILED, onceEvery, type WorkspaceId, log } from "../kinds/index.ts";
 import { CAP_REFUSAL } from "../policy/index.ts";
 import { singleFlight } from "../proc/index.ts";
@@ -25,6 +25,8 @@ import type { OwnerNotice } from "./review.ts";
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
 
 const DAY_MS = 86_400_000;
+/** Keep fallback scanning within the event log's retained outcomes. */
+const EVENT_LOG_MS = LOG_DAYS * DAY_MS;
 /** Matches the github module's seven-day cleanup of its recorded upgrade-problem retries. */
 const RETRY_WINDOW_MS = 7 * DAY_MS;
 /** How often the check runs while a release is in its first day. */
@@ -466,6 +468,11 @@ export function upgradeProblems(d: ProblemDeps) {
   async function githubRunning(): Promise<boolean> {
     return (await q("select 1 from core.modules where workspace_id = $1 and name = 'github' and enabled and state = 'loaded' limit 1", [d.ws])).length === 1;
   }
+  async function liveFingerprints(scope: string, now: Date): Promise<Set<string> | undefined> {
+    const current = await inputs(scope);
+    if (!current) return undefined;
+    return new Set((await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [] })).map((p) => p.fingerprint));
+  }
   async function observe<T extends { position?: unknown; fingerprint?: unknown; body?: unknown }>(rows: T[], now: Date) {
     const refs = rows.flatMap((row) => {
       const position = row.position == null ? undefined : String(row.position);
@@ -475,10 +482,12 @@ export function upgradeProblems(d: ProblemDeps) {
     });
     const outcomes = refs.length
       ? await q(
-          `select p.position as problem_position, lo.position as outcome_position, lo.body as outcome
+          `select p.position as problem_position, lo.outcome_position, lo.outcome, lo.first_outcome_at
              from unnest($2::text[], $3::text[], $4::text[]) as p(position, fingerprint, digest)
              join lateral (
-               select e.position, e.body
+               select (array_agg(e.position order by e.position desc))[1] as outcome_position,
+                      (array_agg(e.body order by e.position desc))[1] as outcome,
+                      min(e.at) as first_outcome_at
                  from events.log e
                 where e.workspace_id = $1 and e.kind = 'call.outcome'
                   and e.position > p.position::bigint
@@ -486,23 +495,22 @@ export function upgradeProblems(d: ProblemDeps) {
                   and e.body->>'connection' = 'github'
                   and e.body->>'tool' = 'github_product_issue'
                   and (e.body->>'args_digest' is null or e.body->>'args_digest' = p.digest)
-                order by e.position desc
-                limit 1
-             ) lo on true`,
+             ) lo on lo.outcome_position is not null`,
           [d.ws, refs.map((r) => r.position), refs.map((r) => r.fingerprint), refs.map((r) => r.digest)],
         )
       : [];
-    const found = new Map(outcomes.map((row) => [String(row.problem_position), { position: String(row.outcome_position), body: row.outcome }]));
+    const found = new Map(outcomes.map((row) => [String(row.problem_position), { position: String(row.outcome_position), body: row.outcome, firstOutcomeAt: row.first_outcome_at }]));
     return classify(rows.map((row) => {
       const outcome = found.get(String(row.position));
-      return { ...row, outcome_position: outcome?.position ?? null, outcome: outcome?.body ?? null };
+      return { ...row, outcome_position: outcome?.position ?? null, outcome: outcome?.body ?? null, first_outcome_at: outcome?.firstOutcomeAt ?? null };
     }), now);
   }
   async function classify<T extends Record<string, unknown>>(rows: T[], now: Date) {
     const evaluated = rows.map((row) => {
       const outcome = parsedOutcome(row.outcome);
       const retry = retryPendingOutcome(outcome);
-      return { ...row, outcome, retry, fresh: retry && retryFresh(row.at, now) };
+      // The module records the problem before its first filing outcome, so the first outcome safely starts its retry window.
+      return { ...row, outcome, retry, fresh: retry && retryFresh(row.first_outcome_at ?? row.at, now) };
     });
     const active = evaluated.some((row) => row.retry && row.fresh) ? await githubRunning() : false;
     const pending = evaluated.filter((row) => !filedOutcome(row.outcome) && !(row.retry && row.fresh && active));
@@ -583,14 +591,19 @@ export function upgradeProblems(d: ProblemDeps) {
   }
   /** Problems of this release nobody filed within a few minutes: the owner gets each as a link, once. */
   async function tellRelease(scope: string, now: Date): Promise<void> {
+    const live = await liveFingerprints(scope, now);
+    if (!live) return;
     const rows = await q(
       `select p.scope, p.fingerprint, p.body, p.at, p.position from core.upgrade_problems p
-        where p.workspace_id = $1 and p.scope = $2 and not p.told and p.at <= $3
+        where p.workspace_id = $1 and p.scope = $2 and not p.told and p.at <= $3 and p.at > $4
        order by p.at, p.fingerprint`,
-      [d.ws, scope, new Date(now.getTime() - FILE_WAIT_MS)],
+      [d.ws, scope, new Date(now.getTime() - FILE_WAIT_MS), new Date(now.getTime() - EVENT_LOG_MS)],
     );
-    if (!rows.length) return;
-    const { pending, active } = await observe(rows, now);
+    const current = rows.filter((row) => live.has(String(row.fingerprint)));
+    if (!current.length) return;
+    const { evaluated, pending, active } = await observe(current, now);
+    const filed = evaluated.filter((row) => filedOutcome(row.outcome)).map((row) => String(row.fingerprint));
+    if (filed.length) await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, scope, filed]);
     if (!pending.length) return;
     const missing = pending.some((row) => outcomeCause(row.outcome) === undefined || (row.retry && row.fresh && !active)) ? await missingCause() : undefined;
     const items = pending.map((row) => ({
@@ -616,7 +629,7 @@ export function upgradeProblems(d: ProblemDeps) {
     }
   }
   async function tell(release: string, now: Date): Promise<void> {
-    const scopes = await q("select distinct scope from core.upgrade_problems where workspace_id = $1 and not told order by scope", [d.ws]);
+    const scopes = await q("select distinct scope from core.upgrade_problems where workspace_id = $1 and not told and at > $2 order by scope", [d.ws, new Date(now.getTime() - EVENT_LOG_MS)]);
     for (const scope of new Set([release, ...scopes.map((row) => String(row.scope))])) await tellRelease(scope, now);
   }
   const passing = singleFlight(pass);
