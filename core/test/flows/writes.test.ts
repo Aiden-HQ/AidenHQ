@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { effectKey, type StepCtx } from "../../src/engine/index.ts";
 import { AttemptId, UserId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { comment, assign, createTask, type AttemptCtx } from "../../src/work/index.ts";
+import { comment, assign, close, createTask, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { echoOf, type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
@@ -881,6 +881,52 @@ test("a second attempt on the same delegated task that fails a write notifies ag
     `write-failed:${kid}:${String(first.attempt_id)}`,
     `write-failed:${kid}:${String(second?.attempt_id)}`,
   ]);
+});
+
+test("a failed write after the requester changed tells nobody again", async () => {
+  let n = 0;
+  const d = await delegated({
+    execute: async () => (++n === 1 ? { outcome: "failed", error: "not_in_channel" } : { outcome: "unknown", why: "timed out after sending" }),
+    proof: "unknown",
+    writes: 2,
+  });
+  const kid = await d.byParent();
+  await w.settled(kid);
+  await until("the parent's first notice", async () => (await failedInputs(d.parent, d.ptask)).length === 1);
+  const unknown = await until("the unknown write", async () => (await writes(kid)).find((r) => String(r.state) === "unknown"));
+  // The parent closes before the unknown write is proved failed: the same attempt's second failure would route to the owner.
+  await w.tx((x) => close(x, d.ptask, "done", w.owner));
+  d.proof.now = { state: "failed", error: "not_in_channel after timeout" };
+  expect(await w.core.writes.proveUnknown(w.ws, unknown.id)).toBe("failed");
+  await w.core.pass();
+  expect(await ownerAlerts()).toEqual([]);
+  expect(await failedInputs(d.parent, d.ptask)).toHaveLength(1);
+});
+
+test("a late proof after retention prunes the owner's receipt does not alert again", async () => {
+  let n = 0;
+  const d = await delegated({
+    execute: async () => (++n === 1 ? { outcome: "failed", error: "not_in_channel" } : { outcome: "unknown", why: "timed out after sending" }),
+    proof: "unknown",
+    writes: 2,
+  });
+  const kid = await d.byOwner();
+  await w.settled(kid);
+  await until("the owner's first alert", async () => (await ownerAlerts()).length === 1);
+  const unknown = await until("the unknown write", async () => (await writes(kid)).find((r) => String(r.state) === "unknown"));
+  expect((await w.q("select write_failure_notified from core.attempts where id = $1", [unknown.attempt_id]))[0]?.write_failure_notified).toBe(true);
+  await w.q("update core.work_items set state = 'done', ended_at = now() - interval '63 days' where task_id = $1", [kid]);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(Date.now() + 63 * 86_400_000), attests: () => false });
+  await s.retention();
+  await s.close();
+  expect(await ownerAlerts()).toEqual([]);
+  expect(await w.q("select 1 from events.keys where workspace_id = $1 and source = 'core' and source_id = $2", [w.ws, `requester:write-failed:${kid}:${String(unknown.attempt_id)}`])).toHaveLength(0);
+  expect(await w.q("select 1 from core.writes where id = $1", [unknown.id])).toHaveLength(1);
+  expect((await w.q("select write_failure_notified from core.attempts where id = $1", [unknown.attempt_id]))[0]?.write_failure_notified).toBe(true);
+  d.proof.now = { state: "failed", error: "not_in_channel after timeout" };
+  expect(await w.core.writes.proveUnknown(w.ws, unknown.id)).toBe("failed");
+  await w.core.pass();
+  expect(await ownerAlerts()).toEqual([]);
 });
 
 test("a failed write under a binding policy withholds the vendor's words from the requester", async () => {
