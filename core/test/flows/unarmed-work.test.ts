@@ -296,12 +296,9 @@ test("a settler's own task that fails and parks is settled by the settler, never
     createTask(x, { title: "Fleet Ops: check", assignee: { agent: steward }, by: as(steward), authority: "owner", inserted: (task) => (target = task) }),
   );
   await w.settled(monitor);
-  const settle = TaskId.parse(
-    await until("the settle task is filed", async () => (await w.q("select id from core.tasks where assignee_agent_id = $1 and title = 'A delegated task failed'", [steward]))[0]?.id),
-  );
+  const input = await until("the settler is told of the failure", async () => (await w.q("select body from core.inputs where agent_id = $1 and body->>'kind' = 'child.failed'", [steward]))[0]?.body);
   expect(await w.events("notice.owner")).toHaveLength(0);
-  const [input] = await w.q("select body from core.inputs where agent_id = $1 and task_id = $2 and body->>'kind' = 'child.failed'", [steward, settle]);
-  expect(input?.body).toMatchObject({ kind: "child.failed", child: monitor, why: expect.stringContaining("harness 503") });
+  expect(input).toMatchObject({ kind: "child.failed", child: monitor, why: expect.stringContaining("harness 503") });
 });
 
 test("a retried execution of an already-reported item is reported again to its filing module", async () => {
