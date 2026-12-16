@@ -60,7 +60,7 @@ worker: { entry: src/main.ts }
 sources:
   paired: { connection: pair_tg }
 connections:
-  pair_tg: { transport: { kind: adapter, service: tg-live }, health: { tool: owner }, tools: { read: [owner] } }
+  pair_tg: { transport: { kind: adapter, service: tg-live }, health: { tool: owner }, tools: { read: [owner], write: [send] }, sends: { send: { none: "a test write with no message text" } } }
   pair_wa: { transport: { kind: adapter, service: wa-live }, health: { tool: owner }, tools: { read: [owner] } }
 signins:
   - { id: pair-tg, label: Telegram, connection: pair_tg, route: {}, missing: not linked, stopped: stopped, disconnect: true }
@@ -77,12 +77,12 @@ const WRONG = "wrong guess 12345";
 // that moves to a password step) or WhatsApp-like (a QR, or a code for a number).
 type TgStep = "idle" | "qr" | "password" | "linked" | "reconnecting" | "failed";
 type WaStep = "idle" | "qr" | "code" | "linked" | "reconnecting" | "failed";
-type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean } };
+type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean; signedOut: boolean }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean; signedOut: boolean } };
 function fakeAdapters() {
   const log: { service: string; tool: string; args: unknown }[] = [];
   const fresh = (): FakeState => ({
-    tg: { step: "idle", unreachable: false, missing: false, ownerFails: false },
-    wa: { step: "idle", unreachable: false, missing: false, ownerFails: false },
+    tg: { step: "idle", unreachable: false, missing: false, ownerFails: false, signedOut: false },
+    wa: { step: "idle", unreachable: false, missing: false, ownerFails: false, signedOut: false },
   });
   const s = fresh();
   const reset = () => {
@@ -123,7 +123,7 @@ function fakeAdapters() {
         a.step = "idle";
         return text({ ok: true });
       case ACCOUNT_TOOL:
-        return text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
+        return text({ account: a.signedOut ? null : service === "tg" ? "telegram:42" : "whatsapp:111" });
       case "owner":
         return a.ownerFails ? error("the owner call failed") : text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
       default:
@@ -390,4 +390,18 @@ test("a declared read of an adapter connection goes through the authenticated ad
   expect(out).toMatchObject({ kind: "ok" });
   expect(JSON.stringify(out)).toContain("telegram:42");
   expect(fake.log.filter((l) => l.tool === "owner")).toHaveLength(1);
+});
+
+test("an adapter read succeeds while the adapter cannot name its account, while its write refuses not_connected", async () => {
+  const { w, fake } = await world();
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  fake.s.tg.signedOut = true;
+  const agent = await w.agent("reader");
+  await w.tx((x) => grant(x, agent, "pair_tg", "owner"));
+  const ref = { ws: w.ws, agent: AgentId.parse(agent), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+  const out = await w.host.tools.read(ref, { connection: "pair_tg", tool: "owner", args: {} });
+  expect(out).toMatchObject({ kind: "ok" });
+  expect(fake.log.filter((l) => l.tool === ACCOUNT_TOOL)).toEqual([]);
+  // A write is tied to the account the adapter is signed in as; an adapter that cannot name one sends nothing.
+  expect(await w.host.tools.prepare(ref, { ws: w.ws, connection: "pair_tg", tool: "send", args: {} })).toMatchObject({ kind: "refused", code: "not_connected" });
 });
