@@ -983,7 +983,7 @@ test("a paced-out thread read commits the messages read so far and resumes with 
   expect(again.page.state?.set).toMatchObject({ "live.pending": [], "live.after": [] });
 });
 
-test("a paced-out thread reply page resumes from its reply cursor and keeps the pages already read", async () => {
+test("a paced-out thread reply page keeps bounded progress, then scans and emits the whole thread", async () => {
   const base = homeEnv(tapeEnv());
   const root = { type: "message", ts: "1701000300.000100", user: "U2", text: "root", reply_count: 2, latest_reply: "1701000340.000100" };
   const first = { type: "message", ts: "1701000320.000100", user: "U2", text: "one", thread_ts: root.ts };
@@ -1004,19 +1004,60 @@ test("a paced-out thread reply page resumes from its reply cursor and keeps the 
   };
   const env = { ...base, api };
   const from = { since: ISO(NOW - 3_600_000) };
-  const paused = await fetchScope(env, "C9", from, { type: ["public"] });
-  if (!("page" in paused)) throw new Error("the page was dropped");
-  expect(paused.page).toMatchObject({ done: false, next: { page: "threads" }, yieldMs: 9000 });
-  expect(rowsOf(paused.page.items, "message").map((r) => r.ts)).toEqual([root.ts]);
-  const state = paused.page.state?.set ?? {};
-  expect(state["live.reply"]).toMatchObject({ cursor: "r2", done: false, messages: [{ ts: root.ts }, { ts: first.ts }] });
-  const resumed = await fetchScope(env, "C9", { ...from, page: "threads" }, state);
-  if (!("page" in resumed)) throw new Error("the resumed page was dropped");
-  expect(cursors).toEqual([undefined, "r2", "r2"]);
-  expect(rowsOf(resumed.page.items, "message").map((r) => r.ts)).toEqual([first.ts, second.ts]);
+  const step = async (previous: Record<string, unknown>, page?: string) => {
+    const r = await fetchScope(env, "C9", { ...from, ...(page ? { page } : {}) }, previous);
+    if (!("page" in r)) throw new Error("the page was dropped");
+    const next = { ...Object.fromEntries(Object.entries(previous).filter(([k]) => !(r.page.state?.del ?? []).includes(k))), ...r.page.state?.set };
+    return { page: r.page, state: next };
+  };
+  const opened = await step({ type: ["public"] });
+  expect(opened.page).toMatchObject({ done: false, next: { page: "threads" } });
+  expect(rowsOf(opened.page.items, "message").map((r) => r.ts)).toEqual([root.ts]);
+  const state = opened.state;
+  expect(state["live.reply"]).toMatchObject({ ts: root.ts, phase: "scan", cursor: "r2", mine: false, ownerFirst: null });
+  expect(state["live.reply"]).not.toHaveProperty("messages");
+  // The next page paces out; the page after finishes the scan, and emission then reads from the thread's start one page at a time.
+  const heldStep = await step(state, "threads");
+  expect(heldStep.page).toMatchObject({ done: false, next: { page: "threads" }, yieldMs: 9000 });
+  const scanned = await step(heldStep.state, "threads");
+  expect(scanned.page).toMatchObject({ done: false, next: { page: "threads" } });
+  expect(scanned.state["live.reply"]).toMatchObject({ phase: "emit", cursor: "", mine: true });
+  const earlier = await step(scanned.state, "threads");
+  expect(earlier.page).toMatchObject({ done: false, next: { page: "threads" } });
+  expect(rowsOf(earlier.page.items, "message").map((r) => r.ts)).toEqual([first.ts]);
   // The owner appears only on the later page, so the earlier reply is classified after the whole thread is read.
-  expect(resumed.page.items.find((item) => item.row?.ts === first.ts)).toMatchObject({ requiredBy: ["intake"] });
-  expect(resumed.page.done).toBe(true);
+  expect(earlier.page.items.find((item) => item.row?.ts === first.ts)).toMatchObject({ requiredBy: ["intake"] });
+  const later = await step(earlier.state, "threads");
+  expect(rowsOf(later.page.items, "message").map((r) => r.ts)).toEqual([second.ts]);
+  expect(later.page.done).toBe(true);
+  expect(cursors).toEqual([undefined, "r2", "r2", undefined, "r2"]);
+});
+
+test("a paced-out huge thread keeps bounded progress instead of every raw reply", async () => {
+  const base = homeEnv(tapeEnv());
+  const root = { type: "message", ts: "1701000300.000100", user: "U2", text: "root", reply_count: 201, latest_reply: "1701000400.000100" };
+  const replies = Array.from({ length: 200 }, (_, i) => ({ type: "message", ts: `17010003${String(i).padStart(2, "0")}.000100`, user: "U2", text: "x".repeat(50_000), thread_ts: root.ts }));
+  let paced = true;
+  const api: Env["api"] = async (method, params = {}) => {
+    if (method === "conversations.history") return { ok: true, messages: [root], response_metadata: { next_cursor: "" } };
+    if (method === "conversations.info") return { ok: true, channel: { id: params.channel, is_channel: true, num_members: 3 } };
+    if (method !== "conversations.replies") return { ok: true, messages: [] };
+    if (!params.cursor) return { ok: true, messages: [root, ...replies], response_metadata: { next_cursor: "r2" } };
+    if (paced) {
+      paced = false;
+      throw new PaceYield(9000, method);
+    }
+    return { ok: true, messages: [root], response_metadata: { next_cursor: "" } };
+  };
+  const env = { ...base, api };
+  const first = await fetchScope(env, "C9", { since: ISO(NOW - 3_600_000) }, { type: ["public"] });
+  if (!("page" in first)) throw new Error("the page was dropped");
+  expect(first.page).toMatchObject({ done: false, next: { page: "threads" } });
+  expect(JSON.stringify(first.page.state?.set ?? {}).length).toBeLessThan(10_000);
+  const heldStep = await fetchScope(env, "C9", { since: ISO(NOW - 3_600_000), page: "threads" }, first.page.state?.set ?? {});
+  if (!("page" in heldStep)) throw new Error("the page was dropped");
+  expect(heldStep.page).toMatchObject({ done: false, next: { page: "threads" }, yieldMs: 9000 });
+  expect(JSON.stringify(heldStep.page.state?.set ?? {}).length).toBeLessThan(10_000);
 });
 
 test("a paced-out directory orphan lookup keeps the channels read and resumes after the last orphan", async () => {

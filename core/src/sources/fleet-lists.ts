@@ -143,15 +143,11 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
          where workspace_id = $1 and status is null and error is null and finished is true and fetched < total and finished_at > $2
        ),
        short as (
-         select c.source, c.scope, r.short, r.total, r.fetched, r.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error,
-                coalesce(r.last_finished_at, l.latest_at) as since
+         select c.source, c.scope, r.short, r.total, r.fetched, r.last_finished_at, r.last_finished_at as since
          from cand c
          cross join lateral (select max(i.finished_at) as at from src_meta.ingest_run i where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and i.status = 'retired') s
          cross join lateral (select i.status from src_meta.ingest_run i where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope
                                and i.status is distinct from 'gap' and i.status is distinct from 'running' order by i.finished_at desc limit 1) w
-         cross join lateral (select i.finished_at as latest_at, i.finished as latest_finished, left(i.detail, 300) as detail, left(i.error, 300) as latest_error from src_meta.ingest_run i
-                               where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and i.status is null and i.finished_at > coalesce(s.at, '-infinity')
-                               order by i.finished_at desc limit 1) l
          -- The scope's last two finished passes: short when both measured less than their total. The first is the latest.
          cross join lateral (select count(*) = 2 and bool_and(q.total is not null and q.fetched is not null and q.fetched < q.total) as short,
                                     (array_agg(q.total order by q.finished_at desc))[1] as total, (array_agg(q.fetched order by q.finished_at desc))[1] as fetched,
@@ -178,14 +174,22 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
          select coalesce(sh.source, cv.source) as source,
                 coalesce(cv.account, case when strpos(sh.scope, '/') > 0 then split_part(sh.scope, '/', 1) else null end) as account,
                 coalesce(sh.scope, cv.scope) as scope,
-                cv.state, coalesce(sh.short, false) as short, sh.total, sh.fetched, sh.last_finished_at, sh.latest_at, sh.latest_finished, sh.detail, sh.latest_error,
+                cv.state, coalesce(sh.short, false) as short, sh.total, sh.fetched, sh.last_finished_at,
                 cv.overdue_since, cv.next_at, least(sh.since, cv.since) as since
          from short sh full outer join coverage cv on cv.source = sh.source and cv.scope = sh.scope
        )
-       select source, account, scope, state, short, total, fetched, last_finished_at, latest_at, latest_finished, detail, latest_error, overdue_since, next_at,
-              case when since is null then null else greatest(0, floor(extract(epoch from ($4 - since)) * 1000))::bigint end as age_ms
-       from joined
-       order by age_ms desc nulls last, source, scope`,
+       select j.source, j.account, j.scope, j.state, j.short, j.total, j.fetched, j.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error,
+              j.overdue_since, j.next_at,
+              case when j.since is null then null else greatest(0, floor(extract(epoch from ($4 - j.since)) * 1000))::bigint end as age_ms
+       from joined j
+       -- The newest pass after the scope's latest retirement, for shortfall and coverage rows alike.
+       left join lateral (select i.finished_at as latest_at, i.finished as latest_finished, left(i.detail, 300) as detail, left(i.error, 300) as latest_error
+                            from src_meta.ingest_run i
+                            cross join lateral (select max(r.finished_at) as at from src_meta.ingest_run r
+                                                where r.workspace_id = $1 and r.source = j.source and r.scope = j.scope and r.status = 'retired') s
+                            where i.workspace_id = $1 and i.source = j.source and i.scope = j.scope and i.status is null and i.finished_at > coalesce(s.at, '-infinity')
+                            order by i.finished_at desc, i.id desc limit 1) l on true
+       order by age_ms desc nulls last, j.source, j.scope`,
       [ws, before(INCOMPLETE_MS), before(SOURCE_STALL_MS), now],
     ),
     empty_sources: await emptySources(tx, ws, now),

@@ -362,6 +362,35 @@ test("a yielded recovery walk keeps live polling on the scope's cadence while it
     await until("the walk resumes at its slot", async () => (await s.scope()).state === "live" && (await s.scope()).resync === null && (await s.scope()).live_run === null);
   }), 30_000);
 
+test("a yielded recovery walk resumes an unfinished live read at the live read's own deadline", () =>
+  run({ historyDays: 7, scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: HOUR }] }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    await until("the first walk settled", async () => (await s.scope()).state === "live" && (await s.scope()).resync === null && (await s.scope()).live_run === null);
+    const from = new Date(s.now().getTime() - DAY).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    const liveWait = 1_000;
+    const walkWait = 20 * MIN;
+    // The live read yields for a second; the recovery walk then yields for 20 minutes.
+    const held = (wait: number) => (f: { since?: string; until?: string; page?: string }) => ({
+      page: { items: [], done: false, next: { kind: "time" as const, high: f.until ?? f.since ?? new Date(s.now()).toISOString(), ...(f.page === undefined ? {} : { page: f.page }) }, yieldMs: wait, unread: true as const },
+    });
+    v.script.push(held(liveWait), held(walkWait));
+    await s.api.due();
+    const yielded = await until("the pass ended with both reads held", async () => {
+      const row = await s.scope();
+      return row.state === "history" && row.live_run === null && row.resync?.retryAt !== undefined && row;
+    });
+    expect(Date.parse(yielded.resync.retryAt) - s.now().getTime()).toBeGreaterThanOrEqual(walkWait - 1_000);
+    expect(new Date(yielded.next_at).getTime() - s.now().getTime()).toBeLessThan(10_000);
+    // Live resumes at its own slot while the walk stays held until its 20-minute retry.
+    const before = v.log.length;
+    s.w.clock.offsetMs += liveWait + 1_000;
+    await s.api.due();
+    await until("the live poll resumes at its slot", async () => v.log.slice(before).some((l) => l.startsWith("fetch:c1:live")));
+    expect(v.log.slice(before).filter((l) => l.startsWith("fetch:c1:history"))).toHaveLength(0);
+  }), 30_000);
+
 test("fleet_status lists an unfinished history walk and an overdue scope as incomplete coverage with their age", () =>
   run({ historyDays: 7, scopes: ["c1", "c2"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s) => {
     await s.connect();

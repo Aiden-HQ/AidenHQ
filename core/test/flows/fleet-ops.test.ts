@@ -1156,6 +1156,18 @@ test("fleet_status lists an unfinished history walk and an overdue scope as inco
      values ($1, 'slack', 'acct/both', $2, $3, 0, 10, 8, true), ($1, 'slack', 'acct/both', $4, $5, 0, 10, 9, true)`,
     [w.ws, new Date(now.getTime() - 2 * HOUR - 60_000), new Date(now.getTime() - 2 * HOUR), new Date(now.getTime() - HOUR - 60_000), new Date(now.getTime() - HOUR)],
   );
+  // A coverage-only row (no measured shortfall) still carries its newest pass's own diagnostics.
+  const latePass = new Date(now.getTime() - 90 * MIN);
+  await w.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, finished, detail)
+     values ($1, 'slack', 'acct/late', $2, $3, 0, 'vendor timeout', false, 'waiting on the vendor')`,
+    [w.ws, new Date(latePass.getTime() - MIN), latePass],
+  );
+  // A newer pass still running is not the newest pass's diagnostics: the latest finished/null-status run stays the one shown.
+  await w.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, status) values ($1, 'slack', 'acct/late', $2, 'running')`,
+    [w.ws, new Date(now.getTime() - MIN)],
+  );
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
   expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["acct/both", "acct/walking", "acct/late", "acct/recovery"]);
   expect(s.incomplete_sources.items.filter((r) => r.scope === "acct/both")).toEqual([
@@ -1164,10 +1176,10 @@ test("fleet_status lists an unfinished history walk and an overdue scope as inco
   expect(s.incomplete_sources.items.find((r) => r.account === "paused")).toBeUndefined();
   expect(s.incomplete_sources.items.find((r) => r.scope === "acct/recovery")?.age_ms).toBeLessThan(HOUR);
   const walking = s.incomplete_sources.items.find((r) => r.scope === "acct/walking");
-  expect(walking).toMatchObject({ source: "slack", account: "acct", state: "history", short: false, overdue_since: null, next_at: new Date(now.getTime() + 10 * MIN) });
+  expect(walking).toMatchObject({ source: "slack", account: "acct", state: "history", short: false, overdue_since: null, next_at: new Date(now.getTime() + 10 * MIN), latest_at: null, latest_finished: null, detail: null, latest_error: null });
   expect(walking?.age_ms).toBeGreaterThanOrEqual(3 * HOUR - 5_000);
   const late = s.incomplete_sources.items.find((r) => r.scope === "acct/late");
-  expect(late).toMatchObject({ source: "slack", account: "acct", state: "live", short: false, next_at: new Date(now.getTime() - 2 * HOUR), overdue_since: new Date(now.getTime() - 2 * HOUR) });
+  expect(late).toMatchObject({ source: "slack", account: "acct", state: "live", short: false, next_at: new Date(now.getTime() - 2 * HOUR), overdue_since: new Date(now.getTime() - 2 * HOUR), latest_at: latePass, latest_finished: false, latest_error: "vendor timeout", detail: "waiting on the vendor" });
   expect(late?.age_ms).toBeGreaterThanOrEqual(2 * HOUR - 5_000);
 }, 60_000);
 
