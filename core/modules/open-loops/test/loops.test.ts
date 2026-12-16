@@ -2,13 +2,14 @@
 // ones to the agent under a claim, and the agent's judgment moves the schedule or closes the task by key; a loop that cannot be
 // chased says why; a missed event is repaired from the open tasks.
 import { afterEach, expect, test } from "bun:test";
+import { PassCut, type HostApi } from "@aidenhq/core-sdk";
 import { append } from "../../../src/events/index.ts";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import { close, comment, createTask } from "../../../src/work/index.ts";
 import { attachFiling, attachFilingToTask } from "../../../src/work/tasks.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
-import { strictModuleApi } from "../../../test/module-strict.ts";
+import { moduleDb, strictModuleApi } from "../../../test/module-strict.ts";
 import { until } from "../../../test/until.ts";
 import { handle } from "../src/subscriber.ts";
 import { loopsWorld, rows, scriptLoops } from "./world.ts";
@@ -379,4 +380,48 @@ test("a work pass without room leaves its queued event and asks for the next pas
   if (!("ok" in r)) throw new Error(r.why);
   expect(r.value).toEqual([{ position: "960002", kind: "emit", event: "open-loops.due", body: {} }]);
   expect(await rows(x, "select position from mod_open_loops.inbox")).toEqual([{ position: "960001" }]);
+}, 60_000);
+
+test("a work pass cut mid-inbox commits the rows it settled, keeps their effects, and the next pass continues", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const first = { position: "970001", source: "core", kind: "task.filed", taskId: "t-loop-1", body: {} };
+  const second = { position: "970002", source: "core", kind: "task.filed", taskId: "t-loop-2", body: {} };
+  await rows(x, "insert into mod_open_loops.inbox (position, handler, event) values ('970001', 'on_task', $1), ('970002', 'on_task', $2)", [JSON.stringify(first), JSON.stringify(second)]);
+  let cut = false;
+  const host = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "points.read" || fn === "agents.directory") return [];
+    if (fn === "settings.read") return { open_loops_quiet_days: { value: 2 }, timezone: { value: "UTC" } };
+    if (fn === "tasks.find") {
+      if (args["task"] === "t-loop-1") return { tasks: [{ task: "t-loop-1", number: 1, status: "open", labels: ["waiting-on"], filings: [], created_at: "2026-12-01T09:00:00Z" }] };
+      if (!cut) {
+        cut = true;
+        throw new PassCut("the page cut");
+      }
+      return { tasks: [] };
+    }
+    throw new Error(`unexpected host call ${fn}`);
+  };
+  const ctx = {
+    call: { id: "own-cut", signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: moduleDb(x, "open-loops"),
+    host,
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  const wake = (position: string) => handle("own", { events: [{ position, source: "open-loops", kind: "open-loops.due", actor: { kind: "system" }, body: {} }] }, ctx);
+  const one = await wake("970100");
+  // The adoption settled before the cut; its effect and a continuation survive, and the cut row waits.
+  expect(one).toEqual([
+    expect.objectContaining({ position: "970100", kind: "create_task", owner: true, key: "open-loops:adopted:t-loop-1" }),
+    { position: "970100", kind: "emit", event: "open-loops.due", body: {} },
+  ]);
+  expect(await rows(x, "select position from mod_open_loops.inbox order by position::bigint")).toEqual([{ position: "970002" }]);
+  expect(await rows(x, "select position from mod_open_loops.deliveries where position like 'own-inbox|%'")).toEqual([]);
+  expect(await rows(x, "select position from mod_open_loops.deliveries where position = 'own|970100'")).toEqual([{ position: "own|970100" }]);
+  // The next pass settles the rest.
+  const two = await wake("970101");
+  expect(two).toEqual([]);
+  expect(await rows(x, "select position from mod_open_loops.inbox")).toEqual([]);
 }, 60_000);

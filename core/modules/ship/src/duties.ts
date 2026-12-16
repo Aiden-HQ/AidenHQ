@@ -373,9 +373,7 @@ async function drainPaused(ctx: HostApi, position: string, cfg: Cfg, halt: Halt)
     rows = (
       await passRead(ctx, "reading paused ship intents", () =>
         ctx.db.query(
-          `select distinct p.repo, p.number from pending p where not p.held
-             and not exists (select 1 from pending h where h.repo = p.repo and h.number = p.number and h.held)
-           order by p.repo, p.number`,
+          `select distinct p.repo, p.number from pending p where not p.held order by p.repo, p.number`,
         ),
       )
     ).rows;

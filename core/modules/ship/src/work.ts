@@ -630,13 +630,25 @@ export async function workPr(q: Query, ctx: HostApi, position: string, pr: { rep
   const held = await q("select next_at <= now() as due from due where repo = $1 and number = $2 for update", [pr.repo, pr.number]);
   const { rows } = await q("select position, body, held, to_json(at) #>> '{}' as at from pending where repo = $1 and number = $2 order by position::bigint for update", [pr.repo, pr.number]);
   if (!rows.length && held.rows[0]?.due !== true) return [];
+  const closed = (e: Ev | undefined) => e !== undefined && (e.kind === "pull_request.closed" || (e.kind === "codehost.pr_changed" && (e.data.change === "merged" || e.data.change === "closed")));
+  const heldBefore: string[] = [];
   for (const r of rows) {
     const e = parseEvent(r.body);
     // While paused, an adoption or hand-off intent waits for the resume; the rest still lands.
-    if (cfg.paused && (r.held === true || (e !== undefined && holdsWhilePaused(e)))) break;
+    if (cfg.paused && (r.held === true || (e !== undefined && holdsWhilePaused(e)))) {
+      heldBefore.push(String(r.position));
+      continue;
+    }
     if (e) out.push(...(await onPr(q, rd, e, pr.number, cfg, String(r.at))));
     await q("delete from pending where position = $1 and repo = $2 and number = $3", [r.position, pr.repo, pr.number]);
+    // A close supersedes the held adoption or hand-off before it: on resume it must not replay after the close.
+    if (cfg.paused && closed(e)) {
+      for (const p of heldBefore) await q("delete from pending where position = $1 and repo = $2 and number = $3", [p, pr.repo, pr.number]);
+      heldBefore.length = 0;
+    }
   }
+  // Any held intent left (a reopened PR, a fresh hand-off) keeps the PR due for the resume.
+  if (cfg.paused && rows.length && (await q("select 1 from pending where repo = $1 and number = $2 limit 1", [pr.repo, pr.number])).rowCount) await due(q, pr.repo, pr.number, true);
   const row = await adoption(q, pr.repo, pr.number);
   if (cfg.paused) return out.map((x) => ({ ...x, position }));
   // A PR Ship does not hold, its intents taken, is due no more.

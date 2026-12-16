@@ -3,7 +3,7 @@
 // event and its position are queued in `inbox` for the work pass (`own`, on `open-loops.due` and the tick), which reads the
 // chase entries and tasks, adopts and repairs the rows, closes what was judged delivered, notes what cannot be chased, prunes old
 // closed rows and hands the agent the rows that are due, claimed so a dead run's claim expires and the row comes due again.
-import { backoff, deliverBatch, deliverEach, EVENT_BUDGET_MS, isMap, isPassCut, passRead, passRoom, RetryAt, wallOn, type HostApi } from "@aidenhq/core-sdk";
+import { backoff, deliverBatch, deliverOnce, EVENT_BUDGET_MS, isMap, isPassCut, passRead, passRoom, RetryAt, wallOn, type HostApi } from "@aidenhq/core-sdk";
 import { addWorkdays, chaseEntries, convOf, partsOf, safe, type Chase } from "./chase.ts";
 
 type Query = HostApi["db"]["query"];
@@ -210,13 +210,67 @@ async function repair(q: Query, ctx: HostApi, getChase: () => Promise<Chase[]>):
   return { out, more };
 }
 
-/** One own work event: settle the queued events, then repair on a tick and dispatch the obligations that are due. */
-async function ownWork(q: Query, ctx: HostApi, position: string, tick: boolean): Promise<Effect[]> {
+/** Receipt key of the inbox effects one wake settles, kept until that wake's own receipt takes them over. */
+const inboxKey = (wake: string) => `own-inbox|${wake}`;
+
+/** Settles the events the event path queued, oldest first. Each row commits in its own transaction and appends its effects to the
+ *  wake's inbox receipt, so a cut mid-page keeps the rows it reached and their effects for the continuation or retry. */
+async function settleInbox(ctx: HostApi, wake: string, getChase: () => Promise<Chase[]>): Promise<{ out: Effect[]; more: boolean }> {
+  const key = inboxKey(wake);
+  const acc = (await ctx.db.query("select effects from deliveries where position = $1", [key])).rows[0];
+  const out: Effect[] = acc ? stored(acc.effects) : [];
+  if (!passRoom(ctx)) return { out, more: true };
+  let rows: Record<string, unknown>[] = [];
+  try {
+    rows = (await passRead(ctx, "reading open loops' inbox", () => ctx.db.query("select position, handler, event from inbox where claim_until is null or claim_until < now() or claim = $1 order by position::bigint, handler limit $2", [wake, INBOX_BATCH]))).rows;
+  } catch (err) {
+    if (isPassCut(err)) return { out, more: true };
+    throw err;
+  }
+  if (!rows.length) return { out, more: false };
+  let more = rows.length === INBOX_BATCH;
+  for (const row of rows) {
+    if (!passRoom(ctx)) {
+      more = true;
+      break;
+    }
+    try {
+      const kept = await ctx.db.tx(async ({ query: q }) => {
+        const claimed = await q(
+          "update inbox set claim = $2, claim_until = now() + interval '5 minutes' where position = $1 and handler = $3 and (claim_until is null or claim_until < now() or claim = $2) returning position",
+          [row.position, wake, row.handler],
+        );
+        if (!claimed.rowCount) return [];
+        const e = isDelivered(row.event) ? row.event : undefined;
+        if (!e) {
+          await q("delete from inbox where position = $1 and handler = $2", [row.position, row.handler]);
+          return [];
+        }
+        const minted = row.handler === "on_task" ? await onTaskWork(q, ctx, getChase, e) : await onItemWork(q, getChase, e);
+        // The dispatcher runs in this same pass, so a handler's wake is already served here.
+        const effects: Effect[] = minted.filter((o) => !(o.kind === "emit" && o.event === DUE)).map((o) => ({ position: wake, ...o }));
+        await q("delete from inbox where position = $1 and handler = $2", [row.position, row.handler]);
+        if (effects.length) await q("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do update set effects = deliveries.effects || excluded.effects, at = now()", [key, JSON.stringify(effects)]);
+        return effects;
+      });
+      out.push(...kept);
+    } catch (err) {
+      if (isPassCut(err)) {
+        more = true;
+        break;
+      }
+      throw err;
+    }
+  }
+  return { out, more };
+}
+
+/** One own work event: repair on a tick and dispatch the obligations that are due. */
+async function ownWork(q: Query, ctx: HostApi, position: string, o: { tick: boolean; getChase: () => Promise<Chase[]>; moreInbox: boolean }): Promise<Out[]> {
+  const { tick, getChase, moreInbox } = o;
   const out: Out[] = [];
-  let more = false;
+  let more = moreInbox;
   const room = () => passRoom(ctx);
-  let chase: Chase[] | undefined;
-  const getChase = async () => (chase ??= await passRead(ctx, "reading chase entries", () => chaseEntries(ctx.host)));
 
   if (tick) {
     if (room()) {
@@ -228,35 +282,6 @@ async function ownWork(q: Query, ctx: HostApi, position: string, tick: boolean):
       else more = true;
     } else more = true;
   }
-
-  // Events the event path queued, oldest first: each claims its row, settles under that lease and deletes it.
-  if (room()) {
-    const rows = (await q("select position, handler, event from inbox where claim_until is null or claim_until < now() or claim = $1 order by position::bigint, handler limit $2", [position, INBOX_BATCH])).rows;
-    for (const row of rows) {
-      if (!room()) {
-        more = true;
-        break;
-      }
-      const claimed = await q(
-        "update inbox set claim = $2, claim_until = now() + interval '5 minutes' where position = $1 and handler = $3 and (claim_until is null or claim_until < now() or claim = $2) returning position",
-        [row.position, position, row.handler],
-      );
-      if (!claimed.rowCount) continue;
-      const e = isDelivered(row.event) ? row.event : undefined;
-      if (!e) {
-        await q("delete from inbox where position = $1 and handler = $2", [row.position, row.handler]);
-        continue;
-      }
-      const minted = row.handler === "on_task" ? await onTaskWork(q, ctx, getChase, e) : await onItemWork(q, getChase, e);
-      for (const o of minted) {
-        // This pass runs the dispatcher below, so a handler's wake is already served here.
-        if (o.kind === "emit" && o.event === DUE) continue;
-        out.push(o);
-      }
-      await q("delete from inbox where position = $1 and handler = $2", [row.position, row.handler]);
-    }
-    if (rows.length === INBOX_BATCH) more = true;
-  } else more = true;
 
   // What the agent judged delivered becomes the task's close, by key, read back when the task's own event arrives.
   if (room()) {
@@ -297,7 +322,7 @@ async function ownWork(q: Query, ctx: HostApi, position: string, tick: boolean):
     full = claimed.rowCount === PASS_ROWS;
   } else more = true;
   if (more || full || out.length >= PASS_EFFECTS) out.push({ kind: "emit", event: DUE, body: {} });
-  return out.map((o) => ({ position, ...o }));
+  return out;
 }
 
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
@@ -307,15 +332,37 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
     // One dispatcher pass a batch, at its first wake (a retried batch keeps its position, so it replays the same answer).
     const wake = events.find((e) => e.kind === DUE || e.kind === TICK)?.position;
     const tick = events.some((e) => e.kind === TICK);
+    const start = Date.now();
+    let fresh = 0;
+    const out: Effect[] = [];
+    let chase: Chase[] | undefined;
+    const getChase = async () => (chase ??= await passRead(ctx, "reading chase entries", () => chaseEntries(ctx.host)));
     try {
-      return await deliverEach(
-        ctx,
-        events,
-        stored,
-        async (e, { query: q }) => (e.position === wake ? ownWork(q, ctx, e.position, tick) : []),
-        EVENT_BUDGET_MS,
-        handler,
-      );
+      for (const e of events) {
+        const key = `own|${e.position}`;
+        const prior = (await ctx.db.query("select effects from deliveries where position = $1", [key])).rows[0];
+        if (prior) {
+          out.push(...stored(prior.effects));
+          continue;
+        }
+        if (fresh > 0 && Date.now() - start >= EVENT_BUDGET_MS) throw new RetryAt(`${fresh} events handled in ${Date.now() - start} ms: the rest run in the next call`, Date.now());
+        fresh++;
+        if (e.position !== wake) {
+          await ctx.db.tx(({ query: q }) => deliverOnce(q, key, stored, async () => []));
+          continue;
+        }
+        // The wake pass settles the queued inbox rows in their own transactions, keeping their effects under this wake,
+        // then dispatches the rest in the wake's transaction; a cut keeps what committed and asks for the continuation.
+        const settled = await settleInbox(ctx, e.position, getChase);
+        out.push(
+          ...(await ctx.db.tx(async ({ query: q }) => {
+            const effects = await deliverOnce(q, key, stored, async () => [...settled.out, ...(await ownWork(q, ctx, e.position, { tick, getChase, moreInbox: settled.more })).map((o) => ({ position: e.position, ...o }))]);
+            await q("delete from deliveries where position = $1", [inboxKey(e.position)]);
+            return effects;
+          })),
+        );
+      }
+      return out;
     } catch (err) {
       if (isPassCut(err)) throw new RetryAt("open-loops: the work pass ran out of room; it runs again shortly", Date.now() + 1_000);
       throw err;

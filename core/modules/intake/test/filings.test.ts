@@ -111,7 +111,8 @@ test("the owner's comment on a task Intake filed wakes the inbox agent, as when 
   const x = h;
   const id = await x.tx((w) => createTask(w, { title: "Reply to Dana", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", markers: ["source:gmail:t5"], file: { key: "intake:conv:t5", filer: "intake" } }));
   await x.tx((w) => comment(w, id, { body: "Done this already?", by: { kind: "user", user: x.ownerId } }));
-  await settledOn(x, "the inbox agent is asked to read it", async () => (await x.q("select 1 from core.inputs where body->'body'->>'kind' = 'intake.owner_replied'")).length === 1);
+  // The reply the owner wrote on it wakes the inbox agent with the owner's authority, not the system wake's.
+  await settledOn(x, "the inbox agent is asked to read it, as the owner's", async () => (await x.q("select 1 from core.inputs where body->'body'->>'kind' = 'intake.owner_replied' and authority = 'owner'")).length === 1);
 }, 120_000);
 
 test("an agent's plain marker is no filing: it neither dedupes Intake's filing nor lets Intake close it", async () => {

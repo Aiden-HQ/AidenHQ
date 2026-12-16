@@ -2,7 +2,7 @@
 // once, effects bound to positions), and the agent's and owner's tools on mod_intake.
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { PassCut, type HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { moduleDb, strictModuleApi } from "../../../test/module-strict.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
@@ -661,4 +661,58 @@ test("a deletion that arrives before the work pass retires the queued message", 
   await batch(h, [wake], "work");
   expect(await sql(h, "select id from intake.items where ev->>'id' = $1", [msg.body.id])).toEqual([]);
   expect(await sql(h, "select action from intake.processed where object = $1", [`google_workspace:${msg.body.id}`])).toEqual([{ action: "deleted" }]);
+}, 60_000);
+
+test("a work pass cut mid-inbox commits the rows it settled, keeps their effects and the owner's authority, and the next pass continues", async () => {
+  h = await fresh();
+  const ownerReply = { position: "900001", source: "core", kind: "task.owner_replied", taskId: "t-owner", actor: { kind: "user", user: h.ownerId }, body: { module: "intake", number: 42, comment: "Done" } };
+  const msg = { ...mail("cut2"), position: "900002", source: "google_workspace", connection: "google_workspace" };
+  await sql(h, "insert into intake.inbox (position, handler, event) values ('900001', 'on_task', $1), ('900002', 'batch', $2)", [JSON.stringify(ownerReply), JSON.stringify(msg)]);
+  let rowReads = 0;
+  const host = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "points.read" || fn === "agents.directory") return [];
+    if (fn === "tasks.find") {
+      if (args["task"] === "t-owner") return { tasks: [{ task: "t-owner", number: 42, title: "Reply to Dana", status: "open", created_at: T0, assignee: null, filings: [] }] };
+      rowReads++;
+      if (rowReads === 1) throw new PassCut("the page cut");
+      return { tasks: [] };
+    }
+    throw new Error(`unexpected host call ${fn}`);
+  };
+  const ctx = {
+    call: { id: "work-cut", signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: moduleDb(h, "intake"),
+    host,
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  const wake = (position: string) => handle("work", { events: [{ position, source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} }] }, ctx);
+  const first = await wake("900100");
+  // The owner reply settled before the cut and kept the reply event's authority; the page's rest stayed queued.
+  expect(first).toEqual([
+    expect.objectContaining({ position: "900100", kind: "enqueue", routine: "intake.intake-work", of: ["900001"] }),
+    { position: "900100", kind: "emit", event: "intake.due", body: {} },
+  ]);
+  expect(await sql(h, "select position from intake.inbox order by position::bigint")).toEqual([{ position: "900002" }]);
+  expect(await sql(h, "select position from intake.deliveries where position like 'work-inbox|%'")).toEqual([]);
+  expect(await sql(h, "select position from intake.deliveries where position = 'work|900100'")).toEqual([{ position: "work|900100" }]);
+  // The next pass settles the rest and queues the message for judgment under its own event.
+  const second = await wake("900101");
+  expect(second).toEqual([expect.objectContaining({ position: "900101", kind: "enqueue", routine: "intake.intake-work", of: ["900002"] })]);
+  expect(await sql(h, "select position from intake.inbox")).toEqual([]);
+  expect(await sql(h, "select id from intake.items where ev->>'id' = $1", [msg.body.id])).toEqual([{ id: `google_workspace:${msg.body.id}` }]);
+}, 60_000);
+
+test("a revision retires the original's queued inbox row so a page cut cannot dispatch the stale message", async () => {
+  h = await fresh();
+  const msg = mail("revorig");
+  const rev = { ...msg, position: String(pos++), body: { ...msg.body, revision: "2026-12-06T10:05:00.000Z", text: "Updated text" } };
+  await batch(h, [msg], "batch", { work: false });
+  await batch(h, [rev], "batch", { work: false });
+  // The original waited in the inbox at an earlier position; the revision's event retired it.
+  expect(await sql(h, "select position from intake.inbox where handler = 'batch' order by position::bigint")).toEqual([{ position: rev.position }]);
+  const wake = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
+  await batch(h, [wake], "work");
+  expect(await sql(h, "select id from intake.items where ev->>'id' = $1 order by id", [msg.body.id])).toEqual([{ id: `google_workspace:${msg.body.id}:rev:2026-12-06T10:05:00.000Z` }]);
 }, 60_000);
