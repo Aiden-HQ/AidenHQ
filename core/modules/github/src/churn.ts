@@ -6,10 +6,15 @@
 export const DEFAULT_CHURN_EXCLUDE = ["**/package-lock.json", "**/bun.lock", "**/dist/**", "**/vendor/**", "**/*.min.*"];
 export const WINDOW_DAYS = 30;
 type ChurnPr = { pr: string; mergedAt: string; diff: string };
-type Rewrite = { pr: string; by_pr: string; lines: number; days: number };
+type ChurnRewrite = { pr: string; by_pr: string; lines: number; days: number };
+export type ChurnCell = { text: string; owner: { pr: string; at: number } | null };
+/** The file state a churn step reads and updates, so the window can be replayed across passes. */
+export type ChurnFiles = { get(path: string): ChurnCell[] | undefined; set(path: string, cells: ChurnCell[]): void; delete(path: string): void };
+type ChurnOpts = { windowDays: number; exclude: string[] };
+/** One PR's rewritten lines, before the mean age is rounded to whole days. */
+type ChurnStepRewrite = { pr: string; by_pr: string; lines: number; sum: number };
+export type ChurnStep = { added: number; rewritten: ChurnStepRewrite[] };
 
-type Owner = { pr: string; at: number } | null;
-type Cell = { text: string; owner: Owner };
 const DAY = 86_400_000;
 /** Shortest trimmed line a move may match on: `}` and `return;` appear everywhere and prove nothing. */
 const MIN_MOVE = 8;
@@ -17,11 +22,11 @@ const MIN_MOVE = 8;
 const globRe = (g: string) => new RegExp(`^${g.replace(/[.+^${}()|[\]\\?]/g, "\\$&").replace(/\*\*\//g, "\u0000").replace(/\*\*/g, "\u0001").replace(/\*/g, "[^/]*").replace(/\u0000/g, "(?:.*/)?").replace(/\u0001/g, ".*")}$`);
 
 type Line = { op: string; text: string };
-type FileDiff = { from: string | null; to: string | null; hunks: { start: number; count: number; lines: Line[] }[] };
-function parse(diff: string): FileDiff[] {
-  const out: FileDiff[] = [];
+type ChurnFileDiff = { from: string | null; to: string | null; hunks: { start: number; count: number; lines: Line[] }[] };
+export function parseDiff(diff: string): ChurnFileDiff[] {
+  const out: ChurnFileDiff[] = [];
   const lines = diff.split("\n");
-  let f: FileDiff | undefined;
+  let f: ChurnFileDiff | undefined;
   const strip = (p: string) => (p === "/dev/null" ? null : p.replace(/^[ab]\//, "").replace(/\t.*$/, ""));
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i] ?? "";
@@ -60,76 +65,94 @@ function parse(diff: string): FileDiff[] {
   return out;
 }
 
-/** Per-PR survival from `prs` in merge order. A removed line counts as rewritten when added at most `windowDays` earlier; `exclude`: ignored path globs. `added[pr]`: non-move lines added. `rewritten`: per (pr, by_pr) the lines of `pr` that `by_pr` removed, with their mean age in whole days. */
-export function churn(prs: ChurnPr[], opts: { windowDays: number; exclude: string[] }): { added: Record<string, number>; rewritten: Rewrite[] } {
+/** One PR's step of the churn replay: `files` is updated in place and the PR's own added lines and rewrites are returned. */
+export function churnStep(pr: ChurnPr, files: ChurnFiles, opts: ChurnOpts, parsed: ChurnFileDiff[] = parseDiff(pr.diff)): ChurnStep {
   const skip = opts.exclude.map(globRe);
   const excluded = (p: string) => skip.some((r) => r.test(p));
-  const files = new Map<string, Cell[]>();
-  const added: Record<string, number> = {};
-  const rewritten = new Map<string, Rewrite & { sum: number }>();
-  for (const p of prs) {
-    const at = Date.parse(p.mergedAt);
-    const removed: Cell[] = [];
-    const fresh: Cell[] = [];
-    for (const d of parse(p.diff)) {
-      const path = d.to ?? d.from;
-      if (!path) continue;
-      if (excluded(path) || (d.from && excluded(d.from))) {
-        if (d.from) files.delete(d.from);
-        continue;
-      }
-      const cells = (d.from ? files.get(d.from) : undefined) ?? [];
+  const at = Date.parse(pr.mergedAt);
+  const removed: ChurnCell[] = [];
+  const fresh: ChurnCell[] = [];
+  for (const d of parsed) {
+    const path = d.to ?? d.from;
+    if (!path) continue;
+    if (excluded(path) || (d.from && excluded(d.from))) {
       if (d.from) files.delete(d.from);
-      let shift = 0;
-      for (const h of d.hunks) {
-        let i = (h.count === 0 ? h.start : h.start - 1) + shift;
-        for (const l of h.lines) {
-          if (l.op === " ") i++;
-          else if (l.op === "-") {
-            while (cells.length <= i) cells.push({ text: "", owner: null });
-            const [gone] = cells.splice(i, 1);
-            // A tracked line that is not the text the patch removes means the history here was not replayed (a direct push): no one owns it.
-            if (gone) removed.push({ text: l.text, owner: gone.text !== "" && gone.text !== l.text ? null : gone.owner });
-            shift--;
-          } else {
-            const c: Cell = { text: l.text, owner: { pr: p.pr, at } };
-            // Untracked history before the insertion: pad so it lands where it is, as a removal does.
-            while (cells.length < i) cells.push({ text: "", owner: null });
-            cells.splice(i, 0, c);
-            fresh.push(c);
-            i++;
-            shift++;
-          }
+      continue;
+    }
+    const cells = (d.from ? files.get(d.from) : undefined) ?? [];
+    if (d.from) files.delete(d.from);
+    let shift = 0;
+    for (const h of d.hunks) {
+      let i = (h.count === 0 ? h.start : h.start - 1) + shift;
+      for (const l of h.lines) {
+        if (l.op === " ") i++;
+        else if (l.op === "-") {
+          while (cells.length <= i) cells.push({ text: "", owner: null });
+          const [gone] = cells.splice(i, 1);
+          // A tracked line that is not the text the patch removes means the history here was not replayed (a direct push): no one owns it.
+          if (gone) removed.push({ text: l.text, owner: gone.text !== "" && gone.text !== l.text ? null : gone.owner });
+          shift--;
+        } else {
+          const c: ChurnCell = { text: l.text, owner: { pr: pr.pr, at } };
+          // Untracked history before the insertion: pad so it lands where it is, as a removal does.
+          while (cells.length < i) cells.push({ text: "", owner: null });
+          cells.splice(i, 0, c);
+          fresh.push(c);
+          i++;
+          shift++;
         }
       }
-      if (d.to) files.set(d.to, cells);
     }
-    // Moves: an identical line removed and added by this one PR stays its first owner's.
-    const gone = new Map<string, Cell[]>();
-    for (const r of removed) {
-      const k = r.text.trim();
-      if (k.length < MIN_MOVE) continue;
-      const list = gone.get(k) ?? [];
-      list.push(r);
-      gone.set(k, list);
-    }
-    const moved = new Set<Cell>();
-    for (const c of fresh) {
-      const r = gone.get(c.text.trim())?.pop();
-      if (!r) continue;
-      c.owner = r.owner;
-      moved.add(r);
-      moved.add(c);
-    }
-    added[p.pr] = (added[p.pr] ?? 0) + fresh.filter((c) => !moved.has(c)).length;
-    for (const r of removed) {
-      if (moved.has(r) || !r.owner || r.owner.pr === p.pr) continue;
-      const age = (at - r.owner.at) / DAY;
-      if (age > opts.windowDays) continue;
-      const k = `${r.owner.pr}|${p.pr}`;
-      const e = rewritten.get(k) ?? { pr: r.owner.pr, by_pr: p.pr, lines: 0, days: 0, sum: 0 };
-      e.lines++;
-      e.sum += age;
+    if (d.to) files.set(d.to, cells);
+  }
+  // Moves: an identical line removed and added by this one PR stays its first owner's.
+  const gone = new Map<string, ChurnCell[]>();
+  for (const r of removed) {
+    const k = r.text.trim();
+    if (k.length < MIN_MOVE) continue;
+    const list = gone.get(k) ?? [];
+    list.push(r);
+    gone.set(k, list);
+  }
+  const moved = new Set<ChurnCell>();
+  for (const c of fresh) {
+    const r = gone.get(c.text.trim())?.pop();
+    if (!r) continue;
+    c.owner = r.owner;
+    moved.add(r);
+    moved.add(c);
+  }
+  const rewritten = new Map<string, ChurnStepRewrite>();
+  for (const r of removed) {
+    if (moved.has(r) || !r.owner || r.owner.pr === pr.pr) continue;
+    const age = (at - r.owner.at) / DAY;
+    if (age > opts.windowDays) continue;
+    const e = rewritten.get(r.owner.pr) ?? { pr: r.owner.pr, by_pr: pr.pr, lines: 0, sum: 0 };
+    e.lines++;
+    e.sum += age;
+    rewritten.set(r.owner.pr, e);
+  }
+  return { added: fresh.filter((c) => !moved.has(c)).length, rewritten: [...rewritten.values()] };
+}
+
+/** Per-PR survival from `prs` in merge order. A removed line counts as rewritten when added at most `windowDays` earlier; `exclude`: ignored path globs. `added[pr]`: non-move lines added. `rewritten`: per (pr, by_pr) the lines of `pr` that `by_pr` removed, with their mean age in whole days. */
+export function churn(prs: ChurnPr[], opts: ChurnOpts): { added: Record<string, number>; rewritten: ChurnRewrite[] } {
+  const filesMap = new Map<string, ChurnCell[]>();
+  const files: ChurnFiles = {
+    get: (path) => filesMap.get(path),
+    set: (path, cells) => void filesMap.set(path, cells),
+    delete: (path) => void filesMap.delete(path),
+  };
+  const added: Record<string, number> = {};
+  const rewritten = new Map<string, ChurnStepRewrite>();
+  for (const p of prs) {
+    const step = churnStep(p, files, opts);
+    added[p.pr] = (added[p.pr] ?? 0) + step.added;
+    for (const r of step.rewritten) {
+      const k = `${r.pr}|${r.by_pr}`;
+      const e = rewritten.get(k) ?? { pr: r.pr, by_pr: r.by_pr, lines: 0, sum: 0 };
+      e.lines += r.lines;
+      e.sum += r.sum;
       rewritten.set(k, e);
     }
   }
