@@ -2,12 +2,14 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
+import { inputValidator } from "../../../src/kinds/index.ts";
 import { classify, validateDecl } from "../../../src/sources/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { record } from "../src/record.ts";
 import { DECL } from "../src/source.ts";
 import { writeVerdict } from "../src/tools.ts";
 import { parseResult } from "../src/result.ts";
+import { DECLARED } from "../src/worker.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
 
@@ -53,6 +55,39 @@ const mirrored = async (x: HostWorld) => {
   const got = (await op(x, "source:security.fetch", { account: "default", scope: "findings", from: { token: "0" }, mode: "live" })) as { page: { items: { table: string; row: Record<string, unknown> }[]; done: boolean; next: { token: string } } };
   return got.page;
 };
+
+test("finding_verdict's input schema accepts each scope form alone and refuses mixtures, targets without the exact scope, and incomplete scopes", () => {
+  const v = inputValidator(DECLARED.security.finding_verdict.input_schema);
+  if ("unreadable" in v) throw new Error(v.unreadable);
+  const shared = { verdict: "confirmed", reason: "test", seq: 1, zerowire_seq: 0 };
+  const passes = [
+    { ...shared, finding_id: "f1" },
+    { ...shared, finding_ids: ["f1", "f2"] },
+    { ...shared, package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001" },
+    { ...shared, package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001", targets: ["image:aidenhq/board:local"] },
+  ];
+  for (const args of passes) expect(v.safeParse(args).success, JSON.stringify(args)).toBe(true);
+  const fails = [
+    { ...shared, finding_id: "f1", package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001" },
+    { ...shared, finding_ids: ["f1"], package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001" },
+    { ...shared, finding_id: "f1", finding_ids: ["f2"] },
+    { ...shared, finding_id: "f1", targets: ["image:aidenhq/board:local"] },
+    { ...shared, finding_ids: ["f1"], targets: ["image:aidenhq/board:local"] },
+    { ...shared, targets: ["image:aidenhq/board:local"] },
+    { ...shared, package: "openssl", version: "3.0.1" },
+    { ...shared, package: "openssl", vuln_id: "CVE-2026-0001" },
+    { ...shared, version: "3.0.1", vuln_id: "CVE-2026-0001" },
+    { ...shared, package: "openssl" },
+    { finding_id: "f1", verdict: "confirmed" },
+    { ...shared, finding_id: "x".repeat(65) },
+    { ...shared, finding_ids: [] },
+    { ...shared, finding_ids: Array.from({ length: 201 }, (_, i) => `f${i}`) },
+    { ...shared, package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001", targets: [] },
+    { ...shared, package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001", targets: ["x".repeat(301)] },
+    { ...shared, finding_id: "f1", extra: true },
+  ];
+  for (const args of fails) expect(v.safeParse(args).success, JSON.stringify(args)).toBe(false);
+});
 
 test("a scan files one fix task per new finding", async () => {
   h = await fresh();
