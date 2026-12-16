@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +41,25 @@ test("a blocked child is killed and restarted, and stop never restarts", async (
   await sup.stop();
   await Bun.sleep(500); // sleep: nothing observable happens when a stopped child is correctly not restarted
   expect([ups, sup.pid()]).toEqual([1, undefined]);
+}, 20_000);
+
+test("a wall-clock jump across a host suspend does not kill a pinging child as SILENT", async () => {
+  sup = start({});
+  const downs: string[] = [];
+  sup.on("down", (why) => downs.push(why));
+  await until("the child", async () => sup?.pid() !== undefined);
+  const pid = sup.pid();
+  const realNow = Date.now;
+  let step = 0;
+  // Each wall-clock read is far past the last one, as after a host suspend, while the child keeps pinging.
+  const spy = spyOn(Date, "now").mockImplementation(() => realNow() + (step += 10_000_000));
+  try {
+    await Bun.sleep(500); // sleep: several supervisor liveness ticks under the jumped wall clock
+    expect(sup.pid()).toBe(pid);
+    expect(downs).toEqual([]);
+  } finally {
+    spy.mockRestore();
+  }
 }, 20_000);
 
 test("grandchildren die with the group, and a killed parent takes its child and grandchild with it", async () => {

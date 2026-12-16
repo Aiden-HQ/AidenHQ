@@ -85,6 +85,9 @@ const SLOW_PASS_MS = 1000;
 const EVENT_MS = 5_000;
 const WORK_MS = 30_000;
 const POISON_TRIES = 3;
+// A kernel-caused worker restart is not the handler's failure: the subscription waits out a backoff and retries on the replacement.
+const RESTART_BACKOFF_MS = 1_000;
+const RESTART_BACKOFF_MAX_MS = 30_000;
 /** The producer of the incidents the consumer raises about a module's delivery; one cause per module. */
 export const DELIVERY = "core:consumer";
 const deliveryCause = (module: string) => `module:${module}`;
@@ -99,7 +102,7 @@ export class HandlerRetry extends Error {
 }
 type DeliveryKind = "event" | "work";
 // A handler's checked answer, or why it failed (`refused`: a replay's caller lost its authority before a call was made).
-type Handled = { effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number }; refused?: Refusal };
+type Handled = { effects: Keyed[] } | { error: string; workerRestarted?: true; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number }; refused?: Refusal };
 /** Work: what the module produced for itself (its emitted events, ticks and call receipts); anything else is an event. */
 const kindOf = (e: Delivered, module: string): DeliveryKind => (e.source === module && e.actor.kind === "system" ? "work" : "event");
 type Timing = { handler: string; kind: DeliveryKind; ms: number; events: number; outcome: string; at: Date };
@@ -112,6 +115,8 @@ export class HandlerBreach extends Error {
     this.reason = reason;
   }
 }
+/** The host restarted the module's worker, so the handler did not run: the event is still owed. */
+export class WorkerRestarted extends Error {}
 export const RELEASE = "release:";
 const OWNER_FIELDS = ["from_owner", "to_agent", "entry"] as const;
 const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), text: z.string().optional(), bot: z.boolean().optional(), data: z.record(z.string(), z.unknown()).optional() });
@@ -522,6 +527,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // moves past it, so a subscription never stalls.
   // Each parked subscription's resume time. In memory: a restart asks the module again, and a module that still knows the reset answers at once.
   const parked = new Map<string, number>();
+  // Each subscription's backoff after its worker restarted: grows on repeated restarts, resets after a delivery commits.
+  const restartBackoff = new Map<string, number>();
   // After a failed batch, its rows are read one at a time until the cursor is past them: a batch that fails only as a whole (too
   // slow together) is worked through event by event, and one event failing alone is poisoned, instead of a full batch failing again
   // each time a single event succeeds. In memory: a restart meets the failure once more first.
@@ -629,6 +636,13 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       }));
     const done = await runHandler(s, batch.events, calls, batch.kind);
     if ("error" in done) {
+      // A kernel-caused worker restart is not the handler's failure: the event stays owed with no try counted and no poison.
+      if (done.workerRestarted) {
+        const delay = restartBackoff.get(s.id) ?? RESTART_BACKOFF_MS;
+        restartBackoff.set(s.id, Math.min(delay * 2, RESTART_BACKOFF_MAX_MS));
+        parked.set(s.id, deps.now().getTime() + delay);
+        return false;
+      }
       // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the
       // event. Only a work pass defers so: an event delivery that cannot finish now records what it owes for its work pass instead.
       if (done.retryAt !== undefined && batch.kind === "work") {
@@ -649,6 +663,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         await advance(tx);
         return true;
       }));
+      restartBackoff.delete(s.id);
       return moved && batch.full;
     } catch (err) {
       // A routine a slot is filing runs the batch again on a later pass, with no try counted.
@@ -683,6 +698,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       try {
         raw = await calls.handle(s.module, s.handler, events, { deadlineMs: dbOnly ? EVENT_MS : (ports.workMs ?? WORK_MS), dbOnly });
       } catch (err) {
+        if (err instanceof WorkerRestarted) {
+          outcome = "worker_restarted";
+          return { error: err.message.slice(0, 500), workerRestarted: true };
+        }
         outcome = err instanceof HandlerBreach ? err.reason : "failed";
         return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}), ...(err instanceof HandlerBreach ? { breach: { reason: err.reason, ms: Math.round(performance.now() - started) } } : {}) };
       }
@@ -893,6 +912,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
           if (!code.success || !/^2[23]/.test(code.data.code)) throw err;
           return refuse("effects_failed", err instanceof Error ? err.message.slice(0, 500) : code.data.code);
         }
+        restartBackoff.delete(s.id);
         return undefined;
       });
     },

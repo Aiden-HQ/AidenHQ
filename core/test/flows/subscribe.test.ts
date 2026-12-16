@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { startRouter } from "../../src/conversation/index.ts";
 import { append, prune } from "../../src/events/index.ts";
-import { TaskId, type AgentId } from "../../src/kinds/index.ts";
+import { TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
+import type { ModuleHost } from "../../src/modhost/index.ts";
+import { consumerPorts } from "../../src/runtime/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { assign, close, createTask, dropParked, enqueue, conversationChat, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, startScheduler, syncModuleSubscriptions, syncRoutineSubscription, HandlerBreach, HandlerRetry } from "../../src/work/index.ts";
@@ -23,7 +25,18 @@ const latch = () => Promise.withResolvers<void>();
 const PUSHED = { connection: "core", resource: "*" as const, kind: ["code.pushed"] };
 
 type Handle = (events: Delivered[], handler?: string, module?: string) => Promise<unknown>;
-async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: boolean } = {}) {
+type WorkerInvoke = ModuleHost["workers"]["invoke"];
+// The real routing boundary over a fake host whose workers.invoke a test controls.
+const routedSubscribers = (invoke: WorkerInvoke) => {
+  const host = {
+    registry: { ws: WorkspaceId.parse("00000000-0000-4000-8000-000000000000"), modules: new Map() },
+    workers: { invoke },
+  } as unknown as ModuleHost; // as: the routing boundary reads only the host's registry and workers.invoke
+  const subscribers = consumerPorts({ host, writes: () => undefined, sources: () => [] }).subscribers;
+  if (!subscribers) throw new Error("routing returned no module subscribers");
+  return subscribers;
+};
+async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: boolean; invoke?: WorkerInvoke } = {}) {
   const sent: { tool: string; args: unknown }[] = [];
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
@@ -50,7 +63,7 @@ async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: bo
       vault: memVault(),
     },
     consumer: {
-      subscribers: { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
+      subscribers: o.invoke ? routedSubscribers(o.invoke) : { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
       callsOf: () => ref.calls,
       ...(o.workMs ? { workMs: o.workMs } : {}),
     },
@@ -93,7 +106,7 @@ async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: bo
   return { w, sent, handled, asked, ref, send, position, subId, subscribe, sub, subRow, head, ownSub, emitOwn, pushed, grantRead, readsAs, writer, poison, refused, status };
 }
 type S = Awaited<ReturnType<typeof setup>>;
-async function run(fn: (s: S) => Promise<void>, o: { review?: ReviewHook; workMs?: number; otherSource?: boolean } = {}) {
+async function run(fn: (s: S) => Promise<void>, o: { review?: ReviewHook; workMs?: number; otherSource?: boolean; invoke?: WorkerInvoke } = {}) {
   const s = await setup(o);
   try {
     await fn(s);
@@ -770,6 +783,52 @@ test("an event delivery cannot hold its cursor with a reset: it counts as a fail
     await drained(s, sub);
     expect(await s.poison()).toHaveLength(1);
   }));
+
+test("a worker restart keeps the event owed with no try or poison, and the replacement delivers it once", () => {
+  let restarting = true;
+  let calls = 0;
+  const invoke: WorkerInvoke = async () => {
+    calls++;
+    return restarting ? { error: "worker_restarted", why: "the worker restarted: no answer for two liveness intervals" } : { ok: true, value: [] };
+  };
+  return run(
+    async (s) => {
+      const sub = await s.sub();
+      await s.send({ id: "w1" });
+      const at = await s.position("w1");
+      for (let i = 0; i < 3; i++) {
+        await s.w.core.pass();
+        const row = await s.subRow(sub);
+        expect(Number(row?.tries)).toBe(0);
+        expect(BigInt(row?.position)).toBeLessThan(at);
+        expect(await s.poison()).toHaveLength(0);
+        // A pass inside the backoff leaves the event parked without another call.
+        await s.w.core.pass();
+        expect(calls).toBe(i + 1);
+        s.w.clock.offsetMs += 31_000;
+      }
+      expect(await incidentOf(s, "watcher")).toEqual([]);
+      // The replacement worker answers: the event is delivered once and the cursor moves past it.
+      restarting = false;
+      await s.w.core.pass();
+      expect(calls).toBe(4);
+      const row = await s.subRow(sub);
+      expect(Number(row?.tries)).toBe(0);
+      expect(BigInt(row?.position)).toBeGreaterThanOrEqual(at);
+      expect(await s.poison()).toHaveLength(0);
+      await s.w.core.pass();
+      expect(calls).toBe(4);
+      // The backoff reset after that delivery: a fresh restart waits 1 s, not the grown delay.
+      await s.send({ id: "w2" });
+      restarting = true;
+      await s.w.core.pass();
+      s.w.clock.offsetMs += 1_001;
+      await s.w.core.pass();
+      expect(calls).toBe(6);
+    },
+    { invoke },
+  );
+});
 
 test("a work pass's failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
   run(async (s) => {
