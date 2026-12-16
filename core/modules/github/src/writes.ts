@@ -1,5 +1,5 @@
 import { RepoInput, z } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, NAME, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
+import { errorDetail, HttpError, NAME, parseRef, ref, Refused, REOPEN, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
 import { parse } from "./json.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
@@ -207,7 +207,7 @@ export const writes: Record<string, Write> = {
       if (a.body !== undefined && !(mine && marker && endsLinkingUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));
-      const stateChange = a.state && a.state !== issue.state ? { state: a.state, ...(a.state === "closed" ? { state_reason: a.reason ?? "completed" } : {}) } : {};
+      const stateChange = a.state && a.state !== issue.state ? (a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : REOPEN) : {};
       // A pull request's label write needs `pull_requests` too; an ordinary issue's needs only `issues`.
       const labelPermissions = issue.pull_request ? ["issues", "pull_requests"] : ["issues"];
       const requests = [];

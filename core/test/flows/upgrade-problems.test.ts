@@ -9,6 +9,7 @@ import { githubWorld, type GithubWorld } from "../github-world.ts";
 import { closeSignin, setup, tokenFile } from "../signin-world.ts";
 import { until } from "../until.ts";
 import { fleetStatus } from "../../src/work/index.ts";
+import { WriteId } from "../../src/kinds/index.ts";
 
 // The kernel's own check after an update: each problem it sees becomes one public-safe `upgrade.problem`, which the github
 // module files on the product repo; a problem nobody files reaches the owner once, as a prefilled link. Synthetic data.
@@ -170,9 +171,9 @@ test("a lost product-issue comment POST is proved delivered when the signed repo
   expect(await deadEvents(h)).toEqual([]);
 }, 90_000);
 
-// An inconclusive proof leaves the write unknown, records no refused disposition or dead event, and the next tick retries the
-// filing, which dedupes onto the issue the lost attempt created.
-test("an inconclusive product-issue proof stays retryable and the next tick files by fingerprint dedupe", async () => {
+// An inconclusive proof leaves the write unknown, records no refused disposition or dead event, and the next tick proves the
+// same write delivered once GitHub indexes the issue the lost attempt created.
+test("an inconclusive product-issue proof stays retryable and the next tick proves the same write", async () => {
   const g = await githubWorld();
   close = g.close;
   const h = g.h;
@@ -213,22 +214,21 @@ test("an inconclusive product-issue proof stays retryable and the next tick file
   }, 20_000);
   expect(await refusedDispositions(h)).toEqual([]);
   expect(await deadEvents(h)).toEqual([]);
-  // GitHub now indexes the issue the first attempt created; the tick asks for the work pass, which dedupes onto it.
+  // GitHub now indexes the issue the first attempt created; the tick asks for the work pass under the same operation key.
   indexed = true;
   const slot = new Date().toISOString();
   await h.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: `tick:churn:${slot}`, kind: "github.tick", actor: { kind: "system" }, body: { name: "churn", slot } }));
   const writes = await until(
-    "the retried filing",
+    "the same write to be proved",
     async () => {
       const rows = await h.q("select state, outcome from core.writes where tool = 'github_product_issue' order by created_at");
-      return rows.length === 2 && rows[1]?.state === "delivered" ? rows : undefined;
+      return rows.length === 1 && rows[0]?.state === "delivered" ? rows : undefined;
     },
     30_000,
   );
-  expect(writes.map((r) => r.state)).toEqual(["unknown", "delivered"]);
-  expect(writes[1]?.outcome).toMatchObject({ deduplicated: true, number: 9, url: "https://github.com/upstream-org/product/issues/9", state: "open" });
+  expect(writes[0]?.outcome).toMatchObject({ deduplicated: false, number: 9, url: "https://github.com/upstream-org/product/issues/9", state: "open" });
   expect(issuesCreated).toBe(1);
-  expect(comments).toHaveLength(1);
+  expect(comments).toHaveLength(0);
   expect(await refusedDispositions(h)).toEqual([]);
   expect(await deadEvents(h)).toEqual([]);
 }, 90_000);
@@ -281,17 +281,19 @@ test("an earlier identical report does not prove a later product-issue write del
   expect(await deadEvents(h)).toEqual([]);
 }, 90_000);
 
-// A completed issue's report posts a comment and then reopens it: the comment alone must not prove the write delivered
-// while the issue is still closed.
-test("a planned reopen that did not happen does not prove the product-issue write delivered", async () => {
+// A completed issue's report posts a comment and then reopens it: if the reopen answer is lost and the comment is not
+// yet visible to proof, the upgrade retry keeps the same operation and recovers only the missing reopen.
+test("an upgrade retry after a partial product-issue delivery does not duplicate the comment", async () => {
   const g = await githubWorld();
   close = g.close;
   const h = g.h;
   await deployed(g);
   const fingerprint = "product-bug:upgrade-reopen-lost";
-  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", body: `Earlier report.\n\n${fingerprint}` };
+  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: `Earlier report.\n\n${fingerprint}` };
   const comments: string[] = [];
+  let commentsVisible = false;
   let patches = 0;
+  let applied = 0;
   g.vendor.state.answer = (r) => {
     const path = r.path.split("?")[0] ?? "";
     if (path === "/search/issues") return { status: 200, body: { items: [issue] } };
@@ -302,24 +304,103 @@ test("a planned reopen that did not happen does not prove the product-issue writ
     }
     if (r.method === "PATCH" && path === "/repos/upstream-org/product/issues/41") {
       patches++;
-      return { drop: true };
+      if (patches === 1) return { drop: true };
+      expect(JSON.parse(String(r.body))).toEqual({ state: "open", state_reason: "reopened" });
+      issue.state = "open";
+      issue.state_reason = "reopened";
+      applied++;
+      return { status: 200, body: issue };
     }
     if (path === "/repos/upstream-org/product/issues/41") return { status: 200, body: issue };
-    if (path === "/repos/upstream-org/product/issues/41/comments") return { status: 200, body: comments.map((body, i) => ({ id: i + 1, body })) };
+    if (path === "/repos/upstream-org/product/issues/41/comments") return { status: 200, body: commentsVisible ? comments.map((body, i) => ({ id: i + 1, body, created_at: "2026-12-16T19:00:00Z" })) : [] };
     return { status: 404, body: {} };
   };
   await recordProblem(g, fingerprint, "Upgrade: reopen lost", `upgrade.problem:test:${fingerprint}`);
-  const writes = await until(
-    "the reopen attempt to settle",
+  await until(
+    "the partial delivery to stay unknown",
     async () => {
       const rows = await h.q("select state from core.writes where tool = 'github_product_issue'");
-      return patches === 1 && rows.length === 1 && (rows[0]?.state === "unknown" || rows[0]?.state === "delivered") ? rows : undefined;
+      return patches === 1 && rows.length === 1 && rows[0]?.state === "unknown" ? true : undefined;
     },
     20_000,
   );
-  expect(writes.map((r) => r.state)).toEqual(["unknown"]);
+  await until("the problem to be owed again", async () => {
+    const rows = (await h.db.owner.pool.query('select sent from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows;
+    return rows[0] && rows[0].sent === null ? true : undefined;
+  }, 20_000);
   expect(comments).toHaveLength(1);
+  expect(patches).toBe(1);
   expect(issue.state).toBe("closed");
+  // The retry sees the signed comment and resumes only the approved reopen; the comment is never posted again.
+  commentsVisible = true;
+  const slot = new Date().toISOString();
+  await h.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: `tick:reopen:${slot}`, kind: "github.tick", actor: { kind: "system" }, body: { name: "churn", slot } }));
+  const writes = await until(
+    "the retry to prove the same write delivered",
+    async () => {
+      const rows = await h.q("select state, outcome from core.writes where tool = 'github_product_issue' order by created_at");
+      return rows.length === 1 && rows[0]?.state === "delivered" ? rows : undefined;
+    },
+    30_000,
+  );
+  expect(writes[0]?.outcome).toMatchObject({ deduplicated: true, number: 41, state: "open", reopened: true, url: issue.html_url });
+  expect(comments).toHaveLength(1);
+  expect(patches).toBe(2);
+  expect(applied).toBe(1);
+  expect(issue.state).toBe("open");
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+}, 90_000);
+
+test("a resumed product-issue reopen is reauthorized before sending", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await deployed(g);
+  const fingerprint = "product-bug:upgrade-resume-auth";
+  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: `Earlier report.\n\n${fingerprint}` };
+  const comments: string[] = [];
+  let commentsVisible = false;
+  let patches = 0;
+  let applied = 0;
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0] ?? "";
+    if (path === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues/41/comments") {
+      const body = JSON.parse(String(r.body)) as { body?: string };
+      comments.push(String(body.body ?? ""));
+      return { status: 201, body: { id: 1, html_url: `${issue.html_url}#issuecomment-1` } };
+    }
+    if (r.method === "PATCH" && path === "/repos/upstream-org/product/issues/41") {
+      patches++;
+      if (patches === 1) return { drop: true };
+      issue.state = "open";
+      issue.state_reason = "reopened";
+      applied++;
+      return { status: 200, body: issue };
+    }
+    if (path === "/repos/upstream-org/product/issues/41") return { status: 200, body: issue };
+    if (path === "/repos/upstream-org/product/issues/41/comments") return { status: 200, body: commentsVisible ? comments.map((body, i) => ({ id: i + 1, body, created_at: "2026-12-16T19:00:00Z" })) : [] };
+    return { status: 404, body: {} };
+  };
+  await recordProblem(g, fingerprint, "Upgrade: resume auth", `upgrade.problem:test:${fingerprint}`);
+  await until("the partial delivery to stay unknown", async () => {
+    const rows = await h.q("select id, state from core.writes where tool = 'github_product_issue'");
+    return patches === 1 && rows.length === 1 && rows[0]?.state === "unknown" ? rows : undefined;
+  }, 20_000);
+  const id = WriteId.parse(String((await h.q("select id from core.writes where tool = 'github_product_issue'"))[0]?.id));
+  const grant = (await h.db.owner.pool.query("select g.workspace_id, g.agent_id, g.connection, g.tool from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where a.key = 'flow-churn' and g.connection = 'github' and g.tool = 'github_product_issue'")).rows[0];
+  expect(grant).toBeDefined();
+  commentsVisible = true;
+  await h.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4", [grant!.workspace_id, grant!.agent_id, grant!.connection, grant!.tool]);
+  expect(await h.core.writes.proveUnknown(h.ws, id)).toBe("unknown");
+  expect(patches).toBe(1);
+  expect(issue.state).toBe("closed");
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4)", [grant!.workspace_id, grant!.agent_id, grant!.connection, grant!.tool]);
+  expect(await h.core.writes.proveUnknown(h.ws, id)).toBe("delivered");
+  expect(patches).toBe(2);
+  expect(applied).toBe(1);
+  expect(issue.state).toBe("open");
 }, 90_000);
 
 // Another install's issue under the same fingerprint is not this write's report and must not prove it delivered.

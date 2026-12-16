@@ -52,7 +52,7 @@ export async function problemCalls(ctx: HostApi, position: string): Promise<Call
     [position],
   );
   if (rows.length) await ctx.db.query("update upgrade_problems set sent = $1 where position = any($2::text[]) and sent is null", [position, rows.map((r) => String(r.position))]);
-  return rows.map((r) => ({ position, kind: "call", connection: "github", tool: "github_product_issue", ref: String(r.fingerprint), args: r.args }));
+  return rows.map((r) => ({ position, kind: "call", connection: "github", tool: "github_product_issue", ref: String(r.fingerprint), args: r.args, key: `upgrade:${String(r.position)}` }));
 }
 
 /** The tick's ask for the work pass when a problem is still unsent (the wake it was recorded with was lost). */

@@ -103,7 +103,8 @@ export function effectOf<T extends z.ZodType<string>>(task: T) {
     z.strictObject({ kind: z.literal("notify"), position, notice: AgentNotice }),
     // With `ref`, how the call ended comes back to the module alone, as its own `call.outcome` event (`{ position, ref, connection,
     // tool, outcome: "delivered" | "failed" | "refused" | "unknown", why? }`), so the module records the outcome of that call.
-    z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown(), ref: z.string().min(1).max(200).optional(), of: OfPositions.optional() }),
+    // `key`: a stable write identity for a call repeated across events (a retried filing); the same key reuses its write and effect key, while each event still has its own receipt.
+    z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown(), ref: z.string().min(1).max(200).optional(), key: z.string().min(3).max(200).optional(), of: OfPositions.optional() }),
   ]);
 }
 export const Effect = effectOf(z.uuid());

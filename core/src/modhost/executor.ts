@@ -5,7 +5,7 @@ import { z } from "zod";
 import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, type Refusal, TaskId, type WorkspaceId, log } from "../kinds/index.ts";
 import { principalNow } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import type { Executor } from "../writes/index.ts";
+import type { Executor, ResumeCheck } from "../writes/index.ts";
 import { appOf, LACKED, lacks, planNeed, type AppMints } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import { TOKEN_SLOT } from "./host-api.ts";
@@ -372,9 +372,10 @@ export function createExecutor(d: Deps): Executor {
 
   // The `http` arm: the stored requests, in order, with the credential, to the connection's own hosts. No worker runs
   // here, so what is sent is exactly what was reviewed. Nothing sent yet and a documented no-effect rejection of the first
-  // request are `failed`; once any request has left, every other trouble is `unknown` and nothing is sent again.
+  // request are `failed`; once any request has left, every other trouble is `unknown`. Only a later module proof may
+  // resume the stored suffix it identifies as not applied.
   // `observed`: the answers to the sign-in's own requests, told to the module after the plan, so telling it never spends the plan's time.
-  async function http(r: Row, { decl: c, auth }: ResolvedConnection, observed: Parameters<typeof answered>[1][]): Promise<Outcome> {
+  async function http(r: Row, { decl: c, auth }: ResolvedConnection, observed: Parameters<typeof answered>[1][], from = 0): Promise<Outcome> {
     const rendered = Rendered.safeParse(r.rendered);
     if (!rendered.success || c.transport.kind !== "http") return failed(`${r.connection} sends a rendered request, and this write has none`);
     let headers: Record<string, string> = {};
@@ -478,9 +479,11 @@ export function createExecutor(d: Deps): Executor {
     const pushList = rendered.data.requests.flatMap((q) => ("webpush" in q ? [q] : []));
     if (pushList.length) return pushes(r, pushList);
     const requests = rendered.data.requests.flatMap((q) => ("webpush" in q ? [] : [q]));
+    for (let i = 0; i < from; i++) answers.push(undefined);
     // One budget for the whole plan, under the time after which an unanswered claim is reconciled as abandoned.
     const deadline = Date.now() + PLAN_MS;
     for (const [i, req] of requests.entries()) {
+      if (i < from) continue;
       // The credential's headers win over anything a request carries.
       const out: Record<string, string> = {};
       const t = targetOf(c, req, { allowHttp: d.net.allowHttp, ref: (ref) => { const v = refValue(ref); return typeof v === "string" || typeof v === "number" ? String(v) : undefined; } });
@@ -582,28 +585,62 @@ export function createExecutor(d: Deps): Executor {
   }
 
   // An http write whose answer was lost: the owning module's `hook:status` may read the vendor for this write's own mark
-  // (a merge commit's trailer, say). Only its `delivered` or `failed` counts; no handler, an error or anything else is
-  // unknown, and a changed row proves nothing.
-  const StatusAnswer = z.union([z.strictObject({ state: z.literal("delivered"), result: z.unknown().optional() }), z.strictObject({ state: z.enum(["failed", "unknown", "unsupported"]) })]);
-  async function proven(effectKey: string, m: LoadedModule): ReturnType<NonNullable<Executor["status"]>> {
-    const { rows } = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, effectKey]);
-    const r = rows[0] ? await load(String(rows[0].id)) : undefined;
-    if (!r || writeDigest(r) !== r.digest) return "unknown";
+  // (a merge commit's trailer, say). It may also name the approved remaining request to resume when it has proved the
+  // earlier requests landed; the executor sends only that stored suffix, then requires fresh proof before settling delivered.
+  // No handler, an error or anything else is unknown, and a changed row proves nothing.
+  const StatusAnswer = z.union([
+    z.strictObject({ state: z.literal("delivered"), result: z.unknown().optional() }),
+    z.strictObject({ state: z.enum(["failed", "unknown", "unsupported"]) }),
+    z.strictObject({ state: z.literal("resume"), from: z.number().int().min(1).max(50) }),
+  ]);
+  const hasRef = (v: unknown): boolean => (Array.isArray(v) ? v.some(hasRef) : isMap(v) ? typeof v.$ref === "string" || Object.values(v).some(hasRef) : false);
+  async function statusOfRow(r: Row, m: LoadedModule): Promise<z.infer<typeof StatusAnswer> | undefined> {
     const out = await d.workers.invoke(m.name, "hook:status", { connection: r.connection, tool: r.tool, args: r.args, rendered: r.rendered }, timeoutOf(r.connection), {
       bound: { connection: r.connection, account: r.account ?? "default" },
     });
-    if (!("ok" in out) && out.error === "no_handler") return "unsupported";
+    if (!("ok" in out) && out.error === "no_handler") return { state: "unsupported" };
     const a = "ok" in out ? StatusAnswer.safeParse(out.value) : undefined;
-    if (!a?.success) return "unknown";
-    if (a.data.state !== "delivered") return a.data.state;
-    const result = capBytes(a.data.result ?? null, r);
+    return a?.success ? a.data : undefined;
+  }
+  async function finishProof(r: Row, m: LoadedModule, a: Exclude<z.infer<typeof StatusAnswer>, { state: "resume" }>): ReturnType<NonNullable<Executor["status"]>> {
+    if (a.state !== "delivered") return a.state;
+    const result = capBytes(a.result ?? null, r);
     // A proven write is told to its module like a confirmed one, whichever path proved it.
     await delivered(r, m, result);
     return { state: "delivered", result };
   }
+  async function proven(effectKey: string, m: LoadedModule, resume?: ResumeCheck): ReturnType<NonNullable<Executor["status"]>> {
+    const { rows } = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, effectKey]);
+    const r = rows[0] ? await load(String(rows[0].id)) : undefined;
+    if (!r || writeDigest(r) !== r.digest) return "unknown";
+    const first = await statusOfRow(r, m);
+    if (!first) return "unknown";
+    if (first.state !== "resume") return finishProof(r, m, first);
+    const o = owner(r.connection);
+    const rendered = Rendered.safeParse(r.rendered);
+    if (!o || o.m.name !== m.name || o.c.transport.kind !== "http" || !rendered.success || rendered.data.requests.some((q) => "webpush" in q)) return "unknown";
+    const requests = rendered.data.requests.flatMap((q) => ("webpush" in q ? [] : [q]));
+    if (first.from < 1 || first.from >= requests.length || requests.slice(first.from).some((q) => hasRef(q.path) || hasRef(q.body))) return "unknown";
+    if (unsound(r)) return "unknown";
+    const gone = await accountGone(r).catch(() => "the account check failed");
+    if (gone) return "unknown";
+    if (o.c.sends[r.tool]?.recheck) {
+      const no = await recheck(r, m).catch(() => "the last check before sending could not run");
+      if (no) return "unknown";
+    }
+    if (!resume) return "unknown";
+    const no = await d.store.tx(resume).catch(() => "the resume check failed");
+    if (no) return "unknown";
+    const observed: Parameters<typeof answered>[1][] = [];
+    const out = await http(r, o.r, observed, first.from);
+    for (const a of observed) await answered(r, a);
+    if (out.outcome !== "delivered") return "unknown";
+    const after = await statusOfRow(r, m);
+    return after?.state === "delivered" ? finishProof(r, m, after) : "unknown";
+  }
 
   return {
-    async execute(w) {
+    async execute(w, resume) {
       const r = await load(w.writeId);
       if (!r) return failed("no such write in this workspace");
       if (r.connection !== w.connection || r.tool !== w.tool) return failed("the write names another tool than its record");
@@ -649,7 +686,7 @@ export function createExecutor(d: Deps): Executor {
           if (out.outcome === "unknown" && m) {
             // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else
             // stays unknown: a request just sent may still be landing, so "not there yet" proves nothing.
-            const proof = await proven(r.effect_key, m).catch(() => "unknown" as const);
+            const proof = await proven(r.effect_key, m, resume).catch(() => "unknown" as const);
             if (typeof proof === "object" && proof.state === "delivered") return { outcome: "delivered", result: proof.result };
           }
           if (out.outcome === "delivered" && m) await delivered(r, m, out.result);
@@ -661,7 +698,7 @@ export function createExecutor(d: Deps): Executor {
         }
       }
     },
-    async status(w) {
+    async status(w, resume) {
       // Another workspace's write is not this executor's to prove.
       if (w.ws !== d.ws) return "unknown";
       // A receipt proves a module's own write whatever has become of the module since.
@@ -672,7 +709,7 @@ export function createExecutor(d: Deps): Executor {
       }
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
-      if ((o?.c.transport.kind === "http" || o?.c.transport.kind === "worker") && o.m.bundle) return proven(w.effectKey, o.m);
+      if ((o?.c.transport.kind === "http" || o?.c.transport.kind === "worker") && o.m.bundle) return proven(w.effectKey, o.m, resume);
       // A vendor MCP server cannot prove what it received, and no other transport can say more than the code above did.
       return "unsupported";
     },

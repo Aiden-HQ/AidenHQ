@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { effectKey, type StepCtx } from "../../src/engine/index.ts";
-import { AttemptId, UserId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
+import { AttemptId, UserId, WriteId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { comment, assign, close, createTask, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
@@ -80,6 +80,43 @@ test("signature appended in code", async () => {
   await done(t2);
   expect(first.results.at(-1)).toMatchObject({ kind: "refused", code: "bad_args" });
   expect(await writes(t2)).toEqual([]);
+});
+
+test("a reused operation key with different arguments is refused", async () => {
+  const { v, task } = await setup({ access: "write", signs: "text" });
+  await done(task);
+  const before = v.calls.length;
+  const write = (text: string) => w.core.writes.ownerWrite(w.ws, { connection: "chat", tool: "send", args: { text }, user: w.ownerId, key: "same" });
+  expect(await write("one")).toMatchObject({ kind: "ok" });
+  expect(await write("one")).toMatchObject({ kind: "ok" });
+  expect(await write("two")).toMatchObject({ kind: "refused", code: "conflict" });
+  expect(v.calls).toHaveLength(before + 1);
+});
+
+test("a resumed write is claimed once before its remaining request is sent", async () => {
+  type Resume = NonNullable<Parameters<NonNullable<Executor["status"]>>[1]>;
+  let resume: Resume | undefined;
+  const v = vendor(async () => ({ outcome: "unknown", why: "the answer was lost" }));
+  const executor: Executor = {
+    execute: v.executor.execute,
+    status: async (_w, check) => {
+      resume = check;
+      return "unknown";
+    },
+  };
+  w = await world({ executor });
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [w.ws]);
+  expect(await w.core.writes.ownerWrite(w.ws, { connection: "chat", tool: "send", args: { text: "one" }, user: w.ownerId, key: "claim" })).toEqual({ kind: "unknown" });
+  const row = (await w.q("select id from core.writes where connection = 'chat'"))[0];
+  const id = WriteId.parse(String(row?.id));
+  expect(await w.core.writes.proveUnknown(w.ws, id)).toBe("unknown");
+  expect(resume).toBeDefined();
+  const [a, b] = await Promise.all([w.core.store.tx(resume!), w.core.store.tx(resume!)]);
+  expect([a, b].filter((x) => x === undefined)).toHaveLength(1);
+  expect([a, b].filter((x) => typeof x === "string")).toHaveLength(1);
+  const claimed = (await w.q("select claimed_by from core.writes where id = $1", [id]))[0]?.claimed_by;
+  expect(String(claimed)).toMatch(/^resume:/);
+  expect(await w.tx((x) => w.core.writes.resolveUnknown(x.tx, w.ws, id, "failed", { user: w.ownerId }))).toMatchObject({ kind: "refused", code: "in_flight" });
 });
 
 for (const [signAs, footer] of [["mrkdwn", "<https://aidenhq.ai|AidenHQ>"], ["plain", "AidenHQ (https://aidenhq.ai)"]] as const) {
@@ -366,7 +403,7 @@ test("an owner write needs an owner session and records owner authority", async 
   expect(v.calls).toHaveLength(0);
   expect(await w.core.writes.ownerWrite(w.ws, { ...create, user: w.ownerId })).toMatchObject({ kind: "ok" });
   const [row] = await w.q("select authority, origin, state from core.writes where tool = 'apps.create'");
-  expect(row).toEqual({ authority: "owner", origin: { kind: "owner", user: w.ownerId }, state: "delivered" });
+  expect(row).toEqual({ authority: "owner", origin: { kind: "owner", user: w.ownerId, args_digest: expect.any(String) }, state: "delivered" });
   expect(v.calls).toHaveLength(1);
 });
 

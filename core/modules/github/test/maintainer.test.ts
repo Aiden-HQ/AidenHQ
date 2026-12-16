@@ -80,6 +80,18 @@ test("the App's bot login with no performed_via_github_app is trusted, so commen
   ]);
 });
 
+test("reopening an issue sends the GitHub-valid reopened reason", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  const closed = { ...issue(), state: "closed", state_reason: "completed" };
+  serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
+  const answer = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => (path(r) === "/repos/acme/api/issues/7" && r.method === "PATCH" ? { status: 200, body: { ...closed, state: "open", state_reason: "reopened" } } : answer(r, n));
+  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
+  const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
+  expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened" });
+});
+
 test("a pull request without the fix label refuses the issue-only label and state writes, while a comment still goes through", async () => {
   g = await pool("wea158f", { app: () => mint() });
   await maintained();

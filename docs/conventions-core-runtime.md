@@ -26,8 +26,9 @@ cite them) for any change under `core/` that touches them; the other areas are `
 - **[R:core.delivery-unknown]** MUST: a write is an intent row under its effect key, then one claim to `sending`, then the vendor
   call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
   a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not
-  the claim's own run leaves a recent claim alone. Nothing re-sends, and only the owner or the owning module's proof (`hook:status`) resolves `unknown`. Sending
-  again is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads. An attempt's write
+  the claim's own run leaves a recent claim alone. Nothing replays a request that may have taken effect, and only the owner or the
+  owning module's proof (`hook:status`) resolves `unknown`; the proof may resume only the approved suffix of the stored plan once it
+  identifies the landed prefix, and settles delivered only after fresh proof. Sending a new attempt is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads. An attempt's write
   never stays in `intent`: a review the task's or the install's spend cap refuses leaves it `refused` with the cap's words, and one
   still in `intent` an hour after its run ended, with no decision, no self-task and no live run of its item, is refused by the
   reconciler (`core/test/flows/writes.test.ts`). A write owned by an attempt that ends `failed` at the vendor tells its task's

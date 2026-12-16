@@ -73,16 +73,18 @@ export type AskSeams = {
 export type ReviewHook = (r: { write: WriteRecord; authority: Authority; inputs: Input[]; ref: AttemptRef }) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string }>;
 // The recheck before `sending` for a write the owner did not approve; `escalate` makes it an owner decision.
 export type SendGate = (tx: Tx, ws: WorkspaceId, write: WriteRecord) => Promise<"proceed" | "escalate">;
-// `unknown` means the vendor may or may not have acted: it is recorded and never retried.
+// `unknown` means the vendor may or may not have acted: it is recorded and its whole plan is never replayed.
+// `resume`: a transaction that rechecks the write's current authorization and claims its approved remaining suffix, answering why not.
+export type ResumeCheck = (tx: Tx) => Promise<string | undefined>;
 export type Executor = {
-  execute(w: { ws: WorkspaceId; writeId: WriteId; connection: string; tool: string; account?: string; args: unknown; rendered?: unknown; effectKey: string }): Promise<
+  execute(w: { ws: WorkspaceId; writeId: WriteId; connection: string; tool: string; account?: string; args: unknown; rendered?: unknown; effectKey: string }, resume?: ResumeCheck): Promise<
     { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string; unreached?: true } | { outcome: "unknown"; why: string; sent?: number[] }
   >;
   // A proved delivery may carry the vendor's recorded result (a module write's receipt), so a write recovered after a
   // restart answers with it. The workspace goes with it, so an executor serving several workspaces proves only its own.
   // `unsupported`: the owner of the connection has no way to prove this write at all (no handler), so no later proof is coming.
   // A proved failure may carry its words (a module write's recorded refusal).
-  status?(w: { ws: WorkspaceId; connection: string; effectKey: string }): Promise<"delivered" | "failed" | "unknown" | "unsupported" | { state: "delivered"; result: unknown } | { state: "failed"; error: string }>;
+  status?(w: { ws: WorkspaceId; connection: string; effectKey: string }, resume?: ResumeCheck): Promise<"delivered" | "failed" | "unknown" | "unsupported" | { state: "delivered"; result: unknown } | { state: "failed"; error: string }>;
 };
 // The module host's side of a tool call. `ref` is absent for a write with no attempt (system, owner, module); `ws` is
 // always the write's workspace.

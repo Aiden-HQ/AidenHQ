@@ -167,7 +167,7 @@ test("the answer says where the report went: a new issue, or an existing one it 
     ["POST", "/repos/upstream-org/product/issues/41/comments"],
     ["PATCH", "/repos/upstream-org/product/issues/41"],
   ]);
-  expect(completed.requests[1]?.body).toEqual({ state: "open" });
+  expect(completed.requests[1]?.body).toEqual({ state: "open", state_reason: "reopened" });
   expect(completed.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
   // A deliberate not_planned or duplicate closure (or one with no reason) is left closed: the comment alone.
   for (const state_reason of ["not_planned", "duplicate", null]) {

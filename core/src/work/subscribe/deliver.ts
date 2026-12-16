@@ -767,7 +767,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const authority = await store.tx((tx) => effectAuthority({ ...deps, tx, ws: s.workspace_id }, s, ev, e.of, applyCtx(s.module, () => key)));
     // A call caused by someone other than the owner names the events it is for, so their policy goes with it (fails closed).
     if (!e.of && (await store.tx((tx) => policyOfPositions(tx, s.workspace_id, [ev.position]))).policy !== null) return refusedResult(refuse("policy_mismatch", "a call made from someone else's message names the events it is for (`of`)"));
-    return ports.moduleCall(s.workspace_id, { module: s.module, agent: as, connection: e.connection, tool: e.tool, args: e.args, authority, key, ...(e.of ? { of: e.of } : {}) });
+    return ports.moduleCall(s.workspace_id, { module: s.module, agent: as, connection: e.connection, tool: e.tool, args: e.args, authority, key: e.key ?? key, ...(e.of ? { of: e.of } : {}) });
   };
 
   const pass = async () => {

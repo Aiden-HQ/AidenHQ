@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { numberedRef, z, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, numberedRef, z, type HostApi } from "@aidenhq/core-sdk";
 import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
-import { NAME, Refused, request, type GitHub } from "./client.ts";
+import { NAME, Refused, REOPEN, request, type GitHub } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
@@ -119,12 +119,15 @@ async function searchByFingerprint(gh: GitHub, owner: string, repo: string, fing
   return r.items ?? [];
 }
 
+type CommentHit = { matched: false } | { matched: true; created_at: string | null | undefined };
+
 /** Whether any page of the issue's comments matches; undefined when the scan reaches its 2,000-comment cap with no match. */
-async function commentsMatch(gh: GitHub, owner: string, repo: string, number: number, matches: (text: unknown) => boolean): Promise<boolean | undefined> {
+async function commentsMatch(gh: GitHub, owner: string, repo: string, number: number, matches: (text: unknown) => boolean): Promise<CommentHit | undefined> {
   for (let page = 1; page <= 20; page++) {
-    const comments = await gh.get<{ body?: string | null }[]>(`/repos/${owner}/${repo}/issues/${number}/comments`, { per_page: 100, page });
-    if (comments.some((x) => matches(x.body))) return true;
-    if (comments.length < 100) return false;
+    const comments = await gh.get<{ body?: string | null; created_at?: string | null }[]>(`/repos/${owner}/${repo}/issues/${number}/comments`, { per_page: 100, page });
+    const hit = comments.find((x) => matches(x.body));
+    if (hit) return { matched: true, created_at: hit.created_at };
+    if (comments.length < 100) return { matched: false };
   }
   return undefined;
 }
@@ -140,7 +143,7 @@ async function byFingerprint(gh: GitHub, owner: string, repo: string, fingerprin
     }
     const found = await commentsMatch(gh, owner, repo, i.number, carries);
     if (found === undefined) throw new Error(`#${i.number}: more than 2000 comments to check; cannot tell whether it carries ${fingerprint}`);
-    if (found) out.push(i);
+    if (found.matched) out.push(i);
   }
   return out;
 }
@@ -154,11 +157,11 @@ const ProofReport = z.looseObject({
   via: z.literal("comments_on").optional(),
 });
 const ProofPlan = z.looseObject({
-  requests: z.array(z.looseObject({ path: z.union([z.string(), z.array(z.unknown())]).optional() })).optional(),
+  requests: z.array(z.looseObject({ method: z.string().optional(), path: z.union([z.string(), z.array(z.unknown())]).optional(), body: z.unknown().optional() })).optional(),
   report: ProofReport.optional(),
 });
 const ProofArgs = z.looseObject({ fingerprint: z.string().min(1), body: z.string().min(1) });
-const ProofIssue = z.looseObject({ number: z.number().int().positive(), html_url: z.string(), state: z.string(), body: z.string().nullable().optional() });
+const ProofIssue = z.looseObject({ number: z.number().int().positive(), html_url: z.string(), state: z.string(), state_reason: z.string().nullable().optional(), closed_at: z.string().nullable().optional(), body: z.string().nullable().optional() });
 type ProofHit = z.infer<typeof ProofIssue>;
 
 const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").trim();
@@ -192,6 +195,22 @@ function planTarget(plan: z.infer<typeof ProofPlan>): { owner: string; name: str
   return undefined;
 }
 
+/** The remaining reopen request in an approved comment-then-reopen plan, or undefined for any other shape. */
+function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string): number | undefined {
+  const requests = plan.requests ?? [];
+  if (plan.report?.reopened !== true || requests.length !== 2) return undefined;
+  const [comment, reopen] = requests;
+  if (comment?.method !== "POST" || reopen?.method !== "PATCH") return undefined;
+  const base = `/repos/${owner}/${name}/issues/`;
+  const commentPath = pathOf(comment.path);
+  const reopenPath = pathOf(reopen.path);
+  if (!commentPath || !reopenPath || !commentPath.startsWith(base) || !commentPath.endsWith("/comments")) return undefined;
+  const issue = reopenPath.startsWith(base) ? reopenPath.slice(base.length) : "";
+  if (!/^\d+$/.test(issue) || commentPath !== `${base}${issue}/comments`) return undefined;
+  if (!isMap(reopen.body) || reopen.body.state !== REOPEN.state || reopen.body.state_reason !== REOPEN.state_reason) return undefined;
+  return 1;
+}
+
 /** This write's mark from the paragraph just above the composed origin and fingerprint (never from text inside the report). */
 function reportMarkOf(body: string, fingerprint: string): string | undefined {
   const paragraphs = plainText(body).split(/\n[ \t]*\n/).map((p) => p.trim());
@@ -214,11 +233,13 @@ function reportMatcher(body: string, mark: string): (text: unknown) => boolean {
   };
 }
 
-type ProductProof = { deduplicated: boolean; number: number; url: string; state: string; reopened?: true; via?: "comments_on" };
+type ProductResult = { deduplicated: boolean; number: number; url: string; state: string; reopened?: true; via?: "comments_on" };
+type ProductProof = { state: "delivered"; result: ProductResult } | { state: "resume"; from: number };
 
 /** What a `github_product_issue` write whose answer was lost did: this write's signed report is on the resulting issue or
  *  comment (the issue its plan names, or one carrying the report found by fingerprint). A report another install filed
- *  under the same fingerprint is not this write's. */
+ *  under the same fingerprint is not this write's. When a comment landed on a closed-completed issue and the planned
+ *  reopen did not apply, the proof names the approved reopen to resume; any other partial or ambiguous state proves nothing. */
 export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx): Promise<ProductProof | undefined> {
   const a = ProofArgs.safeParse(args);
   const p = ProofPlan.safeParse(rendered);
@@ -237,7 +258,8 @@ export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx
   if (!target) return undefined;
   const { owner, name } = target;
   const report = p.data.report;
-  const result = (issue: ProofHit): ProductProof => ({
+  const resume = reopenFrom(p.data, owner, name);
+  const result = (issue: ProofHit): ProductResult => ({
     deduplicated: report.deduplicated,
     number: report.number ?? issue.number,
     url: report.url ?? issue.html_url,
@@ -245,21 +267,30 @@ export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx
     ...(report.reopened === true ? { reopened: true as const } : {}),
     ...(report.via === "comments_on" ? { via: "comments_on" as const } : {}),
   });
-  // A planned reopen is part of the write: the comment alone proves nothing until the issue is open again.
-  const proven = (issue: ProofHit): ProductProof | undefined => (report.reopened === true && issue.state !== "open" ? undefined : result(issue));
+  const proven = async (issue: ProofHit, number: number): Promise<ProductProof | undefined> => {
+    if (report.reopened === true) {
+      const comments = await commentsMatch(c.gh, owner, name, number, matches);
+      if (comments?.matched !== true) return undefined;
+      if (issue.state === "open") return { state: "delivered", result: result(issue) };
+      if (issue.state !== "closed" || issue.state_reason !== "completed" || resume === undefined) return undefined;
+      // An issue closed at or after this comment may have been reopened by our PATCH and closed again.
+      const commentAt = typeof comments.created_at === "string" ? Date.parse(comments.created_at) : NaN;
+      const closedAt = typeof issue.closed_at === "string" ? Date.parse(issue.closed_at) : NaN;
+      return !Number.isNaN(commentAt) && !Number.isNaN(closedAt) && closedAt < commentAt ? { state: "resume", from: resume } : undefined;
+    }
+    const there = matches(issue.body) || (await commentsMatch(c.gh, owner, name, number, matches))?.matched === true;
+    return there ? { state: "delivered", result: result(issue) } : undefined;
+  };
   const number = report.number ?? target.number;
   if (number !== undefined) {
     const issue = ProofIssue.safeParse(await c.gh.get(`/repos/${owner}/${name}/issues/${number}`));
     if (!issue.success) return undefined;
-    if (matches(issue.data.body)) return proven(issue.data);
-    return (await commentsMatch(c.gh, owner, name, number, matches)) === true ? proven(issue.data) : undefined;
+    return proven(issue.data, number);
   }
   for (const hit of await searchByFingerprint(c.gh, owner, name, fingerprint)) {
     const issue = ProofIssue.safeParse(await c.gh.get(`/repos/${owner}/${name}/issues/${hit.number}`));
     if (!issue.success) continue;
-    const there = matches(issue.data.body) || (await commentsMatch(c.gh, owner, name, hit.number, matches)) === true;
-    if (!there) continue;
-    const proof = proven(issue.data);
+    const proof = await proven(issue.data, hit.number);
     if (proof) return proof;
   }
   return undefined;
@@ -343,7 +374,7 @@ export const productWrites: Record<string, Write> = {
       const base = hit === undefined ? "" : `/repos/${owner}/${name}/issues/${hit.number}`;
       return {
         requests: hit
-          ? [request("POST", `${base}/comments`, { body: a.body }), ...(reopen ? [request("PATCH", base, { state: "open" })] : [])]
+          ? [request("POST", `${base}/comments`, { body: a.body }), ...(reopen ? [request("PATCH", base, REOPEN)] : [])]
           : [request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })],
         // Where it went: a hit's issue and state (a reopened issue's answer is its PATCH, else its new comment), or a new issue (its own number).
         report: hit ? { deduplicated: true, number: hit.number, state: reopen ? "open" : hit.state, ...(reopen ? { reopened: true } : {}), url: hit.html_url } : { deduplicated: false },

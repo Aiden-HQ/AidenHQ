@@ -10,6 +10,13 @@ import type { Writes } from "../writes/index.ts";
 // Routing and subscriber wiring: the consumer's ports bound to the module host and the write path, and each loaded
 // module's `subscribes:` block turned into its subscription rows.
 
+// A module's own kill switch: its key and declared default (a fresh install has no saved value).
+export const pausedByOf = (host: Pick<ModuleHost, "registry"> | undefined, module: string): { key: string; default: boolean } | undefined => {
+  const m = host?.registry.modules.get(module)?.manifest;
+  const key = m?.calls?.paused_by;
+  return key !== undefined ? { key, default: m?.settings?.[key]?.default === true } : undefined;
+};
+
 export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | undefined; sources: () => LoadedSource[]; tapDeps?: (ws: WorkspaceId) => TapDeps | undefined }): ConsumerPorts {
   const host = o.host;
   // A connection a module declares a source on is read only through that source's designated read tools, from the
@@ -28,16 +35,10 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
   const moduleCall: ConsumerPorts["moduleCall"] = async (ws, c) => {
     const w = o.writes();
     if (!w) return { kind: "refused", code: "not_wired", why: "the write path is not started" };
-    return w.moduleWrite(ws, { connection: c.connection, tool: c.tool, args: c.args, module: c.module, agent: c.agent, authority: c.authority, key: c.key, ...(c.of ? { of: c.of } : {}), gated: gated(c.module, c.connection, c.tool), pausedBy: pausedBy(c.module) });
+    return w.moduleWrite(ws, { connection: c.connection, tool: c.tool, args: c.args, module: c.module, agent: c.agent, authority: c.authority, key: c.key, ...(c.of ? { of: c.of } : {}), gated: gated(c.module, c.connection, c.tool), pausedBy: pausedByOf(host, c.module) });
   };
   // A destructive tool its owner declares gated by its own check (`tools.gated`), which the calling module lists under its
   // own `calls.tools`: the one kind of destructive write module code makes with no agent and no review.
-  // The module's own kill switch: its key and declared default (a fresh install has no saved value).
-  const pausedBy = (module: string): { key: string; default: boolean } | undefined => {
-    const m = host?.registry.modules.get(module)?.manifest;
-    const key = m?.calls?.paused_by;
-    return key !== undefined ? { key, default: m?.settings?.[key]?.default === true } : undefined;
-  };
   // Only an official module's: a gated tool's own check may rest on what its caller hands it (Ship's repair plan
   // trusted Ship's), so a module from elsewhere makes it through an agent's reviewed attempt.
   const gated = (module: string, connection: string, tool: string): boolean => {
