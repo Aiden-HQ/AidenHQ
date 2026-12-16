@@ -844,7 +844,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   // the line stays on the conversation's task, which refuses it as any filing with no agent does. A new chat's own input is
   // the summons, held beside its first line so the run that starts has the thread's identifiers, never a placeholder alone.
   const summon = { key: `summon:${id}`, body: { kind: "summon", connection: c.connection, conversation: c.conversation, message: c.message } };
-  const chat = opened ? await conversationChat(w, c.agent_id, by, opened, `Chat with ${z.string().parse(agent.rows[0]?.name)}`, summon) : undefined;
+  const chat = opened ? await conversationChat(w, c.agent_id, by, opened, `Chat with ${z.string().parse(agent.rows[0]?.name)}`, summon, due) : undefined;
   const task = chat ?? (reuse.rows[0]
     ? TaskId.parse(reuse.rows[0].id)
     : await createTask(w, {
@@ -906,7 +906,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     const headFields = Fields.safeParse(head.body);
     const headMessage = headFields.success && headFields.data.id !== undefined ? headFields.data.id : `${g.to?.channel ?? ""}:${g.to?.thread ?? ""}`;
     const summons = g.to === undefined ? undefined : { body: { kind: "summon", connection: c.connection, conversation: g.to.key, message: headMessage } };
-    const onto = !aside && g.to && g.to.key !== opened?.key ? (await conversationChat(w, c.agent_id, head.actor, g.to, undefined, summons)) ?? task : task;
+    const onto = !aside && g.to && g.to.key !== opened?.key ? (await conversationChat(w, c.agent_id, head.actor, g.to, undefined, summons, due)) ?? task : task;
     const text = g.lines.map((e) => Fields.safeParse(e.body)).map((f) => (f.success ? (f.data.text ?? "") : "")).join("\n");
     const f = Fields.safeParse(head.body);
     const line = { ...(f.success ? f.data : {}), text };

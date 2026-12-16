@@ -112,7 +112,9 @@ async function loadPending(w: W, agent: AgentId, task: TaskId, at: Date): Promis
   const item = r.item && r.from_rev !== null && r.to_rev !== null && r.origin_key ? { id: r.item, fromRev: r.from_rev, toRev: r.to_rev, originKey: r.origin_key, gen: r.exec_gen } : null;
   // The contiguous due prefix above `acked`: a later-due input blocks the revisions after it until its own slot, and the
   // first input after the current item says when a finished item waits. Held input (NEVER_RUNS) is not a later slot: any
-  // other wake brings it.
+  // other wake brings it. The open item's `toRev` is the snapshot already admitted to it, so those revisions stay due when it
+  // resumes even if the caller's clock is before their original `due_at` (an explicit retry or resumed interruption); later
+  // inputs sit above `toRev` and still have to become due themselves.
   const due = z.object({ due_rev: big, after_due: z.date().nullable() }).parse(
     (
       await w.tx.query(
@@ -127,7 +129,8 @@ async function loadPending(w: W, agent: AgentId, task: TaskId, at: Date): Promis
       )
     ).rows[0],
   );
-  return { agent, task, revision: r.revision, acked: r.acked, dueRev: due.due_rev, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off, targetGone: r.target_gone };
+  const dueRev = item && item.toRev > due.due_rev ? item.toRev : due.due_rev;
+  return { agent, task, revision: r.revision, acked: r.acked, dueRev, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off, targetGone: r.target_gone };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.
@@ -619,7 +622,7 @@ const onMainTimeline = (c: Conversation): boolean => c.thread === undefined;
 // An enabled agent's chat task, made the first time the owner writes to it: without a conversation, the Board chat and the
 // DM's main timeline land there. With one, its own chat, found or made once per conversation: a second message in the same
 // Slack thread lands on it.
-type ChatOpts = { conversation?: Conversation; quiet?: boolean };
+type ChatOpts = { conversation?: Conversation; quiet?: boolean; due?: Date };
 async function channelChat(w: W, agent: AgentId, by: Actor, o: ChatOpts): Promise<TaskId | undefined> {
   if (o.conversation && !onMainTimeline(o.conversation)) return threadChat(w, agent, by, { ...o, conversation: o.conversation });
   // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
@@ -633,7 +636,7 @@ async function channelChat(w: W, agent: AgentId, by: Actor, o: ChatOpts): Promis
   if (!rows[0]) return undefined;
   const current = TaskId.nullable().catch(null).parse(rows[0].chat_task ?? null);
   if (current) return current;
-  const task = await createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), ...(o.quiet ? { quiet: true } : { hold: true }), chat: agent });
+  const task = await createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), ...(o.quiet ? { quiet: true } : { hold: true }), ...(o.due ? { due: o.due } : {}), chat: agent });
   await w.tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [w.ws, agent, task]);
   return task;
 }
@@ -648,7 +651,7 @@ async function threadChat(w: W, agent: AgentId, by: Actor, o: ChatOpts & { conve
   if (found) return found;
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return undefined;
-  return createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), ...(o.quiet ? { quiet: true } : { hold: true }), chat: agent, conversation: o.conversation });
+  return createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), ...(o.quiet ? { quiet: true } : { hold: true }), ...(o.due ? { due: o.due } : {}), chat: agent, conversation: o.conversation });
 }
 
 async function findConversationChat(w: W, agent: AgentId, conversation: Conversation, lock: "" | "for no key update"): Promise<TaskId | undefined> {
@@ -668,13 +671,13 @@ async function findConversationChat(w: W, agent: AgentId, conversation: Conversa
  * chat's first input is held so the message the caller adds beside it is in the same run: nothing starts on the placeholder,
  * as a Board chat's first line starts its own. `input` carries the source's own conversation (a summoned thread) to that run.
  */
-export async function conversationChat(w: W, agent: AgentId, by: Actor, conversation: Conversation, title?: string, input?: { key?: string; body: unknown }): Promise<TaskId | undefined> {
-  if (onMainTimeline(conversation)) return chatTask(w, agent, by);
+export async function conversationChat(w: W, agent: AgentId, by: Actor, conversation: Conversation, title?: string, input?: { key?: string; body: unknown }, due?: Date): Promise<TaskId | undefined> {
+  if (onMainTimeline(conversation)) return channelChat(w, agent, by, due ? { due } : {});
   const found = await findConversationChat(w, agent, conversation, "for no key update");
   if (found) return found;
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return undefined;
-  return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation, ...(input ? { input } : {}) });
+  return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, ...(due ? { due } : {}), chat: agent, conversation, ...(input ? { input } : {}) });
 }
 
 export async function createTask(
