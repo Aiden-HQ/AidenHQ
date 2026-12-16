@@ -318,12 +318,16 @@ function fitHandbook(out: AgentReview, handbook: string, from: number, over: () 
 }
 
 const RUNS_SHOWN = 20;
-const REVIEW_CURSOR = /^(\d{1,2}):(\d{1,2})$/;
+const REVIEW_CURSOR = /^([0-9a-z]{1,12}):(\d{1,2}):(\d{1,2})$/;
 const parseReviewCursor = (cursor: string) => {
   const at = REVIEW_CURSOR.exec(cursor);
   if (!at) throw new Error("bad agent review cursor");
-  return { runs: Number(at[1]), traces: Number(at[2]) };
+  const [, stamp = "", runs = "", traces = ""] = at;
+  const snapshot = new Date(Number.parseInt(stamp, 36));
+  if (Number.isNaN(snapshot.getTime())) throw new Error("bad agent review cursor");
+  return { snapshot, runs: Number(runs), traces: Number(traces) };
 };
+const reviewCursor = (snapshot: Date, runs: number, traces: number) => `${snapshot.getTime().toString(36)}:${runs}:${traces}`;
 
 type ReviewRun = z.infer<typeof Run>;
 type ReviewTrace = Awaited<ReturnType<typeof runTraces>>[number];
@@ -353,19 +357,19 @@ type AgentReview = {
   next_cursor?: string;
 };
 
-async function latestRuns(tx: Tx, ws: string, agent: string): Promise<ReviewRun[]> {
+async function latestRuns(tx: Tx, ws: string, agent: string, until: Date): Promise<ReviewRun[]> {
   const { rows } = await tx.query(
     `select t.number, x.state, left(x.why, 300) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
-     where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit $3`,
-    [ws, agent, RUNS_SHOWN],
+     where x.workspace_id = $1 and x.agent_id = $2 and x.started_at <= $3 order by x.started_at desc, x.id desc limit $4`,
+    [ws, agent, until, RUNS_SHOWN],
   );
   return rows.map((r) => Run.parse(r));
 }
 
 async function reviewPage(tx: Tx, ws: string, agent: { key: string; id: string }, cursor: string): Promise<AgentReviewPage> {
   const at = parseReviewCursor(cursor);
-  const runs = await latestRuns(tx, ws, agent.id);
-  const traces = await runTraces(tx, ws, agent.id);
+  const runs = await latestRuns(tx, ws, agent.id, at.snapshot);
+  const traces = await runTraces(tx, ws, agent.id, at.snapshot);
   const runsAt = Math.min(at.runs, runs.length);
   const tracesAt = Math.min(at.traces, traces.length);
   let runEnd = runsAt;
@@ -376,7 +380,7 @@ async function reviewPage(tx: Tx, ws: string, agent: { key: string; id: string }
     runs_more: nextRuns < runs.length,
     traces: traces.slice(tracesAt, nextTraces),
     traces_more: nextTraces < traces.length,
-    ...(nextRuns < runs.length || nextTraces < traces.length ? { next_cursor: `${nextRuns}:${nextTraces}` } : {}),
+    ...(nextRuns < runs.length || nextTraces < traces.length ? { next_cursor: reviewCursor(at.snapshot, nextRuns, nextTraces) } : {}),
   });
   let runsOpen = runEnd < runs.length;
   let tracesOpen = traceEnd < traces.length;
@@ -430,15 +434,16 @@ export async function agentReview(
   key: string,
   o: { memory: (agent: string) => Promise<string>; from?: number; cursor?: string | undefined; now?: Date },
 ): Promise<AgentReview | AgentReviewPage | undefined> {
+  const snapshot = o.now ?? new Date();
   const from = o.from ?? 0;
   const row = (await tx.query(`select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by, a.handbook, a.skills, a.description from core.agents a where a.workspace_id = $1 and a.key = $2`, [ws, key])).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
   if (o.cursor !== undefined) return reviewPage(tx, ws, a, o.cursor);
   const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
-  const runs = await latestRuns(tx, ws, a.id);
-  const traces = await runTraces(tx, ws, a.id);
-  const spend = await agentSpend(tx, ws, a.key, o.now ?? new Date());
+  const runs = await latestRuns(tx, ws, a.id, snapshot);
+  const traces = await runTraces(tx, ws, a.id, snapshot);
+  const spend = await agentSpend(tx, ws, a.key, snapshot);
   const allApps = (await tx.query("select name, enabled, decl->>'own_repo' as own_repo, decl->>'repo' as repo, decl->'sources' as sources from core.apps where workspace_id = $1 and owner = $2 order by updated_at desc, name", [ws, a.key])).rows.map((r) => {
     const app = OwnedApp.parse(r);
     const repo = app.own_repo ?? app.repo;
@@ -472,7 +477,7 @@ export async function agentReview(
   const syncCursor = () => {
     out.runs_more = out.runs.length < allRuns;
     out.traces_more = out.traces.length < allTraces;
-    if (out.runs_more || out.traces_more) out.next_cursor = `${out.runs.length}:${out.traces.length}`;
+    if (out.runs_more || out.traces_more) out.next_cursor = reviewCursor(snapshot, out.runs.length, out.traces.length);
     else delete out.next_cursor;
   };
   const cutRun = () => {
@@ -587,13 +592,14 @@ const TraceRow = z.object({ id: z.string(), number: z.coerce.number(), state: z.
  * The newest ended runs of an agent as the core's own journal holds them: the task, how it ended and the reason, the writes
  * that failed or were refused, the model's last words and the run's cost. All of it is data the agent wrote, clipped.
  */
-async function runTraces(tx: Tx, ws: string, agent: string) {
+async function runTraces(tx: Tx, ws: string, agent: string, until?: Date) {
   const { rows } = await tx.query(
     `select x.id, t.number, x.state, x.why, x.work_item, x.ended_at,
        coalesce((select sum(l.usd) from core.ledger l where l.workspace_id = x.workspace_id and l.attempt_id = x.id), 0) as usd
      from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
-     where x.workspace_id = $1 and x.agent_id = $2 and x.ended_at is not null order by x.ended_at desc limit $3`,
-    [ws, agent, TRACES],
+     where x.workspace_id = $1 and x.agent_id = $2 and x.ended_at is not null and ($3::timestamptz is null or x.ended_at <= $3)
+     order by x.ended_at desc, x.id desc limit $4`,
+    [ws, agent, until ?? null, TRACES],
   );
   const out = [];
   for (const raw of rows) {

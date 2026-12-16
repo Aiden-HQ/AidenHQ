@@ -755,6 +755,8 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect(review?.next_cursor).toEqual(expect.any(String));
   expect(review?.grants_more).toBeGreaterThan(0);
   expect((review?.grants.length ?? 0) + (review?.grants_more ?? 0)).toBe(500);
+  await run(w, b, newest, { state: "failed", started: 0, ended: 0, why: "after snapshot" });
+  await w.q("update core.attempts set started_at = now() + interval '1 minute', ended_at = now() + interval '1 minute' where task_id = $1 and why = 'after snapshot'", [newest]);
   const seenRuns = new Set((review?.runs ?? []).map((one) => JSON.stringify(one)));
   const seenTraces = new Set((review?.traces ?? []).map((one) => JSON.stringify(one)));
   let cursor = review?.next_cursor;
@@ -771,6 +773,7 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   }
   expect(seenRuns.size).toBe(loadedRuns);
   expect(seenTraces.size).toBe(loadedTraces);
+  expect([...seenRuns].some((one) => one.includes("after snapshot"))).toBe(false);
 });
 
 test("fleet_status accepts the agent review cursor", () => {
