@@ -2,10 +2,13 @@
 // once, effects bound to positions), and the agent's and owner's tools on mod_intake.
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import type { HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { moduleDb, strictModuleApi } from "../../../test/module-strict.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { close, createTask } from "../../../src/work/index.ts";
-import { routeKey } from "../src/subscriber.ts";
+import { handle, routeKey } from "../src/subscriber.ts";
+import { intakeTools } from "../src/tools.ts";
 import { intakeWorld, rows } from "./world.ts";
 
 // One world for the file, emptied before each journey.
@@ -26,10 +29,21 @@ const logged = (source: string, kind: string, body: Record<string, unknown>, o: 
 const mail = (id: string, over: Record<string, unknown> = {}) => logged("google_workspace", "message", { resource: "owner@example.com", id: `owner@example.com:${id}`, thread: "t1", author: "dana@acme.com", author_name: "Dana", text: "Can you sign off?", ...over });
 
 type Effect = { kind: string; position: string; [k: string]: unknown };
-async function batch(x: HostWorld, events: unknown[], handler = "batch"): Promise<Effect[]> {
+let workPos = 800_000;
+async function batch(x: HostWorld, events: unknown[], handler = "batch", o: { work?: boolean } = {}): Promise<Effect[]> {
   const r = await x.host.workers.invoke("intake", `subscriber:intake.${handler}`, { events }, 20_000);
   if (!("ok" in r)) throw new Error(`subscriber failed: ${r.why}`);
-  return Array.isArray(r.value) ? r.value : [];
+  const out = Array.isArray(r.value) ? r.value : [];
+  // The live kernel delivers the work pass each `intake.due` asks for; follow that chain here.
+  if (handler !== "work" && o.work !== false && out.some((e) => e.kind === "emit" && e.event === "intake.due")) {
+    for (let pass = 0; pass < 6; pass++) {
+      const due = await x.host.workers.invoke("intake", "subscriber:intake.work", { events: [{ position: String(workPos++), source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} }] }, 20_000);
+      if (!("ok" in due)) throw new Error(`work failed: ${due.why}`);
+      const effects = Array.isArray(due.value) ? due.value : [];
+      if (!effects.some((e) => e.kind === "emit" && e.event === "intake.due")) break;
+    }
+  }
+  return out;
 }
 type Ref = { ws: string; agent: string; task: string; attempt: string; fence: number; authority: "owner" | "external" };
 // Intake's judgment run: items and outcomes are read and recorded only inside one, by the attempt that read them.
@@ -68,7 +82,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
     logged("google_workspace", "label_added", { resource: "owner@example.com", id: "a:t9:label:5", object: "owner@example.com:t9", thread: "t9", data: { label: "Aiden" } }),
     logged("slack", "message", { resource: "C1", id: "C1:1765000000.000100", author: "U2", text: "deploy?" }),
   ];
-  const [m1, m2, , lab, sl] = events.map((e) => e.position) as [string, string, string, string, string];
+  const [m1, m2, m3, lab, sl] = events.map((e) => e.position) as [string, string, string, string, string];
   const first = await batch(h, events);
   // A crash before the checkpoint re-runs the batch: the same effects, and no second row.
   expect(await batch(h, events)).toEqual(first);
@@ -85,11 +99,12 @@ test("a batch settles in code: rows written once, effects bound to positions and
     { position: m1, ...due },
     // A message in a conversation with an open task posts no bare "someone wrote" on it: it is judged with that task named.
     { position: m2, ...due },
+    { position: m3, ...due },
     { position: lab, ...due },
     { position: sl, ...due },
   ]);
-  // Each item to judge is due now, unclaimed.
-  expect(await sql(h, "select id from intake.items where state = 'queued' and next_at <= now() and claim is null order by id")).toEqual([{ id: "google_workspace:owner@example.com:m1" }, { id: "google_workspace:owner@example.com:m2" }, { id: "slack:C1:1765000000.000100" }]);
+  // Each item to judge waits in the queue (the dispatcher the work pass ran claimed them for the agent).
+  expect(await sql(h, "select id from intake.items where state = 'queued' order by id")).toEqual([{ id: "google_workspace:owner@example.com:m1" }, { id: "google_workspace:owner@example.com:m2" }, { id: "slack:C1:1765000000.000100" }]);
   // The label routes to the owner under the route's own filing key, from the event that labelled it.
   expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t9", message: "a:t9:label:5", at: T0 }, conv: "gmail:t9", account: "owner@example.com" } })]);
   // The same item delivered again at a later position is not settled again.
@@ -130,7 +145,7 @@ test("a closed task closes its conversations: the Gmail label clear is a call as
   expect((await batch(h, [wake], "work")).filter((o) => o.kind === "call")).toEqual([]);
   expect(await sql(h, "select 1 from intake.label_clears")).toEqual([]);
   await sql(h, "delete from intake.deliveries where position = $1", [`on_task|${cancelled.position}`]);
-  await batch(h, [cancelled], "on_task");
+  await batch(h, [cancelled], "on_task", { work: false });
   await h.db.owner.pool.query("update core.tasks set status = 'cancelled' where id = $1", [t.id]);
   const wake1 = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
   expect(await batch(h, [wake1], "work")).toContainEqual({ position: wake1.position, kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: "t5", remove: ["Aiden"], account: "owner@example.com" }, of: [cancelled.position] });
@@ -145,7 +160,8 @@ test("a closed task closes its conversations: the Gmail label clear is a call as
   expect(await sql(h, "select 1 from intake.rules")).toEqual([]);
   // A task Intake never filed clears nothing.
   const other = await coreTask(h, { markers: ["source:gmail:t7"] });
-  expect(await batch(h, [logged("core", "task.done", { number: other.number }, { taskId: other.id, actor: { kind: "agent", agent: randomUUID() } })], "on_task")).toEqual([]);
+  await batch(h, [logged("core", "task.done", { number: other.number }, { taskId: other.id, actor: { kind: "agent", agent: randomUUID() } })], "on_task");
+  expect(await sql(h, "select 1 from intake.label_clears")).toEqual([]);
 }, 60_000);
 
 test("each label change on a thread is its own item, and the label back after a removal files afresh under its own key", async () => {
@@ -565,4 +581,84 @@ test("intake_decisions_recent lists what the agent decided and what the rules se
   expect(JSON.stringify(page).length).toBeLessThan(11_000);
   expect(((await tool(h, "intake_decisions_recent", { n: 50, before: page.more_before })).ok as { decisions: unknown[] }).decisions.length).toBeGreaterThan(0);
   expect(await tool(h, "intake_decisions_recent", { since: "nope" })).toEqual({ error: expect.stringContaining("since is an ISO time") });
+}, 60_000);
+
+test("event handlers make no host calls: batch and on_task queue events and ask for the work pass", async () => {
+  h = await fresh();
+  const { ctx, hostCalls } = strictModuleApi(h, "intake", 5_000);
+  const e = mail("strict1");
+  expect(await handle("batch", { events: [e] }, ctx)).toEqual([{ position: e.position, kind: "emit", event: "intake.due", body: {} }]);
+  const t = await coreTask(h, { markers: ["source:gmail:t-strict"] });
+  const te = logged("core", "task.done", { number: t.number }, { taskId: t.id, actor: { kind: "agent", agent: randomUUID() } });
+  expect(await handle("on_task", { events: [te] }, ctx)).toEqual([{ position: te.position, kind: "emit", event: "intake.due", body: {} }]);
+  expect(hostCalls).toEqual([]);
+  expect(await sql(h, "select handler from intake.inbox order by position")).toEqual([{ handler: "batch" }, { handler: "on_task" }]);
+}, 60_000);
+
+test("intake_decide commits the item decision before notifying: the item is not locked while the notice goes out", async () => {
+  h = await fresh();
+  const item = "slack:lock-test";
+  const ev = { connection: "slack", resource: "C1", id: "C1:lock-test", kind: "message", thread: "1700.1", author: "U1", at: T0 };
+  await seedItem(h, item, ev, "slack:C1:1700.1");
+  let unlocked: boolean | undefined;
+  const ref = run();
+  const ctx = {
+    call: { id: "tool-strict", ref: ref as never, signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: moduleDb(h, "intake"),
+    host: async (fn: string) => (fn === "points.read" || fn === "agents.directory" ? [] : Promise.reject(new Error(`unexpected host call ${fn}`))),
+    notify: async () => {
+      const c = await h.db.owner.pool.connect();
+      try {
+        await c.query("begin");
+        await c.query("set local search_path = mod_intake");
+        const r = await c.query("select 1 from items where id = $1 for update nowait", [item]);
+        unlocked = r.rowCount === 1;
+      } catch {
+        unlocked = false;
+      } finally {
+        await c.query("rollback").catch(() => undefined);
+        c.release();
+      }
+    },
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  expect(await intakeTools.intake_decide({ decisions: [{ item, outcome: "alert", text: "Prod is down" }] }, ctx)).toMatchObject({ decided: 1 });
+  expect(unlocked).toBe(true);
+  expect(await sql(h, "select state, outcome from intake.items where id = $1", [item])).toEqual([{ state: "decided", outcome: "alert" }]);
+  expect(await sql(h, "select item from intake.alerts where conv = 'slack:C1:1700.1'")).toEqual([{ item }]);
+}, 60_000);
+
+test("a work pass without room leaves its queued event and asks for the next pass", async () => {
+  h = await fresh();
+  const e = mail("roomless");
+  await sql(h, "insert into intake.inbox (position, handler, event) values ($1, 'batch', $2)", [e.position, JSON.stringify(e)]);
+  const r = await h.host.workers.invoke("intake", "subscriber:intake.work", { events: [{ position: "810001", source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} }] }, 4_500);
+  if (!("ok" in r)) throw new Error(r.why);
+  expect(r.value).toEqual([{ position: "810001", kind: "emit", event: "intake.due", body: {} }]);
+  expect(await sql(h, "select position from intake.inbox")).toEqual([{ position: e.position }]);
+}, 60_000);
+
+test("an alert decision left owed by a stopped process returns to the queue for the next judgment", async () => {
+  h = await fresh();
+  const ev = { connection: "slack", resource: "C1", id: "C1:owed", kind: "message", thread: "1700.1", author: "U1", at: T0 };
+  await seedItem(h, "slack:owed", ev, "slack:C1:1700.1");
+  await sql(h, "update intake.items set state = 'decided', outcome = 'alert', decided_at = now(), claim = null, claim_until = null, reader = null, next_at = null where id = 'slack:owed'");
+  await sql(h, "insert into intake.alert_owed (item, conv, text) values ('slack:owed', 'slack:C1:1700.1', 'Prod is down')");
+  await batch(h, [logged("intake", "intake.due", {}, { actor: { kind: "system" } })], "work");
+  expect(await sql(h, "select state, outcome from intake.items where id = 'slack:owed'")).toEqual([{ state: "queued", outcome: null }]);
+  expect(await sql(h, "select 1 from intake.alert_owed")).toEqual([]);
+}, 60_000);
+
+test("a deletion that arrives before the work pass retires the queued message", async () => {
+  h = await fresh();
+  const msg = mail("delcheck");
+  const del = { ...msg, position: String(pos++), body: { ...msg.body, deleted: true } };
+  await batch(h, [msg], "batch", { work: false });
+  await batch(h, [del], "batch", { work: false });
+  const wake = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
+  await batch(h, [wake], "work");
+  expect(await sql(h, "select id from intake.items where ev->>'id' = $1", [msg.body.id])).toEqual([]);
+  expect(await sql(h, "select action from intake.processed where object = $1", [`google_workspace:${msg.body.id}`])).toEqual([{ action: "deleted" }]);
 }, 60_000);

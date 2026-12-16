@@ -8,7 +8,9 @@ import type { ToolResult } from "../../../src/writes/index.ts";
 import { close, comment, createTask } from "../../../src/work/index.ts";
 import { attachFiling, attachFilingToTask } from "../../../src/work/tasks.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { strictModuleApi } from "../../../test/module-strict.ts";
 import { until } from "../../../test/until.ts";
+import { handle } from "../src/subscriber.ts";
 import { loopsWorld, rows, scriptLoops } from "./world.ts";
 
 let h: HostWorld | undefined;
@@ -23,6 +25,16 @@ const filing = (n: string, evidence: Dict = { origin: ORIGIN, counterparty: { na
 const waitingOn = (x: HostWorld, n: string, evidence?: Dict) =>
   x.tx((w) => createTask(w, { title: `Sam: quote ${n}`, assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", labels: ["waiting-on"], file: filing(n, evidence) }));
 const tick = (x: HostWorld, slot: string) => x.tx((w) => append(w.tx, w.ws, { source: "open-loops", sourceId: `tick:work:${slot}`, kind: "open-loops.tick", actor: { kind: "system" }, body: { name: "work", slot } }));
+let itemPos = 900_000;
+/** An item event handed to `on_item`, then the work pass its `open-loops.due` asks for (the live kernel delivers that pass). */
+async function deliveredItem(x: HostWorld, e: Record<string, unknown>): Promise<void> {
+  const first = await x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [{ ...e, position: String(itemPos++) }] }, 20_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  const effects = Array.isArray(first.value) ? first.value : [];
+  if (!effects.some((o) => typeof o === "object" && o !== null && "kind" in o && o.kind === "emit")) return;
+  const due = await x.host.workers.invoke("open-loops", "subscriber:open-loops.own", { events: [{ position: String(itemPos++), source: "open-loops", kind: "open-loops.due", actor: { kind: "system" }, body: {} }] }, 20_000);
+  if (!("ok" in due)) throw new Error(due.why);
+}
 const settled = (x: HostWorld, what: string, check: () => Promise<boolean>) =>
   until(what, async () => {
     await x.core.pass();
@@ -200,13 +212,12 @@ test("an ordinary message in the chat, with no thread root, is evidence for the 
   const x = h;
   await waitingOn(x, "h");
   await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:h")));
-  const item = (id: string, author: string, at: string) => ({ position: "9", source: "slack", connection: "slack", kind: "message", at, body: { resource: "C1", id, object: id, author, text: "sent" } });
-  const invoke = (e: unknown) => x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [e] }, 20_000);
+  const item = (id: string, author: string, at: string) => ({ source: "slack", connection: "slack", kind: "message", at, body: { resource: "C1", id, object: id, author, text: "sent" } });
   // Someone else in the chat, or before the ask, changes nothing; the counterparty answering with a plain message does.
-  await invoke(item("C1:1700000900.000100", "u-other", "2026-12-02T09:00:00Z"));
-  await invoke(item("C1:1700000900.000200", "u-sam", "2026-11-01T09:00:00Z"));
+  await deliveredItem(x, item("C1:1700000900.000100", "u-other", "2026-12-02T09:00:00Z"));
+  await deliveredItem(x, item("C1:1700000900.000200", "u-sam", "2026-11-01T09:00:00Z"));
   expect((await obligation(x, "test:h")).rev).toBe(0);
-  await invoke(item("C1:1700000900.000300", "u-sam", "2026-12-02T09:00:00Z"));
+  await deliveredItem(x, item("C1:1700000900.000300", "u-sam", "2026-12-02T09:00:00Z"));
   const row = await obligation(x, "test:h");
   expect(row.rev).toBe(1);
   expect(row.evidence).toMatchObject([{ by: "u-sam", kind: "reply" }]);
@@ -302,12 +313,11 @@ test("only a message answers an ask: a label change in its conversation does not
   const x = h;
   await waitingOn(x, "i");
   await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:i")));
-  const item = (kind: string, id: string) => ({ position: "9", source: "slack", connection: "slack", kind, at: "2026-12-02T09:00:00Z", body: { resource: "C1", id, object: id, thread: "1700000000.000100", author: "u-sam", text: "x" } });
-  const invoke = (e: unknown) => x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [e] }, 20_000);
-  await invoke(item("label_added", "C1:1700000000.000100:label:1"));
-  await invoke(item("reaction_added", "C1:1700000000.000100:reaction:1"));
+  const item = (kind: string, id: string) => ({ source: "slack", connection: "slack", kind, at: "2026-12-02T09:00:00Z", body: { resource: "C1", id, object: id, thread: "1700000000.000100", author: "u-sam", text: "x" } });
+  await deliveredItem(x, item("label_added", "C1:1700000000.000100:label:1"));
+  await deliveredItem(x, item("reaction_added", "C1:1700000000.000100:reaction:1"));
   expect((await obligation(x, "test:i")).rev).toBe(0);
-  await invoke(item("message", "C1:1700000000.000200"));
+  await deliveredItem(x, item("message", "C1:1700000000.000200"));
   expect((await obligation(x, "test:i")).rev).toBe(1);
 }, 180_000);
 
@@ -317,7 +327,7 @@ test("a filing's raw origin (resource and thread, no conversation) is read first
   await waitingOn(x, "j", { origin: { connection: "slack", account: "", resource: "C1", thread: "abc=def+1", at: "2026-12-01T09:00:00Z" }, counterparty: { name: "Sam", address: "u-sam" } });
   await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:j")));
   expect(await obligation(x, "test:j")).toMatchObject({ thread: "abc=def+1", resource: "C1", conv: "slack:C1:abc-def-1" });
-  await x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [{ position: "9", source: "slack", connection: "slack", kind: "message", at: "2026-12-02T09:00:00Z", body: { resource: "C1", id: "C1:1700000000.000200", thread: "abc=def+1", author: "u-sam", text: "x" } }] }, 20_000);
+  await deliveredItem(x, { source: "slack", connection: "slack", kind: "message", at: "2026-12-02T09:00:00Z", body: { resource: "C1", id: "C1:1700000000.000200", thread: "abc=def+1", author: "u-sam", text: "x" } });
   expect((await obligation(x, "test:j")).rev).toBe(1);
 }, 180_000);
 
@@ -344,4 +354,29 @@ test("a date-only due date is that day on the owner's clock, an explicit offset 
   // Midnight of 2 December in Los Angeles is 08:00 UTC, not 00:00 UTC (the evening of the 1st there).
   expect(new Date((await obligation(x, "test:dated")).due_at).toISOString()).toBe("2026-12-02T08:00:00.000Z");
   expect(new Date((await obligation(x, "test:stamped")).due_at).toISOString()).toBe("2026-12-02T05:00:00.000Z");
+}, 60_000);
+
+test("event handlers make no host calls: on_task and on_item queue the event and ask for the work pass", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "host-free");
+  await settled(x, "the obligation row exists", async () => Boolean(await obligation(x, "test:host-free")));
+  const { ctx, hostCalls } = strictModuleApi(x, "open-loops", 5_000);
+  const item = { position: "950000", source: "slack", connection: "slack", kind: "message", at: "2026-12-02T09:00:00Z", body: { resource: "C1", id: "C1:host-free", object: "C1:host-free", thread: "1700000000.000100", author: "u-sam", text: "x" } };
+  expect(await handle("on_item", { events: [item] }, ctx)).toEqual([{ position: "950000", kind: "emit", event: "open-loops.due", body: {} }]);
+  const task = { position: "950001", source: "core", kind: "task.created", taskId: "t-host-free", body: {} };
+  expect(await handle("on_task", { events: [task] }, ctx)).toEqual([{ position: "950001", kind: "emit", event: "open-loops.due", body: {} }]);
+  expect(hostCalls).toEqual([]);
+  expect(await rows(x, "select handler from mod_open_loops.inbox order by position")).toEqual([{ handler: "on_item" }, { handler: "on_task" }]);
+}, 60_000);
+
+test("a work pass without room leaves its queued event and asks for the next pass", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const event = { position: "960001", source: "core", kind: "task.created", taskId: "t-roomless", body: {} };
+  await rows(x, "insert into mod_open_loops.inbox (position, handler, event) values ('960001', 'on_task', $1)", [JSON.stringify(event)]);
+  const r = await x.host.workers.invoke("open-loops", "subscriber:open-loops.own", { events: [{ position: "960002", source: "open-loops", kind: "open-loops.due", actor: { kind: "system" }, body: {} }] }, 4_500);
+  if (!("ok" in r)) throw new Error(r.why);
+  expect(r.value).toEqual([{ position: "960002", kind: "emit", event: "open-loops.due", body: {} }]);
+  expect(await rows(x, "select position from mod_open_loops.inbox")).toEqual([{ position: "960001" }]);
 }, 60_000);

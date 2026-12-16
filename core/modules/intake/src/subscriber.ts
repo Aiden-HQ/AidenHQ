@@ -6,7 +6,7 @@
 // The rows and the effects of one event are recorded together under its position, so a re-run of a batch (a crash
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
-import { deliverBatch, deliverEach, EVENT_BUDGET_MS, type HostApi } from "@aidenhq/core-sdk";
+import { deliverBatch, deliverEach, EVENT_BUDGET_MS, isPassCut, passRead, passRoom, RetryAt, type HostApi } from "@aidenhq/core-sdk";
 import { conv, eventFiles, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type OmittedFile, type Settled } from "./rules.ts";
 import { asEv, base, find, isOpen, markers, ownFilings, sourceDecls, type Base, type Found } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
@@ -23,6 +23,12 @@ export const DECIDED = "intake.decided";
 const NOTE_OUTCOME = "comment.outcome";
 // Effects one dispatcher pass returns at most (the kernel takes 500 a batch); the rest stay due and the pass asks again.
 const PASS_EFFECTS = 200;
+// Events the work pass settles in one call: the rest stay queued for the continuation pass.
+const INBOX_BATCH = 50;
+// Owed alerts the work pass sends in one call.
+const OWED_ALERT_BATCH = 20;
+// One alert per conversation in this window; a later message that changes the ask alerts again.
+const ALERT_WINDOW_MS = 60 * 60_000;
 
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; at?: string; taskId?: string; route?: "held" | "pending"; released?: true };
 type Out =
@@ -420,73 +426,156 @@ async function judge(q: Query, wake: string): Promise<{ out: Out[]; more: boolea
   return { out: [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE, ...(of.length ? { of } : {}) }], more: rows.length > taken.length };
 }
 
+/** Settles the events the event path queued, in log order: each claims its row under a lease, does its host lookups and
+ *  settlement, and deletes the row in the same transaction as its effects. */
+async function settleInbox(q: Query, ctx: HostApi, position: string): Promise<{ out: Out[]; more: boolean }> {
+  const out: Out[] = [];
+  if (!passRoom(ctx)) return { out, more: true };
+  const rows = (await q("select position, handler, event from inbox where claim_until is null or claim_until < now() or claim = $1 order by position::bigint limit $2", [position, INBOX_BATCH])).rows;
+  if (!rows.length) return { out, more: false };
+  const batchEvents: Delivered[] = [];
+  const taskEvents: Delivered[] = [];
+  for (const r of rows) {
+    const e = isDelivered(r.event) ? r.event : undefined;
+    if (!e) continue;
+    if (r.handler === "batch") batchEvents.push(e);
+    else if (r.handler === "on_task") taskEvents.push(e);
+  }
+  const conns = new Set(batchEvents.flatMap((e) => itemOf(e)?.connection ?? []));
+  for (const c of await passRead(ctx, "reading intake's task filings", () => taskConnections(ctx.host, taskEvents))) conns.add(c);
+  const b = await passRead(ctx, "reading intake's rules and directory", () => base(ctx, q, [...conns]));
+  let more = rows.length === INBOX_BATCH;
+  for (const row of rows) {
+    if (!passRoom(ctx)) {
+      more = true;
+      break;
+    }
+    const e = isDelivered(row.event) ? row.event : undefined;
+    if (!e) {
+      await q("delete from inbox where position = $1", [row.position]);
+      continue;
+    }
+    const taken = await q("update inbox set claim = $2, claim_until = now() + interval '5 minutes' where position = $1 and (claim_until is null or claim_until < now() or claim = $2) returning position", [row.position, position]);
+    if (!taken.rowCount) continue;
+    const settled =
+      row.handler === "batch"
+        ? await passRead(ctx, "settling an intake item", () => onItem(q, ctx.host, b, e))
+        : await passRead(ctx, "settling an intake task event", () => onTask(q, ctx.host, b, e));
+    for (const o of settled) {
+      // The dispatcher below runs in this same pass; its own work is collected there.
+      if (o.kind === "emit" && o.event === DUE) continue;
+      out.push(o);
+    }
+    await q("delete from inbox where position = $1", [row.position]);
+  }
+  return { out, more };
+}
+
 /**
  * The dispatcher (C3): every item that owes filing operations and is due, oldest first. Each item's operations go in order,
  * one at a time: one the core already shows done (read back, never assumed) leaves the list; the first that is not is asked
  * for (a create under its key, which the core never files twice; a close by key; a note) and the item waits its backoff
  * before the next look, so a refused or lost effect is asked again. Runs on `intake.due`, `intake.decided` and the minute tick.
  */
-async function work(q: Query, host: HostApi["host"], position: string): Promise<Out[]> {
+async function work(q: Query, ctx: HostApi, position: string): Promise<Out[]> {
+  const host = ctx.host;
   const out: Out[] = [];
   let again = false;
-  const j = await judge(q, position);
-  out.push(...j.out);
-  const { rows } = await q("select id, filings, fails, position from items where state <> 'queued' and next_at <= now() order by next_at, seq limit 100 for update skip locked");
-  for (const r of rows) {
-    if (out.length >= PASS_EFFECTS) break;
-    let ops = Array.isArray(r.filings) ? r.filings.filter(isOp) : [];
-    const keys = ops.flatMap((o) => (o.op === "note" ? [] : [o.key]));
-    const found = await find(host, { keys });
-    while (ops[0]) {
-      const o: Op = ops[0];
-      if (o.op === "note") {
-        const { files, omitted } = opAttachments(o);
-        // A note names its item's source event, so it carries that message's request policy onto the task.
-        out.push({ kind: "comment", task: o.task, body: o.body, open_only: true, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(typeof r.position === "string" ? { of: [r.position] } : {}) });
-        // The refusal, if the task closed meanwhile, echoes this pass's position, not the item's: the item records both.
-        await q("update items set hint = coalesce(hint, '{}'::jsonb) || jsonb_build_object('noted', $2::text) where id = $1", [r.id, `${position}:${o.task}`]);
-        ops = ops.slice(1);
-        continue;
+  const settled = await settleInbox(q, ctx, position);
+  out.push(...settled.out);
+  let more = settled.more;
+  // A notice needs the deciding attempt's live call, so an alert decision a stopped process left owed goes back to the queue
+  // for the agent's next judgment (the notice key keeps a repeat of the same alert one notice).
+  if (passRoom(ctx)) {
+    const owedAlerts = (
+      await passRead(ctx, "reading owed intake alerts", () =>
+        q("select item from alert_owed where claim_until is null or claim_until < now() order by at, item limit $1 for update skip locked", [OWED_ALERT_BATCH]),
+      )
+    ).rows;
+    for (const r of owedAlerts) {
+      if (!passRoom(ctx)) {
+        more = true;
+        break;
       }
-      // A create files Intake's own filing; an attach records Intake's origin as evidence on the obligation it joins.
-      const carrying = found.filter((t) => t.filings.some((f) => f.key === o.key && f.filer === "intake" && (o.op === "attach" || f.role === "owner")));
-      // An attach the core refused (its obligation closed meanwhile) is done too: nothing is left to attach to.
-      const done = o.op === "close" ? !carrying.some(isOpen) : carrying.length > 0 || (o.op === "attach" && !(await find(host, { keys: [o.onto] })).some(isOpen));
-      if (done) {
-        ops = ops.slice(1);
-        continue;
+      await q("delete from alert_owed where item = $1", [r.item]);
+      await q("update items set state = 'queued', outcome = null, decided_at = null, claim = null, claim_until = null, reader = null, reader_fence = null, next_at = now(), fails = 0 where id = $1 and state = 'decided' and outcome = 'alert'", [r.item]);
+    }
+    if (owedAlerts.length === OWED_ALERT_BATCH) more = true;
+  } else more = true;
+  let judgeMore = false;
+  if (passRoom(ctx)) {
+    const j = await judge(q, position);
+    out.push(...j.out);
+    judgeMore = j.more;
+  } else more = true;
+  let rows: Record<string, unknown>[] = [];
+  if (passRoom(ctx)) {
+    ({ rows } = await q("select id, filings, fails, position from items where state <> 'queued' and next_at <= now() order by next_at, seq limit 100 for update skip locked"));
+    for (const r of rows) {
+      if (out.length >= PASS_EFFECTS || !passRoom(ctx)) {
+        more = true;
+        break;
       }
-      if (o.op === "create") {
-        const { files, omitted } = opAttachments(o);
-        out.push({ kind: "create_task", ...(o.owner ? { owner: true as const } : { agent: o.agent ?? AGENT }), title: o.title, body: o.body, markers: o.markers, key: o.key, dedupe_closed: true, evidence: o.evidence, ...(o.labels?.length ? { labels: o.labels } : {}), ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
-      } else if (o.op === "attach") {
-        const { files, omitted } = opAttachments(o);
-        out.push({ kind: "create_task", owner: true, title: o.title, body: "", key: o.key, attach: o.onto, evidence: o.evidence, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
-      } else out.push({ kind: "close_keyed", key: o.key, body: o.why });
-      break;
+      let ops = Array.isArray(r.filings) ? r.filings.filter(isOp) : [];
+      const keys = ops.flatMap((o) => (o.op === "note" ? [] : [o.key]));
+      const found = await passRead(ctx, "reading intake's tasks", () => find(host, { keys }));
+      while (ops[0]) {
+        const o: Op = ops[0];
+        if (o.op === "note") {
+          const { files, omitted } = opAttachments(o);
+          // A note names its item's source event, so it carries that message's request policy onto the task.
+          out.push({ kind: "comment", task: o.task, body: o.body, open_only: true, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(typeof r.position === "string" ? { of: [r.position] } : {}) });
+          // The refusal, if the task closed meanwhile, echoes this pass's position, not the item's: the item records both.
+          await q("update items set hint = coalesce(hint, '{}'::jsonb) || jsonb_build_object('noted', $2::text) where id = $1", [r.id, `${position}:${o.task}`]);
+          ops = ops.slice(1);
+          continue;
+        }
+        // A create files Intake's own filing; an attach records Intake's origin as evidence on the obligation it joins.
+        const carrying = found.filter((t) => t.filings.some((f) => f.key === o.key && f.filer === "intake" && (o.op === "attach" || f.role === "owner")));
+        // An attach the core refused (its obligation closed meanwhile) is done too: nothing is left to attach to.
+        const done = o.op === "close" ? !carrying.some(isOpen) : carrying.length > 0 || (o.op === "attach" && !(await passRead(ctx, "reading the attached task", () => find(host, { keys: [o.onto] }))).some(isOpen));
+        if (done) {
+          ops = ops.slice(1);
+          continue;
+        }
+        if (o.op === "create") {
+          const { files, omitted } = opAttachments(o);
+          out.push({ kind: "create_task", ...(o.owner ? { owner: true as const } : { agent: o.agent ?? AGENT }), title: o.title, body: o.body, markers: o.markers, key: o.key, dedupe_closed: true, evidence: o.evidence, ...(o.labels?.length ? { labels: o.labels } : {}), ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
+        } else if (o.op === "attach") {
+          const { files, omitted } = opAttachments(o);
+          out.push({ kind: "create_task", owner: true, title: o.title, body: "", key: o.key, attach: o.onto, evidence: o.evidence, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
+        } else out.push({ kind: "close_keyed", key: o.key, body: o.why });
+        break;
+      }
+      const fails = Number(r.fails) || 0;
+      if (ops.length) {
+        await q("update items set filings = $2, fails = $3, next_at = now() + make_interval(mins => $4) where id = $1", [r.id, JSON.stringify(ops), fails + 1, backoffMin(fails)]);
+        again ||= backoffMin(fails) === 0;
+      } else await q("update items set filings = '[]', fails = 0, next_at = null where id = $1", [r.id]);
     }
-    const fails = Number(r.fails) || 0;
-    if (ops.length) {
-      await q("update items set filings = $2, fails = $3, next_at = now() + make_interval(mins => $4) where id = $1", [r.id, JSON.stringify(ops), fails + 1, backoffMin(fails)]);
-      again ||= backoffMin(fails) === 0;
-    }
-    else await q("update items set filings = '[]', fails = 0, next_at = null where id = $1", [r.id]);
-  }
+  } else more = true;
   // What asked for the agents on a closed task's conversation (`onTask` recorded each), cleared by the source's own call, as the call it acts with the closing event's authority.
-  const clears = (await q("select seq, source, connection, thread_id, account from label_clears order by seq limit $1 for update skip locked", [Math.max(PASS_EFFECTS - out.length, 0)])).rows;
-  const decls = clears.length ? await sourceDecls(host) : [];
-  for (const c of clears) {
-    await q("delete from label_clears where seq = $1", [c.seq]);
-    const src = decls.find((d) => d.connection === c.connection && d.clear);
-    if (!src?.clear) continue;
-    // Open work on the thread may have come since the close (a reopened task, another filing): the label stays for it.
-    if ((await find(host, { markers: [`source:${src.prefix}:${String(c.thread_id)}`] })).some((t) => isOpen(t) && ownFilings(t).length > 0)) continue;
-    const args = Object.fromEntries(Object.entries(src.clear.args).flatMap(([k, v]) => (v === "{thread}" ? [[k, String(c.thread_id)]] : v === "{account}" ? (typeof c.account === "string" ? [[k, c.account]] : []) : [[k, v]])));
-    out.push({ kind: "call", connection: src.connection, tool: src.clear.tool, args, of: [String(c.source)] });
-  }
+  let clears: Record<string, unknown>[] = [];
+  if (passRoom(ctx)) {
+    clears = (await q("select seq, source, connection, thread_id, account from label_clears order by seq limit $1 for update skip locked", [Math.max(PASS_EFFECTS - out.length, 0)])).rows;
+    const decls = clears.length ? await passRead(ctx, "reading intake's sources", () => sourceDecls(host)) : [];
+    for (const c of clears) {
+      if (!passRoom(ctx)) {
+        more = true;
+        break;
+      }
+      await q("delete from label_clears where seq = $1", [c.seq]);
+      const src = decls.find((d) => d.connection === c.connection && d.clear);
+      if (!src?.clear) continue;
+      // Open work on the thread may have come since the close (a reopened task, another filing): the label stays for it.
+      if ((await passRead(ctx, "reading the thread's tasks", () => find(host, { markers: [`source:${src.prefix}:${String(c.thread_id)}`] }))).some((t) => isOpen(t) && ownFilings(t).length > 0)) continue;
+      const args = Object.fromEntries(Object.entries(src.clear.args).flatMap(([k, v]) => (v === "{thread}" ? [[k, String(c.thread_id)]] : v === "{account}" ? (typeof c.account === "string" ? [[k, c.account]] : []) : [[k, v]])));
+      out.push({ kind: "call", connection: src.connection, tool: src.clear.tool, args, of: [String(c.source)] });
+    }
+  } else more = true;
   if (clears.length) again ||= (await q("select 1 from label_clears limit 1")).rowCount === 1;
   // More due than one pass returns, or an ask to read back at once: the next pass is asked for now rather than at the next tick.
-  if (again || j.more || (rows.length && (out.length >= PASS_EFFECTS || rows.length === 100) && (await q("select 1 from items where state <> 'queued' and next_at <= now() limit 1")).rowCount)) out.push({ kind: "emit", event: DUE, body: {} });
+  if (again || judgeMore || more || (rows.length && (out.length >= PASS_EFFECTS || rows.length === 100) && (await q("select 1 from items where state <> 'queued' and next_at <= now() limit 1")).rowCount)) out.push({ kind: "emit", event: DUE, body: {} });
   return out;
 }
 
@@ -501,6 +590,34 @@ async function noteRefused(q: Query, host: HostApi["host"], e: Delivered): Promi
   return rowCount ? [{ kind: "emit", event: DUE, body: {} }] : [];
 }
 
+type AlertResult = { state: "sent" | "quiet" } | { state: "refused"; why: string };
+
+/**
+ * The alert for an `alert` outcome, sent by code and keyed by the item's source conversation (never a key the model
+ * built): one an hour per conversation. A later message in that hour that the agent did not mark as changing the ask is
+ * quiet and sends nothing; the agent judges the thread's later messages. Each alert's key names its item, so a retry of
+ * one is one notice and two alerts of one conversation are two. A send the kernel refuses comes back as its reason.
+ */
+export async function alert(q: Query, ctx: HostApi, a: { item: string; conv: string; ev: Ev; text: string; changed: boolean }): Promise<AlertResult> {
+  await q("select pg_advisory_xact_lock(hashtext($1))", [`intake.alert:${a.conv}`]);
+  const last = (await q("select at from alerts where conv = $1", [a.conv])).rows[0];
+  const at = last?.at instanceof Date ? last.at.getTime() : Date.parse(String(last?.at ?? ""));
+  if (last && !a.changed && Date.now() - at < ALERT_WINDOW_MS) {
+    await q("delete from alert_owed where item = $1", [a.item]);
+    return { state: "quiet" };
+  }
+  // An item id carries its connection and the source's own id and can run past a notice key's 200 characters: the key is the item's hash.
+  const key = `alert:${createHash("sha256").update(a.item).digest("hex").slice(0, 32)}`;
+  try {
+    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, { key, kind: "alert", dedupe_key: key });
+  } catch (e) {
+    return { state: "refused", why: e instanceof Error ? e.message : String(e) };
+  }
+  await q("delete from alert_owed where item = $1", [a.item]);
+  await q("insert into alerts (conv, item) values ($1, $2) on conflict (conv) do update set item = excluded.item, at = now()", [a.conv, a.item]);
+  return { state: "sent" };
+}
+
 const KINDS = new Set(["enqueue", "create_task", "comment", "close_keyed", "emit", "call"]);
 /** A delivery's stored effects, as the kernel validated them when they were first returned. */
 const stored = (effects: unknown): Effect[] => (Array.isArray(effects) ? effects.filter((o): o is Effect => isMap(o) && typeof o.kind === "string" && KINDS.has(o.kind)) : []);
@@ -508,15 +625,74 @@ const stored = (effects: unknown): Effect[] => (Array.isArray(effects) ? effects
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
   if (handler !== "batch" && handler !== "on_task" && handler !== "work") throw new Error(`intake has no subscriber ${handler}`);
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  const host = ctx.host;
   // One dispatcher pass a batch, at its first wake (a retried batch keeps its position, so it replays the same answer).
   const wake = handler === "work" ? events.find((e) => e.kind === DUE || e.kind === TICK || e.kind === DECIDED)?.position : undefined;
   const tag = (position: string, out: Out[]): Effect[] => out.map((o) => ({ position, ...o }));
   if (handler === "work") {
-    return deliverEach(ctx, events, stored, async (e, { query: q }) => tag(e.position, e.kind === NOTE_OUTCOME ? await noteRefused(q, host, e) : e.position === wake ? await work(q, host, e.position) : []), EVENT_BUDGET_MS, handler);
+    try {
+      return await deliverEach(
+        ctx,
+        events,
+        stored,
+        async (e, { query: q }) =>
+          tag(
+            e.position,
+            e.kind === NOTE_OUTCOME
+              ? await passRead(ctx, "reading the closed task", () => noteRefused(q, ctx.host, e))
+              : e.position === wake
+                ? await work(q, ctx, e.position)
+                : [],
+          ),
+        EVENT_BUDGET_MS,
+        handler,
+      );
+    } catch (err) {
+      if (isPassCut(err)) throw new RetryAt("intake: the work pass ran out of room; it runs again shortly", Date.now() + 1_000);
+      throw err;
+    }
   }
-  // The directory covers each item's connection, and for an owner's reassignment, the connection of the task's sender.
-  const conns = handler === "batch" ? events.flatMap((e) => itemOf(e)?.connection ?? []) : await taskConnections(host, events);
-  const b = await base(ctx, ctx.db.query, conns);
-  return deliverBatch(ctx, events, stored, async (e, { query: q }) => tag(e.position, handler === "batch" ? await onItem(q, host, b, e) : await onTask(q, host, b, e)), handler);
+  // Database work only: the event is queued in the module's own schema, keyed by its position, for the work pass.
+  return deliverBatch(
+    ctx,
+    events,
+    stored,
+    async (e, { query: q }) => {
+      if (handler === "batch") {
+        const ev = itemOf(e);
+        if (!ev || ev.connection === "intake") return [];
+        const object = objectOf(ev);
+        if (ev.held) {
+          await q("insert into processed (object, action) values ($1, 'held') on conflict do nothing", [object]);
+          return [];
+        }
+        if (e.released === true) await q("delete from processed where object = $1 and action = 'held'", [object]);
+        if ((await q("select 1 from processed where object = $1", [object])).rowCount) return [];
+        if (ev.revision || ev.deleted) {
+          await q("update items set state = 'dropped', claim = null, claim_until = null, reader = null, next_at = null where state = 'queued' and id <> $1 and ev->>'connection' = $2 and coalesce(ev->>'object', ev->>'id') = $3", [itemId(ev), ev.connection, ev.object ?? ev.id]);
+        }
+        if (ev.deleted) {
+          const target = ev.object ?? ev.id;
+          // Retire earlier queued copies of this message, and mark its own object so a later delivery is not judged.
+          await q(
+            "delete from inbox where handler = 'batch' and event->>'connection' = $1 and event->'body'->>'id' = $2 and position::bigint < $3::bigint",
+            [ev.connection, target, e.position],
+          );
+          await q("insert into processed (object, action) values ($1, 'deleted'), ($2, 'deleted') on conflict (object) do nothing", [object, `${ev.connection}:${target}`]);
+          return [];
+        }
+        const added = await q("insert into inbox (position, handler, event) values ($1, $2, $3) on conflict (position) do nothing", [e.position, handler, JSON.stringify(e)]);
+        return added.rowCount ? [{ position: e.position, kind: "emit", event: DUE, body: {} }] : [];
+      }
+      if (!e.taskId) return [];
+      if (e.kind === "task.owner_replied" && !(isMap(e.body) && e.body.module === "intake")) return [];
+      if (e.kind === "task.assigned") {
+        const owner = isMap(e.actor) && (e.actor.kind === "owner" || e.actor.kind === "user");
+        const to = isMap(e.body) && typeof e.body.to === "string" ? e.body.to : undefined;
+        if (!owner || !to || to === "owner") return [];
+      }
+      const added = await q("insert into inbox (position, handler, event) values ($1, $2, $3) on conflict (position) do nothing", [e.position, handler, JSON.stringify(e)]);
+      return added.rowCount ? [{ position: e.position, kind: "emit", event: DUE, body: {} }] : [];
+    },
+    handler,
+  );
 }

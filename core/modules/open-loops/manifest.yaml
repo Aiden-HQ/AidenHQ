@@ -19,6 +19,9 @@ connections:
       loops_due: { none: "reads the conversations the loops came from and records what was found; nothing leaves the workspace" }
       loop_decide: { none: "records the judgment on a loop in Open Loops' own store; nothing leaves the workspace" }
 migrations: true
+# Event receipts: the log keeps 14 days, so receipts age out after 21.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 worker: { entry: src/worker.ts }
 # `loops_due` reads each loop's conversation through the connection's own read tool, as the calling agent.
 calls:
