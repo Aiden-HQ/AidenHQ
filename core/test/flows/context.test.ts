@@ -6,7 +6,7 @@ import { SandboxId, WorkspaceId, AgentId, AttemptId, PromptApplies, type Actor, 
 import { cap } from "../../src/loop/index.ts";
 import { loadSkills } from "../../src/modhost/index.ts";
 import { recordPolicy, scopeOf } from "../../src/policy/index.ts";
-import { block, comment, createTask, enqueue, itemOwner, resumeWait, retry } from "../../src/work/index.ts";
+import { block, close, comment, createTask, enqueue, itemOwner, resumeWait, retry } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -237,6 +237,166 @@ test("an unblocked wake is not dropped by the closing run's bound request policy
     { sender: { kind: "system" }, tools: null, policy_id: null, body: { kind: "unblocked", last: number } },
   ]);
   expect(w.served(waiter).at(-1)).toContain("core__task_get");
+});
+
+test("an unblocked wake keeps the tool restriction of the run that blocked", async () => {
+  await start();
+  const waiter = await w.agent("waiter");
+  const closer = await w.agent("closer");
+  await tool("slack", "read");
+  await tool("slack", "post", { access: "write" });
+  await grant(waiter, "slack", "read");
+  await grant(waiter, "slack", "post");
+  w.replyAs(waiter, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("first") });
+  const waiting = await w.task(waiter, { title: "waiting" });
+  await w.settled(waiting);
+  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", hold: true }));
+  const number = Number((await w.q("select number from core.tasks where id = $1", [blocker]))[0]?.number);
+  w.replyAs(
+    waiter,
+    { events: calls(fnCall("b1", "core__task_block", JSON.stringify({ blocked_by: [number] }))) },
+    { events: answer("blocked") },
+    { events: calls(fnCall("r1", "slack__read", "{}")) },
+    { events: answer("resumed") },
+  );
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: waiter,
+      task: waiting,
+      key: "scoped",
+      tools: ["core.task_block", "slack.read"],
+      input: { sender: w.owner, authority: "owner", body: { kind: "comment", body: "scoped work" } },
+    }),
+  );
+  await w.settled(waiting, 2);
+  expect(await w.q("select tools, policy_id, ask_id from core.task_blockers where task_id = $1 and blocker_id = $2", [waiting, blocker])).toEqual([
+    { tools: ["core.task_block", "slack.read"], policy_id: null, ask_id: null },
+  ]);
+  // The closer has a full scope; the wake keeps the blocking run's narrower one.
+  w.replyAs(closer, { events: calls(fnCall("c1", "core__task_close", JSON.stringify({ status: "done" }))) }, { events: answer("Done.") });
+  await w.tx((x) => comment(x, blocker, { body: "close it", by: w.owner }));
+  await w.settled(blocker);
+  await w.settled(waiting, 3);
+  expect(await w.q("select sender, tools, policy_id, body->>'kind' as kind from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
+    { sender: { kind: "system" }, tools: ["core.task_block", "slack.read"], policy_id: null, kind: "unblocked" },
+  ]);
+  const served = w.served(waiter);
+  expect(served).toHaveLength(3);
+  expect(served[2]).toContain("core__task_block");
+  expect(served[2]).toContain("slack__read");
+  expect(served[2]).not.toContain("slack__post");
+  expect(served[2]).not.toContain("core__task_get");
+  expect(new Set(served[2])).toEqual(new Set(served[1]));
+});
+
+test("an unblocked wake keeps the background policy of the run that blocked", async () => {
+  await start();
+  const waiter = await w.agent("waiter");
+  const closer = await w.agent("closer");
+  await tool("svc", "peek");
+  await w.q("update core.tools set egress = true where workspace_id = $1 and connection = 'svc' and tool = 'peek'", [w.ws]);
+  await grant(waiter, "svc", "peek");
+  const bg = await w.tx((x) =>
+    recordPolicy(x.tx, x.ws, {
+      kind: "background",
+      provenance: "note",
+      principal: { subject: { issuer: "slack:T1", id: "U1" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null },
+      agent: waiter,
+      offer: null,
+      uses: [],
+      gate: "none",
+      context: "conversation",
+      conversation: "slack|T1|C1|",
+      budget: { sender: "slack:T1:U1", conversation: null },
+    }),
+  );
+  w.replyAs(waiter, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("first") });
+  const waiting = await w.task(waiter, { title: "waiting" });
+  await w.settled(waiting);
+  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", hold: true }));
+  const number = Number((await w.q("select number from core.tasks where id = $1", [blocker]))[0]?.number);
+  w.replyAs(
+    waiter,
+    { events: calls(fnCall("b1", "core__task_block", JSON.stringify({ blocked_by: [number] }))) },
+    { events: answer("blocked") },
+    { events: calls(fnCall("w1", "svc__peek", "{}")) },
+    { events: answer("resumed") },
+  );
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: waiter,
+      task: waiting,
+      key: "outsider",
+      provenance: { policy: bg.id, ask: null },
+      input: { sender: { kind: "system" }, authority: "external", body: { kind: "comment", body: "outsider work" } },
+    }),
+  );
+  await w.settled(waiting, 2);
+  expect(await w.q("select tools, policy_id, ask_id from core.task_blockers where task_id = $1 and blocker_id = $2", [waiting, blocker])).toEqual([
+    { tools: null, policy_id: bg.id, ask_id: null },
+  ]);
+  // The blocker closes from an unbound run; the wake stays under the blocking run's background policy.
+  w.replyAs(closer, { events: calls(fnCall("c1", "core__task_close", JSON.stringify({ status: "done" }))) }, { events: answer("Done.") });
+  await w.tx((x) => comment(x, blocker, { body: "close it", by: w.owner }));
+  await w.settled(blocker);
+  await w.settled(waiting, 3);
+  expect(await w.q("select sender, tools, policy_id, body->>'kind' as kind from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
+    { sender: { kind: "system" }, tools: null, policy_id: bg.id, kind: "unblocked" },
+  ]);
+  expect(await w.q("select policy_id from core.attempts where task_id = $1 order by started_at", [waiting])).toEqual([{ policy_id: null }, { policy_id: bg.id }, { policy_id: bg.id }]);
+  const egress = w.calls(waiter).filter((c) => c.name === "svc__peek");
+  expect(egress).toHaveLength(1);
+  expect(egress[0]?.isError).toBe(true);
+  expect(egress[0]?.text).toContain("background_silent");
+});
+
+test("multiple blockers share the blocking run's scope on the unblocked wake", async () => {
+  await start();
+  const waiter = await w.agent("waiter");
+  const closer = await w.agent("closer");
+  await tool("slack", "read");
+  await tool("slack", "post", { access: "write" });
+  await grant(waiter, "slack", "read");
+  await grant(waiter, "slack", "post");
+  w.replyAs(waiter, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("first") });
+  const waiting = await w.task(waiter, { title: "waiting" });
+  await w.settled(waiting);
+  const blocker = (title: string) => w.tx((x) => createTask(x, { title, assignee: { agent: closer }, by: w.owner, authority: "owner", hold: true }));
+  const [b1, b2] = [await blocker("blocker 1"), await blocker("blocker 2")];
+  const numbers = await Promise.all([b1, b2].map(async (id) => Number((await w.q("select number from core.tasks where id = $1", [id]))[0]?.number)));
+  w.replyAs(
+    waiter,
+    { events: calls(fnCall("b1", "core__task_block", JSON.stringify({ blocked_by: numbers }))) },
+    { events: answer("blocked") },
+    { events: calls(fnCall("r1", "slack__read", "{}")) },
+    { events: answer("resumed") },
+  );
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: waiter,
+      task: waiting,
+      key: "scoped",
+      tools: ["core.task_block", "slack.read"],
+      input: { sender: w.owner, authority: "owner", body: { kind: "comment", body: "scoped work" } },
+    }),
+  );
+  await w.settled(waiting, 2);
+  expect(await w.q("select tools, policy_id from core.task_blockers where task_id = $1", [waiting])).toEqual([
+    { tools: ["core.task_block", "slack.read"], policy_id: null },
+    { tools: ["core.task_block", "slack.read"], policy_id: null },
+  ]);
+  await w.tx((x) => close(x, b1, "done", w.owner));
+  expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([]);
+  expect(await w.attempts(waiting)).toHaveLength(2);
+  await w.tx((x) => close(x, b2, "done", w.owner));
+  await w.settled(waiting, 3);
+  expect(await w.q("select tools, policy_id, body->>'kind' as kind from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
+    { tools: ["core.task_block", "slack.read"], policy_id: null, kind: "unblocked" },
+  ]);
+  const served = w.served(waiter).at(-1);
+  expect(served).toContain("core__task_block");
+  expect(served).toContain("slack__read");
+  expect(served).not.toContain("slack__post");
 });
 
 test("injected connector text gains nothing: it is fenced as data and its write is refused for want of the owner's authority", async () => {

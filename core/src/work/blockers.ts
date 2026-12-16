@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { TaskId, refuse, type Actor, type Authority, type Refusal } from "../kinds/index.ts";
 import { lockHead } from "../events/index.ts";
-import { emit, ownerWaitStarts, type W } from "./tasks.ts";
+import { policyOfActor } from "../policy/index.ts";
+import { emit, ownerWaitStarts, scopeOfActor, type W } from "./tasks.ts";
 import { lockBlockers } from "../store/index.ts";
 
 // First-class blockers: a task waits on other open tasks and resumes by itself once the last of them closes. A row lives
@@ -34,12 +35,15 @@ export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor:
     [w.ws, want, task],
   );
   if (cycle.rowCount) return refuse("cycle", "one of those tasks already waits on this one");
+  // The waiting run's context rides the edge: an unblocked wake continues that run, never the run that closes the blocker.
+  const tools = await scopeOfActor(w, by.actor);
+  const prov = await policyOfActor(w, by.actor);
   // The event head before any edge, the order a close takes them (its event, then its edges).
   await lockHead(w.tx, w.ws);
   for (const id of want)
     await w.tx.query(
-      "insert into core.task_blockers (workspace_id, task_id, blocker_id, authority) values ($1, $2, $3, $4) on conflict (workspace_id, task_id, blocker_id) do update set authority = case when excluded.authority = 'external' then 'external' else core.task_blockers.authority end",
-      [w.ws, task, id, by.authority],
+      "insert into core.task_blockers (workspace_id, task_id, blocker_id, authority, tools, policy_id, ask_id) values ($1, $2, $3, $4, $5, $6, $7) on conflict (workspace_id, task_id, blocker_id) do update set authority = case when excluded.authority = 'external' then 'external' else core.task_blockers.authority end",
+      [w.ws, task, id, by.authority, tools, prov.policy, prov.ask],
     );
   // The whole wait resumes with the least authority any of its blocks had, whatever order its blockers close in.
   await w.tx.query(
