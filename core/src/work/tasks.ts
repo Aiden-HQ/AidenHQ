@@ -401,6 +401,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
     case "owner_replied":
       await emit(w, "task.owner_replied", {
         task,
+        ...(actor ? { actor } : {}),
         body: { task, module: fx.module, ...(fx.comment ? { comment: fx.comment } : {}), ...(await filingFacts(w, task)) },
         ...(fx.comment ? { sourceId: `task.owner_replied:${fx.comment}` } : {}),
       });

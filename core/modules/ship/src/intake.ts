@@ -1,7 +1,6 @@
 // Ship's event intake: the change feed's events, the core's task events and the feed's snapshots, each turned into Ship's rows. Database
-// work only (the kernel refuses any other host call from an event delivery, and any call returned): an event whose handling reads
-// GitHub (an opening, a hand-off) is kept as an intent in `pending` with its PR's later events, and the PR is made due for the work
-// pass (work.ts), which reads.
+// work only, no settings read: a PR Ship holds and any event that could adopt one are kept as intents in `pending` in log order, and
+// the PR is made due for the work pass (work.ts), which reads the settings and GitHub.
 //   hand-off   a member's `ship` label or `/ship` comment adopts a PR (a new generation); the stop label, a draft or a close
 //              stops it; the fleet's own task PRs and Dependabot's (by the repo's setting) are adopted when opened. A fork's
 //              PR is adopted only where its author lets maintainers push.
@@ -167,22 +166,8 @@ export async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: 
   ];
 }
 
-/** Whether handling this event reads GitHub: it is then kept as an intent for the PR's work, never read in the event path. */
-function reads(e: Ev, s: Settings | null): boolean {
-  if (e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" || (e.kind === "codehost.pr_changed" && e.data.change === "opened")) return true;
-  if (!s?.enabled) return false;
-  if (e.kind === "pull_request.labeled" || e.kind === "pull_request.unlabeled") return e.data.label === "ship";
-  return e.kind === "issue_comment.created" && SHIP_COMMAND.test(e.text.split("\n")[0] ?? "");
-}
-
-
 /** The reads a PR's intents make in the work pass (work.ts `readsOf`); the event path makes none. */
 export type Reads = { facts: () => Promise<Facts>; member: (login: string) => Promise<boolean> };
-/** The event path's reads: none (an event that would read is an intent, `reads`). */
-const NO_READS: Reads = {
-  facts: () => Promise.reject(new Error("the event path reads nothing")),
-  member: () => Promise.reject(new Error("the event path reads nothing")),
-};
 
 /** One PR's part of a change-feed event. Its own changes are made here; its round is the work pass's (the PR is made due). */
 export async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?: string): Promise<Effect[]> {
@@ -371,7 +356,26 @@ async function dueAll(q: Query, rows: Record<string, unknown>[]): Promise<Effect
   return [];
 }
 
-export async function onGithub(q: Query, raw: unknown, cfg: Cfg): Promise<Effect[]> {
+/** Whether an event can adopt or hand off a PR Ship does not hold yet; every such event waits for the work pass's settings. */
+function mayAdopt(e: Ev): boolean {
+  if (e.kind === "pull_request.opened" || e.kind === "pull_request.reopened") return true;
+  if (e.kind === "codehost.pr_changed" && e.data.change === "opened") return true;
+  if (e.kind === "pull_request.labeled") return e.data.label === "ship";
+  return e.kind === "issue_comment.created" && SHIP_COMMAND.test(e.text.split("\n")[0] ?? "");
+}
+
+/** Whether an event waits for Ship to resume while it is paused: an adoption, a hand-off or a hand-back. Stops, drafts,
+ *  closes and reopens still land while paused, so a resume starts from the PR as it is. */
+export function holdsWhilePaused(e: Ev): boolean {
+  if (e.kind === "pull_request.opened" || e.kind === "pull_request.reopened") return true;
+  if (e.kind === "codehost.pr_changed" && e.data.change === "opened") return true;
+  if ((e.kind === "pull_request.labeled" || e.kind === "pull_request.unlabeled") && e.data.label === "ship") return true;
+  return e.kind === "issue_comment.created" && SHIP_COMMAND.test(e.text.split("\n")[0] ?? "");
+}
+
+/** The change feed's PR events: database work only, no settings read. A PR Ship holds, and any event that could adopt one, is kept
+ *  in `pending` and made due for the work pass, which reads the settings before acting; other events only update the quiet watch. */
+export async function onGithub(q: Query, raw: unknown): Promise<Effect[]> {
   const e = parseEvent(raw);
   if (!e) return [];
   // The default branch moved (the feed's push: a merge, anyone's push): GitHub's refusal of the repo's longest-waiting PR may have
@@ -390,19 +394,21 @@ export async function onGithub(q: Query, raw: unknown, cfg: Cfg): Promise<Effect
     }
     return [];
   }
-  const s = cfg.of(e.repo);
-  const out: Effect[] = [];
-  for (const n of prsOf(e)) {
-    const repo = e.repo.toLowerCase();
-    // An event that reads is an intent for the PR's work, and so is every later event of its PR, so each PR's events keep their order.
-    if (reads(e, s) || (await q("select 1 from pending where repo = $1 and number = $2 limit 1", [repo, n])).rowCount > 0) {
-      await q("insert into pending (position, repo, number, body) values ($1, $2, $3, $4) on conflict do nothing", [e.position, repo, n, JSON.stringify(raw)]);
+  const repo = e.repo.toLowerCase();
+  const numbers = prsOf(e);
+  if (!numbers.length) return [];
+  const adopted = new Set((await q("select number from adoptions where repo = $1 and number = any($2::int[]) union select number from pending where repo = $1 and number = any($2::int[])", [repo, numbers])).rows.map((r) => Number(r.number)));
+  const waits = mayAdopt(e);
+  for (const n of numbers) {
+    if (adopted.has(n) || waits) {
+      // The event is an intent for the PR's work, so each PR's events keep their order in the work pass.
+      await q("insert into pending (position, repo, number, body, held) values ($1, $2, $3, $4, $5) on conflict do nothing", [e.position, repo, n, JSON.stringify(raw), holdsWhilePaused(e)]);
       await due(q, repo, n, true);
       continue;
     }
-    out.push(...(await onPr(q, NO_READS, e, n, cfg)));
+    await watch(q, e, n, false);
   }
-  return out;
+  return [];
 }
 
 const Snapshot = z.object({

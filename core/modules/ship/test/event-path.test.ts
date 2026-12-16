@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { z } from "@aidenhq/core-sdk";
 import { sharedWorld } from "../../../test/shared-world.ts";
+import { strictModuleApi } from "../../../test/module-strict.ts";
+import { until } from "../../../test/until.ts";
+import { handle } from "../src/worker.ts";
 import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // The event path is database work only: a burst of change-feed events across many adopted PRs reads nothing from GitHub and makes
@@ -208,22 +211,75 @@ test("an opening that waits while Ship is paused is adopted once Ship resumes", 
   expect((await h.db.owner.pool.query("select state, via from mod_ship.adoptions where number = 600")).rows).toEqual([{ state: "active", via: "task" }]);
 });
 
-test("a paused Ship or a repo it no longer works asks for no work pass", async () => {
+test("a paused Ship's pass leaves its intent waiting; a repo it no longer works drops it without adopting", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
   const opened = (n: number, position: number) => ({ position: String(position), source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: n, head: "h1" } } });
   await h.setting("ship_paused", true);
   const paused = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(610, 71_500)] }, 30_000, {});
   if (!("ok" in paused)) throw new Error(paused.why);
-  expect(emits(paused.value)).toBe(0);
-  // The opening waits as an intent (the resume's own pass works it).
+  // The event path only queues the opening and asks for the pass, which applies the kill switch.
+  expect(emits(paused.value)).toBe(1);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 610")).rows[0]?.n).toBe(1);
+  const held = await due(h, 71_501);
+  if (!("ok" in held)) throw new Error(held.why);
+  expect(emits(held.value)).toBe(0);
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 610")).rows[0]?.n).toBe(1);
   await h.setting("ship_paused", false);
+  await due(h, 71_502);
+  expect((await h.db.owner.pool.query("select state, via from mod_ship.adoptions where number = 610")).rows).toEqual([{ state: "active", via: "task" }]);
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false } } });
-  const disabled = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(611, 71_501)] }, 30_000, {});
+  const disabled = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(611, 71_503)] }, 30_000, {});
   if (!("ok" in disabled)) throw new Error(disabled.why);
-  expect(emits(disabled.value)).toBe(0);
-  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 611")).rows[0]?.n).toBe(1);
+  expect(emits(disabled.value)).toBe(1);
+  await due(h, 71_504);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 611")).rows[0]?.n).toBe(0);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where number = 611")).rows[0]?.n).toBe(0);
+});
+
+test("a paused PR's later close drains behind a held hand-off, ending its fixes and dropping the hand-off", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 620, 'active', 'label', 'h1')", [REPO]);
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, run) values ('ship:fix:620', $1, 620, 'h1', 1, 'idle')", [REPO]);
+  await h.setting("ship_paused", true);
+  const handoff = { position: "72001", source: "github", kind: "pull_request.labeled", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { number: 620, label: "ship", actor: "maya" } } };
+  const closed = { position: "72002", source: "github", kind: "pull_request.closed", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { number: 620, merged: false } } };
+  const fed = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [handoff, closed] }, 30_000, {});
+  if (!("ok" in fed)) throw new Error(fed.why);
+  const r = await due(h, 72_100);
+  if (!("ok" in r)) throw new Error(r.why);
+  expect((await h.db.owner.pool.query("select state, generation from mod_ship.adoptions where number = 620")).rows).toEqual([{ state: "closed", generation: 1 }]);
+  expect((await h.db.owner.pool.query("select run from mod_ship.fixes where number = 620")).rows).toEqual([{ run: "ended" }]);
+  expect((await h.db.owner.pool.query("select position from mod_ship.pending where number = 620")).rows).toEqual([]);
+  // Resuming does not re-adopt it: the closed PR's held hand-off was dropped with the close.
+  await h.setting("ship_paused", false);
+  await due(h, 72_101);
+  expect((await h.db.owner.pool.query("select state, generation from mod_ship.adoptions where number = 620")).rows).toEqual([{ state: "closed", generation: 1 }]);
+});
+
+test("a paused PR's later stop drains behind a held hand-off, which stays queued but does not adopt on resume", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 630, 'active', 'label', 'h1')", [REPO]);
+  await h.setting("ship_paused", true);
+  const handoff = { position: "73001", source: "github", kind: "pull_request.labeled", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { number: 630, label: "ship", actor: "maya" } } };
+  const stop = { position: "73002", source: "github", kind: "pull_request.labeled", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { number: 630, label: "ship:stop", actor: "maya" } } };
+  const fed = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [handoff, stop] }, 30_000, {});
+  if (!("ok" in fed)) throw new Error(fed.why);
+  const r = await due(h, 73_100);
+  if (!("ok" in r)) throw new Error(r.why);
+  expect((await h.db.owner.pool.query("select state from mod_ship.adoptions where number = 630")).rows).toEqual([{ state: "stopped" }]);
+  expect((await h.db.owner.pool.query("select position from mod_ship.pending where number = 630")).rows).toEqual([{ position: "73001" }]);
+  // On resume the held hand-off checks the stop and adopts nothing; the PR stays stopped.
+  await h.setting("ship_paused", false);
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 }, labels: ["ship:stop"] });
+  const resumed = await due(h, 73_101);
+  if (!("ok" in resumed)) throw new Error(resumed.why);
+  expect((await h.db.owner.pool.query("select state, generation from mod_ship.adoptions where number = 630")).rows).toEqual([{ state: "stopped", generation: 1 }]);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 630")).rows[0]?.n).toBe(0);
 });
 
 test("a PR whose work the database refuses is rolled back alone and backs off, never dropped, while the next PR completes", async () => {
@@ -513,4 +569,63 @@ test("an event of a PR backing off wakes no pass, and an event of a due PR still
   const live = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [event("83002", 831)] }, 30_000, {});
   if (!("ok" in live)) throw new Error(live.why);
   expect(emits(live.value)).toBe(1);
+});
+
+test("ship's event handlers make no host calls: they write ship's rows and ask for the work pass", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  const { ctx, hostCalls } = strictModuleApi(h, "ship", 5_000);
+  const opened = { position: "990001", source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: 990, head: "h1" } } };
+  const fromGithub = await handle("on_github", { events: [opened] }, ctx);
+  expect(fromGithub).toContainEqual({ position: "990001", kind: "emit", event: "ship.due", body: {} });
+  const snapshot = { position: "990002", source: "github", kind: "github.pr_state", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { v: 1, reason: "change", fingerprint: "f", at: new Date().toISOString(), default_branch: "main", default_tip: "b1", prs: [] } } };
+  expect(await handle("on_state", { events: [snapshot] }, ctx)).toEqual([{ position: "990002", kind: "emit", event: "ship.due", body: {} }]);
+  const created = { position: "990003", kind: "task.created", taskId: "t-990", body: { number: 1, markers: ["ship:fix:acme/api#990:h1:g1:review"] } };
+  expect(await handle("on_task", { events: [created] }, ctx)).toEqual([{ position: "990003", kind: "emit", event: "ship.due", body: {} }]);
+  expect(hostCalls).toEqual([]);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 990")).rows[0]?.n).toBe(1);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.due where number = 990")).rows[0]?.n).toBe(1);
+});
+
+test("an event after a pending adoption keeps its place behind it", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
+  const opened = { position: "992001", source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: 992, head: "h1" } } };
+  const draft = { position: "992002", source: "github", kind: "pull_request.converted_to_draft", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { number: 992, head: "h1" } } };
+  const a = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened] }, 30_000, {});
+  if (!("ok" in a)) throw new Error(a.why);
+  const b = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [draft] }, 30_000, {});
+  if (!("ok" in b)) throw new Error(b.why);
+  expect((await h.db.owner.pool.query("select position from mod_ship.pending where number = 992 order by position")).rows).toEqual([{ position: "992001" }, { position: "992002" }]);
+  await due(h, 99_201);
+  expect((await h.db.owner.pool.query("select state from mod_ship.adoptions where number = 992")).rows).toEqual([{ state: "stopped" }]);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 992")).rows[0]?.n).toBe(0);
+});
+
+test("a work pass whose database read stalls past its room stops, leaves the PR due and asks for the next pass before its deadline", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 900, 'active', 'label', 'h1')", [REPO]);
+  await dueAt(h, [900]);
+  // A row lock the work pass's transaction waits on: the slow database read after a host resume.
+  const blocker = await h.db.owner.pool.connect();
+  await blocker.query("begin");
+  await blocker.query("select 1 from mod_ship.adoptions where repo = $1 and number = 900 for update", [REPO]);
+  const started = Date.now();
+  let first: Awaited<ReturnType<typeof h.host.workers.invoke>> | undefined;
+  try {
+    first = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: "991001", source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 7_000, {});
+  } finally {
+    await blocker.query("rollback");
+    blocker.release();
+  }
+  if (!first || !("ok" in first)) throw new Error(first ? first.why : "no answer");
+  expect(Date.now() - started).toBeLessThan(7_000);
+  expect(emits(first.value)).toBe(1);
+  expect(await dueRow(h, 900)).toEqual({ tries: 0, cuts: 1, due: true });
+  expect((await h.db.owner.pool.query("select state from mod_ship.adoptions where number = 900")).rows).toEqual([{ state: "active" }]);
+  // Let the cut transaction meet its rollback before the world resets its rows.
+  await until("the cut transaction to settle", async () => (await h.db.owner.pool.query("select count(*)::int as n from pg_stat_activity where usename like 'mod_%_r_ship' and state <> 'idle'")).rows[0]?.n === 0, 5_000);
 });

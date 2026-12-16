@@ -1,7 +1,7 @@
 // Ship's worker: its tools, its push-gate answer, and its subscribers. A delivery is one event handled once, by its position
 // (`deliveries`): the rows it changes and the effects it owes commit together, so a re-delivery returns exactly what the first did.
-import { defineModule, deliverBatch, deliverOnce, EVENT_BUDGET_MS, passRoom, RetryAt, z, type HostApi } from "@aidenhq/core-sdk";
-import { DUE_PRS, onTick } from "./duties.ts";
+import { defineModule, deliverBatch, deliverOnce, EVENT_BUDGET_MS, isPassCut, passRead, passRoom, RetryAt, z, type HostApi } from "@aidenhq/core-sdk";
+import { DUE_PRS, onTick, passTx } from "./duties.ts";
 import { reportHealth } from "./health.ts";
 import { onGithub, onState, onTask, storedEffects, type Effect, type Query } from "./intake.ts";
 import page from "./page.html" with { type: "text" };
@@ -66,27 +66,23 @@ export default defineModule({
   },
 });
 
-/** Ship's own `ship.due` when the work pass has something to do now (an intent, a PR an event made due) in a repo Ship works and is
- *  not paused: the event path never waits on it. */
-async function wake(q: Query, position: string | undefined, cfg: Cfg): Promise<Effect[]> {
-  if (!position || cfg.paused) return [];
-  // The PRs the work pass would pick: a backing-off PR has nothing for a pass until its wait runs out.
-  const { rows } = await q(`select distinct repo from ${DUE_PRS}`);
-  return rows.some((r) => cfg.of(String(r.repo))?.enabled) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+/** Ship's own `ship.due` when the work pass has something to do now (an intent, a PR an event made due). The event path reads
+ *  no settings: the work pass applies pause and enabled before acting. */
+async function wake(q: Query, position: string | undefined): Promise<Effect[]> {
+  if (!position) return [];
+  const { rows } = await q(`select 1 from ${DUE_PRS} limit 1`);
+  return rows.length ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 const DUE = "ship.due";
 
 /** One subscriber delivery: the event handlers (intake.ts), and on Ship's own subscription the work pass (the tick, `ship.due`) and
  *  the outcomes of its named writes. */
-async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
+export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
   const raw = z.object({ events: z.array(z.unknown()) }).safeParse(input);
   const events = (raw.success ? raw.data.events : []).flatMap((v) => {
     const p = z.object({ position: z.string(), kind: z.string().optional() }).loose().safeParse(v);
     return p.success ? [{ position: p.data.position, kind: p.data.kind, raw: v }] : [];
   });
-  const cfg = await readConfig(ctx);
-  // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
-  const stored = (effects: unknown) => storedEffects(effects).filter((x) => !(cfg.paused && x.kind === "call"));
   const last = events.at(-1)?.position;
   // The event handlers are database work only, one transaction a batch. A delivery stored before they were may hold calls:
   // an event delivery returns none.
@@ -96,19 +92,22 @@ async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Ef
       await onState(tx.query, e.raw);
       return [];
     });
-    return wake(ctx.db.query, last, cfg);
+    return wake(ctx.db.query, last);
   }
   if (handler === "on_github" || handler === "on_task") {
-    const out = await deliverBatch(ctx, events, noCalls, (e, tx) => (handler === "on_github" ? onGithub(tx.query, e.raw, cfg) : onTask(tx.query, e.raw)));
-    return [...out, ...(await wake(ctx.db.query, last, cfg))];
+    const out = await deliverBatch(ctx, events, noCalls, (e, tx) => (handler === "on_github" ? onGithub(tx.query, e.raw) : onTask(tx.query, e.raw)));
+    return [...out, ...(await wake(ctx.db.query, last))];
   }
   if (handler !== "on_ship") throw new Error(`ship has no subscriber ${handler}`);
+  const cfg = await readConfig(ctx);
+  // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
+  const stored = (effects: unknown) => storedEffects(effects).filter((x) => !(cfg.paused && x.kind === "call"));
   // The work pass (the tick, `ship.due`) and the outcomes riding its subscription. A pass runs each PR in its own transaction
   // (`duePrs`); an outcome is one transaction of its own. Each work delivery then tells Ship's health (health.ts).
   try {
     return await work(ctx, events, cfg, stored, last);
   } finally {
-    await reportHealth(ctx, cfg);
+    if (passRoom(ctx)) await passRead(ctx, "reporting ship's health", () => reportHealth(ctx, cfg)).catch(() => undefined);
   }
 }
 
@@ -126,9 +125,21 @@ async function work(ctx: HostApi, events: { position: string; kind: string | und
     }
     if (e.kind === "call.outcome") {
       outcome = true;
-      out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));
+      try {
+        out.push(...(await passTx(ctx, "recording a ship outcome", (q) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));
+      } catch (err) {
+        if (isPassCut(err)) throw new RetryAt("ship: the pass ran out of room recording an outcome: it runs again shortly", Date.now() + 1_000);
+        throw err;
+      }
     } else {
-      const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
+      const readPrior = () => ctx.db.query("select effects from deliveries where position = $1", [e.position]);
+      const prior = await (passRoom(ctx) ? passRead(ctx, "reading ship's delivery receipt", readPrior) : readPrior()).then(
+        (r) => r.rows[0],
+        (err: unknown) => {
+          if (isPassCut(err)) throw new RetryAt("ship: the pass ran out of room reading its receipt: it runs again shortly", Date.now() + 1_000);
+          throw err;
+        },
+      );
       const pass = prior ? { effects: stored(prior.effects), more: false, failed: false } : await onTick(ctx, e.raw, cfg, e.kind === DUE, out.length);
       const mine = pass.effects;
       // A full page asks for the next pass directly, unless something in it failed (the tick then tries again, so a failing read never loops).
@@ -136,11 +147,23 @@ async function work(ctx: HostApi, events: { position: string; kind: string | und
         mine.push({ position: e.position, kind: "emit", event: DUE, body: {} });
         dueAsked = true;
       }
-      if (!prior) await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [e.position, JSON.stringify(mine)]);
+      if (!prior) {
+        try {
+          await passTx(ctx, "storing ship's pass answer", (q) => q("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [e.position, JSON.stringify(mine)]), { reserve: 1_000 });
+        } catch (err) {
+          if (isPassCut(err)) throw new RetryAt("ship: the pass ran out of room storing its answer: it runs again shortly", Date.now() + 1_000);
+          throw err;
+        }
+      }
       out.push(...mine);
     }
     handled++;
   }
   // An outcome that made a PR due asks for a pass too.
-  return outcome ? [...out, ...(await wake(ctx.db.query, last, cfg))] : out;
+  return outcome
+    ? [...out, ...(await passRead(ctx, "checking due pull requests", () => wake(ctx.db.query, last)).catch((err: unknown) => {
+      if (isPassCut(err)) return [];
+      throw err;
+    }))]
+    : out;
 }

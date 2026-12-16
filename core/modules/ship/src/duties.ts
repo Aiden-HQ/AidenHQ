@@ -10,7 +10,7 @@
 //            it now), each in its own transaction (work.ts `workPr`): one that fails backs off alone.
 // Every read stops at the call's room (the SDK's `passRead`); the calls a pass returns are filed after it answers.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { backoff, deliverOnce, isPassCut, PASS_RESERVE_MS, passRoom, retryAtOf, z } from "@aidenhq/core-sdk";
+import { backoff, deliverOnce, isPassCut, PASS_RESERVE_MS, PassCut, passRead, passRoom, retryAtOf, z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { call, QUIET_MARKER, storedEffects, type Effect, type Query } from "./intake.ts";
 import type { Cfg } from "./settings.ts";
@@ -31,6 +31,36 @@ const RETRY = { firstMs: 60_000, maxMs: 3_600_000 };
 const DEFER = { firstMs: 1_000, maxMs: 60_000 };
 const deferMs = (cuts: number) => (cuts <= 1 ? 0 : backoff(cuts - 1, DEFER));
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
+
+/** A transaction in the work pass: its body commits only when it finishes with room left. If the room runs out while a read is
+ *  in flight, the pass stops waiting and the transaction rolls back rather than committing work the pass gave up on. */
+export async function passTx<T>(ctx: HostApi, what: string, run: (q: Query) => Promise<T>, o: { reserve?: number } = {}): Promise<T> {
+  // The host reads inside a transaction cut themselves at PASS_RESERVE_MS; this timer is the backstop for a slow database
+  // statement, leaving enough of the call to record the deferral and answer.
+  const room = ctx.call.deadline() - Date.now() - (o.reserve ?? 3_000);
+  if (room <= 0) throw new PassCut(what);
+  let cut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tx = ctx.db.tx(async ({ query }) => {
+    const out = await run(query);
+    if (cut) throw new PassCut(what);
+    return out;
+  });
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      cut = true;
+      reject(new PassCut(what));
+    }, room);
+  });
+  try {
+    return await Promise.race([tx, timeout]);
+  } catch (err) {
+    if (isPassCut(err)) void tx.catch(() => undefined);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The pass's own state: `at` when a read met a budget GitHub said is used up (its reset, epoch ms), so the rest of the tick waits for
  *  the next one; `stopped` when a phase ran out of room and left the rest to the next pass; `until` the end of this duty's share of
@@ -234,7 +264,7 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
 /** The PRs a work pass has something to do for now: the one predicate the pass selects by (`duePrs`) and `wake` asks, so an event
  *  never wakes a pass that would find nothing. A PR whose round a pass claimed waits the claim out (its call died with it). */
 export const DUE_PRS = `(
-  select d.repo, d.number, d.next_at from due d where d.next_at <= now() and (d.claimed_until is null or d.claimed_until <= now())
+  select d.repo, d.number, d.next_at, d.tries from due d where d.next_at <= now() and (d.claimed_until is null or d.claimed_until <= now())
     and (exists (select 1 from pending p where p.repo = d.repo and p.number = d.number)
       or exists (select 1 from adoptions a where a.repo = d.repo and a.number = d.number and a.state <> 'closed'))
 ) d`;
@@ -248,11 +278,32 @@ export const DUE_PRS = `(
  */
 async function duePrs(ctx: HostApi, position: string, halt: Halt, cfg: Cfg): Promise<Effect[]> {
   const out: Effect[] = [];
+  // A small deferral write after a cut: it stands aside, leaving `more` for the continuation, rather than failing the pass.
+  const write = async (what: string, run: (q: Query) => Promise<unknown>): Promise<boolean> => {
+    try {
+      await passTx(ctx, what, run, { reserve: 1_000 });
+      return true;
+    } catch (err) {
+      if (isPassCut(err)) return false;
+      throw err;
+    }
+  };
   // Only the PRs' own receipts (`<pass>|<repo>#<n>`): a daily duty's is returned by its own `deliverOnce`.
-  const prior = (await ctx.db.query("select position, effects from deliveries where position like $1 order by position", [`${position}|%#%`])).rows;
+  let prior: Record<string, unknown>[];
+  let rows: Record<string, unknown>[];
+  try {
+    prior = (await passRead(ctx, "reading ship's pass receipts", () => ctx.db.query("select position, effects from deliveries where position like $1 order by position", [`${position}|%#%`]))).rows;
+    ({ rows } = await passRead(ctx, "reading due pull requests", () => ctx.db.query(`select repo, number, tries from ${DUE_PRS} order by next_at, repo, number limit ${DUE_PER_PASS}`)));
+  } catch (err) {
+    if (isPassCut(err)) {
+      halt.more = true;
+      halt.stopped = true;
+      return out;
+    }
+    throw err;
+  }
   const done = new Set(prior.map((r) => String(r.position)));
   for (const r of prior) out.push(...storedEffects(r.effects));
-  const { rows } = await ctx.db.query(`select repo, number from ${DUE_PRS} order by next_at, repo, number limit ${DUE_PER_PASS}`);
   if (rows.length === DUE_PER_PASS) halt.more = true;
   for (const r of rows) {
     const pr = { repo: String(r.repo), number: Number(r.number) };
@@ -264,20 +315,26 @@ async function duePrs(ctx: HostApi, position: string, halt: Halt, cfg: Cfg): Pro
       break;
     }
     const where = [pr.repo, pr.number];
-    const { rows: claimed } = await ctx.db.query("update due set tries = tries + 1 where repo = $1 and number = $2 returning tries", where);
-    await ctx.db.query("update due set claimed_until = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, backoff(Number(claimed[0]?.tries ?? 1) - 1, RETRY)]);
     try {
-      out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, key, storedEffects, async () => {
+      const claimed = await passTx(ctx, `claiming ${pr.repo}#${pr.number}`, (q) => q(
+        "update due set tries = tries + 1, claimed_until = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2 and (claimed_until is null or claimed_until <= now()) returning tries",
+        [...where, backoff(Number(r.tries ?? 0), RETRY)],
+      ));
+      if (!claimed.rowCount) continue;
+      const effects = await passTx(ctx, `rounding ${pr.repo}#${pr.number}`, (q) => deliverOnce(q, key, storedEffects, async () => {
         const effects = await workPr(q, ctx, position, pr, cfg, ctx.db.query);
         await q("update due set tries = 0, cuts = 0, claimed_until = null, err = null where repo = $1 and number = $2", where);
         return effects;
-      }))));
+      }));
+      out.push(...effects);
     } catch (err) {
       // A read the pass could not finish is no failure: the PR goes again at once (an ordinary wait may be hours away), then backs off
       // in seconds, so its work cannot ask for a pass forever.
       if (isPassCut(err)) {
-        const { rows: cut } = await ctx.db.query("update due set tries = greatest(tries - 1, 0), cuts = cuts + 1, claimed_until = null where repo = $1 and number = $2 returning cuts", where);
-        await ctx.db.query("update due set next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, deferMs(Number(cut[0]?.cuts ?? 1))]);
+        await write(`deferring ${pr.repo}#${pr.number}`, async (q) => {
+          const { rows: cut } = await q("update due set tries = greatest(tries - 1, 0), cuts = cuts + 1, claimed_until = null where repo = $1 and number = $2 returning cuts", where);
+          await q("update due set next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, deferMs(Number(cut[0]?.cuts ?? 1))]);
+        });
         halt.more = true;
         halt.stopped = true;
         break;
@@ -286,15 +343,61 @@ async function duePrs(ctx: HostApi, position: string, halt: Halt, cfg: Cfg): Pro
       const at = retryAtOf(err);
       if (at !== undefined) {
         // Kept as a deferral (cuts), so an event or snapshot before the reset leaves the wait as it is.
-        await ctx.db.query("update due set tries = greatest(tries - 1, 0), cuts = greatest(cuts, 1), claimed_until = null, next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, Math.max(0, at - Date.now())]);
+        if (!(await write(`deferring ${pr.repo}#${pr.number}`, (q) => q("update due set tries = greatest(tries - 1, 0), cuts = greatest(cuts, 1), claimed_until = null, next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, Math.max(0, at - Date.now())])))) halt.more = true;
         halt.at = at;
         break;
       }
       const words = (err instanceof Error ? err.message : String(err)).slice(0, 300);
-      const { rows: tried } = await ctx.db.query("update due set claimed_until = null, err = $3 where repo = $1 and number = $2 returning tries", [...where, words]);
-      await ctx.db.query("update due set next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, backoff(Math.max(0, Number(tried[0]?.tries ?? 1) - 1), RETRY)]);
+      if (
+        !(await write(`backing off ${pr.repo}#${pr.number}`, async (q) => {
+          const { rows: tried } = await q("update due set claimed_until = null, err = $3 where repo = $1 and number = $2 returning tries", [...where, words]);
+          await q("update due set next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, backoff(Math.max(0, Number(tried[0]?.tries ?? 1) - 1), RETRY)]);
+        }))
+      ) {
+        halt.more = true;
+        halt.stopped = true;
+        break;
+      }
       halt.failed = true;
       console.error(`ship: the round of ${pr.repo}#${pr.number} failed and backs off: ${words}`);
+    }
+  }
+  return out;
+}
+
+/** While Ship is paused, the PR intents that are not an adoption or hand-off: stops, drafts, closes and their watch still land. */
+async function drainPaused(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
+  const out: Effect[] = [];
+  let rows: Record<string, unknown>[];
+  try {
+    rows = (
+      await passRead(ctx, "reading paused ship intents", () =>
+        ctx.db.query(
+          `select distinct p.repo, p.number from pending p where not p.held order by p.repo, p.number`,
+        ),
+      )
+    ).rows;
+  } catch (err) {
+    if (isPassCut(err)) {
+      halt.more = true;
+      return out;
+    }
+    throw err;
+  }
+  for (const r of rows) {
+    if (!passRoom(ctx) || out.length >= EFFECTS_PER_PASS) {
+      halt.more = true;
+      break;
+    }
+    const pr = { repo: String(r.repo), number: Number(r.number) };
+    try {
+      out.push(...(await passTx(ctx, `paused ${pr.repo}#${pr.number}`, (q) => deliverOnce(q, `${position}|${pr.repo}#${pr.number}`, storedEffects, () => workPr(q, ctx, position, pr, cfg, ctx.db.query)))));
+    } catch (err) {
+      if (isPassCut(err)) {
+        halt.more = true;
+        break;
+      }
+      throw err;
     }
   }
   return out;
@@ -304,15 +407,28 @@ async function duePrs(ctx: HostApi, position: string, halt: Halt, cfg: Cfg): Pro
  *  is paused. Its effects stay within a subscriber reply's 500 (a daily duty pages: what it leaves is due on the next tick). */
 export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false, used = 0): Promise<{ effects: Effect[]; more: boolean; failed: boolean }> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
-  // Paused, nothing runs and the intents wait (an opening or a hand-off adopts once Ship resumes, as it would have).
-  if (cfg.paused) return { effects: [], more: false, failed: false };
+  // Paused, no round and no duty runs: the pass only lands the state changes a stop, draft or close still makes, while an
+  // opening or hand-off stays queued for the resume.
+  if (cfg.paused) {
+    const paused: Halt = { used, more: false, failed: false };
+    return { effects: await drainPaused(ctx, position, cfg, paused), more: paused.more, failed: paused.failed };
+  }
   const halt: Halt = { used, more: false, failed: false };
   const out = await duePrs(ctx, position, halt, cfg);
   if (asked) return { effects: out, more: halt.more, failed: halt.failed };
   const duties = [["quiet", quiet], ["sweep", sweep]] as const;
   for (const [i, [name, duty]] of duties.entries()) {
     // A duty this pass already ran (a retried pass) returns what it owed whatever is left now.
-    const ran = (await ctx.db.query("select 1 from deliveries where position = $1", [`${position}|${name}`])).rows.length > 0;
+    let ran: boolean;
+    try {
+      ran = (await passRead(ctx, `checking whether ship's ${name} duty ran`, () => ctx.db.query("select 1 from deliveries where position = $1", [`${position}|${name}`]))).rows.length > 0;
+    } catch (err) {
+      if (isPassCut(err)) {
+        halt.more = true;
+        break;
+      }
+      throw err;
+    }
     halt.stopped = false;
     // A daily duty does not start with GitHub's budget used up (its reads would all be refused; one stopped partway is claimed again
     // by the next tick), a full reply of its own (the delivery's earlier events don't count: the duties' pages are bounded and
@@ -323,12 +439,24 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
     }
     // Each duty gets its share of the room left, so a long quiet scan leaves the branch sweep its turn.
     halt.until = Date.now() + (ctx.call.deadline() - PASS_RESERVE_MS - Date.now()) / (duties.length - i);
-    out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, `${position}|${name}`, storedEffects, async () => {
-      if (!(await due(q, name))) return [];
-      const mine = await duty(q, ctx, position, cfg, halt);
-      if (halt.at !== undefined) await deferDuty(q, name, { backoff: false });
-      return mine;
-    }))));
+    try {
+      out.push(...(await passTx(ctx, `running ship's ${name} duty`, (q) => deliverOnce(q, `${position}|${name}`, storedEffects, async () => {
+        if (!(await due(q, name))) return [];
+        const mine = await duty(q, ctx, position, cfg, halt);
+        if (halt.at !== undefined) await deferDuty(q, name, { backoff: false });
+        return mine;
+      }))));
+    } catch (err) {
+      if (!isPassCut(err)) throw err;
+      try {
+        await passTx(ctx, `deferring ship's ${name} duty`, (q) => deferDuty(q, name, { backoff: true }), { reserve: 1_000 });
+      } catch (deferErr) {
+        if (!isPassCut(deferErr)) throw deferErr;
+      }
+      halt.more = true;
+      halt.stopped = true;
+      break;
+    }
     halt.until = undefined;
   }
   return { effects: out, more: halt.more, failed: halt.failed };
