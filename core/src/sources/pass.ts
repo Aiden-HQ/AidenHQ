@@ -786,7 +786,19 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">,
 // one declared again, S8 for one no longer declared. With bulk ingest off only scopes an enabled feature requires are
 // kept; a scope dropped by that rule stops with its rows kept. A disconnect reconciles with no scopes. Reconcile never
 // spawns runs (the scheduler does) and never writes the account's `live` flag (the cutover's alone).
-export async function reconcileScopes(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; first?: boolean } = {}): Promise<void | Refusal> {
+// Two reconciles of one account run one at a time: an older listing committing while a newer one is reading moves the epoch
+// under it and leaves the newer listing stale, so the policy it carried (a bulk toggle, a declaration) waits a whole cycle.
+const reconciling = keyedSerial<string>();
+export function reconcileScopes(
+  deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">,
+  ws: WorkspaceId,
+  source: string,
+  account: string,
+  o: { disconnect?: boolean; first?: boolean } = {},
+): Promise<void | Refusal> {
+  return reconciling(`${ws}:${source}:${account}`, () => reconcileScopesNow(deps, ws, source, account, o));
+}
+async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; first?: boolean }): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) {
     // A source that isn't loaded has no scopes to retire here: its account is still marked disconnected.

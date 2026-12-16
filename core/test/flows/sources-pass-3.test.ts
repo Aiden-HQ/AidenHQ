@@ -150,7 +150,10 @@ test("bulk ingest toggle", () =>
     expect(await s.w.q("select * from src_test.users")).toEqual([]);
     s.needs.bulk = true;
     await s.api.reconcile(s.w.ws, "test", "acct");
-    await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    await until("the optional scope is walked", async () => {
+      const sc = await s.scope("opt");
+      return sc?.state === "live" && sc.live_run === null && sc.owed_from === null && sc.resync === null;
+    });
     expect((await s.w.q("select user_id, baseline from src_test.users"))).toEqual([{ user_id: "u-old", baseline: true }]);
     expect(await s.events()).toEqual(["acct/message:c1/m"]);
     s.needs.bulk = false;
@@ -173,7 +176,10 @@ test("a resync on a scope retired by bulk restores the connection's bulk intent 
     s.needs.bulk = true;
     await s.connect();
     await s.idle("c1");
-    await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    await until("the optional scope is walked", async () => {
+      const sc = await s.scope("opt");
+      return sc?.state === "live" && sc.live_run === null && sc.owed_from === null && sc.resync === null;
+    });
     s.needs.bulk = false;
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("opt")).state).toBe("retired");
@@ -184,7 +190,10 @@ test("a resync on a scope retired by bulk restores the connection's bulk intent 
     // The fake source's own bulk answer stands in for the connection's column the rebuild just set.
     s.needs.bulk = true;
     await s.api.due();
-    await until("the rebuild walk ends", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    await until("the rebuild walk ends", async () => {
+      const sc = await s.scope("opt");
+      return sc?.state === "live" && sc.live_run === null && sc.owed_from === null && sc.resync === null;
+    });
     expect(await s.w.q("select user_id, baseline from src_test.users")).toEqual([{ user_id: "u-old", baseline: true }]);
     // Retiring it again keeps the latest record alone: the earlier retirement is not left behind.
     s.needs.bulk = false;
@@ -333,7 +342,10 @@ test("a resync on a retired scope the source no longer declares leaves bulk inge
     s.needs.bulk = true;
     await s.connect();
     await s.idle("c1");
-    await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    await until("the optional scope is walked", async () => {
+      const sc = await s.scope("opt");
+      return sc?.state === "live" && sc.live_run === null && sc.owed_from === null && sc.resync === null;
+    });
     s.needs.bulk = false;
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("opt")).state).toBe("retired");

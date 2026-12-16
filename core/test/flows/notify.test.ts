@@ -40,7 +40,16 @@ beforeEach(async () => {
   x.clock.offsetMs = 0;
   v.seen.length = 0;
   v.state.answer = () => ({ status: 200, body: {} });
-  for (const sql of ["delete from core.notices", "update core.notice_cursor set last_channel = null, digest_date = null", "delete from core.push_subscriptions", "delete from core.connection_owners where connection = 'slack'"]) await x.db.owner.pool.query(`${sql}${sql.includes(" where ") ? " and" : " where"} workspace_id = $1`, [x.ws]);
+  // The world is shared, so a test that fails before its own cleanup must not leave blocking, owner-assigned tasks behind:
+  // reset the task/blocker/owner state every test creates before the next one runs.
+  for (const sql of [
+    "delete from core.notices",
+    "update core.notice_cursor set last_channel = null, digest_date = null",
+    "delete from core.push_subscriptions",
+    "delete from core.connection_owners where connection = 'slack'",
+    "delete from core.task_blockers",
+    "update core.tasks set assignee_user_id = null, assignee_agent_id = (select id from core.agents a where a.workspace_id = $1 order by a.id limit 1), bucket = null, status = 'cancelled', waiting_on = null where assignee_user_id is not null and exists (select 1 from core.agents a where a.workspace_id = $1)",
+  ]) await x.db.owner.pool.query(`${sql}${sql.includes(" where ") ? " and" : " where"} workspace_id = $1`, [x.ws]);
   await x.db.owner.pool.query('delete from "mod_slack".owner_dm');
   await setChannels(x, DEFAULT_CHANNELS);
 });
@@ -357,10 +366,18 @@ test("an owner task that first blocks agent work pages once, and the digest says
   const pages = async () => (await x.events("notice.owner")).filter((e) => String(e.body.text).startsWith("Waiting on you"));
   expect(await pages()).toHaveLength(0);
   // The agent's task blocks on it: that is when the wait starts, and the owner is paged once, however often it is blocked again.
-  await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
+  // `block` skips a task another transaction is changing and asks the caller to try again, so wait for that state to clear.
+  const blockParent = () =>
+    until("the agent's task takes the blocker", async () => {
+      const r = await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
+      if ("ok" in r) return true;
+      if (r.code === "not_found" || r.code === "not_open") return undefined;
+      throw new Error(r.why);
+    });
+  await blockParent();
   // The page is a delivered event, not part of the block's transaction: wait for it.
   await until("the owner is paged", async () => (await pages()).length === 1 || undefined);
-  await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
+  await blockParent();
   expect(await pages()).toHaveLength(1);
   // An agent's own reply wait is not the owner's.
   const other = await x.agent("other");
@@ -369,9 +386,6 @@ test("an owner task that first blocks agent work pages once, and the digest says
   await pass(x);
   const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
   expect(String(digest?.text)).toMatch(/Still waiting on you: 1 item, the oldest for \d+ days?/);
-  // The world is shared: what this test left waiting goes with it.
-  await x.db.owner.pool.query("delete from core.task_blockers where workspace_id = $1", [x.ws]);
-  await x.db.owner.pool.query("update core.tasks set assignee_user_id = null, assignee_agent_id = $2, status = 'cancelled', waiting_on = null where workspace_id = $1 and assignee_user_id is not null", [x.ws, agent]);
 });
 
 test("a push notice's stored write holds no VAPID key", async () => {

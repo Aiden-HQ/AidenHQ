@@ -49,12 +49,27 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     }
     for (const [ws, keys] of changed) for (const fn of listeners) fn(ws, keys);
   };
-  const reloading = new Set<Promise<void>>();
+  // Reloads run one at a time, and notifications that arrive while one runs coalesce into one follow-up: two overlapping
+  // loads may finish out of order and let the older snapshot win, and the coalesced follow-up reads every change it covers.
+  let queued: { full: boolean; workspaces: Set<WorkspaceId> } | undefined;
+  let running: Promise<void> | undefined;
+  const drain = async () => {
+    for (;;) {
+      const next = queued;
+      if (!next) {
+        running = undefined;
+        return;
+      }
+      queued = undefined;
+      const only = next.full || next.workspaces.size > 1 ? undefined : [...next.workspaces][0];
+      await load(only).catch((err: unknown) => log("error", "settings", "reload failed", err));
+    }
+  };
   const reload = (only?: WorkspaceId) => {
-    const p = load(only)
-      .catch((err: unknown) => log("error", "settings", "reload failed", err))
-      .finally(() => reloading.delete(p));
-    reloading.add(p);
+    const next = (queued ??= { full: false, workspaces: new Set() });
+    if (only === undefined) next.full = true;
+    else next.workspaces.add(only);
+    if (!running) running = drain();
   };
   await load();
   // A setting whose `when` is unmet reads as its default; its saved value is kept for when the condition holds again.
@@ -81,7 +96,7 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     async close() {
       clearInterval(timer);
       await sub.close();
-      await Promise.all(reloading);
+      await running;
     },
   };
 }

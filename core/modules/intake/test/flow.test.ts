@@ -368,7 +368,15 @@ test("each revision of a message is settled once: an edit is judged in its place
   await slack("T1:D2:1765000000.000100:reaction_added:1765000200", { id: "D2:1765000000.000100:reaction_added:1765000200", kind: "reaction_added", thread: "1765000000.000100", text: ":eyes: added to the message", data: { emoji: "pushpin", target: { channel: "D2", ts: "1765000000.000100" } } });
   // The deletion leaves nothing of the message to judge.
   await slack("T1:D2:1765000000.000100:deleted", { id: "D2:1765000000.000100:deleted", object: msg.object, deleted: true });
-  await settledOn(x, "the deletion retires the edit", async () => (await rows(x, "select 1 from intake.items where id = 'slack:D2:1765000000.000100:rev:1765000100.000000' and state = 'dropped'")).length === 1);
+  // The deletion is the delivery's own effect; the reaction waits for the work pass behind it, so wait for both before
+  // asserting the whole processed list.
+  await settledOn(
+    x,
+    "the deletion retires the edit and the reaction is processed",
+    async () =>
+      (await rows(x, "select 1 from intake.items where id = 'slack:D2:1765000000.000100:rev:1765000100.000000' and state = 'dropped'")).length === 1 &&
+      (await rows(x, "select 1 from intake.processed where object = 'slack:D2:1765000000.000100:reaction_added:1765000200'")).length === 1,
+  );
   expect((await rows(x, "select object from intake.processed order by object")).map((r) => r.object)).toEqual([
     "slack:D2:1765000000.000100",
     "slack:D2:1765000000.000100:deleted",
