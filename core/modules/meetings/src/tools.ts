@@ -8,7 +8,7 @@ import { type Action, type Extraction, hasUsableText, inline, keyedActions, stub
 import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
 import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, type MatchConfig, scoreCandidates, WINDOW_MS } from "./score.ts";
-import { decision, type Decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, revisionComparable, revisionNewer, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
+import { decision, type Decision, type Hints, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, revisionComparable, revisionNewer, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { normalizeTokens, sharedTokens, titleSimilarity } from "./text.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
 import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";
@@ -70,6 +70,25 @@ function window(s: Source): { start: string; end: string } {
     end = Math.max(end, revised + WINDOW_MS);
   }
   return { start: toIso(start), end: toIso(end) };
+}
+
+function titleHints(title: string, timezone: string): Hints {
+  const parsed = parseMeetDocTitle(title, timezone);
+  return {
+    ...(parsed.title ? { title_hint: parsed.title } : {}),
+    ...(parsed.date ? { date_hint: parsed.date } : {}),
+    ...(parsed.startMs !== undefined ? { start_hint: toIso(parsed.startMs) } : {}),
+  };
+}
+
+/** The source with hints parsed from its title by the current parser and the owner's zone: stored hints are only a cache. */
+const hinted = (s: Source, timezone: string): Source => ({ ...s, hints: titleHints(s.title, timezone) });
+
+/** Persists a source's current hints when they differ from the stored ones. */
+async function saveHints(q: Query, s: Source, timezone: string): Promise<Source> {
+  const fresh = hinted(s, timezone);
+  if (canonicalJson(fresh.hints) !== canonicalJson(s.hints)) await q("update sources set hints = $2 where id = $1", [s.id, JSON.stringify(fresh.hints)]);
+  return fresh;
 }
 
 type OccurrenceFit = { start: string; end: string; attachments?: CalendarEvent["attachments"]; series_id?: string };
@@ -195,6 +214,7 @@ async function knownActions(q: Query, meetingId: string): Promise<{ known_action
 }
 
 async function describe(q: Query, s: Source, cfg: MatchConfig, ownerName?: string): Promise<Dict> {
+  s = hinted(s, cfg.timezone);
   const d = await decision(q, s.id);
   const m = await meetingOfSource(q, s.id);
   return {
@@ -337,7 +357,7 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
   }
   const title = str(doc.file.name) ?? a.file_id;
   const modified = str(doc.file.modifiedTime) ?? new Date().toISOString();
-  const hints = parseMeetDocTitle(title, cfg.timezone);
+  const hints = titleHints(title, cfg.timezone);
   const hash = sha256(doc.text);
   return ctx.db.tx(async ({ query: q }) => {
     await lockFile(q, a.file_id);
@@ -346,7 +366,7 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
       `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, next_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '-infinity')
        on conflict (file_id, content_hash) do nothing returning id`,
       [id, a.file_id, doc.revision, doc.account ?? null, title, modified, str(doc.file.webViewLink) ?? null, doc.text, hash,
-        JSON.stringify({ ...(hints.title ? { title_hint: hints.title } : {}), ...(hints.date ? { date_hint: hints.date } : {}), ...(hints.startMs !== undefined ? { start_hint: toIso(hints.startMs) } : {}) })],
+        JSON.stringify(hints)],
     );
     const created = Boolean(ins.rowCount);
     // The listing's modifiedTime this revision was read at, so the same document is not asked for again until Drive moves it.
@@ -375,7 +395,7 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
       [a.file_id, doc.account ?? a.account ?? null, title, modified, readRevision, readStartedAt],
     );
     const { rows } = await q("select * from sources where file_id = $1 and content_hash = $2", [a.file_id, hash]);
-    const s = sourceOf(rows[0] ?? {});
+    const s = await saveHints(q, sourceOf(rows[0] ?? {}), cfg.timezone);
     return { created, ...(await describe(q, s, cfg, name)) };
   });
 }
@@ -423,8 +443,9 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
   return ctx.db.tx(async ({ query: q }) => {
     // Every write that moves a source between meetings runs under the revision lock, taken before its first read.
     await lockRevs(q);
-    const s = await source(q, a.source_id);
+    let s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
+    s = await saveHints(q, s, cfg.timezone);
     if (["processed", "ignored", "superseded"].includes(s.status)) return { source_id: s.id, status: s.status, note: "nothing to do for this source revision" };
     const prior = await decision(q, s.id);
     // A stale owner choice saved as a review keeps the owner's confirmation pending: re-score on each calendar, never short-circuit.
@@ -678,8 +699,9 @@ async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
   return ctx.db.tx(async ({ query: q }) => {
     // Every write that moves a source between meetings runs under the revision lock, taken before its first read.
     await lockRevs(q);
-    const s = await source(q, a.source_id);
+    let s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
+    s = await saveHints(q, s, cfg.timezone);
     if (s.status === "superseded") refuse("this source revision was replaced by a newer one: resolve the newer revision");
     const d = await decision(q, s.id);
     const choice = a.choice.trim();

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
+import { saveSetting } from "../../../test/module-world.ts";
 import { meetingsWorld } from "./world.ts";
 import { type Dict, EVENT, EXTRACTION, run, store, published, attachedTo, dana, type Ev, cal, lg, type MatchRow, MATCH_ROWS, WORKLIST, sha256, worklistShape, ledger, worklist, shipped, release, LEDGER_ROWS } from "./meetings-kit.ts";
 
@@ -53,6 +54,59 @@ for (const row of MATCH_ROWS) {
     }
   }, 90_000);
 }
+
+// A source registered before ambiguous IST/CST abbreviations resolved keeps its stale hints in the row; a scan, an
+// unchanged re-registration and matching all read the title through the current parser and save the refreshed hints.
+test("a source with stale title hints is re-windowed, re-matched and has its hints refreshed", async () => {
+  h = await fresh();
+  await saveSetting(h, "timezone", "America/New_York");
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-ist" } }]);
+  const id = String(reg?.source_id);
+  const window = { start: "2026-06-16T15:29:00.000Z", end: "2026-06-16T18:29:00.000Z" };
+  expect(reg).toMatchObject({ date_hint: "2026-06-16", calendar_window: window });
+  const oldHints = { title_hint: "Atlas", date_hint: "2026-06-16", start_hint: "2026-06-17T02:29:00.000Z" };
+  const freshHints = { title_hint: "Atlas", date_hint: "2026-06-16", start_hint: "2026-06-16T16:59:00.000Z" };
+  const stored = async () => (await store(h!, `select hints from mod_meetings.sources where id = '${id}'`))[0]?.hints;
+  const stale = async () => void (await store(h, `update mod_meetings.sources set hints = '${JSON.stringify(oldHints)}' where id = '${id}'`));
+
+  await stale();
+  // Scanning builds the calendar window from the title, not the stale stored hints.
+  const [scan] = await run(h, [{ tool: "meetings_scan", args: {} }]);
+  expect(((scan?.work ?? []) as Dict[]).find((w) => w.source_id === id)?.calendar_window).toEqual(window);
+  expect(await stored()).toEqual(oldHints);
+
+  // Re-registering unchanged content refreshes the stored hints.
+  await stale();
+  const [again] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-ist" } }]);
+  expect(again).toMatchObject({ created: false, source_id: id, calendar_window: window });
+  expect(await stored()).toEqual(freshHints);
+
+  // Matching uses the fresh hints and persists them even when the row is stale.
+  await stale();
+  const event = cal({ id: "evt-atlas", title: "Atlas", start: "2026-06-16T17:00:00Z", end: "2026-06-16T17:30:00Z" });
+  const [matched] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [event] } }]);
+  expect(matched).toMatchObject({ status: "matched", event_id: "evt-atlas" });
+  expect(await stored()).toEqual(freshHints);
+}, 90_000);
+
+// Resolving an off-calendar source places the meeting at the title's instant: a stale hint would put it on the wrong day.
+test("resolving an off-calendar source refreshes its stale title hints", async () => {
+  h = await fresh();
+  await saveSetting(h, "timezone", "America/New_York");
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-ist" } }]);
+  const id = String(reg?.source_id);
+  await store(h, `update mod_meetings.sources set hints = '{"title_hint":"Atlas","date_hint":"2026-06-16","start_hint":"2026-06-17T02:29:00.000Z"}' where id = '${id}'`);
+  const [resolved] = await run(h, [{ tool: "meeting_resolve", args: { source_id: id, choice: "unscheduled", note: "Atlas launch review with Dana" } }]);
+  expect(resolved).toMatchObject({ status: "matched", unscheduled: true });
+  expect(await store(h, `select to_char(start_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as start_at from mod_meetings.meetings where id = 'unscheduled:${id}'`)).toEqual([
+    { start_at: "2026-06-16T16:59:00.000Z" },
+  ]);
+  expect((await store(h, `select hints from mod_meetings.sources where id = '${id}'`))[0]?.hints).toEqual({
+    title_hint: "Atlas",
+    date_hint: "2026-06-16",
+    start_hint: "2026-06-16T16:59:00.000Z",
+  });
+}, 90_000);
 
 // A file reused later the same day asks for the calendar around its edit; without the calendar it waits instead of carrying.
 test("matching: a file reused later the same day asks for the calendar around its edit, and without it waits instead of carrying", async () => {

@@ -390,6 +390,36 @@ test("the backfill re-queues only the newest boilerplate revision linked to an u
   ]);
 }, 60_000);
 
+test("the 0013 migration makes sources waiting on the matcher due now and leaves reviews and finished rows alone", async () => {
+  h = await fresh("hint-requeue-migration");
+  await store(h, `
+    insert into mod_meetings.sources (id, file_id, version, title, modified_at, content, content_hash, status, next_at, claim, claim_until) values
+      ('h-pending','doc-pending','r1','Atlas (2026-06-16 22:29 IST) - Notes by Gemini','2026-06-16T17:10:00Z','c','h1','pending', now() + interval '1 hour', 'run-1', now() + interval '10 minutes'),
+      ('h-unmatched','doc-unmatched','r1','Atlas 2 (2026-06-16 22:29 IST) - Notes by Gemini','2026-06-16T17:10:00Z','c','h2','unmatched', now() + interval '2 hours', null, null),
+      ('h-matched','doc-matched','r1','Atlas 3 (2026-06-16 22:29 IST) - Notes by Gemini','2026-06-16T17:10:00Z','c','h3','matched', null, null, null),
+      ('h-review-matcher','doc-review-matcher','r1','Atlas 4 (2026-06-16 22:29 IST) - Notes by Gemini','2026-06-16T17:10:00Z','c','h4','needs_review', null, null, null),
+      ('h-review-owner','doc-review-owner','r1','Atlas 5 (2026-06-16 22:29 IST) - Notes by Gemini','2026-06-16T17:10:00Z','c','h5','needs_review', null, null, null),
+      ('h-processed','doc-processed','r1','Atlas 6 (2026-06-16 22:29 IST) - Notes by Gemini','2026-06-16T17:10:00Z','c','h6','processed', null, null, null);
+    insert into mod_meetings.decisions (source_id, status, decided_by) values
+      ('h-review-matcher','needs_review','matcher'),
+      ('h-review-owner','needs_review','owner');
+  `);
+  const migration = readFileSync(new URL("../migrations/0013_refresh_title_hints.sql", import.meta.url), "utf8");
+  await store(h, `set local search_path = mod_meetings;\n${migration}`);
+  expect(await store(h, `select id, status, coalesce(next_at = '-infinity'::timestamptz, false) as due, next_at is null as off, claim, claim_until
+    from mod_meetings.sources order by id`)).toEqual([
+    { id: "h-matched", status: "matched", due: true, off: false, claim: null, claim_until: null },
+    { id: "h-pending", status: "pending", due: true, off: false, claim: null, claim_until: null },
+    { id: "h-processed", status: "processed", due: false, off: true, claim: null, claim_until: null },
+    { id: "h-review-matcher", status: "needs_review", due: false, off: true, claim: null, claim_until: null },
+    { id: "h-review-owner", status: "needs_review", due: false, off: true, claim: null, claim_until: null },
+    { id: "h-unmatched", status: "unmatched", due: true, off: false, claim: null, claim_until: null },
+  ]);
+  // The matcher-waiting rows are due now; reviews stay listed waiting on the owner; a processed row is not handed out.
+  const [scan] = await run(h, [{ tool: "meetings_scan", args: {} }]);
+  expect(((scan?.work ?? []) as Dict[]).map((w) => w.source_id)).toEqual(["h-pending", "h-unmatched", "h-matched", "h-review-matcher", "h-review-owner"]);
+}, 60_000);
+
 test("the 0011 backfill settles a file read at its last announcement and keeps a later listing owed until it is read again", async () => {
   h = await fresh("file-revisions-migration");
   await store(h, `
