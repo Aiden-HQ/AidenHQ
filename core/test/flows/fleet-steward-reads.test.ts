@@ -740,7 +740,7 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   const newestNumber = await num(w, newest);
   await run(w, b, newest, { state: "failed", started: 1, ended: 1, why: "newest trace" });
   for (let i = 0; i < 13; i++) await run(w, b, t, { state: "failed", started: 40 + i, ended: 40 + i, why: `older ${i}` });
-  await w.q("update core.agents set handbook = $1 where key = 'b'", ["h".repeat(20_000)]);
+  await w.q("update core.agents set name = $1, handbook = $2 where key = 'b'", ["n".repeat(20_000), "h".repeat(20_000)]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, 'conn-' || g, 'tool-' || g from generate_series(1, 500) g", [w.ws, b]);
   for (let i = 0; i < 15; i++) {
     await w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: `tail-${i}`, kind: "tool.tail_call", actor: { kind: "system" }, body: { agent: b, connection: `c${i}-${"x".repeat(90)}`, tool: `t${i}-${"y".repeat(90)}`, found: false }, at: new Date() }));
@@ -762,6 +762,7 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect(review?.runs_more).toBe(true);
   expect(review?.traces_more).toBe(true);
   expect(review?.next_cursor).toEqual(expect.any(String));
+  expect(review?.name).toContain("more characters]");
   expect(review?.handbook.startsWith("h")).toBe(true);
   expect(review?.memory).toHaveLength(4_096);
   expect(review?.tool_signals.tail_calls_more).toBeGreaterThan(0);
@@ -797,6 +798,7 @@ test("fleet_status accepts the agent review cursor", () => {
   expect(schema.properties.cursor).toMatchObject({ type: "string" });
   expect(isAgentReviewCursor("zzzzzzzzzzzz~-~0~-~0")).toBe(false);
   expect(isAgentReviewCursor("0~0.A~1~-~0")).toBe(false);
+  expect(isAgentReviewCursor("e30")).toBe(false);
 });
 
 test("recheck: a link too long for a module is never sent, an old journaled slice still reads, and a full reply keeps every task and hint", () => {
