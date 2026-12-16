@@ -1045,13 +1045,16 @@ test("a stop batched after the owner's message stops the run that message starts
       // The router reads one event per transaction and a module lane may read the router's checkpoint between them, so hold
       // the subscription until both events are routed: one delivery then reads them together as one batch.
       await s.w.q("update core.subscriptions set state = 'behind' where workspace_id = $1 and id = $2", [s.w.ws, sub]);
-      await s.send({ id: "b1", text: "start something", owner: true }, { id: "b2", text: "/stop", owner: true });
-      await until("both events are routed", async () => {
-        await s.w.core.pass();
-        const router = (await s.w.q("select position from core.subscriptions where workspace_id = $1 and owner_kind = 'router'", [s.w.ws]))[0];
-        return router !== undefined && BigInt(router.position) >= (await s.position("b2"));
-      });
-      await s.w.q("update core.subscriptions set state = 'active' where workspace_id = $1 and id = $2", [s.w.ws, sub]);
+      try {
+        await s.send({ id: "b1", text: "start something", owner: true }, { id: "b2", text: "/stop", owner: true });
+        await until("both events are routed", async () => {
+          await s.w.core.pass();
+          const router = (await s.w.q("select position from core.subscriptions where workspace_id = $1 and owner_kind = 'router'", [s.w.ws]))[0];
+          return router !== undefined && BigInt(router.position) >= (await s.position("b2"));
+        });
+      } finally {
+        await s.w.q("update core.subscriptions set state = 'active' where workspace_id = $1 and id = $2", [s.w.ws, sub]);
+      }
       await drained(s, sub);
       expect(s.handled.some((b) => ids(b).join(",") === "b1,b2")).toBe(true);
       const chat = TaskId.parse((await s.w.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task);

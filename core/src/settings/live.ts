@@ -49,26 +49,19 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     }
     for (const [ws, keys] of changed) for (const fn of listeners) fn(ws, keys);
   };
-  // Reloads run one at a time, and notifications that arrive while one runs coalesce into one follow-up: two overlapping
-  // loads may finish out of order and let the older snapshot win, and the coalesced follow-up reads every change it covers.
-  let queued: { full: boolean; workspaces: Set<WorkspaceId> } | undefined;
+  // Reloads run one at a time; notifications that arrive during a load coalesce into one follow-up, so an older snapshot
+  // can never overwrite a newer one and the last change is always read.
+  let dirty = false;
   let running: Promise<void> | undefined;
   const drain = async () => {
-    for (;;) {
-      const next = queued;
-      if (!next) {
-        running = undefined;
-        return;
-      }
-      queued = undefined;
-      const only = next.full || next.workspaces.size > 1 ? undefined : [...next.workspaces][0];
-      await load(only).catch((err: unknown) => log("error", "settings", "reload failed", err));
+    while (dirty) {
+      dirty = false;
+      await load().catch((err: unknown) => log("error", "settings", "reload failed", err));
     }
+    running = undefined;
   };
-  const reload = (only?: WorkspaceId) => {
-    const next = (queued ??= { full: false, workspaces: new Set() });
-    if (only === undefined) next.full = true;
-    else next.workspaces.add(only);
+  const reload = () => {
+    dirty = true;
     if (!running) running = drain();
   };
   await load();
@@ -83,10 +76,10 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     return snap.get(ws)?.has(key) ? snap.get(ws)?.get(key) : d?.default;
   };
   const sub = await store.listen("core_settings", {
-    notify: (p) => reload(WorkspaceId.safeParse(p).data),
+    notify: () => reload(),
     reconnected: () => reload(),
   });
-  const timer = setInterval(() => reload(), o.backstopMs ?? 30_000);
+  const timer = setInterval(reload, o.backstopMs ?? 30_000);
   return {
     get,
     onChange(fn) {

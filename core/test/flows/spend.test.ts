@@ -519,8 +519,8 @@ test("tasks refused at the install's spend limit run the same item again once th
   const x = await world({ limits });
   w = x;
   const a = await x.agent("a");
-  // Hold a retried execution until the sweep has spawned it and the world's limit is raised: the world's own background
-  // reconcile reads the same limits, and must not retry the tasks ahead of the sweep this test calls.
+  // Hold a retried execution until the sweep has spawned it and the world's limit is raised: the world's limit stays at
+  // zero while the sweep runs, so its own background reconcile never sees room to retry ahead of the sweep this test calls.
   const release = Promise.withResolvers<void>();
   x.bodies.set(a, async (ctx) => {
     if (ctx.gen > 0) await release.promise;
@@ -560,7 +560,8 @@ test("tasks refused at the install's spend limit run the same item again once th
   const first = await snapshot();
   expect(first.map((r) => r.n)).toEqual([1, 1]);
   const deps = { engine: x.core.engine, now: () => new Date(), attests: () => false };
-  // The sweep reads its own limits so the world's background reconcile never sees room to retry ahead of it.
+  // The sweep reads its own limits: the world's limit stays at zero until the retry has been spawned, so the world's
+  // background reconcile can never retry ahead of the sweep this test calls.
   const sweep: Limits = { ...limits };
   const l = async () => sweep;
   // While the cap holds, the sweep leaves both parked.
@@ -590,8 +591,8 @@ test("a retried task refused again at the install limit backs off instead of spi
   const x = await world({ limits });
   w = x;
   const a = await x.agent("a");
-  // Hold a retried execution until the sweep has spawned it and the world's limit is raised: the world's own background
-  // reconcile reads the same limits, and must not retry the task ahead of the sweep this test calls.
+  // Hold a retried execution until the sweep has spawned it and the world's limit is raised: the world's limit stays at
+  // zero while the sweep runs, so its own background reconcile never sees room to retry ahead of the sweep this test calls.
   const release = Promise.withResolvers<void>();
   x.bodies.set(a, async (ctx) => {
     if (ctx.gen > 0) await release.promise;
@@ -602,7 +603,8 @@ test("a retried task refused again at the install limit backs off instead of spi
   await x.settled(task);
   let now = new Date();
   const deps = { engine: x.core.engine, now: () => now, attests: () => false };
-  // The sweep reads its own limits so the world's background reconcile never sees room to retry ahead of it.
+  // The sweep reads its own limits: the world's limit stays at zero until the retry has been spawned, so the world's
+  // background reconcile can never retry ahead of the sweep this test calls.
   const sweep: Limits = { ...limits };
   const l = async () => sweep;
   // A cent of headroom passes the sweep's step check, but the $0.02 call is still refused at the cap.
