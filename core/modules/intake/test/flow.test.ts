@@ -368,13 +368,18 @@ test("each revision of a message is settled once: an edit is judged in its place
   await slack("T1:D2:1765000000.000100:reaction_added:1765000200", { id: "D2:1765000000.000100:reaction_added:1765000200", kind: "reaction_added", thread: "1765000000.000100", text: ":eyes: added to the message", data: { emoji: "pushpin", target: { channel: "D2", ts: "1765000000.000100" } } });
   // The deletion leaves nothing of the message to judge.
   await slack("T1:D2:1765000000.000100:deleted", { id: "D2:1765000000.000100:deleted", object: msg.object, deleted: true });
-  await settledOn(x, "the deletion retires the edit", async () => (await rows(x, "select 1 from intake.items where id = 'slack:D2:1765000000.000100:rev:1765000100.000000' and state = 'dropped'")).length === 1);
-  expect((await rows(x, "select object from intake.processed order by object")).map((r) => r.object)).toEqual([
+  const expected = [
     "slack:D2:1765000000.000100",
     "slack:D2:1765000000.000100:deleted",
     "slack:D2:1765000000.000100:reaction_added:1765000200",
     "slack:D2:1765000000.000100:rev:1765000100.000000",
-  ]);
+  ];
+  // The deletion is the delivery's own effect; the reaction waits for the work pass behind it, so wait for the whole list.
+  await settledOn(x, "every revision is processed", async () => {
+    const processed = (await rows(x, "select object from intake.processed order by object")).map((r) => String(r.object));
+    return JSON.stringify(processed) === JSON.stringify(expected);
+  });
+  expect((await rows(x, "select object from intake.processed order by object")).map((r) => r.object)).toEqual(expected);
   expect(await rows(x, "select count(*)::int as n from intake.items where ev->>'deleted' = 'true'")).toEqual([{ n: 0 }]);
   // A source that names no object (Telegram, WhatsApp) keeps the message's id on its revisions: the deletion finds it by that.
   await slack("T1:D2:1765000000.000300", { id: "D2:1765000000.000300", text: "Send me the numbers?" });

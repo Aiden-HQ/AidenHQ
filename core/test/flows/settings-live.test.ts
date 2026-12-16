@@ -3,8 +3,10 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { WorkspaceId } from "../../src/kinds/index.ts";
 import { reportStatus } from "../../src/modhost/index.ts";
-import { moduleScope, NO_MODULES, startHostApply, type Change, type HostConfig, type HostResult, type UpdaterClient } from "../../src/settings/index.ts";
+import { moduleScope, NO_MODULES, startHostApply, startSettingsView, type Catalog, type Change, type HostConfig, type HostResult, type UpdaterClient } from "../../src/settings/index.ts";
+import type { Store } from "../../src/store/index.ts";
 import { fixtures, hostWorld as moduleHost, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
@@ -115,6 +117,50 @@ test("a setting whose condition changes reads as its default and is reported", a
   await x.s.ownerSave(x.ws, x.ownerId, [set("graf_source", "cloud", 0)], "board");
   await until("graf_url applies", async () => x.core.view.get(x.ws, "graf_url") === "https://graf.example.com");
   expect(heard.flat()).toContain("graf_url");
+});
+
+test("a reload that finishes after a newer one keeps the newer snapshot", async () => {
+  const ws = WorkspaceId.parse(crypto.randomUUID());
+  const catalog: Catalog = { decl: () => undefined, all: () => [] };
+  type Row = { workspace_id: string; key: string; value: unknown };
+  let rows: Row[] = [];
+  let reads = 0;
+  const pending: (() => void)[] = [];
+  let notify: ((payload: string) => void) | undefined;
+  const store = {
+    pool: {
+      // The first read is the view's initial load; every later reload waits until this test lets it finish.
+      query: async () => {
+        const snapshot = [...rows];
+        if (reads++ > 0) await new Promise<void>((resolve) => pending.push(resolve));
+        return { rows: snapshot };
+      },
+    },
+    listen: async (_channel: string, h: { notify(payload: string): void; reconnected(): void }) => {
+      notify = (payload) => h.notify(payload);
+      return { close: async () => {} };
+    },
+  } as unknown as Store; // as: the view reads only the pool's query and listen
+  const view = await startSettingsView(store, () => catalog, { backstopMs: 60_000 });
+  const heard: string[] = [];
+  const off = view.onChange((_w, keys) => heard.push(...keys));
+  try {
+    rows = [{ workspace_id: ws, key: "graf_url", value: "https://old.example.com" }];
+    notify?.(ws);
+    rows = [{ workspace_id: ws, key: "graf_url", value: "https://new.example.com" }];
+    notify?.(ws);
+    // Release the newest pending reload first, until both have applied: with overlapping loads the older snapshot lands
+    // last and stays stale; serialised, the follow-up reload reads the new row after the first has applied.
+    for (let n = 0; n < 2; n++) {
+      await until("a reload reads its rows", async () => pending.length > 0);
+      pending.pop()?.();
+      await until("the reload applies", async () => heard.length >= n + 1);
+    }
+    expect(view.get(ws, "graf_url")).toBe("https://new.example.com");
+  } finally {
+    off();
+    await view.close();
+  }
 });
 
 test("the view survives a dropped listener", async () => {

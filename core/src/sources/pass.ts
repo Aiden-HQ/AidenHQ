@@ -786,7 +786,33 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">,
 // one declared again, S8 for one no longer declared. With bulk ingest off only scopes an enabled feature requires are
 // kept; a scope dropped by that rule stops with its rows kept. A disconnect reconciles with no scopes. Reconcile never
 // spawns runs (the scheduler does) and never writes the account's `live` flag (the cutover's alone).
-export async function reconcileScopes(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; first?: boolean } = {}): Promise<void | Refusal> {
+// Reconciling listings of one account run one at a time: an older listing committing while a newer one is reading moves the
+// epoch under it and leaves the newer listing stale, so the policy it carried (a bulk toggle, a declaration) waits a whole
+// cycle. A connect, reconnect or disconnect is never queued behind a listing: it must take effect at once, and a listing
+// taken before it sees the moved epoch and leaves its declarations alone. Requests already waiting share one follow-up, so
+// a burst of deferred pushes costs one listing rather than one each.
+const reconciling = keyedSerial<string>();
+const queuedReconciles = new Map<string, Promise<void | Refusal>>();
+export function reconcileScopes(
+  deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">,
+  ws: WorkspaceId,
+  source: string,
+  account: string,
+  o: { disconnect?: boolean; connect?: boolean; first?: boolean } = {},
+): Promise<void | Refusal> {
+  if (o.disconnect || o.connect) return reconcileScopesNow(deps, ws, source, account, o);
+  const key = `${ws}:${source}:${account}`;
+  const entry = `${key}:${o.first === true ? "first" : ""}`;
+  const pending = queuedReconciles.get(entry);
+  if (pending) return pending;
+  const p = reconciling(key, () => {
+    queuedReconciles.delete(entry);
+    return reconcileScopesNow(deps, ws, source, account, o);
+  });
+  queuedReconciles.set(entry, p);
+  return p;
+}
+async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; connect?: boolean; first?: boolean }): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) {
     // A source that isn't loaded has no scopes to retire here: its account is still marked disconnected.
@@ -970,7 +996,7 @@ export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source:
   );
   // A reconnect is the owner clearing an authorization refusal: the account's scopes stop waiting and poll again now.
   await clearAuthWait(deps, ws, source, account);
-  return reconcileScopes(deps, ws, source, account, { first: rows[0]?.first === true });
+  return reconcileScopes(deps, ws, source, account, { connect: true, first: rows[0]?.first === true });
 }
 
 // An owner action's transaction (the settler's resync rechecks its authority): the claim first, so a refused one leaves

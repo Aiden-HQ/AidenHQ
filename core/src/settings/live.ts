@@ -49,12 +49,20 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     }
     for (const [ws, keys] of changed) for (const fn of listeners) fn(ws, keys);
   };
-  const reloading = new Set<Promise<void>>();
-  const reload = (only?: WorkspaceId) => {
-    const p = load(only)
-      .catch((err: unknown) => log("error", "settings", "reload failed", err))
-      .finally(() => reloading.delete(p));
-    reloading.add(p);
+  // Reloads run one at a time; notifications that arrive during a load coalesce into one follow-up, so an older snapshot
+  // can never overwrite a newer one and the last change is always read.
+  let dirty = false;
+  let running: Promise<void> | undefined;
+  const drain = async () => {
+    while (dirty) {
+      dirty = false;
+      await load().catch((err: unknown) => log("error", "settings", "reload failed", err));
+    }
+    running = undefined;
+  };
+  const reload = () => {
+    dirty = true;
+    if (!running) running = drain();
   };
   await load();
   // A setting whose `when` is unmet reads as its default; its saved value is kept for when the condition holds again.
@@ -68,10 +76,10 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     return snap.get(ws)?.has(key) ? snap.get(ws)?.get(key) : d?.default;
   };
   const sub = await store.listen("core_settings", {
-    notify: (p) => reload(WorkspaceId.safeParse(p).data),
+    notify: () => reload(),
     reconnected: () => reload(),
   });
-  const timer = setInterval(() => reload(), o.backstopMs ?? 30_000);
+  const timer = setInterval(reload, o.backstopMs ?? 30_000);
   return {
     get,
     onChange(fn) {
@@ -81,7 +89,7 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     async close() {
       clearInterval(timer);
       await sub.close();
-      await Promise.all(reloading);
+      await running;
     },
   };
 }
