@@ -162,7 +162,7 @@ export async function writeVerdict(query: HostApi["db"]["query"], ids: string[],
     // mirror that has not caught up yet (it refreshes every 5 minutes), and another run recorded the verdict meanwhile.
     const rows = (await query(
       `select finding_id, seq, verdict,
-         (verdict = $2 and verdict_at is not null and changed_at <= verdict_at
+         (verdict = $2 and changed_at <= verdict_at
           and (at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added)
               is not distinct from (severity, fixed_version, fix_state, present, kev, kev_added)
           and not ${briefingSinceVerdict}) as satisfied
@@ -170,24 +170,17 @@ export async function writeVerdict(query: HostApi["db"]["query"], ids: string[],
       [ids, verdict],
     )).rows;
     const stored = new Map(rows.map((r) => [String(r.finding_id), r]));
-    const stale = ids.filter((id) => {
+    const stale = new Map(ids.flatMap((id) => {
       const row = stored.get(id);
-      return !row || String(row.seq) !== findings.get(id);
-    });
-    const unsatisfied = stale.filter((id) => stored.get(id)?.satisfied !== true);
-    if (unsatisfied.length) {
-      const detail = stale.map((id) => {
-        const row = stored.get(id);
-        const seq = row ? String(row.seq) : "none";
-        const prior = row && row.verdict !== null && row.verdict !== undefined ? String(row.verdict) : "none";
-        return `${id} (stored seq ${seq}, stored verdict ${prior})`;
-      }).join(", ");
+      return !row || String(row.seq) !== findings.get(id) ? [[id, row] as const] : [];
+    }));
+    if ([...stale.values()].some((row) => row?.satisfied !== true)) {
+      const detail = [...stale].map(([id, row]) => `${id} (stored seq ${row ? String(row.seq) : "none"}, stored verdict ${row?.verdict ?? "none"})`).join(", ");
       throw new Refused(`the evidence for ${detail} changed since it was read; nothing was written: re-read it from src_security.findings and record the verdict again`);
     }
     // Stale rows are already recorded: leave them out of the update and the caller-version briefing check, so a retry
     // never rewrites their reason or refuses them for a briefing the stored verdict already covered.
-    const recorded = new Set(stale);
-    writing = ids.filter((id) => !recorded.has(id));
+    writing = ids.filter((id) => !stale.has(id));
   }
   if (zerowire && writing.length) {
     const briefings = (await query(
