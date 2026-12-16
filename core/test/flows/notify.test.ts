@@ -14,7 +14,7 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
-import { block, createTask } from "../../src/work/index.ts";
+import { block, createTask, fleetStatus } from "../../src/work/index.ts";
 
 // Owner notices end to end: a `notice.owner` event becomes a `core.notices` row and is delivered through the channels'
 // `send_notice` tools as system writes, against fake vendors. The real slack and channel-push modules run unchanged
@@ -173,6 +173,75 @@ test("with no channels saved, a notice tries every channel in the order the modu
   await pass(x);
   // ch-b declares 1 and ch-a 2: declared order, not the folder names'.
   expect(paths()).toEqual(["/ch-b", "/ch-a"]);
+});
+
+test("a saved channel list naming no installed module falls back to every installed channel", async () => {
+  const { x, v } = await world({ modules: ["web"] });
+  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 403, body: { error: "no" } } : { status: 200, body: {} });
+  await notice(x, { kind: "alert", text: "The build is red." });
+  await pass(x);
+  const [row] = await notices(x);
+  expect([row?.state, row?.channel]).toEqual(["delivered", "ch-a"]);
+  expect(row?.channels).not.toContain("web");
+  expect(row?.channels).toEqual(expect.arrayContaining(["ch-a", "ch-b"]));
+  expect(paths()).toEqual(["/ch-b", "/ch-a"]);
+});
+
+test("a saved channel list uses only the installed modules it names", async () => {
+  const { x } = await world({ modules: ["web", "ch-a"] });
+  await notice(x, { kind: "alert", text: "Disk is full." });
+  await pass(x);
+  const [row] = await notices(x);
+  expect(row?.state).toBe("delivered");
+  expect(row?.channels).toEqual(["ch-a"]);
+  expect(paths()).toEqual(["/ch-a"]);
+});
+
+test("an explicitly empty channel list tries no channel", async () => {
+  const { x } = await world({ modules: [] });
+  await notice(x, { kind: "alert", text: "Stay quiet." });
+  await pass(x);
+  const [row] = await notices(x);
+  expect([row?.state, row?.attempts, row?.channel]).toEqual(["queued", 1, null]);
+  expect(row?.channels).toEqual([]);
+  expect(paths()).toEqual([]);
+});
+
+test("an already-queued notice with stale channel names rebuilds from the installed channels", async () => {
+  const { x } = await world({ modules: ["web"] });
+  const source = `stale:${++n}`;
+  await x.q(
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, at, channel, attempts, next_at)
+     values ($1, $2, 'alert', 'Still here.', $2, 'queued', array['web'], 0, null, 1, now() - interval '1 second')`,
+    [x.ws, source],
+  );
+  await pass(x);
+  const [row] = await notices(x);
+  expect([row?.state, row?.channel]).toEqual(["delivered", "ch-b"]);
+  expect(row?.channels).not.toContain("web");
+  expect(row?.channels).toEqual(expect.arrayContaining(["ch-a", "ch-b"]));
+  expect(paths()).toEqual(["/ch-b"]);
+});
+
+test("fleet_status reports a queued notice backlog once it passes the threshold", async () => {
+  const { x } = await world({ modules: [] });
+  const since = new Date("2026-12-10T04:00:00Z");
+  const source = `backlog:${++n}`;
+  await x.q(
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, attempts, created_at)
+     values ($1, $2, 'alert', 'Stuck.', $2, 'queued', '{}', 1, $3)`,
+    [x.ws, source, since],
+  );
+  const at = (minutes: number) => new Date(since.getTime() + minutes * 60_000);
+  expect((await x.tx((t) => fleetStatus(t.tx, t.ws, at(15)))).queued_notices.items).toEqual([]);
+  expect((await x.tx((t) => fleetStatus(t.tx, t.ws, at(16)))).queued_notices).toEqual({ items: [{ count: 1, since }], more: false });
+  // A younger retrying notice joins the count but leaves the oldest's `since`.
+  await x.q(
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, attempts, created_at)
+     values ($1, $2, 'alert', 'Also stuck.', $2, 'queued', '{}', 1, $3)`,
+    [x.ws, `${source}:younger`, at(10)],
+  );
+  expect((await x.tx((t) => fleetStatus(t.tx, t.ws, at(16)))).queued_notices.items).toEqual([{ count: 2, since }]);
 });
 
 test("identical text on two tasks reaches the owner twice", async () => {
