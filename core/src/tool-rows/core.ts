@@ -177,7 +177,7 @@ export const CORE_DECLS = {
   task_retry_later: {
     access: "write", fenced: false, outcome: true,
     text: "End this run as unfinished and retry this work item automatically later: use it when part of the input could not be processed and finishing done would acknowledge it. `note` says what remains and becomes the attempt's failure reason. The task stays open (standing tasks included) and its whole input snapshot stays unacknowledged until a later run finishes; the rerun starts after a backoff (1 min doubling to 1 h). Do not send a partial completion summary; end your turn after this call.",
-    schema: z.object({ note: z.string().min(1).max(4_000).regex(/\S/, "needs a note saying what remains") }),
+    schema: z.object({ note: z.string().max(4_000).regex(/\S/, "needs a note saying what remains") }),
   },
   remind_at: {
     access: "write", fenced: false, arms: true,

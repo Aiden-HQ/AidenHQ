@@ -1,7 +1,7 @@
 import { disposition, type Disposition } from "../models/index.ts";
 import type { AgentRunEnd } from "../sandbox/index.ts";
 import type { Unfinished } from "../work/index.ts";
-import type { RunState } from "./codex-tools.ts";
+import { setRunOutcome, type RunState } from "./codex-tools.ts";
 import type { RunEndCode } from "../kinds/index.ts";
 import { checkedNote } from "./dispatch.ts";
 import { head } from "./fence.ts";
@@ -114,6 +114,7 @@ export const carryOf = (s: RunState, steps: number): Carried => ({ close: s.clos
 /** A turn's own state with what the turns before it carried: the turn's own close wins, the rest adds up. */
 export function mergeRunState(carried: Carried | undefined, own: RunState): RunState {
   if (!carried) return own;
-  const outcome = own.retryLater ? { retryLater: own.retryLater } : own.close ? { close: own.close, closeNote: own.closeNote } : carried.retryLater ? { retryLater: carried.retryLater } : carried.close ? { close: carried.close, closeNote: carried.closeNote } : {};
-  return { ...own, ...outcome, reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}), calls: own.calls + carried.calls, created: own.created + carried.created, failing: own.failing === own.calls ? carried.failing + own.failing : own.failing, ...(own.looped || carried.looped ? { looped: own.looped ?? carried.looped } : {}) };
+  const outcome = own.retryLater !== undefined ? { retryLater: own.retryLater } : own.close !== undefined ? { close: own.close, closeNote: own.closeNote } : carried.retryLater !== undefined ? { retryLater: carried.retryLater } : carried.close !== undefined ? { close: carried.close, closeNote: carried.closeNote } : {};
+  const merged = setRunOutcome({ ...own }, outcome);
+  return { ...merged, reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}), calls: own.calls + carried.calls, created: own.created + carried.created, failing: own.failing === own.calls ? carried.failing + own.failing : own.failing, ...(own.looped || carried.looped ? { looped: own.looped ?? carried.looped } : {}) };
 }
