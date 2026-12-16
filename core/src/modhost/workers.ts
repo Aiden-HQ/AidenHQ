@@ -259,9 +259,10 @@ export function startWorkers(d: WorkersDeps): Workers {
     const running = w.executing === undefined ? undefined : live.get(w.executing);
     w.executing = undefined;
     const suspects = running && running.worker === w.key && running.gen === w.gen ? new Set([running.module.name]) : timedOut;
+    const culprit = why === SILENT && running && running.worker === w.key && running.gen === w.gen ? running.id : undefined;
     for (const c of [...live.values()]) {
       if (c.worker !== w.key) continue;
-      end(c.id, { error: "worker_restarted", why: `the worker restarted: ${why}` });
+      end(c.id, c.id === culprit ? { error: "failed", why: `the worker restarted because this call blocked its event loop: ${why}` } : { error: "worker_restarted", why: `the worker restarted: ${why}` });
     }
     w.waiting.clear();
     w.conn?.destroy();
