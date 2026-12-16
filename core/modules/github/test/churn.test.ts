@@ -277,3 +277,26 @@ test("a work pass without room leaves the churn queue untouched and asks for the
   expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_recount')).rowCount).toBe(0);
   expect(w.vendor.seen.filter((x) => x.path.includes("/pulls/7"))).toHaveLength(0);
 }, 60_000);
+
+
+test("a slow merge read stops at the pass room, defers the queue row and emits github.due", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  g = await pool("bare");
+  const w = g;
+  await w.h.db.owner.pool.query('insert into "mod_github".churn_queue (repo, number) values ($1, $2)', ["acme/api", 7]);
+  w.vendor.state.answer = (r) => (r.path.split("?")[0] === "/repos/acme/api/pulls/7" ? held.then(() => ({ status: 200, body: {} })) : { status: 404, body: {} });
+  const started = Date.now();
+  let r: Awaited<ReturnType<typeof w.h.host.workers.invoke>>;
+  try {
+    r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "slow1", kind: "github.tick", body: {} }] }, 6_000, {});
+  } finally {
+    release();
+  }
+  if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  const effects = r.value as { kind: string; event?: string }[];
+  expect(Date.now() - started).toBeLessThan(6_000);
+  expect(effects.filter((e) => e.kind === "emit" && e.event === "github.due")).toHaveLength(1);
+  expect(effects.filter((e) => e.kind === "call")).toHaveLength(0);
+  expect((await w.h.db.owner.pool.query('select tries, retry_at > now() + interval \'30 seconds\' as deferred from "mod_github".churn_queue where repo = $1 and number = 7', ["acme/api"])).rows).toEqual([{ tries: 0, deferred: true }]);
+}, 60_000);

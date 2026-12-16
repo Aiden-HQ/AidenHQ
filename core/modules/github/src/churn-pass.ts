@@ -116,7 +116,15 @@ export async function churnWork(ctx: HostApi, o: { by: number }): Promise<{ more
           const result = await passRead(ctx, `reading ${repo}#${number}'s merge files`, () => readTool(ctx, "github", "flow_churn_merge", { repo, number }));
           counted = z.object({ counted: z.boolean() }).parse(result).counted;
         } catch (err) {
-          if (isPassCut(err)) throw err;
+          if (isPassCut(err)) {
+            // Let later queue rows take their turn; this one tries again after a minute.
+            try {
+              await passTx(ctx, `deferring cut churn for ${repo}#${number}`, (q) => q("update churn_queue set retry_at = now() + interval '1 minute' where repo = $1 and number = $2", [repo, number]), { reserve: 1_000 });
+            } catch (e) {
+              if (!isPassCut(e)) throw e;
+            }
+            throw err;
+          }
           const tries = row.tries + 1;
           await passTx(ctx, `backing off churn for ${repo}#${number}`, (q) =>
             q("update churn_queue set tries = $3, retry_at = now() + make_interval(mins => $4) where repo = $1 and number = $2", [repo, number, tries, backoff(tries - 1, { firstMs: 5, maxMs: 360 })]),
@@ -219,7 +227,7 @@ async function recountSteps(ctx: HostApi, repo: string, o: { by: number; steps: 
             const got: Record<string, unknown>[] = (
               await q(
                 `select path, part, cells from (
-                   select path, part, cells, pg_column_size(cells) as bytes, sum(pg_column_size(cells)) over (order by path, part) as total
+                   select path, part, cells, octet_length(cells::text) as bytes, sum(octet_length(cells::text)) over (order by path, part) as total
                      from churn_files
                     where repo = $1 and path = any($2::text[]) and ($3::text is null or (path, part) > ($3::text, $4::int))
                  ) p
