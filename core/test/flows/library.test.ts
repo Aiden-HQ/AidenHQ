@@ -128,6 +128,13 @@ test("an existing bare library routine with a long key is edited in place", asyn
   expect(await r.at("modules/library/manifest.yaml")).not.toContain(`ui-reviewer-${key}`);
 }, 90_000);
 
+test("a new routine key longer than 40 characters is refused", async () => {
+  const r = await libraryRig();
+  const out = await r.change({ kind: "routine_def", key: "x".repeat(41), routine: { title: "Long key", description: "d", schedules: [{ schedule: "0 9 * * 1" }] } });
+  expect(refusal(out)).toBe("bad_args");
+  await expect(r.tree()).resolves.toEqual([""]);
+}, 60_000);
+
 test("an existing bare library routine not owned by the caller is refused without changing the manifest", async () => {
   const foreign = await libraryRig({ files: { "modules/library/manifest.yaml": BARE_LIBRARY.replace("agent: ui-reviewer", "agent: inbox-agent") } });
   const before = await foreign.at("modules/library/manifest.yaml");

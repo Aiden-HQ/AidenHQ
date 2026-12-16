@@ -13,11 +13,14 @@ export const LIBRARY = "library";
 /** Whether a snapshot came back as a refusal. */
 export const refused = (v: unknown): v is Refusal => z.object({ kind: z.literal("refused") }).safeParse(v).success;
 const SKILL_MAX = 20_000;
+// Existing manifest keys may exceed the cap for new routines, but stay safely below the schedules key index limit.
+const EXISTING_ROUTINE_KEY_MAX = 2_000;
+const NEW_ROUTINE_KEY_MAX = 40;
 const Change = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("skill"), name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/), text: z.string().min(1).max(SKILL_MAX) }),
   z.strictObject({ kind: z.literal("skills"), agent: z.string().optional(), add: z.array(SkillId).max(50).optional(), remove: z.array(SkillId).max(50).optional() }),
-  // The manifest's routine key allows `_` and any length; a bare library key and its joined `<agent>-<key>` are both addressable.
-  z.strictObject({ kind: z.literal("routine_def"), key: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/), routine: z.record(z.string(), z.unknown()).optional(), delete: z.literal(true).optional() }),
+  // The manifest's routine key allows `_`; a bare library key and its joined `<agent>-<key>` are both addressable.
+  z.strictObject({ kind: z.literal("routine_def"), key: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/).max(EXISTING_ROUTINE_KEY_MAX), routine: z.record(z.string(), z.unknown()).optional(), delete: z.literal(true).optional() }),
 ]);
 export const LibraryArgs = z.strictObject({ changes: z.array(Change).min(1).max(10), why: z.string().min(1).max(1000) });
 const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.string().trim().min(1).refine((d) => !d.includes("\n"), "one line") });
@@ -112,7 +115,10 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
       if (ch.delete) {
         if (had === undefined) return refuse("bad_routine", `there is no routine ${full}`);
         delete routines[full];
-      } else routines[full] = { ...ch.routine, agent: caller.key };
+      } else {
+        if (!bare && had === undefined && ch.key.length > NEW_ROUTINE_KEY_MAX) return refuse("bad_args", `routine_def: a new routine key is at most ${NEW_ROUTINE_KEY_MAX} characters`);
+        routines[full] = { ...ch.routine, agent: caller.key };
+      }
       lines.push(`routine ${full}`);
     }
   }
