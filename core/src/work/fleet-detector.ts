@@ -54,6 +54,7 @@ const Ended = z.object({ number: z.coerce.number(), agent: z.string(), why: z.st
 const Started = z.object({ number: z.coerce.number(), agent: z.string(), started_at: z.date() });
 
 type FeedLag = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date };
+type RouterLag = { position: string; ahead: number; oldest: Date; age_ms: number };
 
 export type DetectorLists = {
   shared_failures: List<{ why: string; tasks: number[]; count: number; since: Date }>;
@@ -66,6 +67,7 @@ export type DetectorLists = {
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
   feed_lag: List<FeedLag>;
+  router_lag: List<RouterLag>;
   stale_worklist: List<{ module: string; table: string; oldest: Date; owed: number; failing: number }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
   dead_events: List<{ subject: string; reader: string | null; outcome: string; count: number; why: string; since: Date }>;
@@ -80,7 +82,7 @@ export type WorklistPorts = {
 };
 
 const Sub = z.object({ id: z.string(), module: z.string(), handler: z.string(), position: z.coerce.bigint(), filter: Selector, state: z.enum(["active", "behind"]), behind_since: z.date().nullable() });
-type ModuleReader = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; oldest: Date | null; behindSince: Date | null; scan: "complete" | "cut"; cutSince: Date | null };
+type ModuleReader = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; oldest: Date | null; oldestAppended: Date | null; behindSince: Date | null; scan: "complete" | "cut"; cutSince: Date | null };
 
 /** A body `selected()` reads as empty unless every field it knows has the type `Body` declares. */
 const bodyOk = (a: string): string => `(jsonb_typeof(${a}.body) = 'object'
@@ -135,19 +137,34 @@ function candidateWhere(filter: Selector): { sql: string; params: unknown[]; bod
   return { sql: terms.join(" and "), params, body };
 }
 
-/** Events after `after` and up to `head` that the selector's necessary conditions admit, oldest first. */
-async function candidates(tx: Tx, ws: string, after: bigint, head: bigint, filter: Selector, limit: number): Promise<Logged[]> {
+const CandidateRow = LoggedRow.extend({ reachAt: z.date().nullable(), reachAfter: z.coerce.bigint().nullable() });
+
+/** Events after `after` and up to `head` that the selector's necessary conditions admit, oldest first, with the time the router made each readable. */
+async function candidates(tx: Tx, ws: string, after: bigint, head: bigint, filter: Selector, limit: number): Promise<{ event: Logged; available: Date }[]> {
   const where = candidateWhere(filter);
   const table = where.body
     ? `(select l.*, ${bodyOk("l")} as body_ok from events.log l where l.workspace_id = $1 and l.position > $2 and l.position <= $3) e`
     : "events.log e";
   const inRange = "e.workspace_id = $1 and e.position > $2 and e.position <= $3";
   const { rows } = await tx.query(
-    `select e.position, e.source, e.source_id as "sourceId", e.kind, e.actor, e.task_id as "taskId", e.body, e.at from ${table}
+    `select e.position, e.source, e.source_id as "sourceId", e.kind, e.actor, e.task_id as "taskId", e.body, e.at,
+       r.reached_at as "reachAt", r.after_position as "reachAfter"
+     from ${table}
+     left join lateral (
+       select x.reached_at, x.after_position from core.event_reach x
+       where x.workspace_id = e.workspace_id and x.through_position >= e.position
+       order by x.through_position limit 1
+     ) r on true
      where ${inRange}${where.sql ? ` and ${where.sql}` : ""} order by e.position limit $4`,
     [ws, after.toString(), head.toString(), limit, ...where.params],
   );
-  return rows.map((r) => LoggedRow.parse(r));
+  return rows.map((r) => {
+    const x = CandidateRow.parse(r);
+    const { reachAt, reachAfter, ...event } = x;
+    // The after bound is checked here: in SQL it would walk later ranges whenever an early position has no reach row.
+    const reached = reachAfter !== null && reachAfter < event.position ? reachAt : null;
+    return { event, available: reached && reached.getTime() > event.at.getTime() ? reached : event.at };
+  });
 }
 
 /**
@@ -170,6 +187,7 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
     const reader = `module:${s.module}:${s.handler}`;
     let waiting = 0;
     let oldest: Date | null = null;
+    let oldestAppended: Date | null = null;
     let cutSince: Date | null = null;
     let scanState: "complete" | "cut" = "complete";
     const canRead = new Map<string, boolean>();
@@ -182,10 +200,11 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
       const page = await candidates(tx, ws, s.position, head, s.filter, WAITING_SCAN + 1);
       scanState = page.length > WAITING_SCAN ? "cut" : "complete";
       const read = page.length > WAITING_SCAN ? page.slice(0, WAITING_SCAN) : page;
-      if (read.length) cutSince = read.reduce((oldest, e) => (e.at < oldest ? e.at : oldest), read[0]!.at);
+      for (const c of read) if (cutSince === null || c.available < cutSince) cutSince = c.available;
       // Delivery's released-copy gate: only a hand-back the router marked `released` reaches module code.
-      const routes = await routesOf(tx, wsId, read.filter((e) => e.source.startsWith(RELEASE)));
-      for (const e of read) {
+      const routes = await routesOf(tx, wsId, read.filter((c) => c.event.source.startsWith(RELEASE)).map((c) => c.event));
+      for (const c of read) {
+        const e = c.event;
         if (e.source.startsWith(RELEASE) && routes.get(e.position) !== "released") continue;
         const picked = moduleSelects(e, s.filter, s.module);
         if (picked === undefined) continue;
@@ -195,10 +214,13 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
           if (!canRead.get(picked.source)) continue;
         }
         waiting += 1;
-        if (oldest === null || e.at < oldest) oldest = e.at;
+        if (oldest === null || c.available < oldest) {
+          oldest = c.available;
+          oldestAppended = e.at;
+        }
       }
     }
-    out.push({ subscription: s.id, reader, connection: s.filter.connection, position: s.position.toString(), waiting, state: s.state, oldest, behindSince: s.behind_since, scan: scanState, cutSince });
+    out.push({ subscription: s.id, reader, connection: s.filter.connection, position: s.position.toString(), waiting, state: s.state, oldest, oldestAppended, behindSince: s.behind_since, scan: scanState, cutSince });
   }
   return out;
 }
@@ -277,6 +299,28 @@ function feedLag(readers: ModuleReader[], t: number, clock: KernelClock | null):
   return out.sort((a, b) => a.since.getTime() - b.since.getTime());
 }
 
+/**
+ * The router's own backlog: its checkpoint behind the log's head with an unrouted event waiting over LAG_MS of delivery
+ * uptime. Unrouted events are not readable by any module subscription, so this is a separate cause from `feed_lag`.
+ */
+async function routerLag(tx: Tx, ws: string, now: Date, clock: KernelClock | null): Promise<RouterLag[]> {
+  const { rows } = await tx.query(
+    `select s.position as router, h.position as head, b.ahead, b.oldest
+     from core.subscriptions s join events.heads h on h.workspace_id = s.workspace_id
+     cross join lateral (
+       select count(*)::int as ahead, min(l.at) as oldest from events.log l
+       where l.workspace_id = $1 and l.position > s.position and l.position <= h.position
+     ) b
+     where s.workspace_id = $1 and s.owner_kind = 'router' and s.position < h.position`,
+    [ws],
+  );
+  const row = z.object({ router: z.coerce.bigint(), head: z.coerce.bigint(), ahead: z.number().int().nonnegative(), oldest: z.date().nullable() }).safeParse(rows[0]);
+  if (!row.success || !row.data.oldest) return [];
+  const wait = clock ? deliveryWait(clock, row.data.oldest, now) : { elapsed: now.getTime() - row.data.oldest.getTime(), since: row.data.oldest };
+  if (wait.elapsed <= LAG_MS) return [];
+  return [{ position: row.data.router.toString(), ahead: row.data.ahead, oldest: row.data.oldest, age_ms: wait.elapsed }];
+}
+
 /** How far delivery reads: the router's checkpoint (the log's head when no router runs). */
 async function routed(tx: Tx, ws: string): Promise<bigint> {
   const { rows } = await tx.query(
@@ -290,7 +334,7 @@ async function routed(tx: Tx, ws: string): Promise<bigint> {
  * What is wrong with each module's delivery now, for the consumer's incident: a subscription stopped behind a retention gap,
  * one holding events it set aside (unresolved poison), and one with an event it takes waiting over ten minutes (the
  * `feed_lag` rule). Only subscriptions with an event older than that below the router's checkpoint are scanned. `unknown`: a
- * scan stopped short with nothing confirmed, so recovery cannot be told.
+ * scan stopped short, or events still waiting inside the lag bound, so recovery cannot be told.
  */
 export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: ModuleGate = {}): Promise<Map<string, { why: string[]; unknown: boolean }>> {
   const out = new Map<string, { why: string[]; unknown: boolean }>();
@@ -343,8 +387,10 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
     if (r.state === "behind") of(module).why.push(`${handler} stopped behind a retention gap (since ${(r.behindSince ?? now).toISOString()}): resync it on the Board`);
     else {
       const lag = lagging.get(r.subscription);
-      if (lag && r.waiting > 0) of(module).why.push(`${handler} has ${r.waiting}${r.scan === "cut" ? "+" : ""} event(s) waiting since ${lag.since.toISOString()}`);
-      else if (r.scan === "cut") of(module).unknown = true;
+      if (lag && r.waiting > 0) {
+        const appended = r.oldestAppended && r.oldest && r.oldestAppended.getTime() < r.oldest.getTime() ? ` (appended ${r.oldestAppended.toISOString()})` : "";
+        of(module).why.push(`${handler} has ${r.waiting}${r.scan === "cut" ? "+" : ""} event(s) waiting since ${lag.since.toISOString()}${appended}`);
+      } else if (r.scan === "cut" || r.waiting > 0) of(module).unknown = true;
     }
   }
   return out;
@@ -658,6 +704,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     routine_lag: cut(routineLag),
     queued_notices: cut(queuedNotices),
     feed_lag: cut(feedLag(await moduleReaders(tx, ws, o.gate), now.getTime(), clock)),
+    router_lag: cut(await routerLag(tx, ws, now, clock)),
     stale_worklist: cut(await staleWorklist(o.gate ?? {}, now)),
     spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },
   };

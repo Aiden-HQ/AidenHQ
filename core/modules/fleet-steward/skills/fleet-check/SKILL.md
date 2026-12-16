@@ -53,7 +53,7 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
 
 ## Settling each kind
 
-Read `references/settling-each-kind.md` for the kind you are settling: `queued`, `asked`, `failing_agents`, `failing_routines`, `missed_routines`, `paused_routines`, `failing_sources`, `dead_events`, `routine_lag`, `incomplete_sources`, `all_sources_silent`, `degraded_modules`, `feed_lag`, `lost_connections`.
+Read `references/settling-each-kind.md` for the kind you are settling: `queued`, `asked`, `failing_agents`, `failing_routines`, `missed_routines`, `paused_routines`, `failing_sources`, `dead_events`, `routine_lag`, `incomplete_sources`, `all_sources_silent`, `degraded_modules`, `feed_lag`, `router_lag`, `lost_connections`.
 
 ## Owning an incident
 

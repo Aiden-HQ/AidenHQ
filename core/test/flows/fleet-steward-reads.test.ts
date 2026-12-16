@@ -2,6 +2,7 @@ import { commandTimes } from "../../image/runner/harness-codex.ts";
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { startRouter } from "../../src/conversation/index.ts";
 import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
@@ -20,6 +21,8 @@ afterEach(async () => {
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
 const ago = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
+// No router or consumer runs: tests drive the router and delivery state themselves.
+const held = () => world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
 
 /** A run of `agent` on `task` with its own times (minutes ago), outside the scheduler. */
 let item = 0;
@@ -302,7 +305,7 @@ test("fleet_status's dead_events caps at the 20 groups with the newest occurrenc
   expect(s.dead_events.items[0]).toEqual({ subject: "subscription:revived", reader: null, outcome: "poison", count: 2, why: "new", since: at(50 * 24 * HOUR_MS) });
 }, 60_000);
 test("fleet_status feed_lag: a module subscription whose events have waited over 10 minutes and one retention overtook are listed; a current one is quiet", async () => {
-  w = await world();
+  w = await held();
   // Three subscriptions on one connection, each a different resource, so one event cannot age two.
   await w.tx((x) =>
     syncModuleSubscriptions(x.tx, x.ws, "watcher", [
@@ -328,7 +331,7 @@ test("fleet_status feed_lag: a module subscription whose events have waited over
 }, 30_000);
 
 test("fleet_status feed_lag applies delivery's read gate and released-copy route", async () => {
-  w = await world();
+  w = await held();
   await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "intake", [{ handler: "batch", filter: { connection: "slack", resource: "*", kind: ["message"] } }]));
   const now = new Date("2026-12-10T04:30:00Z");
   const ago = (mins: number) => new Date(now.getTime() - mins * 60_000);
@@ -355,7 +358,7 @@ test("fleet_status feed_lag applies delivery's read gate and released-copy route
 }, 30_000);
 
 test("fleet_status feed_lag counts a code.pushed only for the module whose own subscriber filed its task", async () => {
-  w = await world();
+  w = await held();
   await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "ship", [{ handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } }]));
   await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } }]));
   const worker = await w.agent("worker");
@@ -475,6 +478,71 @@ test("fleet_status feed_lag counts waiting on the delivery clock: writers open l
   await beat({ at: later, boot: open, writers: open, suspends: sleeps });
   s = await w.tx((x) => fleetStatus(x.tx, x.ws, later));
   expect(s.feed_lag.items).toEqual([behindRow, oldRow(new Date(later.getTime() - 11 * 60_000))]);
+}, 30_000);
+
+test("fleet_status router_lag ages the router's own backlog on the delivery clock and does not mark a module feed_lag", async () => {
+  w = await held();
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_old", filter: { connection: "github", resource: ["old"], kind: ["pull_request.opened"] } }]));
+  await w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', 0)", [w.ws]);
+  const now = new Date("2026-12-10T04:30:00Z");
+  const at = new Date(now.getTime() - 20 * 60_000);
+  await w.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: "old-1", kind: "pull_request.opened", actor: { kind: "connector", connection: "github", externalId: "u", attestedOwner: false }, body: { resource: "old", id: "old-1" }, at }));
+  const beat = (writers: Date) =>
+    w!.q(
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at) values ($1, $2, $3, 0, '[]'::jsonb, $4)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events, writers_at = excluded.writers_at`,
+      [w!.ws, now, writers, writers],
+    );
+  // Five minutes of delivery uptime with the event unrouted: not over ten yet.
+  await beat(new Date(now.getTime() - 5 * 60_000));
+  let s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect([s.feed_lag.items, s.router_lag.items]).toEqual([[], []]);
+  // Eleven minutes: the router is listed from the append time, aged on the delivery clock; no module is behind.
+  await beat(new Date(now.getTime() - 11 * 60_000));
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([]);
+  expect(s.router_lag.items).toEqual([{ position: "0", ahead: 1, oldest: at, age_ms: 11 * 60_000 }]);
+  // Retention removed positions 1 and 2 ahead of the router: only the surviving event counts, not the watermark gap.
+  await w.q("update events.log set position = 3 where workspace_id = $1 and position = 1", [w.ws]);
+  await w.q("update events.heads set position = 3, pruned_through = 2 where workspace_id = $1", [w.ws]);
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.router_lag.items).toEqual([{ position: "0", ahead: 1, oldest: at, age_ms: 11 * 60_000 }]);
+}, 30_000);
+
+test("fleet_status feed_lag starts waiting when the router makes an event readable, not when it was appended", async () => {
+  w = await held();
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_old", filter: { connection: "github", resource: ["old"], kind: ["pull_request.opened"] } }]));
+  await w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', 0)", [w.ws]);
+  const now = new Date("2026-12-10T04:30:00Z");
+  const at = new Date(now.getTime() - 20 * 60_000);
+  await w.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: "old-1", kind: "pull_request.opened", actor: { kind: "connector", connection: "github", externalId: "u", attestedOwner: false }, body: { resource: "old", id: "old-1" }, at }));
+  // The router catches up now: the event was appended twenty minutes ago but is readable only from now.
+  w.clock.frozenAt = now.getTime();
+  const router = startRouter({ ...w.core.work, store: w.core.store, summonOf: () => undefined, summonsOn: async () => true, signature: () => "" });
+  await router.pass();
+  let s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect([s.feed_lag.items, s.router_lag.items]).toEqual([[], []]);
+  // Eleven minutes after routing, still unread: the lag starts when it became readable.
+  const later = new Date(now.getTime() + 11 * 60_000);
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, later));
+  expect(s.router_lag.items).toEqual([]);
+  expect(s.feed_lag.items).toEqual([expect.objectContaining({ reader: "module:watcher:on_old", waiting: 1, state: "active", since: now })]);
+}, 30_000);
+
+test("fleet_status feed_lag uses a bulk reach range for every position it covers and falls back to append time outside it", async () => {
+  w = await held();
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_old", filter: { connection: "github", resource: ["old"], kind: ["pull_request.opened"] } }]));
+  const now = new Date("2026-12-10T04:30:00Z");
+  const actor = { kind: "connector", connection: "github", externalId: "u", attestedOwner: false } as const;
+  for (const [i, mins] of [5, 20, 20].entries())
+    await w.tx((x) =>
+      append(x.tx, x.ws, { source: "github", sourceId: `old-${i + 1}`, kind: "pull_request.opened", actor, body: { resource: "old", id: `old-${i + 1}` }, at: new Date(now.getTime() - mins * 60_000) }),
+    );
+  // The router is at the head; one range covers positions 2 and 3, and position 1 has no reach row (fallback to append time).
+  await w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', 3)", [w.ws]);
+  await w.q("insert into core.event_reach (workspace_id, after_position, through_position, reached_at) values ($1, 1, 3, $2)", [w.ws, new Date(now.getTime() - 11 * 60_000)]);
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([expect.objectContaining({ reader: "module:watcher:on_old", waiting: 3, since: new Date(now.getTime() - 11 * 60_000) })]);
 }, 30_000);
 
 test("fleet_status's reject_loops: 5 refusals of one tool on a task, quiet an hour, with nothing let through or said since; review_stalls: a write with the reviewer over 15 minutes", async () => {
