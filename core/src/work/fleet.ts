@@ -1,4 +1,4 @@
-import { clip } from "@aidenhq/core-sdk";
+import { clip, parseJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { sourceFleetLists } from "../sources/index.ts";
 import { list, setBySql, type List, type Tx } from "../store/index.ts";
@@ -258,31 +258,286 @@ const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.stri
 const HANDBOOK_PAGE = 6_000;
 /** The agent review read's whole reply, inside the loop's tool reply cap. */
 const REVIEW_REPLY_MAX = 14_000;
-const page = (s: string, from: number) => {
+const page = (s: string, from: number, chars = HANDBOOK_PAGE) => {
   // A page ends on a whole character: never between the two halves of a surrogate pair.
-  const cut = from + HANDBOOK_PAGE;
-  const end = /[\uD800-\uDBFF]/.test(s.charAt(cut - 1)) ? cut - 1 : cut;
+  let end = Math.min(s.length, from + chars);
+  if (end < s.length && end > from && /[\uD800-\uDBFF]/.test(s.charAt(end - 1))) end = end - 1 > from ? end - 1 : Math.min(s.length, end + 1);
   return end < s.length ? `${s.slice(from, end)}\n[cut: ${s.length - end} more characters, pass from=${end}]` : s.slice(from);
 };
+const clippedText = (s: string, chars: number, marker: (more: number) => string) => {
+  const cut = Math.min(chars, s.length);
+  const end = cut > 0 && /[\uD800-\uDBFF]/.test(s.charAt(cut - 1)) ? cut - 1 : cut;
+  return end === s.length ? s : `${s.slice(0, end)}${marker(s.length - end)}`;
+};
+const reviewFits = (value: unknown) => JSON.stringify(value).length <= REVIEW_REPLY_MAX;
+function fitPrefix<T>(items: T[], set: (kept: T[]) => void, over: () => boolean) {
+  let low = 0;
+  let high = items.length;
+  let best = 0;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    set(items.slice(0, mid));
+    if (over()) high = mid - 1;
+    else {
+      best = mid;
+      low = mid + 1;
+    }
+  }
+  set(items.slice(0, best));
+}
+function fitText(text: string, render: (chars: number) => string, set: (text: string) => void, over: () => boolean) {
+  let low = 0;
+  let high = text.length;
+  let best = -1;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    set(render(mid));
+    if (over()) high = mid - 1;
+    else {
+      best = mid;
+      low = mid + 1;
+    }
+  }
+  set(best < 0 ? "" : render(best));
+}
+function fitHandbook(out: AgentReview, handbook: string, from: number, over: () => boolean) {
+  const remaining = handbook.length - from;
+  const available = Math.max(0, Math.min(HANDBOOK_PAGE, remaining));
+  const least = remaining > 0 ? 1 : 0;
+  out.handbook = page(handbook, from, available);
+  if (!over()) return;
+  let low = least;
+  let high = remaining <= HANDBOOK_PAGE ? available - 1 : available;
+  let best = -1;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    out.handbook = page(handbook, from, mid);
+    if (over()) high = mid - 1;
+    else {
+      best = mid;
+      low = mid + 1;
+    }
+  }
+  out.handbook = page(handbook, from, best < 0 ? least : best);
+}
+
+const RUNS_SHOWN = 20;
+const TRACES = 4;
+const ReviewCursor = z.object({
+  runs: z.array(z.string().min(1).max(200)).max(RUNS_SHOWN),
+  traces: z.array(z.string().min(1).max(200)).max(TRACES),
+});
+const REVIEW_CURSOR = /^[A-Za-z0-9_-]{1,4096}$/;
+const decodeReviewCursor = (cursor: string) => {
+  if (!REVIEW_CURSOR.test(cursor)) return undefined;
+  return ReviewCursor.safeParse(parseJson(Buffer.from(cursor, "base64url").toString("utf8"))).data;
+};
+const parseReviewCursor = (cursor: string) => {
+  const at = decodeReviewCursor(cursor);
+  if (!at) throw new Error("bad agent review cursor");
+  return at;
+};
+export const isAgentReviewCursor = (cursor: string) => decodeReviewCursor(cursor) !== undefined;
+const reviewCursor = (runs: string[], traces: string[]) => Buffer.from(JSON.stringify({ runs, traces })).toString("base64url");
+
+type ReviewRun = z.infer<typeof Run> & { truncated?: true };
+type ReviewTrace = {
+  task: number;
+  state: string;
+  ended_at: Date;
+  why?: string;
+  failed_writes: string[];
+  last_words: string[];
+  steps: number;
+  slowest_commands?: string[];
+  usd: number;
+  truncated?: true;
+};
+type ReviewRunEntry = { value: ReviewRun; id: string };
+type ReviewTraceEntry = { value: ReviewTrace; id: string };
+type ReviewApp = { name: string; enabled: boolean; repo?: string; sources: string[] };
+type AgentReviewPage = { key: string; runs: ReviewRun[]; runs_more: boolean; traces: ReviewTrace[]; traces_more: boolean; next_cursor?: string };
+type AgentReview = {
+  key: string;
+  name: string;
+  enabled: boolean;
+  enabled_by: string;
+  description: string;
+  handbook: string;
+  handbook_chars: number;
+  skills: string[];
+  skills_more?: number;
+  grants: string[];
+  grants_more?: number;
+  runs: ReviewRun[];
+  runs_more: boolean;
+  traces: ReviewTrace[];
+  traces_more: boolean;
+  spend: Awaited<ReturnType<typeof agentSpend>> & { days_more?: number };
+  apps: ReviewApp[];
+  apps_more: boolean;
+  memory: string;
+  tool_signals: Awaited<ReturnType<typeof tailSignals>> & { tail_calls_more?: number; find_misses_more?: number };
+  next_cursor?: string;
+};
+
+const RunRow = Run.extend({ id: z.string() });
+async function latestRuns(
+  tx: Tx,
+  ws: string,
+  agent: string,
+  o: { snapshot: Date; limit?: number },
+): Promise<ReviewRunEntry[]> {
+  const limit = Math.min(o.limit ?? RUNS_SHOWN, RUNS_SHOWN);
+  const { rows } = await tx.query(
+    `select x.id, t.number, x.state, left(x.why, 300) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+     where x.workspace_id = $1 and x.agent_id = $2 and x.started_at <= $3
+     order by x.started_at desc, x.id desc limit $4`,
+    [ws, agent, o.snapshot, limit],
+  );
+  return rows.map((raw) => {
+    const row = RunRow.parse(raw);
+    return { value: Run.parse(row), id: row.id };
+  });
+}
+
+async function runsById(tx: Tx, ws: string, agent: string, ids: string[]): Promise<ReviewRunEntry[]> {
+  const { rows } = await tx.query(
+    `select x.id, t.number, x.state, left(x.why, 300) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+     where x.workspace_id = $1 and x.agent_id = $2 and x.id = any($3::text[])
+     order by array_position($3::text[], x.id) limit $4`,
+    [ws, agent, ids, ids.length],
+  );
+  return rows.map((raw) => {
+    const row = RunRow.parse(raw);
+    return { value: Run.parse(row), id: row.id };
+  });
+}
+
+async function reviewPage(tx: Tx, ws: string, agent: { key: string; id: string }, cursor: string): Promise<AgentReviewPage> {
+  const at = parseReviewCursor(cursor);
+  const runs = at.runs.length ? await runsById(tx, ws, agent.id, at.runs) : [];
+  const traces = at.traces.length ? await tracesById(tx, ws, agent.id, at.traces) : [];
+  let runEnd = 0;
+  let traceEnd = 0;
+  const pageAt = (nextRuns: number, nextTraces: number): AgentReviewPage => {
+    const runsMore = nextRuns < runs.length;
+    const tracesMore = nextTraces < traces.length;
+    const runsLeft = runs.slice(nextRuns).map((row) => row.id);
+    const tracesLeft = traces.slice(nextTraces).map((row) => row.id);
+    return {
+      key: agent.key,
+      runs: runs.slice(0, nextRuns).map((row) => row.value),
+      runs_more: runsMore,
+      traces: traces.slice(0, nextTraces).map((row) => row.value),
+      traces_more: tracesMore,
+      ...(runsMore || tracesMore
+        ? { next_cursor: reviewCursor(runsLeft, tracesLeft) }
+        : {}),
+    };
+  };
+  let runsOpen = runEnd < runs.length;
+  let tracesOpen = traceEnd < traces.length;
+  while (runsOpen || tracesOpen) {
+    let moved = false;
+    if (runsOpen) {
+      if (runEnd < runs.length) {
+        if (reviewFits(pageAt(runEnd + 1, traceEnd))) {
+          runEnd++;
+          moved = true;
+        } else runsOpen = false;
+      } else runsOpen = false;
+    }
+    if (tracesOpen) {
+      if (traceEnd < traces.length) {
+        const next = traceEnd + 1;
+        if (reviewFits(pageAt(runEnd, next))) {
+          traceEnd = next;
+          moved = true;
+        } else if (traceEnd > 0 || reviewFits(pageAt(0, next))) {
+          // A trace that fits on a page of its own goes to the cursor, whole, before any detail is trimmed.
+          tracesOpen = false;
+        } else {
+          const entry = traces[next - 1];
+          if (!entry) tracesOpen = false;
+          else {
+            const trace: ReviewTrace = { ...entry.value };
+            traces[next - 1] = { ...entry, value: trace };
+            const defer = () => {
+              traces[next - 1] = entry;
+              tracesOpen = false;
+            };
+            if (trace.slowest_commands) {
+              delete trace.slowest_commands;
+              trace.truncated = true;
+            }
+            if (reviewFits(pageAt(runEnd, next))) {
+              traceEnd = next;
+              moved = true;
+            } else if (reviewFits(pageAt(0, next))) defer();
+            else {
+              if (trace.last_words.length || trace.failed_writes.length) {
+                trace.last_words = [];
+                trace.failed_writes = [];
+                trace.truncated = true;
+              }
+              if (reviewFits(pageAt(runEnd, next))) {
+                traceEnd = next;
+                moved = true;
+              } else defer();
+            }
+          }
+        }
+      } else tracesOpen = false;
+    }
+    if (!moved) break;
+  }
+  if (runEnd === 0 && traceEnd === 0 && traces.length) {
+    const trace = traces[0]?.value;
+    if (trace) {
+      delete trace.slowest_commands;
+      trace.last_words = [];
+      trace.failed_writes = [];
+      delete trace.why;
+      trace.truncated = true;
+      if (reviewFits(pageAt(0, 1))) traceEnd = 1;
+    }
+  }
+  const result = pageAt(runEnd, traceEnd);
+  if (!reviewFits(result)) throw new Error("agent review cursor page exceeds the reply cap");
+  return result;
+}
 
 /** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. `from`
- * pages the handbook (its first page by default); the memory comes whole (it is kept under its own limit). */
-export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; now?: Date }) {
+ * pages the handbook (its first page by default); `cursor` reads an omitted page of runs and traces without the profile. */
+export function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; cursor?: undefined; now?: Date }): Promise<AgentReview | undefined>;
+export function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; cursor: string; from?: number; now?: Date }): Promise<AgentReviewPage | undefined>;
+export async function agentReview(
+  tx: Tx,
+  ws: string,
+  key: string,
+  o: { memory: (agent: string) => Promise<string>; from?: number; cursor?: string | undefined; now?: Date },
+): Promise<AgentReview | AgentReviewPage | undefined> {
+  const snapshot = o.now ?? new Date();
   const from = o.from ?? 0;
   const row = (await tx.query(`select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by, a.handbook, a.skills, a.description from core.agents a where a.workspace_id = $1 and a.key = $2`, [ws, key])).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
+  if (o.cursor !== undefined) return reviewPage(tx, ws, a, o.cursor);
   const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
-  const runs = await tx.query(
-    `select t.number, x.state, left(x.why, 300) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
-     where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit 20`,
-    [ws, a.id],
-  );
-  const traces = await runTraces(tx, ws, a.id);
-  const spend = await agentSpend(tx, ws, a.key, o.now ?? new Date());
-  const apps = (await tx.query("select name, enabled, decl->>'own_repo' as own_repo, decl->>'repo' as repo, decl->'sources' as sources from core.apps where workspace_id = $1 and owner = $2 order by name", [ws, a.key])).rows.map((r) => OwnedApp.parse(r));
-  // The whole read stays inside one tool reply: the oldest traces give way first (`traces_more`), then the oldest runs (`runs_more`), after the handbook page and memory.
-  const out = {
+  const runRows = await latestRuns(tx, ws, a.id, { snapshot });
+  const traceRows = await runTraces(tx, ws, a.id, { snapshot });
+  const runIds = runRows.map((row) => row.id);
+  const traceIds = traceRows.map((row) => row.id);
+  const runs = runRows.map((row) => row.value);
+  const traces = traceRows.map((row) => row.value);
+  const spend = await agentSpend(tx, ws, a.key, snapshot);
+  const allApps = (await tx.query("select name, enabled, decl->>'own_repo' as own_repo, decl->>'repo' as repo, decl->'sources' as sources from core.apps where workspace_id = $1 and owner = $2 order by updated_at desc, name", [ws, a.key])).rows.map((r) => {
+    const app = OwnedApp.parse(r);
+    const repo = app.own_repo ?? app.repo;
+    return { name: app.name, enabled: app.enabled, ...(repo ? { repo } : {}), sources: app.sources ?? [] };
+  });
+  const out: AgentReview = {
     key: a.key,
     name: a.name,
     enabled: a.enabled,
@@ -292,26 +547,135 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
     handbook_chars: a.handbook.length,
     skills: a.skills,
     grants,
-    runs: runs.rows.map((r) => Run.parse(r)),
+    runs,
     runs_more: false,
     traces,
     traces_more: false,
     spend,
-    apps: apps.slice(0, APPS_SHOWN).map((x) => ({ name: x.name, enabled: x.enabled, ...(x.own_repo ?? x.repo ? { repo: x.own_repo ?? x.repo } : {}), sources: x.sources ?? [] })),
-    apps_more: apps.length > APPS_SHOWN,
+    apps: allApps.slice(0, APPS_SHOWN),
+    apps_more: allApps.length > APPS_SHOWN,
     memory: await o.memory(a.id),
     tool_signals: await tailSignals(tx, ws, a.id),
   };
-  // Older runs give way first, down to 8, then older traces, down to 2: some trace of the newest runs always survives a full handbook page.
-  const over = () => JSON.stringify(out).length > REVIEW_REPLY_MAX;
-  const cutRun = () => (out.runs.pop(), (out.runs_more = true));
-  const cutTrace = () => (out.traces.pop(), (out.traces_more = true));
-  // The timing lists are the first detail to go: a trace's failure reasons and last words matter more.
-  if (over()) for (const t of out.traces) delete t.slowest_commands;
+  // Budget order: slowest commands; runs to 8 and traces to 2; handbook page; find misses, tail calls, apps and spend days;
+  // grants, skills and description; runs and traces to 1; remaining trace detail; memory. Omitted activity uses next_cursor.
+  const over = () => !reviewFits(out);
+  const syncCursor = () => {
+    const runsLeft = runIds.slice(out.runs.length);
+    const tracesLeft = traceIds.slice(out.traces.length);
+    out.runs_more = runsLeft.length > 0;
+    out.traces_more = tracesLeft.length > 0;
+    if (runsLeft.length || tracesLeft.length) out.next_cursor = reviewCursor(runsLeft, tracesLeft);
+    else delete out.next_cursor;
+  };
+  const cutRun = () => {
+    if (out.runs.length > 1) {
+      out.runs.pop();
+      syncCursor();
+    }
+  };
+  const cutTrace = () => {
+    if (out.traces.length > 1) {
+      out.traces.pop();
+      syncCursor();
+    }
+  };
+  if (over()) {
+    for (const trace of out.traces) {
+      if (trace.slowest_commands) {
+        delete trace.slowest_commands;
+        trace.truncated = true;
+      }
+    }
+  }
   while (over() && out.runs.length > KEEP_RUNS) cutRun();
   while (over() && out.traces.length > KEEP_TRACES) cutTrace();
-  while (over() && out.runs.length) cutRun();
-  while (over() && out.traces.length) cutTrace();
+  if (over()) {
+    fitHandbook(out, a.handbook, from, over);
+    if (over()) {
+      const signals = { tail_calls: out.tool_signals.tail_calls.length, find_misses: out.tool_signals.find_misses.length };
+      const spendDays = out.spend.days.length;
+      while (over() && out.tool_signals.find_misses.length) out.tool_signals.find_misses.pop();
+      while (over() && out.tool_signals.tail_calls.length) out.tool_signals.tail_calls.pop();
+      while (over() && out.apps.length) {
+        out.apps.pop();
+        out.apps_more = true;
+      }
+      while (over() && out.spend.days.length) out.spend.days.pop();
+      if (out.tool_signals.tail_calls.length < signals.tail_calls) out.tool_signals.tail_calls_more = signals.tail_calls - out.tool_signals.tail_calls.length;
+      if (out.tool_signals.find_misses.length < signals.find_misses) out.tool_signals.find_misses_more = signals.find_misses - out.tool_signals.find_misses.length;
+      if (out.spend.days.length < spendDays) out.spend.days_more = spendDays - out.spend.days.length;
+    }
+    if (over()) {
+      const total = out.grants.length;
+      fitPrefix(out.grants, (kept) => {
+        out.grants = kept;
+        if (kept.length < total) out.grants_more = total - kept.length;
+        else delete out.grants_more;
+      }, over);
+    }
+    if (over()) {
+      const total = out.skills.length;
+      fitPrefix(out.skills, (kept) => {
+        out.skills = kept;
+        if (kept.length < total) out.skills_more = total - kept.length;
+        else delete out.skills_more;
+      }, over);
+    }
+    if (over()) {
+      const text = out.description;
+      fitText(text, (chars) => clippedText(text, chars, (more) => `… [cut: ${more} more characters]`), (value) => {
+        out.description = value;
+      }, over);
+    }
+    if (over()) {
+      const text = out.name;
+      fitText(text, (chars) => clippedText(text, chars, (more) => `… [cut: ${more} more characters]`), (value) => {
+        out.name = value;
+      }, over);
+    }
+    fitHandbook(out, a.handbook, from, over);
+  }
+  while (over() && out.runs.length > 1) cutRun();
+  while (over() && out.traces.length > 1) cutTrace();
+  if (over()) {
+    for (const trace of out.traces) {
+      if (trace.slowest_commands) {
+        delete trace.slowest_commands;
+        trace.truncated = true;
+      }
+      if (trace.last_words.length || trace.failed_writes.length) {
+        trace.last_words = [];
+        trace.failed_writes = [];
+        trace.truncated = true;
+      }
+    }
+  }
+  if (over()) {
+    for (const trace of out.traces) {
+      if (trace.why !== undefined) {
+        delete trace.why;
+        trace.truncated = true;
+      }
+    }
+  }
+  if (over()) {
+    const text = out.memory;
+    fitText(text, (chars) => clippedText(text, chars, (more) => `[cut: ${more} more characters]`), (value) => {
+      out.memory = value;
+    }, over);
+  }
+  if (over()) {
+    for (const run of out.runs) {
+      if (run.why !== null) {
+        run.why = null;
+        run.truncated = true;
+      }
+    }
+  }
+  fitHandbook(out, a.handbook, from, over);
+  if (!reviewFits(out)) throw new Error("agent review exceeds the reply cap");
+  syncCursor();
   return out;
 }
 
@@ -347,7 +711,6 @@ const KEEP_TRACES = 2;
 const APPS_SHOWN = 10;
 const OwnedApp = z.object({ name: z.string(), enabled: z.boolean(), own_repo: z.string().nullable(), repo: z.string().nullable(), sources: z.array(z.string()).nullable() });
 /** How many of an agent's newest ended runs come with a trace, and what a trace carries of each. */
-const TRACES = 4;
 const TRACE_TEXT = 300;
 const SlowCommands = z.array(z.object({ cmd: z.string(), at: z.string(), ms: z.number(), exit: z.number().nullable() }));
 const SLOWEST = 5;
@@ -357,15 +720,8 @@ const TraceRow = z.object({ id: z.string(), number: z.coerce.number(), state: z.
  * The newest ended runs of an agent as the core's own journal holds them: the task, how it ended and the reason, the writes
  * that failed or were refused, the model's last words and the run's cost. All of it is data the agent wrote, clipped.
  */
-async function runTraces(tx: Tx, ws: string, agent: string) {
-  const { rows } = await tx.query(
-    `select x.id, t.number, x.state, x.why, x.work_item, x.ended_at,
-       coalesce((select sum(l.usd) from core.ledger l where l.workspace_id = x.workspace_id and l.attempt_id = x.id), 0) as usd
-     from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
-     where x.workspace_id = $1 and x.agent_id = $2 and x.ended_at is not null order by x.ended_at desc limit $3`,
-    [ws, agent, TRACES],
-  );
-  const out = [];
+async function traceEntries(tx: Tx, ws: string, rows: unknown[]): Promise<ReviewTraceEntry[]> {
+  const out: ReviewTraceEntry[] = [];
   for (const raw of rows) {
     const r = TraceRow.parse(raw);
     const failed = await tx.query("select tool, connection, state from core.writes where workspace_id = $1 and attempt_id = $2 and state in ('failed', 'refused', 'unknown') order by created_at limit 6", [ws, r.id]);
@@ -376,18 +732,45 @@ async function runTraces(tx: Tx, ws: string, agent: string) {
     const slowest = boxes.rows.flatMap((x) => SlowCommands.catch([]).parse(x.commands)).sort((a, b) => b.ms - a.ms).slice(0, SLOWEST);
     const texts = said.rows.map((x) => z.string().parse(x.text));
     out.push({
-      task: r.number,
-      state: r.state,
-      ended_at: r.ended_at,
-      ...(r.state !== "done" && r.why ? { why: clip(r.why, TRACE_TEXT) } : {}),
-      failed_writes: failed.rows.map((x) => `${z.string().parse(x.connection)}.${z.string().parse(x.tool)}: ${z.string().parse(x.state)}`),
-      last_words: texts.reverse().map((x) => clip(x, TRACE_TEXT)),
-      steps,
-      ...(slowest.length ? { slowest_commands: slowest.map((c) => `${(c.ms / 1000).toFixed(1)}s exit ${c.exit ?? "none"} at ${c.at}: ${c.cmd}`) } : {}),
-      usd: r.usd,
+      value: {
+        task: r.number,
+        state: r.state,
+        ended_at: r.ended_at,
+        ...(r.state !== "done" && r.why ? { why: clip(r.why, TRACE_TEXT) } : {}),
+        failed_writes: failed.rows.map((x) => `${z.string().parse(x.connection)}.${z.string().parse(x.tool)}: ${z.string().parse(x.state)}`),
+        last_words: texts.reverse().map((x) => clip(x, TRACE_TEXT)),
+        steps,
+        ...(slowest.length ? { slowest_commands: slowest.map((c) => `${(c.ms / 1000).toFixed(1)}s exit ${c.exit ?? "none"} at ${c.at}: ${c.cmd}`) } : {}),
+        usd: r.usd,
+      },
+      id: r.id,
     });
   }
   return out;
+}
+
+async function runTraces(tx: Tx, ws: string, agent: string, o: { snapshot: Date; limit?: number }): Promise<ReviewTraceEntry[]> {
+  const { rows } = await tx.query(
+    `select x.id, t.number, x.state, x.why, x.work_item, x.ended_at,
+       coalesce((select sum(l.usd) from core.ledger l where l.workspace_id = x.workspace_id and l.attempt_id = x.id), 0) as usd
+     from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+     where x.workspace_id = $1 and x.agent_id = $2 and x.ended_at is not null and x.ended_at <= $3
+     order by x.ended_at desc, x.id desc limit $4`,
+    [ws, agent, o.snapshot, Math.min(o.limit ?? TRACES, TRACES)],
+  );
+  return traceEntries(tx, ws, rows);
+}
+
+async function tracesById(tx: Tx, ws: string, agent: string, ids: string[]): Promise<ReviewTraceEntry[]> {
+  const { rows } = await tx.query(
+    `select x.id, t.number, x.state, x.why, x.work_item, x.ended_at,
+       coalesce((select sum(l.usd) from core.ledger l where l.workspace_id = x.workspace_id and l.attempt_id = x.id), 0) as usd
+     from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+     where x.workspace_id = $1 and x.agent_id = $2 and x.id = any($3::text[])
+     order by array_position($3::text[], x.id) limit $4`,
+    [ws, agent, ids, ids.length],
+  );
+  return traceEntries(tx, ws, rows);
 }
 
 /** An agent's model spend over the last 7 days, newest day first, from the spend ledger (`fleetCosts`: settled calls). */

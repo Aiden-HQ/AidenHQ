@@ -4,7 +4,7 @@ import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import { within } from "../../proc/index.ts";
 import { LIMIT, type Tx } from "../../store/index.ts";
-import { agentReview, fleetStatus, unarmedTaskIds, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { agentReview, fleetStatus, isAgentReviewCursor, unarmedTaskIds, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
 import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools
@@ -68,6 +68,8 @@ function fitted(v: unknown, first: Record<string, unknown> = {}): string {
 
 export const FLEET_HANDLERS = {
   fleet_status: async ({ e, a, store, ws, name }, p) => {
+    if (p.cursor !== undefined && p.agent === undefined) return error("bad_args", "cursor pages one agent's runs and traces: pass its `agent` key too");
+    if (p.cursor !== undefined && !isAgentReviewCursor(p.cursor)) return error("bad_cursor", "cursor is not one from an agent review's `next_cursor`: pass it back unchanged");
     // The read checks the attempt still holds its task and its agent is still the settler when it is taken, and a replay
     // returns the journaled answer of that same check.
     const fleetRead = async (tx: Tx, unarmed?: { checked?: readonly TaskId[]; armed?: readonly TaskId[]; after?: number }) => {
@@ -75,7 +77,11 @@ export const FLEET_HANDLERS = {
       if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after, { ...(e.fleet ? { gate: e.fleet } : {}), ...(unarmed ? { unarmed } : {}) }) };
       const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
       if (!settler.rowCount) return { refused: true };
-      return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id), e.now()), from: p.from ?? 0, now: e.now() })) ?? null };
+      const memory = (id: string) => memoryView(tx, ws, AgentId.parse(id), e.now());
+      const agent = p.cursor === undefined
+        ? await agentReview(tx, ws, p.agent, { memory, from: p.from ?? 0, now: e.now() })
+        : await agentReview(tx, ws, p.agent, { memory, cursor: p.cursor, now: e.now() });
+      return { agent: agent ?? null };
     };
     // The fleet read carries the live deploy: the updater's answer, read in the same journaled step.
     const waits = e.waits;
