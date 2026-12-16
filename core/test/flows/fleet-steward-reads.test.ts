@@ -833,6 +833,23 @@ test("the agent review cursor defers a trace before trimming detail that fits on
   expect(second?.traces[0]).not.toHaveProperty("truncated");
   expect(second?.traces_more).toBe(false);
   expect(second?.next_cursor).toBeUndefined();
+  // A trace that does not fit even alone is trimmed to fit its page, and marked truncated.
+  await run(w, b, t, { state: "failed", started: 30, ended: 30, why: "oversized trace" });
+  const oversized = (await w.q("select id, work_item from core.attempts where agent_id = $1 and task_id = $2 and why = 'oversized trace'", [b, t]))[0] as { id: string; work_item: string };
+  for (let i = 0; i < 6; i++) {
+    await w.q(
+      "insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, state, args, digest, effect_key, authority) values ($1, $2, $3, $4, $5, $6, 'failed', '{}', 'd', $7, 'owner')",
+      [w.ws, oversized.id, t, b, `conn-${"c".repeat(2_000)}`, `tool-${"t".repeat(2_000)}-${i}`, `big-${i}`],
+    );
+  }
+  await w.q("insert into core.model_outputs (workspace_id, work_item, step, output) values ($1, $2, 'm1', $3)", [w.ws, oversized.work_item, JSON.stringify({ text: "last words trimmed" })]);
+  const bigCursor = Buffer.from(JSON.stringify({ runs: [], traces: [oversized.id] })).toString("base64url");
+  const trimmed = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "", cursor: bigCursor, now: new Date() }));
+  expect(JSON.stringify(trimmed).length).toBeLessThanOrEqual(14_000);
+  expect(trimmed?.traces).toHaveLength(1);
+  expect(trimmed?.traces[0]).toMatchObject({ why: "oversized trace", failed_writes: [], last_words: [], truncated: true });
+  expect(trimmed?.traces_more).toBe(false);
+  expect(trimmed?.next_cursor).toBeUndefined();
 }, 30_000);
 
 test("fleet_status accepts the agent review cursor", () => {

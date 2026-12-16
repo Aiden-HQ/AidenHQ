@@ -458,9 +458,15 @@ async function reviewPage(tx: Tx, ws: string, agent: { key: string; id: string }
           // A trace that fits on a page of its own goes to the cursor, whole, before any detail is trimmed.
           tracesOpen = false;
         } else {
-          const trace = traces[next - 1]?.value;
-          if (!trace) tracesOpen = false;
+          const entry = traces[next - 1];
+          if (!entry) tracesOpen = false;
           else {
+            const trace: ReviewTrace = { ...entry.value };
+            traces[next - 1] = { ...entry, value: trace };
+            const defer = () => {
+              traces[next - 1] = entry;
+              tracesOpen = false;
+            };
             if (trace.slowest_commands) {
               delete trace.slowest_commands;
               trace.truncated = true;
@@ -468,9 +474,8 @@ async function reviewPage(tx: Tx, ws: string, agent: { key: string; id: string }
             if (reviewFits(pageAt(runEnd, next))) {
               traceEnd = next;
               moved = true;
-            } else if (reviewFits(pageAt(0, next))) {
-              tracesOpen = false;
-            } else {
+            } else if (reviewFits(pageAt(0, next))) defer();
+            else {
               if (trace.last_words.length || trace.failed_writes.length) {
                 trace.last_words = [];
                 trace.failed_writes = [];
@@ -479,7 +484,7 @@ async function reviewPage(tx: Tx, ws: string, agent: { key: string; id: string }
               if (reviewFits(pageAt(runEnd, next))) {
                 traceEnd = next;
                 moved = true;
-              } else tracesOpen = false;
+              } else defer();
             }
           }
         }
