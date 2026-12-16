@@ -448,7 +448,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
         const owed = s.owedFrom !== null ? now : null;
         const woken = e.wakes !== undefined && (s.wakes ?? 0) > e.wakes ? now : null;
         // A live read unfinished beside the walk yields sooner than the walk's own clock.
-        const pending = e.delayMs !== undefined && Number.isFinite(e.delayMs) ? new Date(now.getTime() + Math.max(0, e.delayMs)) : null;
+        const pending = e.delayMs !== undefined && Number.isFinite(e.delayMs) ? new Date(now.getTime() + Math.max(1, e.delayMs)) : null;
         const next = minDate(cadence, owed, until, woken, pending);
         const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
         const nextAt = next ? new Date(Math.max(next.getTime(), held)) : next;
