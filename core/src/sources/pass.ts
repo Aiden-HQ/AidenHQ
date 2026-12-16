@@ -788,7 +788,11 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">,
 // spawns runs (the scheduler does) and never writes the account's `live` flag (the cutover's alone).
 // Two reconciles of one account run one at a time: an older listing committing while a newer one is reading moves the epoch
 // under it and leaves the newer listing stale, so the policy it carried (a bulk toggle, a declaration) waits a whole cycle.
+// A disconnect is never queued behind a vendor listing: it must stop passes and pushes at once, and its transaction's recheck
+// refuses an in-flight listing that started before it. Requests already waiting share one follow-up, so a burst of deferred
+// pushes costs one listing rather than one each.
 const reconciling = keyedSerial<string>();
+const queuedReconciles = new Map<string, Promise<void | Refusal>>();
 export function reconcileScopes(
   deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">,
   ws: WorkspaceId,
@@ -796,7 +800,17 @@ export function reconcileScopes(
   account: string,
   o: { disconnect?: boolean; first?: boolean } = {},
 ): Promise<void | Refusal> {
-  return reconciling(`${ws}:${source}:${account}`, () => reconcileScopesNow(deps, ws, source, account, o));
+  if (o.disconnect) return reconcileScopesNow(deps, ws, source, account, o);
+  const key = `${ws}:${source}:${account}`;
+  const entry = `${key}:${o.first === true ? "first" : ""}`;
+  const pending = queuedReconciles.get(entry);
+  if (pending) return pending;
+  const p = reconciling(key, () => {
+    queuedReconciles.delete(entry);
+    return reconcileScopesNow(deps, ws, source, account, o);
+  });
+  queuedReconciles.set(entry, p);
+  return p;
 }
 async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; first?: boolean }): Promise<void | Refusal> {
   const src = deps.source(source);

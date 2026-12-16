@@ -527,63 +527,67 @@ test("tasks refused at the install's spend limit run the same item again once th
     await ctx.model("call", { schema: z.object({}), estimateUsd: 0.01, call: async () => ({ value: {}, receipt: { model: "m", tokens: {}, costUsd: 0.01, call: { outcome: "ok" } } }) });
     return {};
   });
-  const open = await x.task(a, { title: "Open" });
-  await x.settled(open);
-  // A future slot keeps the world's own real-clock scheduler away.
-  const at = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 3_600_000);
-  const sched = z.object({ id: z.string() }).parse((await x.q(
-    "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, '* * * * *', 'UTC', $4) returning id",
-    [x.ws, a, JSON.stringify({ title: "Routine" }), at],
-  ))[0]);
-  const s = startScheduler(x.core.store, { engine: x.core.engine, now: () => at, attests: () => false }, { ticks: false });
   try {
-    await until("the scheduled fire is refused", async () => {
-      await s.pass();
-      const [r] = await x.q(
-        `select t.id from core.tasks t join core.attempts x on x.task_id = t.id
-         where t.title = 'Routine' and x.state = 'refused' and x.why = 'spend_limit'`,
-      );
-      return r ? String(r.id) : undefined;
-    });
+    const open = await x.task(a, { title: "Open" });
+    await x.settled(open);
+    // A future slot keeps the world's own real-clock scheduler away.
+    const at = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 3_600_000);
+    const sched = z.object({ id: z.string() }).parse((await x.q(
+      "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, '* * * * *', 'UTC', $4) returning id",
+      [x.ws, a, JSON.stringify({ title: "Routine" }), at],
+    ))[0]);
+    const s = startScheduler(x.core.store, { engine: x.core.engine, now: () => at, attests: () => false }, { ticks: false });
+    try {
+      await until("the scheduled fire is refused", async () => {
+        await s.pass();
+        const [r] = await x.q(
+          `select t.id from core.tasks t join core.attempts x on x.task_id = t.id
+           where t.title = 'Routine' and x.state = 'refused' and x.why = 'spend_limit'`,
+        );
+        return r ? String(r.id) : undefined;
+      });
+    } finally {
+      await s.close();
+    }
+    const routine = TaskId.parse(z.object({ id: z.string() }).parse((await x.q("select id from core.tasks where title = 'Routine'"))[0]).id);
+    await x.settled(routine);
+    const snapshot = () => x.q(
+      `select t.id as task, (select id from core.work_items wi where wi.task_id = t.id order by wi.id limit 1) as item,
+              (select array_agg(a.state order by a.started_at) from core.attempts a where a.task_id = t.id) as states,
+              (select count(*)::int from core.attempts a where a.task_id = t.id) as n
+       from core.tasks t where t.id = any($1::uuid[]) order by t.id`,
+      [[open, routine]],
+    );
+    const first = await snapshot();
+    expect(first.map((r) => r.n)).toEqual([1, 1]);
+    const deps = { engine: x.core.engine, now: () => new Date(), attests: () => false };
+    // The sweep reads its own limits: the world's limit stays at zero until the retry has been spawned, so the world's
+    // background reconcile can never retry ahead of the sweep this test calls.
+    const sweep: Limits = { ...limits };
+    const l = async () => sweep;
+    // While the cap holds, the sweep leaves both parked.
+    expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+    expect((await x.pending(a, open)).failed_rev).not.toBeNull();
+    expect((await x.pending(a, routine)).failed_rev).not.toBeNull();
+    // With headroom, both are retried on the same task and work item once.
+    sweep.dayUsd = 100;
+    expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(2);
+    limits.dayUsd = 100;
+    release.resolve();
+    expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+    await x.settled(open, 2);
+    await x.settled(routine, 2);
+    expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+    const after = await snapshot();
+    expect(after.map((r) => r.item)).toEqual(first.map((r) => r.item));
+    expect(after.map((r) => r.states)).toEqual([["refused", "done"], ["refused", "done"]]);
+    expect(after.map((r) => r.n)).toEqual([2, 2]);
+    // The slot was filed once, and neither retry made another task or input.
+    expect(await x.q("select count(*)::int as n from core.inputs where key like $1", [`schedule:${sched.id}:%`])).toEqual([{ n: 1 }]);
+    expect(await x.q("select count(*)::int as n from core.tasks where title = 'Routine'")).toEqual([{ n: 1 }]);
   } finally {
-    await s.close();
+    release.resolve();
   }
-  const routine = TaskId.parse(z.object({ id: z.string() }).parse((await x.q("select id from core.tasks where title = 'Routine'"))[0]).id);
-  await x.settled(routine);
-  const snapshot = () => x.q(
-    `select t.id as task, (select id from core.work_items wi where wi.task_id = t.id order by wi.id limit 1) as item,
-            (select array_agg(a.state order by a.started_at) from core.attempts a where a.task_id = t.id) as states,
-            (select count(*)::int from core.attempts a where a.task_id = t.id) as n
-     from core.tasks t where t.id = any($1::uuid[]) order by t.id`,
-    [[open, routine]],
-  );
-  const first = await snapshot();
-  expect(first.map((r) => r.n)).toEqual([1, 1]);
-  const deps = { engine: x.core.engine, now: () => new Date(), attests: () => false };
-  // The sweep reads its own limits: the world's limit stays at zero until the retry has been spawned, so the world's
-  // background reconcile can never retry ahead of the sweep this test calls.
-  const sweep: Limits = { ...limits };
-  const l = async () => sweep;
-  // While the cap holds, the sweep leaves both parked.
-  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
-  expect((await x.pending(a, open)).failed_rev).not.toBeNull();
-  expect((await x.pending(a, routine)).failed_rev).not.toBeNull();
-  // With headroom, both are retried on the same task and work item once.
-  sweep.dayUsd = 100;
-  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(2);
-  limits.dayUsd = 100;
-  release.resolve();
-  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
-  await x.settled(open, 2);
-  await x.settled(routine, 2);
-  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
-  const after = await snapshot();
-  expect(after.map((r) => r.item)).toEqual(first.map((r) => r.item));
-  expect(after.map((r) => r.states)).toEqual([["refused", "done"], ["refused", "done"]]);
-  expect(after.map((r) => r.n)).toEqual([2, 2]);
-  // The slot was filed once, and neither retry made another task or input.
-  expect(await x.q("select count(*)::int as n from core.inputs where key like $1", [`schedule:${sched.id}:%`])).toEqual([{ n: 1 }]);
-  expect(await x.q("select count(*)::int as n from core.tasks where title = 'Routine'")).toEqual([{ n: 1 }]);
 });
 
 test("a retried task refused again at the install limit backs off instead of spinning", async () => {
@@ -599,30 +603,34 @@ test("a retried task refused again at the install limit backs off instead of spi
     await ctx.model("call", { schema: z.object({}), estimateUsd: 0.02, call: async () => ({ value: {}, receipt: { model: "m", tokens: {}, costUsd: 0.02, call: { outcome: "ok" } } }) });
     return {};
   });
-  const task = await x.task(a, { title: "Small room" });
-  await x.settled(task);
-  let now = new Date();
-  const deps = { engine: x.core.engine, now: () => now, attests: () => false };
-  // The sweep reads its own limits: the world's limit stays at zero until the retry has been spawned, so the world's
-  // background reconcile can never retry ahead of the sweep this test calls.
-  const sweep: Limits = { ...limits };
-  const l = async () => sweep;
-  // A cent of headroom passes the sweep's step check, but the $0.02 call is still refused at the cap.
-  sweep.dayUsd = 0.01;
-  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(1);
-  limits.dayUsd = 0.01;
-  release.resolve();
-  await x.settled(task, 2);
-  expect((await x.pending(a, task)).failed_rev).not.toBeNull();
-  // It waits out a backoff instead of retrying every pass, even with room.
-  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
-  sweep.dayUsd = 100;
-  limits.dayUsd = 100;
-  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
-  const ended = new Date(String((await x.q("select ended_at from core.attempts where task_id = $1 order by started_at desc limit 1", [task]))[0]?.ended_at));
-  now = new Date(ended.getTime() + 61_000);
-  expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(1);
-  await x.settled(task, 3);
+  try {
+    const task = await x.task(a, { title: "Small room" });
+    await x.settled(task);
+    let now = new Date();
+    const deps = { engine: x.core.engine, now: () => now, attests: () => false };
+    // The sweep reads its own limits: the world's limit stays at zero until the retry has been spawned, so the world's
+    // background reconcile can never retry ahead of the sweep this test calls.
+    const sweep: Limits = { ...limits };
+    const l = async () => sweep;
+    // A cent of headroom passes the sweep's step check, but the $0.02 call is still refused at the cap.
+    sweep.dayUsd = 0.01;
+    expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(1);
+    limits.dayUsd = 0.01;
+    release.resolve();
+    await x.settled(task, 2);
+    expect((await x.pending(a, task)).failed_rev).not.toBeNull();
+    // It waits out a backoff instead of retrying every pass, even with room.
+    expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+    sweep.dayUsd = 100;
+    limits.dayUsd = 100;
+    expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
+    const ended = new Date(String((await x.q("select ended_at from core.attempts where task_id = $1 order by started_at desc limit 1", [task]))[0]?.ended_at));
+    now = new Date(ended.getTime() + 61_000);
+    expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(1);
+    await x.settled(task, 3);
+  } finally {
+    release.resolve();
+  }
 });
 
 test("install spend-limit refusals page once per episode, and again after a successful call or limit change", async () => {
