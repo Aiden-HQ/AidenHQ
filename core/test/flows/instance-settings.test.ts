@@ -162,7 +162,7 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
       resolve: async (a) => (told.push(`resolve:${a.cause}:${a.episode}|${a.evidence}`), true),
     },
     rebooted: async (id, text) => void told.push(`reboot:${id}|${text}`),
-    modules: { check: async (n) => void o.order?.push(n ? `modules:${n.release}:${n.api}` : "modules:none") },
+    modules: { check: async (a) => void o.order?.push(a.next ? `modules:${a.next.release}:${a.next.api}:${a.running}` : `modules:none:${a.running}`) },
     deployed: async (e) => void o.deployed?.push(e),
     refusals: {
       has: async (sha) => seen.has(sha),
@@ -188,7 +188,7 @@ test("a waiting release's module API is checked against the install's own module
   const x = loop(p, { order });
   await x.l.tick();
   await p.api.idle();
-  expect(order).toEqual([`modules:${TARGET.release}:3.0.0`, "review"]);
+  expect(order).toEqual([`modules:${TARGET.release}:3.0.0:${PREVIOUS.release}`, "review"]);
   expect(started).toEqual([TARGET.release]);
 });
 

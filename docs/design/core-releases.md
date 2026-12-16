@@ -70,7 +70,8 @@ that request from `self-update.json`.
 Before the night takes a release, the kernel checks the install's local modules against the module API the release's manifest
 names (`module_api`, written by the cut from the product's `MODULE_API`). Each whose `core:` range misses its new major is an
 incident for the fleet with the fix (`core/src/lifecycle/module-compat.ts`), as is a local module refused at load now; the
-update is not held for it.
+update is not held for it. The incident closes only on positive evidence: the module's range now covers that module API, or
+the recorded waiting release is confirmed running. A missing waiting-release answer or module list leaves it open.
 
 A release the channel does not list is taken only when the owner names it (`aidenhq-updater update <name>` as root, or
 Update now with a release). It passes the same checks.

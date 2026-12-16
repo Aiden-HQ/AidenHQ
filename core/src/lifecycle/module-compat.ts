@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { clip, coreCovers, MODULE_API, previousMajor } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { compareCore, type WorkspaceId } from "../kinds/index.ts";
 import { reservedNameClaim } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
 import { openIncidents, raiseIncident, resolveIncident, type IncidentPort, type IncidentRaise } from "../work/index.ts";
@@ -24,25 +24,40 @@ export type AddedModule = { name: string; tier: Tier; core: string };
 type PinDrift = (names: string[]) => Promise<Map<string, { from: string | null; files: string[]; removed: boolean }> | undefined>;
 /** The release waiting to install, and the module API it provides (its manifest's `module_api`). */
 export type NextRelease = { release: string; api: string };
+/** What the module check reads: the waiting release when a newer one names its module API, and the running release. */
+export type NextReleaseCheck = { next?: NextRelease | undefined; running?: string | null | undefined };
 
 const Row = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), why: z.string().nullable() });
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 const PINS = "A commit made straight to the instance's main runs only once a reviewed write pins it (`code.pin_module` when main already holds the fix).";
 const majorOf = (v: string) => Number(v.replace(/^\^/, "").split(".")[0]);
+type Open = Awaited<ReturnType<typeof openIncidents>>[number];
+type Wanted = Map<string, Omit<IncidentRaise, "episode"> & { key: string }>;
 
 /**
  * Raises each wanted incident (`key`: what makes it the same problem), then resolves this pass's open ones (cause starting
- * `prefix`) that no longer hold, but those `keep` names (not checked this pass). An open incident with the same key keeps its episode, so a repeat pass is nothing; a problem
- * back after its incident closed is a new episode, so a new task. One transaction each, as every producer raises.
+ * `prefix`) that no longer hold, but those `keep` names (not checked this pass). `evidence` is the recovery text, or a function
+ * returning it when the incident is positively recovered and undefined to keep it open. An open incident with the same key keeps
+ * its episode, so a repeat pass is nothing; a problem back after its incident closed is a new episode, so a new task. One
+ * transaction each, as every producer raises.
  */
-async function reconcile(run: IncidentPort, ws: WorkspaceId, { prefix, keep = new Set() }: { prefix: string; keep?: Set<string> }, wanted: Map<string, Omit<IncidentRaise, "episode"> & { key: string }>, evidence: string): Promise<void> {
+async function reconcile(
+  run: IncidentPort,
+  ws: WorkspaceId,
+  { prefix, keep = new Set(), wanted, evidence }: { prefix: string; keep?: Set<string>; wanted: Wanted; evidence: string | ((o: Open) => string | undefined) },
+): Promise<void> {
   const open = (await run(ws, (w) => openIncidents(w, PRODUCER))).filter((o) => o.cause.startsWith(prefix));
   const now = Date.now();
   for (const { key, ...r } of wanted.values()) {
     const had = open.find((o) => o.cause === r.cause)?.episode;
     await run(ws, (w) => raiseIncident(w, PRODUCER, { ...r, episode: had?.startsWith(`${key}-`) ? had : `${key}-${now}` }));
   }
-  for (const o of open) if (!wanted.has(o.cause) && !keep.has(o.cause)) await run(ws, (w) => resolveIncident(w, PRODUCER, { cause: o.cause, episode: o.episode, evidence }));
+  for (const o of open) {
+    if (wanted.has(o.cause) || keep.has(o.cause)) continue;
+    const why = typeof evidence === "function" ? evidence(o) : evidence;
+    if (why === undefined) continue;
+    await run(ws, (w) => resolveIncident(w, PRODUCER, { cause: o.cause, episode: o.episode, evidence: why }));
+  }
 }
 
 /** The owner's news about a module only they can replace or rename: once a day at most per module and reason. */
@@ -75,7 +90,7 @@ export async function checkRefusedModules(d: { store: Store; ws: WorkspaceId; ru
       });
     }
   }
-  await reconcile(d.run, d.ws, { prefix: "refused:" }, wanted, "the module loads now, or it was removed or turned off");
+  await reconcile(d.run, d.ws, { prefix: "refused:", wanted, evidence: "the module loads now, or it was removed or turned off" });
 }
 
 /**
@@ -116,24 +131,30 @@ export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: Inc
   }
   // A module being pinned now, or whose pin can't be compared, keeps the task it has.
   const keep = new Set(all.filter((n) => !got.has(n)).map((n) => `drift:${n}`));
-  await reconcile(d.run, d.ws, { prefix: "drift:", keep }, wanted, "the module runs what the instance's main holds for it now, or it was removed, refused or turned off");
+  await reconcile(d.run, d.ws, { prefix: "drift:", keep, wanted, evidence: "the module runs what the instance's main holds for it now, or it was removed, refused or turned off" });
 }
 
-/** An incident for each loaded local module whose `core:` range misses the waiting release's new module API major; resolved once it covers it, or no such release waits. */
-export async function checkNextRelease(d: { ws: WorkspaceId; run: IncidentPort; added: AddedModule[]; next?: NextRelease }): Promise<void> {
+/** An incident for each loaded local module whose `core:` range misses the waiting release's new module API major; resolved only on positive evidence that the module covers it or the recorded waiting release is gone. */
+export async function checkNextRelease(d: {
+  ws: WorkspaceId;
+  run: IncidentPort;
+  added?: AddedModule[] | undefined;
+} & NextReleaseCheck): Promise<void> {
+  if (!d.next || d.added === undefined) return;
+  const { next, added } = d;
   const wanted = new Map<string, Omit<IncidentRaise, "episode"> & { key: string }>();
-  const next = d.next;
-  for (const m of next ? d.added : []) {
+  for (const m of added) {
     // Only a new major refuses a module that loads now (a release never lowers the module API within one). A third-party
     // module's publisher ships its own fix; the owner hears it if it is refused after the update.
-    const major = majorOf(next?.api ?? "0");
+    const major = majorOf(next.api);
     // A range for the major just before the new one still loads there, through its translation (`previousMajor`).
-    if (!next || m.tier !== "local" || major <= majorOf(MODULE_API) || coreCovers(m.core, next.api) || previousMajor(m.core, next.api)) continue;
+    if (m.tier !== "local" || major <= majorOf(MODULE_API) || coreCovers(m.core, next.api) || previousMajor(m.core, next.api)) continue;
     // The terms for the running kernel's majors stay (it loads only a range covering its own API), and the new major's base joins them.
     const range = [...m.core.split(" || ").filter((t) => majorOf(t) < major), `^${major}.0.0`].join(" || ");
     wanted.set(`next-api:${m.name}`, {
       key: hash(`${next.release} ${m.core}`),
       cause: `next-api:${m.name}`,
+      facts: { release: next.release },
       title: `The local module ${m.name} will be refused after the update to ${next.release}`,
       body: [
         `${next.release} is waiting to install here (in the night window, or on Update now). It provides module API ${next.api}, and the local module ${m.name} declares \`core: ${m.core}\`, so the loader would refuse it after the update.`,
@@ -142,5 +163,17 @@ export async function checkNextRelease(d: { ws: WorkspaceId; run: IncidentPort; 
       ].join("\n\n"),
     });
   }
-  await reconcile(d.run, d.ws, { prefix: "next-api:" }, wanted, "the module's range covers the waiting release's module API now, or no release that refuses it is waiting");
+  await reconcile(d.run, d.ws, {
+    prefix: "next-api:",
+    wanted,
+    evidence: (o) => {
+      const m = added.find((a) => a.name === o.cause.slice("next-api:".length));
+      if (m && (coreCovers(m.core, next.api) || previousMajor(m.core, next.api))) return "the module's range covers the waiting release's module API now, or no release that refuses it is waiting";
+      const recorded = o.facts.release;
+      if (recorded !== undefined && typeof d.running === "string" && /^core-/.test(d.running) && compareCore(d.running, recorded) >= 0) {
+        return `${recorded} runs now, so it is no longer waiting`;
+      }
+      return undefined;
+    },
+  });
 }
