@@ -1,4 +1,4 @@
-import { isPassCut, passRead, passRoom, readTool, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
+import { isPassCut, PASS_RESERVE_MS, passRead, passRoom, readTool, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
 import { errorDetail, HttpError, Refused, request, SHA, splitRepo, writtenBy, type GitHub } from "./client.ts";
 import { parse } from "./json.ts";
@@ -408,6 +408,12 @@ export async function rerunWork(ctx: HostApi, position: string, o: { by: number 
     throw err;
   }
   let more = rows.length === RERUN_MAX;
+  const carried = new Set<string>();
+  // Bound this phase's reads by its share of the pass, so a slow run leaves churn its turn.
+  const readBy = <T>(what: string, read: () => Promise<T>): Promise<T> => {
+    const by = Math.min(ctx.call.deadline(), o.by + PASS_RESERVE_MS);
+    return passRead({ call: { ...ctx.call, deadline: () => by } }, what, read);
+  };
   for (const r of rows) {
     if (!passRoom(ctx) || Date.now() >= o.by) {
       more = true;
@@ -418,14 +424,27 @@ export async function rerunWork(ctx: HostApi, position: string, o: { by: number 
     const head = String(r.head);
     const run = Number(r.run);
     const attempt = Number(r.attempt);
+    const headKey = `${repo}|${head}`;
+    const hasMore = r.more === true || carried.has(headKey);
     let at: { head: string; status: string; conclusion?: string | null | undefined; attempt: number };
     try {
       at = z
         .object({ head: z.string(), status: z.string(), conclusion: z.string().nullish(), attempt: z.number() })
-        .parse(await passRead(ctx, `reading ${repo}'s run ${run}`, () => readTool(ctx, "github", "github_rerun_state", { repo, run })));
+        .parse(await readBy(`reading ${repo}'s run ${run}`, () => readTool(ctx, "github", "github_rerun_state", { repo, run })));
     } catch (err) {
       if (isPassCut(err)) {
         more = true;
+        // Let the rows behind this one have their turn on the next pass; this one tries again after a minute.
+        try {
+          await passTx(
+            ctx,
+            `deferring cut rerun for ${repo}'s run ${run}`,
+            (q) => q("update rerun_queue set tries = tries + 1, retry_at = now() + interval '1 minute' where repo = $1 and run = $2", [repo, run]),
+            { reserve: 1_000 },
+          );
+        } catch (e) {
+          if (!isPassCut(e)) throw e;
+        }
         break;
       }
       // An unread run waits for the next try; one that is gone is dropped by the hour-old cleanup.
@@ -445,10 +464,10 @@ export async function rerunWork(ctx: HostApi, position: string, o: { by: number 
       await passTx(ctx, `recording rerun for ${repo}'s run ${run}`, async (q) => {
         const drop = async () => {
           await q("delete from rerun_queue where repo = $1 and run = $2", [repo, run]);
-          if (r.more === true) {
-            const left = await q("select 1 from rerun_queue where repo = $1 and head = $2 limit 1", [repo, head]);
-            if (!left.rowCount) await stashEffects(q, position, `rerun|${repo}|${run}`, [{ position, kind: "call", connection: "github", tool: "pr_rerun", args: { repo, number, head } }]);
-          }
+          if (!hasMore) return;
+          const left = await q("select 1 from rerun_queue where repo = $1 and head = $2 limit 1", [repo, head]);
+          if (!left.rowCount) await stashEffects(q, position, `rerun|${repo}|${run}`, [{ position, kind: "call", connection: "github", tool: "pr_rerun", args: { repo, number, head } }]);
+          else await q("update rerun_queue set more = true where repo = $1 and head = $2", [repo, head]);
         };
         if (at.head !== head || at.attempt !== attempt) return drop();
         // A cancel is accepted at once but GitHub takes a moment to finish it: a run still going is never re-run (403 "already running").
@@ -468,6 +487,7 @@ export async function rerunWork(ctx: HostApi, position: string, o: { by: number 
       }
       throw err;
     }
+    if (hasMore) carried.add(headKey);
   }
   if (!more && passRoom(ctx) && Date.now() < o.by) {
     try {

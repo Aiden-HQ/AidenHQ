@@ -21,6 +21,9 @@ const STAGE_BATCH = 500;
 const PATH_BATCH = 10;
 const PART_BATCH = 10;
 const CELL_PART = 1024;
+const CELL_BYTES = 256_000;
+const PAGE_ROWS = 256;
+const PAGE_BYTES = 4_000_000;
 // The diffs outlive the window by the longest a queued merge may wait (a week), so a late retry still finds its source PRs.
 const KEEP_DAYS = WINDOW_DAYS + 8;
 const Pull = z.looseObject({ commits: z.number().optional(), merged_at: z.string().nullable(), merge_commit_sha: z.string().nullable(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }).nullable() }) });
@@ -51,7 +54,6 @@ export async function queueMerges(events: unknown[], q: (sql: string, params: un
   for (const m of mergesIn(events)) await q("insert into churn_queue (repo, number) values ($1, $2) on conflict do nothing", [m.repo, m.number]);
 }
 
-const encodeCells = (cells: ChurnCell[]): (null | [string, string, number])[] => cells.map((c) => (c.owner ? [c.text, c.owner.pr, c.owner.at] : null));
 const decodeCells = (value: unknown): ChurnCell[] => StoredCells.parse(value).map((c) => (c === null ? { text: "", owner: null } : { text: c[0], owner: { pr: c[1], at: c[2] } }));
 
 const rowOf = (v: Record<string, unknown> | undefined) => (v ? { repo: String(v.repo), number: Number(v.number), tries: Number(v.tries ?? 0) } : undefined);
@@ -211,12 +213,31 @@ async function recountSteps(ctx: HostApi, repo: string, o: { by: number; steps: 
         const cells = new Map<string, ChurnCell[]>();
         for (let i = 0; i < touched.length; i += PATH_BATCH) {
           const batch = touched.slice(i, i + PATH_BATCH);
-          const got = (await q("select path, part, cells from churn_files where repo = $1 and path = any($2::text[]) order by path, part", [repo, batch])).rows;
-          for (const r of got) {
-            const path = String(r.path);
-            const list = cells.get(path) ?? [];
-            list.push(...decodeCells(r.cells));
-            cells.set(path, list);
+          let afterPath: string | null = null;
+          let afterPart = -1;
+          for (;;) {
+            const got: Record<string, unknown>[] = (
+              await q(
+                `select path, part, cells from (
+                   select path, part, cells, pg_column_size(cells) as bytes, sum(pg_column_size(cells)) over (order by path, part) as total
+                     from churn_files
+                    where repo = $1 and path = any($2::text[]) and ($3::text is null or (path, part) > ($3::text, $4::int))
+                 ) p
+                 where total - bytes < $5
+                 order by path, part
+                 limit $6`,
+                [repo, batch, afterPath, afterPart, PAGE_BYTES, PAGE_ROWS],
+              )
+            ).rows;
+            if (!got.length) break;
+            for (const r of got) {
+              const path = String(r.path);
+              const list = cells.get(path) ?? [];
+              list.push(...decodeCells(r.cells));
+              cells.set(path, list);
+              afterPath = path;
+              afterPart = Number(r.part);
+            }
           }
         }
         const files: ChurnFiles = {
@@ -231,7 +252,22 @@ async function recountSteps(ctx: HostApi, repo: string, o: { by: number; steps: 
           for (const path of touched) {
             const list = cells.get(path);
             if (!list || !list.length) continue;
-            for (let i = 0, n = 0; i < list.length; i += CELL_PART, n++) parts.push({ path, part: n, cells: JSON.stringify(encodeCells(list.slice(i, i + CELL_PART))) });
+            let pieces: string[] = [];
+            let bytes = 2;
+            let part = 0;
+            const flush = () => {
+              if (!pieces.length) return;
+              parts.push({ path, part: part++, cells: `[${pieces.join(",")}]` });
+              pieces = [];
+              bytes = 2;
+            };
+            for (const cell of list) {
+              const json = cell.owner ? JSON.stringify([cell.text, cell.owner.pr, cell.owner.at]) : "null";
+              if (pieces.length && (pieces.length >= CELL_PART || bytes + json.length + 1 > CELL_BYTES)) flush();
+              pieces.push(json);
+              bytes += json.length + 1;
+            }
+            flush();
           }
           for (let i = 0; i < parts.length; i += PART_BATCH) {
             const batch = parts.slice(i, i + PART_BATCH);
