@@ -147,34 +147,65 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
  * rather than recording a verdict that never saw it. `verdict_at` is the transaction's start (`now()`), the moment the caller began the verdict; a scan that
  * committed after that start left a later `changed_at`, and `greatest` keeps it rather than dating the change back to the
  * verdict, so the row stays in the sweep and a later verdict judges it. Rows whose verdict, judged snapshot and evidence
- * are unchanged move nothing.
+ * are unchanged move nothing. A stale version whose row already carries the same verdict on unchanged evidence (and no
+ * matching briefing since that verdict) is a no-op success instead: the caller is retrying against the lagging mirror,
+ * and the row must not be rewritten.
  */
 export async function writeVerdict(query: HostApi["db"]["query"], ids: string[], w: { verdict: string; reason: string; by: string; findings?: Map<string, string>; zerowire?: Map<string, string> }): Promise<void> {
   const { verdict, reason, by, findings, zerowire } = w;
+  const briefingSinceVerdict = `exists (select 1 from zerowire z where z.ingested_at > findings.verdict_at and z.ingested_at >= now() - interval '30 days'
+    and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves))`;
   await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
+  let writing = ids;
   if (findings) {
-    const rows = (await query("select finding_id, seq from findings where finding_id = any($1::text[])", [ids])).rows;
-    const stored = new Map(rows.map((r) => [String(r.finding_id), String(r.seq)]));
-    const stale = ids.filter((id) => stored.get(id) !== findings.get(id));
-    if (stale.length) throw new Refused(`the evidence for ${stale.join(", ")} changed since it was read; nothing was written: re-read it from src_security.findings and record the verdict again`);
+    // A stale version is satisfied when the row already carries this verdict on the same evidence: the caller read a
+    // mirror that has not caught up yet (it refreshes every 5 minutes), and another run recorded the verdict meanwhile.
+    const rows = (await query(
+      `select finding_id, seq, verdict,
+         (verdict = $2 and verdict_at is not null and changed_at <= verdict_at
+          and (at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added)
+              is not distinct from (severity, fixed_version, fix_state, present, kev, kev_added)
+          and not ${briefingSinceVerdict}) as satisfied
+       from findings where finding_id = any($1::text[])`,
+      [ids, verdict],
+    )).rows;
+    const stored = new Map(rows.map((r) => [String(r.finding_id), r]));
+    const stale = ids.filter((id) => {
+      const row = stored.get(id);
+      return !row || String(row.seq) !== findings.get(id);
+    });
+    const unsatisfied = stale.filter((id) => stored.get(id)?.satisfied !== true);
+    if (unsatisfied.length) {
+      const detail = stale.map((id) => {
+        const row = stored.get(id);
+        const seq = row ? String(row.seq) : "none";
+        const prior = row && row.verdict !== null && row.verdict !== undefined ? String(row.verdict) : "none";
+        return `${id} (stored seq ${seq}, stored verdict ${prior})`;
+      }).join(", ");
+      throw new Refused(`the evidence for ${detail} changed since it was read; nothing was written: re-read it from src_security.findings and record the verdict again`);
+    }
+    // Stale rows are already recorded: leave them out of the update and the caller-version briefing check, so a retry
+    // never rewrites their reason or refuses them for a briefing the stored verdict already covered.
+    const recorded = new Set(stale);
+    writing = ids.filter((id) => !recorded.has(id));
   }
-  if (zerowire) {
+  if (zerowire && writing.length) {
     const briefings = (await query(
       `select distinct v.finding_id, z.guid from unnest($1::text[], $2::text[]) as v(finding_id, seen)
          join findings f on f.finding_id = v.finding_id
          join zerowire z on (f.vuln_id = any(z.cves) or f.aliases && z.cves)
        where z.seq > v.seen::bigint and z.ingested_at >= now() - interval '30 days'`,
-      [ids, ids.map((id) => zerowire.get(id) ?? "0")],
+      [writing, writing.map((id) => zerowire.get(id) ?? "0")],
     )).rows;
     if (briefings.length) throw new Refused(`a Zero Wire briefing ${briefings.map((r) => `${String(r.guid)} for ${String(r.finding_id)}`).join(", ")} was ingested since it was read; nothing was written: re-read src_security.zerowire and record the verdict again`);
   }
+  if (!writing.length) return;
   await query(
     `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=greatest(changed_at, now()) where finding_id = any($1::text[])
        and ((verdict, verdict_reason, verdict_by, at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added) is distinct from ($2, $3, $4, severity, fixed_version, fix_state, present, kev, kev_added)
          or changed_at > verdict_at
-         or exists (select 1 from zerowire z where z.ingested_at > findings.verdict_at and z.ingested_at >= now() - interval '30 days'
-           and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves)))`,
-    [ids, verdict, reason, by],
+         or ${briefingSinceVerdict})`,
+    [writing, verdict, reason, by],
   );
 }
 

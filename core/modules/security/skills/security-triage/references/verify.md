@@ -16,9 +16,14 @@
      together: one `finding_verdict` call names the group (the same package, version and vuln_id under several image
      targets is one verdict naming the targets), with reason = the evidence, with links. Pass each row's `finding_seq` as
      `seq` (the view always carries it) — one value when every row was read at the same version, or a map from `finding_id` to `seq` when they differ — and, for each row, the highest `zerowire_seq` among the briefings matching that row you read, as a map from `finding_id` to `zerowire_seq` (0 when you read none; one value only when the call names one finding), so
-     the verdict is bound to the evidence you reviewed, Zero Wire briefings included; if a scan changed any of those rows or a
-     matching briefing was ingested first, the call refuses the whole group and says to re-read, so read them again and judge
-     the new evidence. Name the targets you verified
+     the verdict is bound to the evidence you reviewed, Zero Wire briefings included. `src_security.findings` and
+     `src_security.zerowire` mirror the store on a ~5-minute refresh, so right after another run records a verdict or a
+     briefing is ingested the view can still show the old `finding_seq`, `verdict` and `zerowire_seq`. If a scan changed any
+     of those rows or a matching briefing was ingested first, the call refuses the whole group and says to re-read, naming
+     each stale finding's stored `seq` and stored `verdict`. On that refusal, compare the stored seq/verdict in the error
+     with the verdict you attempted: if the stored verdict already matches on unchanged evidence, stop — it is recorded;
+     otherwise wait for the mirror refresh (~5 minutes), re-read `src_security.findings` (and `src_security.zerowire`) and
+     judge again rather than retrying tightly. Name the targets you verified
      (`targets`) whenever that package, version and vuln_id also exists on a target you did not, so the scope never sweeps
      in an unverified row; use explicit `finding_ids` when the verified set isn't one clean target list. Neither verdict is
      recorded for a row you did not verify. A `not-affected` finding drops out of `source_new` until it changes (severity, fix, presence)
