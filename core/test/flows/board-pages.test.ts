@@ -178,7 +178,7 @@ test("a page's destructive tool is the owner's own press, sent with no review", 
   const b = await world();
   const r = await b.post("/api/pages/kit/tools/kit_delete", { arguments: {}, request: "req-00000002" });
   expect(r.status).toBe(200);
-  expect(await b.writes()).toEqual([{ origin: { kind: "owner", user: b.w.ownerId }, connection: "kit", tool: "kit_delete", state: "delivered" }]);
+  expect(await b.writes()).toEqual([{ origin: { kind: "owner", user: b.w.ownerId, args_digest: expect.any(String) }, connection: "kit", tool: "kit_delete", state: "delivered" }]);
 });
 
 test("a destructive page tool is refused for a module that is not official: no press sends it", async () => {
@@ -203,7 +203,7 @@ test("a page write is an owner write with a receipt", async () => {
   const first = await save({ arguments: { mode: "c" }, request: "req-00000001" });
   expect(first.status).toBe(200);
   expect(await first.json()).toMatchObject({ proposal: [{ key: "kit_mode", value: "c" }] });
-  expect(await b.writes()).toEqual([{ origin: { kind: "owner", user: b.w.ownerId }, connection: "kit", tool: "kit_save", state: "delivered" }]);
+  expect(await b.writes()).toEqual([{ origin: { kind: "owner", user: b.w.ownerId, args_digest: expect.any(String) }, connection: "kit", tool: "kit_save", state: "delivered" }]);
   // A retried press applies nothing twice; the same id with other arguments is refused.
   const again = await save({ arguments: { mode: "c" }, request: "req-00000001" });
   expect(again.status).toBe(200);
