@@ -978,14 +978,15 @@ test("an open delivery incident stays open while a newly routed event waits insi
     expect(await incidentOf(s, "watcher")).toHaveLength(1);
     held.resolve();
     await draining;
-    // w2 is routed one minute later with a wait under ten minutes; quiet reaches ten minutes since the incident opened, but w2 is unread.
+    // w2 is a fresh event appended and routed one minute later, waiting under ten minutes; quiet reaches ten minutes since the
+    // incident opened, but w2 is still unread.
     const held2 = Promise.withResolvers<void>();
     s.ref.handle = async (events) => {
       if (ids(events).includes("w2")) await held2.promise;
       return [];
     };
     s.w.clock.frozenAt = now + 12 * 60_000;
-    await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w2" }), at: new Date(now - 20 * 60_000) }));
+    await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w2" }), at: new Date(now + 12 * 60_000) }));
     const draining2 = s.w.core.pass();
     await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w2")));
     s.w.clock.frozenAt = now + 21 * 60_000;

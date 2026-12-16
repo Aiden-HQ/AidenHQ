@@ -301,14 +301,17 @@ function feedLag(readers: ModuleReader[], t: number, clock: KernelClock | null):
 
 /**
  * The router's own backlog: its checkpoint behind the log's head with an unrouted event waiting over LAG_MS of delivery
- * uptime. Unrouted events are not readable by any module subscription, so this is a separate cause from `feed_lag`.
+ * uptime, aged from when the event was appended. Unrouted events are not readable by any module subscription, so this is a
+ * separate cause from `feed_lag`.
  */
 async function routerLag(tx: Tx, ws: string, now: Date, clock: KernelClock | null): Promise<RouterLag[]> {
   const { rows } = await tx.query(
     `select s.position as router, h.position as head, b.ahead, b.oldest
      from core.subscriptions s join events.heads h on h.workspace_id = s.workspace_id
      cross join lateral (
-       select count(*)::int as ahead, min(l.at) as oldest from events.log l
+       -- A receipt's at is when the event was appended, never its backdated event time.
+       select count(*)::int as ahead, min(coalesce(k.at, l.at)) as oldest from events.log l
+       left join events.keys k on k.workspace_id = l.workspace_id and k.source = l.source and k.source_id = l.source_id
        where l.workspace_id = $1 and l.position > s.position and l.position <= h.position
      ) b
      where s.workspace_id = $1 and s.owner_kind = 'router' and s.position < h.position`,
@@ -333,8 +336,9 @@ async function routed(tx: Tx, ws: string): Promise<bigint> {
 /**
  * What is wrong with each module's delivery now, for the consumer's incident: a subscription stopped behind a retention gap,
  * one holding events it set aside (unresolved poison), and one with an event it takes waiting over ten minutes (the
- * `feed_lag` rule). Only subscriptions with an event older than that below the router's checkpoint are scanned. `unknown`: a
- * scan stopped short, or events still waiting inside the lag bound, so recovery cannot be told.
+ * `feed_lag` rule). Active subscriptions behind the router's checkpoint are scanned whatever an event's age, so events
+ * still waiting inside the lag bound keep recovery from being told. `unknown`: a scan stopped short, or events still
+ * waiting inside the lag bound.
  */
 export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: ModuleGate = {}): Promise<Map<string, { why: string[]; unknown: boolean }>> {
   const out = new Map<string, { why: string[]; unknown: boolean }>();
@@ -359,26 +363,23 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
   }
   const head = await routed(tx, ws);
   const clock = await deliveryClock(tx, ws, now);
-  const cutoff = new Date(now.getTime() - LAG_MS);
-  // While the delivery clock is younger than the lag bound no active subscription can lag yet, but one with an event older
-  // than the bound is still unread: recovery cannot be told, so mark its module unknown without scanning its backlog.
+  // While the delivery clock is younger than the lag bound no active subscription can lag yet, but one holding unread events
+  // is not caught up: recovery cannot be told, so mark its module unknown without scanning its backlog.
   const scanActive = clock === null || deliveryWait(clock, clock.start, now).elapsed > LAG_MS;
   if (!scanActive) {
     const waiting = await tx.query(
       `select distinct s.module from core.subscriptions s
-       where s.workspace_id = $1 and s.owner_kind = 'module' and s.state = 'active' and s.position < $2
-         and exists (select 1 from events.log e where e.workspace_id = s.workspace_id and e.position > s.position and e.position <= $2 and e.at < $3)`,
-      [ws, head.toString(), cutoff],
+       where s.workspace_id = $1 and s.owner_kind = 'module' and s.state = 'active' and s.position < $2`,
+      [ws, head.toString()],
     );
     for (const r of waiting.rows) of(z.string().parse(r.module)).unknown = true;
   }
-  const old = await tx.query(
-    `select s.id from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' and (s.state = 'behind' or (s.state = 'active' and s.position < $2
-       and $4
-       and exists (select 1 from events.log e where e.workspace_id = s.workspace_id and e.position > s.position and e.position <= $2 and e.at < $3)))`,
-    [ws, head.toString(), cutoff, scanActive],
+  const unread = await tx.query(
+    `select s.id from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module'
+       and (s.state = 'behind' or (s.state = 'active' and s.position < $2 and $3))`,
+    [ws, head.toString(), scanActive],
   );
-  const ids = old.rows.map((r) => z.string().parse(r.id));
+  const ids = unread.rows.map((r) => z.string().parse(r.id));
   if (!ids.length) return out;
   const readers = await moduleReaders(tx, ws, gate, ids);
   const lagging = new Map(feedLag(readers, now.getTime(), clock).map((r) => [r.subscription, r]));

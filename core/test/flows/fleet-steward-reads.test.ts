@@ -487,6 +487,8 @@ test("fleet_status router_lag ages the router's own backlog on the delivery cloc
   const now = new Date("2026-12-10T04:30:00Z");
   const at = new Date(now.getTime() - 20 * 60_000);
   await w.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: "old-1", kind: "pull_request.opened", actor: { kind: "connector", connection: "github", externalId: "u", attestedOwner: false }, body: { resource: "old", id: "old-1" }, at }));
+  // The receipt records when the event was appended (its own `at` is backdated).
+  await w.q("update events.keys set at = $4 where workspace_id = $1 and source = $2 and source_id = $3", [w.ws, "github", "old-1", at]);
   const beat = (writers: Date) =>
     w!.q(
       `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at) values ($1, $2, $3, 0, '[]'::jsonb, $4)
@@ -507,6 +509,35 @@ test("fleet_status router_lag ages the router's own backlog on the delivery cloc
   await w.q("update events.heads set position = 3, pruned_through = 2 where workspace_id = $1", [w.ws]);
   s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
   expect(s.router_lag.items).toEqual([{ position: "0", ahead: 1, oldest: at, age_ms: 11 * 60_000 }]);
+}, 30_000);
+
+test("fleet_status router_lag ages a backdated event from when it was appended, not when it happened", async () => {
+  w = await held();
+  await w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', 0)", [w.ws]);
+  const now = new Date("2026-12-10T04:30:00Z");
+  const happened = new Date(now.getTime() - 2 * 60 * 60_000);
+  await w.tx((x) =>
+    append(x.tx, x.ws, {
+      source: "github",
+      sourceId: "old-1",
+      kind: "pull_request.opened",
+      actor: { kind: "connector", connection: "github", externalId: "u", attestedOwner: false },
+      body: { resource: "old", id: "old-1" },
+      at: happened,
+    }),
+  );
+  // The event happened two hours ago but was appended now, with the kernel already up an hour.
+  await w.q("update events.keys set at = $4 where workspace_id = $1 and source = $2 and source_id = $3", [w.ws, "github", "old-1", now]);
+  await w.q(
+    `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at) values ($1, $2, $3, 0, '[]'::jsonb, $4)
+     on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events, writers_at = excluded.writers_at`,
+    [w.ws, now, new Date(now.getTime() - 60 * 60_000), new Date(now.getTime() - 60 * 60_000)],
+  );
+  let s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.router_lag.items).toEqual([]);
+  // Eleven minutes of delivery uptime later it has genuinely waited unrouted, aged from the append.
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(now.getTime() + 11 * 60_000)));
+  expect(s.router_lag.items).toEqual([{ position: "0", ahead: 1, oldest: now, age_ms: 11 * 60_000 }]);
 }, 30_000);
 
 test("fleet_status feed_lag starts waiting when the router makes an event readable, not when it was appended", async () => {
