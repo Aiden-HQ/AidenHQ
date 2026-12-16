@@ -206,11 +206,14 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
   expect(await l.events("notice.owner")).toEqual([]);
   expect(await l.events("attempt.retry")).toEqual([]);
 
-  // New input extends the retained item without moving its retry deadline or spawning ahead of it.
+  // New immediate input extends the retained item without moving its retry deadline or spawning ahead of it; input due
+  // at a later slot stays out of the retried snapshot until that slot.
   await l.tx((x) => enqueue(x, { agent, task, key: "event:3", tools: ["slack.read", "core.task_comment"], input: event("i3", "invoice three") }));
+  const laterDue = new Date(Math.floor((due + 600_000) / 1000) * 1000);
+  await l.tx((x) => enqueue(x, { agent, task, key: "event:4", due: laterDue, tools: ["slack.read", "core.task_comment"], input: event("i4", "invoice four") }));
   const extended = await l.pending(agent, task);
   expect(extended?.item).toBe(first.work_item);
-  expect(String(extended?.revision)).toBe("3");
+  expect(String(extended?.revision)).toBe("4");
   expect(new Date(String(extended?.due_at)).getTime()).toBe(new Date(String(pending?.due_at)).getTime());
   expect(await l.attempts(task)).toHaveLength(1);
 
@@ -221,16 +224,38 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
   expect(second.spec.fullPrompt).toContain("invoice one");
   expect(second.spec.fullPrompt).toContain("invoice two");
   expect(second.spec.fullPrompt).toContain("invoice three");
+  expect(second.spec.fullPrompt).not.toContain("invoice four");
   await finishBox(second, { exit: "done", final: "Done.", harnessSession: "thread-2" });
   await l.settled(task, 2);
   const doneAttempts = await l.q("select state, work_item, handled from core.attempts where task_id = $1 order by started_at", [task]);
   expect(doneAttempts.map((r) => r.state)).toEqual(["failed", "done"]);
   expect(doneAttempts[1]?.work_item).toBe(first.work_item);
   expect(String(doneAttempts[1]?.handled)).toBe("3");
+  const waiting = await l.pending(agent, task);
+  expect(String(waiting?.acked)).toBe("3");
+  expect(String(waiting?.revision)).toBe("4");
+  expect(waiting?.item).toBeNull();
+  expect(waiting?.failed_rev).toBeNull();
+  expect(new Date(String(waiting?.due_at)).getTime()).toBe(laterDue.getTime());
+  expect(await l.attempts(task)).toHaveLength(2);
+  expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("open");
+
+  // The later-scheduled event runs on its own at its slot, over only the unacknowledged input.
+  l.clock.offsetMs += Math.max(0, laterDue.getTime() - (Date.now() + l.clock.offsetMs)) + 1_000;
+  await l.core.pass();
+  const third = await nextBox(3);
+  expect(third.work_item).not.toBe(first.work_item);
+  expect(third.spec.fullPrompt).toContain("invoice four");
+  expect(third.spec.fullPrompt).not.toContain("invoice one");
+  expect(third.spec.fullPrompt).not.toContain("invoice two");
+  expect(third.spec.fullPrompt).not.toContain("invoice three");
+  await finishBox(third, { exit: "done", final: "Done.", harnessSession: "thread-3" });
+  await l.settled(task, 3);
   const after = await l.pending(agent, task);
-  expect(String(after?.acked)).toBe("3");
+  expect(String(after?.acked)).toBe("4");
   expect(after?.item).toBeNull();
   expect(after?.failed_rev).toBeNull();
+  expect((await l.attempts(task)).length).toBe(3);
   expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("open");
 }, 30_000);
 

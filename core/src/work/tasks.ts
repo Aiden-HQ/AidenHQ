@@ -89,7 +89,7 @@ export async function attachOnce(w: Pick<W, "tx" | "ws">, task: TaskId, files: {
   return ids;
 }
 
-async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingState> {
+async function loadPending(w: W, agent: AgentId, task: TaskId, at: Date): Promise<PendingState> {
   // One lock order everywhere: the event head, then the pending row, because most pending transitions emit an event.
   await lockHead(w.tx, w.ws);
   await w.tx.query("insert into core.pending (workspace_id, agent_id, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, agent, task]);
@@ -110,7 +110,24 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   );
   const r = PendingRow.parse({ ...locked.rows[0], ...held.rows[0], ...cap.rows[0] });
   const item = r.item && r.from_rev !== null && r.to_rev !== null && r.origin_key ? { id: r.item, fromRev: r.from_rev, toRev: r.to_rev, originKey: r.origin_key, gen: r.exec_gen } : null;
-  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off, targetGone: r.target_gone };
+  // The contiguous due prefix above `acked`: a later-due input blocks the revisions after it until its own slot, and the
+  // first input after the current item says when a finished item waits. Held input (NEVER_RUNS) is not a later slot: any
+  // other wake brings it.
+  const due = z.object({ due_rev: big, after_due: z.date().nullable() }).parse(
+    (
+      await w.tx.query(
+        `select
+           (select coalesce(min(revision) - 1, $5::bigint) from core.inputs
+             where workspace_id = $1 and agent_id = $2 and task_id = $3
+               and revision > $4::bigint and revision <= $5::bigint and due_at > $7::timestamptz and due_at <> $8::timestamptz) as due_rev,
+           (select due_at from core.inputs
+             where workspace_id = $1 and agent_id = $2 and task_id = $3
+               and revision > $6::bigint and revision <= $5::bigint order by revision limit 1) as after_due`,
+        [w.ws, agent, task, r.acked.toString(), r.revision.toString(), (item ? item.toRev : r.acked).toString(), at, NEVER_RUNS],
+      )
+    ).rows[0],
+  );
+  return { agent, task, revision: r.revision, acked: r.acked, dueRev: item ? due.due_rev : r.revision, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off, targetGone: r.target_gone };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.
@@ -125,7 +142,7 @@ const ITEM_POLICY = `select coalesce(n.policy_id, t.policy_id) as policy_id, k.a
   where t.workspace_id = $1 and t.id = $4`;
 export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, e: PendingEvent, o: { loaded?: PendingState; actor?: Actor; when?: (loaded: PendingState, tx: Tx) => Promise<boolean> } = {}): Promise<PendingState> {
   const { agent, task } = row;
-  const loaded = o.loaded ?? (await loadPending(w, agent, task));
+  const loaded = o.loaded ?? (await loadPending(w, agent, task, e.kind === "retire" ? w.now() : e.now));
   if (o.when && !(await o.when(loaded, w.tx))) return loaded;
   const { state, effects } = pendingStep(loaded, e);
   let liveRun = state.liveRun;
@@ -206,7 +223,8 @@ async function childOf(w: W, by: Actor): Promise<Provenance> {
 // twice; its key is claimed instead, so a replay of it stays a no-op. Once a run has taken it, new news is owed again.
 // `provenance`: the request policy (and ask) the input carries; absent, its sender's (an agent's attempt's own, else none).
 export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string; tools?: string[]; hold?: boolean; merge?: boolean; provenance?: Provenance }): Promise<{ revision: bigint; spawn?: string }> {
-  const p = await loadPending(w, b.agent, b.task);
+  const now = w.now();
+  const p = await loadPending(w, b.agent, b.task, now);
   if (p.targetGone) {
     await emit(w, "wake.dropped", { task: b.task, body: { agent: b.agent, why: "task_gone", ...(b.key ? { key: b.key } : {}) } });
     return { revision: p.revision };
@@ -244,12 +262,11 @@ export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Dat
     }
   }
   const ins = await w.tx.query(
-    `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id, tools, policy_id, ask_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id, tools, policy_id, ask_id, due_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      on conflict (workspace_id, agent_id, task_id, key) do nothing`,
-    [w.ws, b.agent, b.task, (p.revision + 1n).toString(), b.key ?? null, JSON.stringify(b.input.sender), b.input.authority, JSON.stringify(b.input.body ?? null), b.comment ?? null, tools, prov.policy, prov.ask],
+    [w.ws, b.agent, b.task, (p.revision + 1n).toString(), b.key ?? null, JSON.stringify(b.input.sender), b.input.authority, JSON.stringify(b.input.body ?? null), b.comment ?? null, tools, prov.policy, prov.ask, b.due ?? now],
   );
   if (!ins.rowCount) return { revision: p.revision };
-  const now = w.now();
   const next = await applyPending(w, { agent: b.agent, task: b.task }, { kind: "enqueue", due: b.due ?? now, now, ...(b.hold ? { hold: true } : {}) }, { loaded: p });
   return next.liveRun && next.liveRun !== p.liveRun ? { revision: next.revision, spawn: next.liveRun } : { revision: next.revision };
 }
@@ -1152,9 +1169,17 @@ export async function unblock(w: W, task: TaskId): Promise<number> {
   const agent = AgentId.nullable().optional().parse(rows[0]?.assignee_agent_id);
   if (gone) await emit(w, "task.unblocked", { actor: { kind: "system" }, task });
   if (gone && agent) {
-    await loadPending(w, agent, task);
-    await w.tx.query("update core.pending set due_at = $4 where workspace_id = $1 and agent_id = $2 and task_id = $3 and due_at = $5", [w.ws, agent, task, w.now(), NEVER_RUNS]);
-    await applyPending(w, { agent, task }, { kind: "due", now: w.now() });
+    const now = w.now();
+    await loadPending(w, agent, task, now);
+    await w.tx.query(
+      `update core.inputs i set due_at = $4 from core.pending p
+        where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 and p.due_at = $5
+          and i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id
+          and i.revision > p.acked and i.revision <= p.revision`,
+      [w.ws, agent, task, now, NEVER_RUNS],
+    );
+    await w.tx.query("update core.pending set due_at = $4 where workspace_id = $1 and agent_id = $2 and task_id = $3 and due_at = $5", [w.ws, agent, task, now, NEVER_RUNS]);
+    await applyPending(w, { agent, task }, { kind: "due", now });
   }
   return gone;
 }

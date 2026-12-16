@@ -157,6 +157,11 @@ export type PendingState = {
   task: TaskId;
   revision: bigint;
   acked: bigint;
+  // The contiguous revisions above `acked` due by the transition's time: spawnIfDue claims only these, so an input
+  // due at a later slot stays out of a retry or batch until its own time.
+  dueRev: bigint;
+  // When the first input after the current item is due, for a finished or stopped item to wait for.
+  afterDue: Date | null;
   dueAt: Date;
   liveRun: string | null;
   item: Item | null;
@@ -195,7 +200,7 @@ const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent
 
 // The scheduler's SQL reads the same rule: kinds/sql.ts ELIGIBLE_SQL, with the cap and the agent beside it.
 const eligible = (p: PendingState, now: Date) =>
-  p.atCap !== true && p.agentOff !== true && p.targetGone !== true && p.liveRun === null && p.revision > p.acked && p.dueAt <= now && (p.failedRev === null || p.revision > p.failedRev);
+  p.atCap !== true && p.agentOff !== true && p.targetGone !== true && p.liveRun === null && p.dueRev > p.acked && p.dueAt <= now && (p.failedRev === null || p.dueRev > p.failedRev);
 
 // Spawns the next attempt (P2) when the row is eligible. `liveRun` holds the spawn key until the shell replaces it with
 // the engine's run id in the same transaction. A kept item (an execution that did not finish) runs again as its next
@@ -206,11 +211,12 @@ function spawnIfDue(p: PendingState, now: Date, effects: PendingEffect[]): { sta
   const key = spawnKey(p.agent, p.task, seq);
   let item = p.item;
   if (!item) {
-    item = { id: `work:${p.agent}:${p.task}:${seq}`, fromRev: p.acked, toRev: p.revision, originKey: key, gen: 0 };
+    item = { id: `work:${p.agent}:${p.task}:${seq}`, fromRev: p.acked, toRev: p.dueRev, originKey: key, gen: 0 };
     effects.push({ kind: "open_item", item });
   } else {
-    const grew = p.revision > item.toRev;
-    item = { ...item, toRev: p.revision, gen: item.gen + 1 };
+    const toRev = item.toRev > p.dueRev ? item.toRev : p.dueRev;
+    const grew = toRev > item.toRev;
+    item = { ...item, toRev, gen: item.gen + 1 };
     effects.push({ kind: "extend_item", item, grew });
   }
   effects.push({ kind: "spawn", key, item: item.id, origKey: item.originKey });
@@ -225,10 +231,16 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
   switch (e.kind) {
     case "enqueue": {
       // Unclaimed owed input keeps the earliest due time; the first input after everything was claimed or acked sets its own (a
-      // run's claimed range never makes later input due early). An item awaiting its retry keeps that retry's due time.
+      // run's claimed range never makes later input due early). An item awaiting its retry keeps that retry's due time, and the
+      // snapshot takes a new input only when the contiguous due prefix reaches it.
       const owed = p.revision > (p.item && p.item.toRev > p.acked ? p.item.toRev : p.acked);
       const awaiting = p.item !== null && p.liveRun === null && p.failedRev === null;
-      const next = { ...p, revision: p.revision + 1n, dueAt: awaiting ? p.dueAt : owed && p.dueAt < e.due ? p.dueAt : e.due };
+      const revision = p.revision + 1n;
+      // A new item takes its first input even when due later (it does not spawn until dueAt); a retried item takes the new
+      // input only when every earlier unacked input is due and it is due too.
+      const dueRev = p.item === null ? revision : p.dueRev === p.revision && e.due <= e.now ? revision : p.dueRev;
+      // Awaiting retry keeps its retry deadline; otherwise owed input keeps the earlier deadline; else the new input's.
+      const next = { ...p, revision, dueRev, dueAt: awaiting ? p.dueAt : owed && p.dueAt < e.due ? p.dueAt : e.due };
       return e.hold ? { state: next, effects } : spawnIfDue(next, e.now, effects);
     }
     case "due":
@@ -236,7 +248,7 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
     case "finished": {
       if (e.run !== p.liveRun || !p.item) return { state: p, effects };
       effects.push({ kind: "end_item", item: p.item.id, as: "done" });
-      const next = { ...p, acked: p.item.toRev, item: null, liveRun: null, fails: 0, failedRev: null };
+      const next = { ...p, acked: p.item.toRev, item: null, liveRun: null, fails: 0, failedRev: null, dueAt: p.revision > p.item.toRev && p.afterDue ? p.afterDue : p.dueAt };
       return spawnIfDue(next, e.now, effects);
     }
     case "failed": {
@@ -246,8 +258,9 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       // A run cut short because its agent went off did not fail the work: it runs when the agent is back.
       if (p.agentOff === true) return { state: { ...next, fails: p.fails }, effects };
       if (e.recovery.kind === "resume") return spawnIfDue({ ...next, dueAt: e.recovery.at ?? new Date(e.now.getTime() + backoffMs(next.fails)) }, e.now, effects);
-      // Parked at what this execution saw: input that arrived while it ran is new, and runs it again at once.
-      return spawnIfDue({ ...next, failedRev: p.item.toRev }, e.now, effects);
+      // Parked at what this execution saw: input that arrived while it ran is new, and runs it again at once (or at its slot).
+      const dueAt = p.revision > p.item.toRev && p.afterDue ? p.afterDue : p.dueAt;
+      return spawnIfDue({ ...next, failedRev: p.item.toRev, dueAt }, e.now, effects);
     }
     case "retry": {
       // An explicit Retry of a parked item runs it at once.
@@ -260,7 +273,7 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       // An agent turned off keeps what its run was handling owed, for when it is back.
       if (p.agentOff === true) return { state: { ...p, liveRun: null }, effects };
       if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
-      const next = { ...p, acked: p.item?.toRev ?? p.acked, item: null, liveRun: null, failedRev: null, fails: 0 };
+      const next = { ...p, acked: p.item?.toRev ?? p.acked, item: null, liveRun: null, failedRev: null, fails: 0, dueAt: p.item && p.revision > p.item.toRev && p.afterDue ? p.afterDue : p.dueAt };
       return spawnIfDue(next, e.now, effects);
     }
     case "retire": {

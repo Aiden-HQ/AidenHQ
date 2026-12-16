@@ -25,7 +25,7 @@ How module handlers receive events and how sources and search are fed. Paths are
 ## Delivery to what cannot run
 
 - Delivery to what cannot run waits ([R:design.event-log]): a refused module's subscriptions (its subscriber handlers and event routines) are parked at their checkpoint and id, and the module's first refusal is marked (`core.parked_cursors`, `parkSubscriptions` in `refuseModule`), and they are made again from there when it loads (`syncSubscribers` clears what is left), a routine whose agent is off keeps its checkpoint, and an off agent's input stays owed (`pending.agentOff`: no attempt starts to be refused), each replayed within 7 days (`replayFloor` in `work/subscribe/routines.ts`), every consumer deduping on its own keys (an input's `event:<position>`, Intake's item ids). A module the owner turned off, or a routine the owner paused, starts with news. `fleet_status.failing_agents` also lists an agent that cannot run (its module refused, or off with work waiting), with why.
-- An event routine that cannot finish its delivered snapshot calls `core.task_retry_later` with a short note: its standing task stays open, `pending.acked` stays put, and the same snapshot reruns automatically after `backoffMs` (1 min doubling to 1 h), with newer events extending it; only a run that ends done acknowledges the snapshot.
+- An event routine that cannot finish its delivered snapshot calls `core.task_retry_later` with a short note: its standing task stays open, `pending.acked` stays put, and the same snapshot reruns automatically after `backoffMs` (1 min doubling to 1 h), with newer events due by then extending it (one due at a later slot waits for that slot); only a run that ends done acknowledges the snapshot.
 
 ## Task search
 
