@@ -153,9 +153,10 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
  */
 export async function writeVerdict(query: HostApi["db"]["query"], ids: string[], w: { verdict: string; reason: string; by: string; findings?: Map<string, string>; zerowire?: Map<string, string> }): Promise<void> {
   const { verdict, reason, by, findings, zerowire } = w;
-  // Both tables take their `seq` under the one advisory lock, so a higher briefing seq means it landed after the verdict;
-  // its transaction-start `ingested_at` can predate the verdict when a scan waited for the lock.
-  const briefingSinceVerdict = `exists (select 1 from zerowire z where z.seq > findings.seq and z.ingested_at >= now() - interval '30 days'
+  // Both tables take their `seq` under the one advisory lock, so a briefing above the finding's seq landed after the
+  // verdict (covering a scan that waited for the lock, whose ingested_at predates verdict_at); ingested_at past verdict_at
+  // still counts when a later scan has moved the finding's seq above the briefing.
+  const briefingSinceVerdict = `exists (select 1 from zerowire z where (z.seq > findings.seq or z.ingested_at > findings.verdict_at) and z.ingested_at >= now() - interval '30 days'
     and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves))`;
   await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
   let writing = ids;
