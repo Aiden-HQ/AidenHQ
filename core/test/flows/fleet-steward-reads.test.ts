@@ -5,7 +5,7 @@ import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
-import { linkedSaid, readLinked, unstampRecheck, agentReview, coachDue, createTask, fleetDue, fleetStatus, linkedAsks, ownerCards, ownerRecheck, recheckRows, recordReview, reviewHistory, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
+import { linkedSaid, readLinked, unstampRecheck, agentReview, coachDue, createTask, fleetDue, fleetStatus, isAgentReviewCursor, linkedAsks, ownerCards, ownerRecheck, recheckRows, recordReview, reviewHistory, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk/official";
 import { world, type World } from "../fixture.ts";
 
@@ -746,6 +746,13 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
     await w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: `tail-${i}`, kind: "tool.tail_call", actor: { kind: "system" }, body: { agent: b, connection: `c${i}-${"x".repeat(90)}`, tool: `t${i}-${"y".repeat(90)}`, found: false }, at: new Date() }));
     await w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: `miss-${i}`, kind: "tool.find_miss", actor: { kind: "system" }, body: { agent: b, query: `q${i}-${"z".repeat(180)}` }, at: new Date() }));
   }
+  await w.q(
+    `update core.attempts
+     set started_at = date_trunc('millisecond', now() - interval '2 hours') - split_part(why, ' ', 2)::int * interval '1 microsecond',
+         ended_at = date_trunc('millisecond', now() - interval '2 hours') - split_part(why, ' ', 2)::int * interval '1 microsecond'
+     where task_id = $1 and why like 'older %'`,
+    [t],
+  );
   const loadedRuns = Number((await w.q("select count(*)::int as n from (select id from core.attempts where agent_id = $1 order by started_at desc limit 20) x", [b]))[0].n);
   const loadedTraces = Number((await w.q("select count(*)::int as n from (select id from core.attempts where agent_id = $1 and ended_at is not null order by ended_at desc limit 4) x", [b]))[0].n);
   const review = await read("m".repeat(4_096));
@@ -788,6 +795,8 @@ test("fleet_status accepts the agent review cursor", () => {
   const schema = z.object({ properties: z.record(z.string(), z.unknown()) }).parse(status?.parameters);
   expect(schema.properties).toHaveProperty("cursor");
   expect(schema.properties.cursor).toMatchObject({ type: "string" });
+  expect(isAgentReviewCursor("zzzzzzzzzzzz~-~0~-~0")).toBe(false);
+  expect(isAgentReviewCursor("0~0.A~1~-~0")).toBe(false);
 });
 
 test("recheck: a link too long for a module is never sent, an old journaled slice still reads, and a full reply keeps every task and hint", () => {

@@ -4,7 +4,7 @@ import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import { within } from "../../proc/index.ts";
 import { LIMIT, type Tx } from "../../store/index.ts";
-import { agentReview, fleetStatus, unarmedTaskIds, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { agentReview, fleetStatus, isAgentReviewCursor, unarmedTaskIds, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
 import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools
@@ -49,7 +49,6 @@ const FLEET_REPLY_MAX = 14_000;
 // probe, and once LIMIT + 1 unarmed rows are found the rest cannot enter the capped list.
 const WAITS_BATCH = 8;
 const WAITS_BUDGET_MS = 10_000;
-const REVIEW_CURSOR = /^[0-9a-z]{1,12}~(?:[0-9a-z]{1,12}\.[A-Za-z0-9_-]{1,128}|-)~(?:[0-9]|1[0-9]|20)~(?:[0-9a-z]{1,12}\.[A-Za-z0-9_-]{1,128}|-)~(?:[0-9]|[1-4])$/;
 // `first`: fields shown first and never cut (the live deploy).
 function fitted(v: unknown, first: Record<string, unknown> = {}): string {
   const whole = (lists: unknown) => JSON.stringify(typeof lists === "object" && lists !== null ? { ...first, ...lists } : lists);
@@ -70,7 +69,7 @@ function fitted(v: unknown, first: Record<string, unknown> = {}): string {
 export const FLEET_HANDLERS = {
   fleet_status: async ({ e, a, store, ws, name }, p) => {
     if (p.cursor !== undefined && p.agent === undefined) return error("bad_args", "cursor pages one agent's runs and traces: pass its `agent` key too");
-    if (p.cursor !== undefined && !REVIEW_CURSOR.test(p.cursor)) return error("bad_cursor", "cursor is not one from an agent review's `next_cursor`: pass it back unchanged");
+    if (p.cursor !== undefined && !isAgentReviewCursor(p.cursor)) return error("bad_cursor", "cursor is not one from an agent review's `next_cursor`: pass it back unchanged");
     // The read checks the attempt still holds its task and its agent is still the settler when it is taken, and a replay
     // returns the journaled answer of that same check.
     const fleetRead = async (tx: Tx, unarmed?: { checked?: readonly TaskId[]; armed?: readonly TaskId[]; after?: number }) => {

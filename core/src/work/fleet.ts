@@ -321,32 +321,45 @@ function fitHandbook(out: AgentReview, handbook: string, from: number, over: () 
 
 const RUNS_SHOWN = 20;
 const TRACES = 4;
-type ReviewPosition = { at: Date; id: string };
+type ReviewPosition = { at: string; id: string };
 type ReviewCursorPart = { after: ReviewPosition | undefined; left: number };
-const REVIEW_CURSOR = /^([0-9a-z]{1,12})~((?:[0-9a-z]{1,12}\.[A-Za-z0-9_-]{1,128})|-)~([0-9]|1[0-9]|20)~((?:[0-9a-z]{1,12}\.[A-Za-z0-9_-]{1,128})|-)~([0-9]|[1-4])$/;
-const readReviewPosition = (value: string): ReviewPosition | undefined => {
-  if (value === "-") return undefined;
-  const [stamp = "", encoded = ""] = value.split(".");
-  const at = new Date(Number.parseInt(stamp, 36));
-  const id = Buffer.from(encoded, "base64url").toString("utf8");
-  if (Number.isNaN(at.getTime()) || !id) throw new Error("bad agent review cursor");
-  return { at, id };
+const REVIEW_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const REVIEW_CURSOR = /^([0-9a-z]{1,12})~((?:[A-Za-z0-9_-]{1,80}\.[A-Za-z0-9_-]{1,128})|-)~([0-9]|1[0-9]|20)~((?:[A-Za-z0-9_-]{1,80}\.[A-Za-z0-9_-]{1,128})|-)~([0-9]|[1-4])$/;
+const decodeReviewPosition = (value: string): { ok: true; value: ReviewPosition | undefined } | { ok: false } => {
+  if (value === "-") return { ok: true, value: undefined };
+  const parts = value.split(".");
+  const [encodedAt = "", encodedId = ""] = parts;
+  if (parts.length !== 2 || !encodedAt || !encodedId) return { ok: false };
+  const at = Buffer.from(encodedAt, "base64url").toString("utf8");
+  const id = Buffer.from(encodedId, "base64url").toString("utf8");
+  if (!REVIEW_TIMESTAMP.test(at) || !id) return { ok: false };
+  return { ok: true, value: { at, id } };
 };
-const writeReviewPosition = (position: ReviewPosition | undefined) => position ? `${position.at.getTime().toString(36)}.${Buffer.from(position.id).toString("base64url")}` : "-";
-const parseReviewCursor = (cursor: string) => {
+const writeReviewPosition = (position: ReviewPosition | undefined) =>
+  position ? `${Buffer.from(position.at).toString("base64url")}.${Buffer.from(position.id).toString("base64url")}` : "-";
+const decodeReviewCursor = (cursor: string) => {
   const at = REVIEW_CURSOR.exec(cursor);
-  if (!at) throw new Error("bad agent review cursor");
+  if (!at) return undefined;
   const [, stamp = "", runs = "-", runsLeft = "0", traces = "-", tracesLeft = "0"] = at;
   const snapshot = new Date(Number.parseInt(stamp, 36));
   const runCount = Number(runsLeft);
   const traceCount = Number(tracesLeft);
-  if (Number.isNaN(snapshot.getTime()) || runCount > RUNS_SHOWN || traceCount > TRACES) throw new Error("bad agent review cursor");
+  if (Number.isNaN(snapshot.getTime()) || runCount > RUNS_SHOWN || traceCount > TRACES) return undefined;
+  const runPosition = decodeReviewPosition(runs);
+  const tracePosition = decodeReviewPosition(traces);
+  if (!runPosition.ok || !tracePosition.ok) return undefined;
   return {
     snapshot,
-    runs: { after: readReviewPosition(runs), left: runCount },
-    traces: { after: readReviewPosition(traces), left: traceCount },
+    runs: { after: runPosition.value, left: runCount },
+    traces: { after: tracePosition.value, left: traceCount },
   };
 };
+const parseReviewCursor = (cursor: string) => {
+  const at = decodeReviewCursor(cursor);
+  if (!at) throw new Error("bad agent review cursor");
+  return at;
+};
+export const isAgentReviewCursor = (cursor: string) => decodeReviewCursor(cursor) !== undefined;
 const reviewCursor = (snapshot: Date, runs: ReviewCursorPart, traces: ReviewCursorPart) =>
   `${snapshot.getTime().toString(36)}~${writeReviewPosition(runs.after)}~${runs.left}~${writeReviewPosition(traces.after)}~${traces.left}`;
 
@@ -391,7 +404,7 @@ type AgentReview = {
   next_cursor?: string;
 };
 
-const RunRow = Run.extend({ id: z.string(), started_at: z.coerce.date() });
+const RunRow = Run.extend({ id: z.string(), started_key: z.string() });
 async function latestRuns(
   tx: Tx,
   ws: string,
@@ -400,7 +413,8 @@ async function latestRuns(
 ): Promise<ReviewRunEntry[]> {
   const limit = Math.min(o.limit ?? RUNS_SHOWN, RUNS_SHOWN);
   const { rows } = await tx.query(
-    `select x.id, x.started_at, t.number, x.state, left(x.why, 300) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+    `select x.id, to_char(x.started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as started_key,
+       t.number, x.state, left(x.why, 300) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
      where x.workspace_id = $1 and x.agent_id = $2 and x.started_at <= $3
        and ($4::timestamptz is null or (x.started_at, x.id) < ($4::timestamptz, $5::text))
      order by x.started_at desc, x.id desc limit $6`,
@@ -408,7 +422,7 @@ async function latestRuns(
   );
   return rows.map((raw) => {
     const row = RunRow.parse(raw);
-    return { value: Run.parse(row), key: { at: row.started_at, id: row.id } };
+    return { value: Run.parse(row), key: { at: row.started_key, id: row.id } };
   });
 }
 
@@ -707,7 +721,7 @@ const OwnedApp = z.object({ name: z.string(), enabled: z.boolean(), own_repo: z.
 const TRACE_TEXT = 300;
 const SlowCommands = z.array(z.object({ cmd: z.string(), at: z.string(), ms: z.number(), exit: z.number().nullable() }));
 const SLOWEST = 5;
-const TraceRow = z.object({ id: z.string(), number: z.coerce.number(), state: z.string(), why: z.string().nullable(), work_item: z.string(), ended_at: z.date(), usd: z.coerce.number() });
+const TraceRow = z.object({ id: z.string(), number: z.coerce.number(), state: z.string(), why: z.string().nullable(), work_item: z.string(), ended_at: z.date(), ended_key: z.string(), usd: z.coerce.number() });
 
 /**
  * The newest ended runs of an agent as the core's own journal holds them: the task, how it ended and the reason, the writes
@@ -721,6 +735,7 @@ async function runTraces(
 ): Promise<ReviewTraceEntry[]> {
   const { rows } = await tx.query(
     `select x.id, t.number, x.state, x.why, x.work_item, x.ended_at,
+       to_char(x.ended_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as ended_key,
        coalesce((select sum(l.usd) from core.ledger l where l.workspace_id = x.workspace_id and l.attempt_id = x.id), 0) as usd
      from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
      where x.workspace_id = $1 and x.agent_id = $2 and x.ended_at is not null and x.ended_at <= $3
@@ -750,7 +765,7 @@ async function runTraces(
         ...(slowest.length ? { slowest_commands: slowest.map((c) => `${(c.ms / 1000).toFixed(1)}s exit ${c.exit ?? "none"} at ${c.at}: ${c.cmd}`) } : {}),
         usd: r.usd,
       },
-      key: { at: r.ended_at, id: r.id },
+      key: { at: r.ended_key, id: r.id },
     });
   }
   return out;
