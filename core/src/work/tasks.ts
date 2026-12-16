@@ -1175,7 +1175,7 @@ export async function unblock(w: W, task: TaskId): Promise<number> {
       `update core.inputs i set due_at = $4 from core.pending p
         where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 and p.due_at = $5
           and i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id
-          and i.revision > p.acked and i.revision <= p.revision`,
+          and i.revision > p.acked and i.revision <= p.revision and i.due_at = $5`,
       [w.ws, agent, task, now, NEVER_RUNS],
     );
     await w.tx.query("update core.pending set due_at = $4 where workspace_id = $1 and agent_id = $2 and task_id = $3 and due_at = $5", [w.ws, agent, task, now, NEVER_RUNS]);

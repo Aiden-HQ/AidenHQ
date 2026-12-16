@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { disposition } from "../../src/models/index.ts";
 import { AgentId, AttemptId, TaskId, type Actor } from "../../src/kinds/index.ts";
-import { assign, block, close, comment, reopen, createTask, enqueue, resumeWait, stop, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
+import { NEVER_RUNS } from "../../src/schedule/index.ts";
+import { assign, block, close, comment, reopen, createTask, enqueue, resumeWait, stop, unblock, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
@@ -154,6 +155,68 @@ test("new work claims only the contiguous due prefix and keeps later input for i
   await w.settled(task, 4);
   expect(seen).toEqual([["first"], ["second"], ["third"]]);
   expect((await w.attempts(task)).map((run) => String(run.handled))).toEqual(["1", "2", "3", "4"]);
+});
+
+test("unblock makes held input due now and leaves a later-due input for its slot", async () => {
+  w = await shared();
+  const [a, b] = [await w.agent("a"), await w.agent("b")];
+  const Label = z.object({ label: z.string() });
+  const live = latch();
+  const release = latch();
+  const seen: string[][] = [];
+  w.bodies.set(a, async (ctx) => {
+    const labels = ctx.inputs.flatMap((input) => {
+      const body = Label.safeParse(input.body);
+      return body.success ? [body.data.label] : [];
+    });
+    seen.push(labels);
+    if (seen.length === 1) {
+      live.resolve();
+      await release.promise;
+    }
+    return {};
+  });
+  const task = await w.task(a);
+  await live.promise;
+  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: b }, by: w.owner, authority: "owner", hold: true }));
+  await w.tx((x) => block(x, task, [blocker], { actor: w.owner, authority: "owner" }));
+  const now = Math.ceil((Date.now() + w.clock.offsetMs) / 1_000) * 1_000;
+  const slot = new Date(now + 120_000);
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: a,
+      task,
+      key: "held",
+      due: NEVER_RUNS,
+      input: { sender: w.owner, authority: "owner", body: { label: "held" } },
+    }),
+  );
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: a,
+      task,
+      key: "slot",
+      due: slot,
+      input: { sender: w.owner, authority: "owner", body: { label: "slot" } },
+    }),
+  );
+  release.resolve();
+  await w.settled(task, 1);
+  const held = await w.pending(a, task);
+  expect(String(held?.acked)).toBe("1");
+  expect(new Date(String(held?.due_at)).getTime()).toBe(NEVER_RUNS.getTime());
+
+  expect(await w.tx((x) => unblock(x, task))).toBe(1);
+  await w.settled(task, 2);
+  expect(seen).toEqual([[], ["held"]]);
+  const waiting = await w.pending(a, task);
+  expect(String(waiting?.acked)).toBe("2");
+  expect(new Date(String(waiting?.due_at)).getTime()).toBe(slot.getTime());
+
+  w.clock.offsetMs += slot.getTime() - (Date.now() + w.clock.offsetMs) + 1_000;
+  await w.core.pass();
+  await w.settled(task, 3);
+  expect(seen).toEqual([[], ["held"], ["slot"]]);
 });
 
 // A child still at work: its run ends armed (a timed wake past any clock step here). A run that ends idle leaves a dead end, which
