@@ -133,7 +133,7 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   await w.q("update core.connections set status = 'needs_connect', problem = null, last_ok_at = now() where workspace_id = $1 and name = 'hang-vendor'", [w.ws]);
   const pid = w.host.workers.pid("official");
   const inFlight = probe(w, [{ wait: "abort" }], { deadlineMs: 60_000 });
-  expect(await w.host.workers.invoke("hang", "tool:hang.spin", {}, 60_000)).toMatchObject({ error: "worker_restarted" });
+  expect(await w.host.workers.invoke("hang", "tool:hang.spin", {}, 60_000)).toMatchObject({ error: "failed", why: expect.stringContaining("blocked its event loop") });
   await until("the worker to be replaced", async () => w.host.workers.pid("official") !== pid && w.host.workers.pid("official") !== undefined, 8_000);
   expect(await inFlight).toMatchObject({ error: "worker_restarted" });
   await until("the hang problem again", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.problem === "keeps hanging", 3_000);
@@ -156,7 +156,7 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   expect(await w.q("select status, problem from core.connections where name = 'hang-vendor'")).toEqual([{ status: "problem", problem: "its own problem" }]);
   // A secret-map connection that loses its last entry while its hang mark stands reads needs_connect when the module answers.
   const lastPid = w.host.workers.pid("official");
-  expect(await w.host.workers.invoke("hang", "tool:hang.spin", {}, 60_000)).toMatchObject({ error: "worker_restarted" });
+  expect(await w.host.workers.invoke("hang", "tool:hang.spin", {}, 60_000)).toMatchObject({ error: "failed", why: expect.stringContaining("blocked its event loop") });
   await until("the worker to be replaced", async () => w.host.workers.pid("official") !== lastPid && w.host.workers.pid("official") !== undefined, 8_000);
   await until("the secret-map connection marked", async () => (await w.q("select status, problem from core.connections where name = 'hang-app'"))[0]?.problem === "keeps hanging", 3_000);
   // Vendor failures seen while the hanging mark stands open an outage when the module answers.
