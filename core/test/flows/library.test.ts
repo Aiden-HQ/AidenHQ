@@ -118,6 +118,16 @@ test("an existing bare library routine owned by the caller is edited in place, w
   expect(await r.at("modules/library/manifest.yaml")).not.toContain("ui-reviewer-inbox-cleanup-2h-weekdays");
 }, 90_000);
 
+test("an existing bare library routine with a long key is edited in place", async () => {
+  const key = "inbox-cleanup-2h-weekdays-daily-follow-up";
+  const manifest = `${LIBRARY_HEAD}routines:\n  ${key}:\n    title: Inbox cleanup\n    agent: ui-reviewer\n    description: Old description\n    schedules:\n      - schedule: '0 9 * * 1-5'\n`;
+  const r = await libraryRig({ files: { "modules/library/manifest.yaml": manifest } });
+  const out = await r.change({ kind: "routine_def", key, routine: { title: "Inbox cleanup", description: "Use the new brief.", schedules: [{ schedule: "0 9 * * 1-5" }] } });
+  expect(out.kind).toBe("ok");
+  expect(await r.manifest()).toMatchObject({ routines: { [key]: { agent: "ui-reviewer", description: "Use the new brief." } } });
+  expect(await r.at("modules/library/manifest.yaml")).not.toContain(`ui-reviewer-${key}`);
+}, 90_000);
+
 test("an existing bare library routine not owned by the caller is refused without changing the manifest", async () => {
   const foreign = await libraryRig({ files: { "modules/library/manifest.yaml": BARE_LIBRARY.replace("agent: ui-reviewer", "agent: inbox-agent") } });
   const before = await foreign.at("modules/library/manifest.yaml");
