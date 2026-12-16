@@ -7,7 +7,7 @@ import { z } from "zod";
 import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { codeHostFor, gitCache, localCodeHost, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
-import { agentReview, createTask, enqueue, itemOwner, resumeWait, startScheduler } from "../../src/work/index.ts";
+import { agentReview, createTask, enqueue, itemOwner, resumeWait, startChat, startScheduler } from "../../src/work/index.ts";
 import { sh } from "../box-world.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { stagedRef } from "../staged-ref.ts";
@@ -232,6 +232,21 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
   expect(after?.item).toBeNull();
   expect(after?.failed_rev).toBeNull();
   expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("open");
+}, 30_000);
+
+test("task_retry_later is not offered in an owner chat", async () => {
+  w = await loopWorld({ manualBoxes: true });
+  const l = w;
+  const agent = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "Are you there?"));
+  if ("code" in made) throw new Error(made.why);
+  const row = await until("the chat box waits", async () => (await l.q("select s.id, s.wait, s.gen, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [made.task]))[0]);
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), String(row.work_item)));
+  const ac = l.core.agentCalls;
+  if (!ac || !owner.ref) throw new Error("no attempt or no agent calls");
+  const caller = { ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(String(row.id)), gen: Number(row.gen), kind: "session" as const, ref: owner.ref, item: String(row.work_item), untrusted: false, envelope: null };
+  expect((await ac.tools(caller))?.map((t) => t.name)).not.toContain("core__task_retry_later");
+  expect((await ac.call(caller, "core__task_retry_later", { note: "wait" })).text).toContain("unknown_tool");
 }, 30_000);
 
 test("the same call answered the same way four times in a row is not run a fifth time and marks the run looped; failing calls are counted", async () => {

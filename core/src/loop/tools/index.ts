@@ -32,6 +32,7 @@ export function coreTools(): CoreToolView[] {
     granted: t.granted === true,
     settler: t.settler === true,
     outcome: t.outcome === true,
+    noChat: t.noChat === true,
   }));
 }
 

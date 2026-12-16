@@ -233,6 +233,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         const own = RunState.parse(end.runState ?? {});
         const state = mergeRunState(carried, own);
         const steps = end.steps + (carried?.steps ?? 0);
+        // The agent asked to retry later: keep its work item and recorded own-task words, and let it rerun after backoff.
+        // A quiet stop by another actor already owns the task, so keep that path instead.
+        if (state.retryLater && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
+          return { ...(state.reported ? { reply: state.reported } : {}), unfinished: { why: state.retryLater, code: "retry_later", cause: "failed" } };
+        }
         // The provider paused mid-turn (its plan limit, a lost sign-in): the run waits it out, then the
         // same thread goes on. What the turn did before stands.
         if (own.paused && end.exit !== "done" && end.stopReason !== "fault" && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
@@ -267,11 +272,6 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           carried = carryOf(state, steps);
           continueWith(PAUSED_CONTINUE);
           continue;
-        }
-        // The agent asked to retry later: keep its work item and recorded own-task words, and let it rerun after backoff.
-        // A quiet stop by another actor already owns the task, so keep that path instead.
-        if (state.retryLater && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
-          return { ...(state.reported ? { reply: state.reported } : {}), unfinished: { why: state.retryLater, code: "retry_later", cause: "failed" } };
         }
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {

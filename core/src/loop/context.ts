@@ -172,7 +172,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   const inScope = (t: ToolView) => scope === null || scope.includes(`${t.connection}.${t.tool}`);
   // A granted local core tool comes with the grants above; the settler's own tools also come to the settler.
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
-  const local = d.coreTools().filter((l) => !l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`)));
+  const local = d.coreTools().filter((l) => (!l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`))) && !(chat && l.noChat));
   // A release proof (loop/proof.ts) is offered exactly its scope: its verdict is the kernel's, so it gets no outcome tool.
   const tools = [...granted.filter(inScope), ...local.filter((l) => (l.outcome && !own.proof) || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
   const names = new Set<string>();

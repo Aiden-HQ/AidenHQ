@@ -153,7 +153,7 @@ export type Handler<K extends CoreToolName> = (c: CoreCall, p: Args<K>) => Promi
 /** A handler for every declared core tool: the compiler checks none is missing. */
 export type Handlers = { [K in CoreToolName]: Handler<K> };
 /** A core tool as the context offers it: its view, and who is offered it beyond a recipe's scope. */
-export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean };
+export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean; noChat: boolean };
 
 /** Choices as plain text, wherever the reader answers in words (every notice channel, an owner's task handed back to them):
  *  numbered, each option lettered, the first marked recommended. */

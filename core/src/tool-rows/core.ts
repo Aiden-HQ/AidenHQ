@@ -21,6 +21,8 @@ export type CoreDecl = {
   outcome?: true;
   /** A run's own status call: an engineer run whose only calls were these made no work. */
   status?: true;
+  /** Never offered in an owner chat: the tool would make the chat wait on a timer or decision. */
+  noChat?: true;
   /** It arms a wake of the run's task when it goes through (the loop's `ask` returns its answer: nothing is left armed). */
   arms?: true;
   /** A read of the agent's own guidance, which says nothing about the work (left off a scheduled run's "Checked:" line). */
@@ -175,7 +177,7 @@ export const CORE_DECLS = {
     schema: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
   },
   task_retry_later: {
-    access: "write", fenced: false, outcome: true,
+    access: "write", fenced: false, outcome: true, noChat: true,
     text: "End this run as unfinished and retry this work item automatically later: use it when part of the input could not be processed and finishing done would acknowledge it. `note` says what remains and becomes the attempt's failure reason. The task stays open (standing tasks included) and its whole input snapshot stays unacknowledged until a later run finishes; the rerun starts after a backoff (1 min doubling to 1 h). Do not send a partial completion summary; end your turn after this call.",
     schema: z.object({ note: z.string().max(4_000).regex(/\S/, "needs a note saying what remains") }),
   },
