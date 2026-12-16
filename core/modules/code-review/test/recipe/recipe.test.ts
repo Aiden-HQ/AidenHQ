@@ -359,6 +359,12 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   for (const { line, want } of wrapped) {
     assert.deepEqual(skillFindings(line, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.end_line, f.why]), [want], `markdown-wrapped severity parses: ${line}`);
   }
+  // A bold severity label before a location-first line: the severity after the location stays the finding's, with any
+  // explanation below it kept.
+  const boldLabelAnswer = ["**important** - a.js:10 — important", "The explanation below the location."].join("\n");
+  assert.deepEqual(skillFindings(boldLabelAnswer, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "a.js", 10, "The explanation below the location."]], "a bold severity label before a location-first line keeps the explanation below it");
+  assert.deepEqual(skillFindings("**important** - a.js:10 — important — inline text here.", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "a.js", 10, "inline text here."]], "a bold severity label before a location-first line takes the location's severity");
+  assert.deepEqual(skillFindings("**important** - a.js:10 — `important`\nThe explanation below it.", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "a.js", 10, "The explanation below it."]], "a bold severity label before a wrapped location-first severity keeps the explanation below it");
   const reopenedAnswer = [reopened, "2. `core/src/work/fleet.ts` (`isAgentReviewCursor`): `important`: a caret may hide invalid input."].join("\n");
   assert.deepEqual(skillFindings(reopenedAnswer, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line]), [["important", "core/src/work/fleet.ts", 1], ["important", "core/src/work/fleet.ts", 1]], "the reopened numbered answer parses both findings");
   assert.equal(skillFindings("core/src/work/fleet.ts:10 — bogus — text here.", (p) => p), undefined, "an unknown severity is not a finding");
