@@ -447,7 +447,8 @@ export function proposalHandlers(k: ProposalKit) {
       if (!repo || !(await k.codeHost.reachable(repo, { write: true }))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
       const { head } = await git.fetch(repo);
       const caller = { key: String(who.key), module: typeof who.module === "string" ? who.module : null };
-      const library = caller.module && caller.module !== LIBRARY ? await git.blob(repo, head, `modules/${LIBRARY}/manifest.yaml`, 2_000_000) : "absent" as const;
+      const needsLibrary = caller.module && caller.module !== LIBRARY && args.data.changes.some((ch) => ch.kind === "routine_def");
+      const library = needsLibrary ? await git.blob(repo, head, `modules/${LIBRARY}/manifest.yaml`, 2_000_000).catch(() => "absent" as const) : "absent" as const;
       const libraryManifest = library === "absent" ? undefined : library.toString("utf8");
       // An existing library key wins; otherwise a routine the caller's own module declares (`<agent>-<key>`, or the full key) is edited there.
       // One module per call: a batch that mixes routine modules, or a routine with a skill, is refused rather than split.

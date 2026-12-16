@@ -110,19 +110,19 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
       lines.push(`skills for ${caller.key}`);
     } else {
       const full = routineKey(routines, caller.key, ch.key, module);
-      const existing = Object.hasOwn(routines, full);
+      const isExisting = Object.hasOwn(routines, full);
       const had = routines[full];
       if ((ch.delete === true) === (ch.routine !== undefined)) return refuse("bad_routine", "routine_def: a routine, or delete: true");
       // An existing key is edited in place; a new one is the caller's.
-      if (existing && !(isMap(had) && had.agent === caller.key)) {
+      if (isExisting && !(isMap(had) && had.agent === caller.key)) {
         const owner = isMap(had) && had.agent !== undefined ? String(had.agent) : "another agent";
         return refuse("bad_routine", `routine ${full} belongs to ${owner}`);
       }
       if (ch.delete) {
-        if (!existing) return refuse("bad_routine", `there is no routine ${full}`);
+        if (!isExisting) return refuse("bad_routine", `there is no routine ${full}`);
         delete routines[full];
       } else {
-        if (!existing && ch.key.length > NEW_ROUTINE_KEY_MAX) return refuse("bad_args", `routine_def: a new routine key is at most ${NEW_ROUTINE_KEY_MAX} characters`);
+        if (!isExisting && ch.key.length > NEW_ROUTINE_KEY_MAX) return refuse("bad_args", `routine_def: a new routine key is at most ${NEW_ROUTINE_KEY_MAX} characters`);
         routines[full] = { ...ch.routine, agent: caller.key };
       }
       lines.push(`routine ${full}`);
