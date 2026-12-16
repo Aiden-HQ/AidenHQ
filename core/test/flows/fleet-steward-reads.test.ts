@@ -722,6 +722,7 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect(r?.traces.slice(0, 2).map((x) => x.state)).toEqual(["done", "failed"]);
   expect(r?.traces[0]).toMatchObject({ last_words: ["Exported 12 rows."], steps: 1, usd: 0.5 });
   expect(r?.traces[1]).toMatchObject({ why: "the tool refused", failed_writes: ["sheets.append: refused"], last_words: ["Trying the export."], steps: 2, usd: 0.25 });
+  expect(r?.traces[1]).not.toHaveProperty("truncated");
   expect(r?.traces[1]?.slowest_commands?.map((c) => c.replace(/ at \S+:/, ":"))).toEqual(["900.0s exit none: bun run ci-local", "300.0s exit 1: bun test core", "2.0s exit 0: git status"]);
   expect(r?.traces[0]).not.toHaveProperty("slowest_commands");
   expect(r?.spend.total_usd).toBe(0.75);
@@ -729,10 +730,11 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect(r?.apps).toEqual([{ name: "dash", enabled: true, repo: "acme/dash", sources: ["github"] }]);
   // A full handbook page and a long memory fill the reply: the older runs give way first and a trace of the newest runs stays.
   await w.q("update core.agents set handbook = $1 where key = 'b'", ["h".repeat(7_000)]);
-  const full = await read("m".repeat(5_000));
+  const full = await read("m".repeat(7_000));
   expect(JSON.stringify(full).length).toBeLessThanOrEqual(14_000);
   expect(full?.traces.length).toBeGreaterThan(0);
   expect(full?.traces[0]).toMatchObject({ state: "done" });
+  expect(full?.traces.find((trace) => trace.why === "the tool refused")?.truncated).toBe(true);
   // Fixed profile fields over the cap still keep the newest run and trace, say what was omitted, and page the rest without the profile.
   const newest = await quiet(w, b, "newest work");
   const newestNumber = await num(w, newest);
@@ -753,6 +755,11 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect(review?.runs_more).toBe(true);
   expect(review?.traces_more).toBe(true);
   expect(review?.next_cursor).toEqual(expect.any(String));
+  expect(review?.handbook.startsWith("h")).toBe(true);
+  expect(review?.memory).toHaveLength(4_096);
+  expect(review?.tool_signals.tail_calls_more).toBeGreaterThan(0);
+  expect(review?.tool_signals.find_misses_more).toBeGreaterThan(0);
+  expect(review?.spend.days_more).toBeGreaterThan(0);
   expect(review?.grants_more).toBeGreaterThan(0);
   expect((review?.grants.length ?? 0) + (review?.grants_more ?? 0)).toBe(500);
   await run(w, b, newest, { state: "failed", started: 0, ended: 0, why: "after snapshot" });

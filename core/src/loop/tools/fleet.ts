@@ -49,7 +49,7 @@ const FLEET_REPLY_MAX = 14_000;
 // probe, and once LIMIT + 1 unarmed rows are found the rest cannot enter the capped list.
 const WAITS_BATCH = 8;
 const WAITS_BUDGET_MS = 10_000;
-const REVIEW_CURSOR = /^[0-9a-z]{1,12}:\d{1,2}:\d{1,2}$/;
+const REVIEW_CURSOR = /^[0-9a-z]{1,12}~(?:[0-9a-z]{1,12}\.[A-Za-z0-9_-]{1,128}|-)~(?:[0-9]|1[0-9]|20)~(?:[0-9a-z]{1,12}\.[A-Za-z0-9_-]{1,128}|-)~(?:[0-9]|[1-4])$/;
 // `first`: fields shown first and never cut (the live deploy).
 function fitted(v: unknown, first: Record<string, unknown> = {}): string {
   const whole = (lists: unknown) => JSON.stringify(typeof lists === "object" && lists !== null ? { ...first, ...lists } : lists);
