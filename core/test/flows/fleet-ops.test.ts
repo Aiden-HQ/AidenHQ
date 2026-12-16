@@ -1110,11 +1110,77 @@ test("fleet_status names a scope whose last two finished passes read fewer recor
   await run("o/silent", 3);
   await worldNow.db.owner.pool.query("update src_meta.ingest_run set finished = null where workspace_id = $1 and scope = 'o/silent'", [worldNow.ws]);
   const s = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["o/between", "o/cut", "o/failed", "o/short"]);
+  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["o/failed", "o/cut", "o/between", "o/short"]);
   const by = (scope: string) => s.incomplete_sources.items.find((r) => r.scope === scope);
   expect(by("o/short")).toMatchObject({ short: true, total: 10, fetched: 9, latest_finished: true, detail: null });
   expect(by("o/cut")).toMatchObject({ short: true, total: 558, fetched: 540, latest_finished: false, detail: "the rate reserve ended this pass" });
   expect(by("o/failed")).toMatchObject({ short: true, latest_error: "credentials were rejected" });
+}, 60_000);
+
+test("fleet_status lists an unfinished history walk and an overdue scope as incomplete coverage with their age", async () => {
+  w = await world();
+  const now = new Date();
+  const HOUR = 3_600_000;
+  const MIN = 60_000;
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_coverage')", [w.ws]);
+  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', 'acct', $2)", [w.ws, now]);
+  const scope = (name: string, state: string, liveSince: Date, nextAt: Date) =>
+    w?.q(
+      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, next_at, retired_at)
+       values ($1, 'slack', 'acct', $2, $3, 'keep', '{}', $4, $5, 7, 3600000, $6, $7)`,
+      [w.ws, name, state, liveSince, state === "history" ? "{}" : null, nextAt, state === "retired" ? now : null],
+    );
+  await scope("walking", "history", new Date(now.getTime() - 3 * HOUR), new Date(now.getTime() + 10 * MIN));
+  await scope("late", "live", new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() - 2 * HOUR));
+  await scope("healthy", "live", new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() + HOUR));
+  await scope("recent", "live", new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() - 30 * MIN));
+  await scope("retired", "retired", new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() - 2 * HOUR));
+  await scope("both", "history", new Date(now.getTime() - 4 * HOUR), new Date(now.getTime() + 10 * MIN));
+  // A recovery walk on an old scope is aged from when the walk began, not from activation.
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, next_at, resync)
+     values ($1, 'slack', 'acct', 'recovery', 'history', 'keep', '{}', $2, '{}', 7, 3600000, $3, $4)`,
+    [w.ws, new Date(now.getTime() - 60 * 24 * HOUR), new Date(now.getTime() + 10 * MIN), JSON.stringify({ from: new Date(now.getTime() - 2 * HOUR).toISOString(), to: now.toISOString(), startedAt: new Date(now.getTime() - 20 * MIN).toISOString() })],
+  );
+  // A paused account's overdue schedule is not overdue until the pause itself ends.
+  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since, paused_until) values ($1, 'slack', 'paused', $2, $3)", [w.ws, now, new Date(now.getTime() + 2 * HOUR)]);
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at)
+     values ($1, 'slack', 'paused', 'paused-scope', 'live', 'keep', '{}', $2, 7, 3600000, $3)`,
+    [w.ws, new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() - 2 * HOUR)],
+  );
+  // A measured shortfall and an unfinished walk are one row for the scope, not two.
+  await w.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, total, fetched, finished)
+     values ($1, 'slack', 'acct/both', $2, $3, 0, 10, 8, true), ($1, 'slack', 'acct/both', $4, $5, 0, 10, 9, true)`,
+    [w.ws, new Date(now.getTime() - 2 * HOUR - 60_000), new Date(now.getTime() - 2 * HOUR), new Date(now.getTime() - HOUR - 60_000), new Date(now.getTime() - HOUR)],
+  );
+  // A coverage-only row (no measured shortfall) still carries its newest pass's own diagnostics.
+  const latePass = new Date(now.getTime() - 90 * MIN);
+  await w.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, finished, detail)
+     values ($1, 'slack', 'acct/late', $2, $3, 0, 'vendor timeout', false, 'waiting on the vendor')`,
+    [w.ws, new Date(latePass.getTime() - MIN), latePass],
+  );
+  // A newer pass still running is not the newest pass's diagnostics: the latest finished/null-status run stays the one shown.
+  await w.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, status) values ($1, 'slack', 'acct/late', $2, 'running')`,
+    [w.ws, new Date(now.getTime() - MIN)],
+  );
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["acct/both", "acct/walking", "acct/late", "acct/recovery"]);
+  expect(s.incomplete_sources.items.filter((r) => r.scope === "acct/both")).toEqual([
+    expect.objectContaining({ source: "slack", account: "acct", state: "history", short: true, total: 10, fetched: 9 }),
+  ]);
+  expect(s.incomplete_sources.items.find((r) => r.account === "paused")).toBeUndefined();
+  expect(s.incomplete_sources.items.find((r) => r.scope === "acct/recovery")?.age_ms).toBeLessThan(HOUR);
+  const walking = s.incomplete_sources.items.find((r) => r.scope === "acct/walking");
+  expect(walking).toMatchObject({ source: "slack", account: "acct", state: "history", short: false, overdue_since: null, next_at: new Date(now.getTime() + 10 * MIN), latest_at: null, latest_finished: null, detail: null, latest_error: null });
+  expect(walking?.age_ms).toBeGreaterThanOrEqual(3 * HOUR - 5_000);
+  const late = s.incomplete_sources.items.find((r) => r.scope === "acct/late");
+  expect(late).toMatchObject({ source: "slack", account: "acct", state: "live", short: false, next_at: new Date(now.getTime() - 2 * HOUR), overdue_since: new Date(now.getTime() - 2 * HOUR), latest_at: latePass, latest_finished: false, latest_error: "vendor timeout", detail: "waiting on the vendor" });
+  expect(late?.age_ms).toBeGreaterThanOrEqual(2 * HOUR - 5_000);
 }, 60_000);
 
 test("fleet_status lists a source whose tables hold no rows while a recent pass reported rows", async () => {

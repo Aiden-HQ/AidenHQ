@@ -56,7 +56,7 @@ const ScopeRow = z.object({
   baseline_cursor: Cursor.nullable(),
   every_ms: z.coerce.number(),
   resync: z
-    .object({ from: z.string(), to: z.string(), id: z.string().optional(), owed: z.literal(true).optional(), lost: z.array(z.object({ from: z.string(), to: z.string() })).optional(), retryAt: z.string().optional(), fails: z.number().optional() })
+    .object({ from: z.string(), to: z.string(), id: z.string().optional(), owed: z.literal(true).optional(), lost: z.array(z.object({ from: z.string(), to: z.string() })).optional(), startedAt: z.string().optional(), retryAt: z.string().optional(), fails: z.number().optional() })
     .nullable(),
   next_at: z.date().nullable(),
   live_run: z.string().nullable(),

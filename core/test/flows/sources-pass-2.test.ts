@@ -303,6 +303,111 @@ test("a baseline walk that yields waits on its own clock while the scope's live 
     expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(5);
   }), 30_000);
 
+test("a yielded recovery walk retries at the slot wait, not everyMs or a walkFailed backoff", () =>
+  run({ historyDays: 7, scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: DAY }] }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    await until("the first walk settled", async () => (await s.scope()).state === "live" && (await s.scope()).resync === null && (await s.scope()).live_run === null);
+    const from = new Date(s.now().getTime() - DAY).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    const wait = 5 * MIN;
+    // The live read goes first; the recovery walk then yields before it can start a vendor call.
+    v.script.push(() => undefined, (f) => ({ page: { items: [], done: false, next: { kind: "time", high: "since" in f ? f.since : new Date(s.now()).toISOString(), page: "1" }, yieldMs: wait } }));
+    await s.api.due();
+    const yielded = await until("the recovery walk yielded", async () => {
+      const row = await s.scope();
+      return row.state === "history" && row.live_run === null && row.resync !== null && row;
+    });
+    expect(yielded.resync.fails).toBeUndefined();
+    const retry = Date.parse(yielded.resync.retryAt);
+    expect(retry - s.now().getTime()).toBeGreaterThanOrEqual(wait - 1_000);
+    expect(retry - s.now().getTime()).toBeLessThan(wait + MIN);
+    const left = new Date(yielded.next_at).getTime() - s.now().getTime();
+    expect(left).toBeGreaterThanOrEqual(wait - 1_000);
+    expect(left).toBeLessThan(wait + MIN);
+    // Nothing runs before the slot, and the walk resumes there rather than after a day.
+    const fetched = v.log.filter((l) => l.startsWith("fetch:c1:")).length;
+    await s.api.due();
+    expect(v.log.filter((l) => l.startsWith("fetch:c1:")).length).toBe(fetched);
+    s.w.clock.offsetMs += wait + 1_000;
+    await s.api.due();
+    await until("the yielded walk resumes", async () => (await s.scope()).state === "live" && (await s.scope()).resync === null && (await s.scope()).live_run === null);
+  }), 30_000);
+
+test("a yielded recovery walk keeps live polling on the scope's cadence while its walk waits", () =>
+  run({ historyDays: 7, scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: 5 * MIN }] }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    await until("the first walk settled", async () => (await s.scope()).state === "live" && (await s.scope()).resync === null && (await s.scope()).live_run === null);
+    const from = new Date(s.now().getTime() - DAY).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    const wait = 20 * MIN;
+    v.script.push(() => undefined, (f) => ({ page: { items: [], done: false, next: { kind: "time", high: "since" in f ? f.since : new Date(s.now()).toISOString(), page: "1" }, yieldMs: wait } }));
+    await s.api.due();
+    const yielded = await until("the recovery walk yielded", async () => {
+      const row = await s.scope();
+      return row.state === "history" && row.live_run === null && row.resync !== null && row;
+    });
+    expect(new Date(yielded.next_at).getTime() - s.now().getTime()).toBeLessThan(6 * MIN);
+    expect(Date.parse(yielded.resync.retryAt) - s.now().getTime()).toBeGreaterThanOrEqual(wait - 1_000);
+    // The live read runs on its 5-minute cadence while the walk stays held until its 20-minute slot.
+    const before = v.log.length;
+    s.w.clock.offsetMs += 5 * MIN + 1_000;
+    await s.api.due();
+    await until("the live poll continues", async () => v.log.slice(before).some((l) => l.startsWith("fetch:c1:live")));
+    expect(v.log.slice(before).filter((l) => l.startsWith("fetch:c1:history"))).toHaveLength(0);
+    expect((await s.scope()).state).toBe("history");
+    s.w.clock.offsetMs += wait - 5 * MIN + 1_000;
+    await s.api.due();
+    await until("the walk resumes at its slot", async () => (await s.scope()).state === "live" && (await s.scope()).resync === null && (await s.scope()).live_run === null);
+  }), 30_000);
+
+test("a yielded recovery walk resumes an unfinished live read at the live read's own deadline", () =>
+  run({ historyDays: 7, scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: HOUR }] }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    await until("the first walk settled", async () => (await s.scope()).state === "live" && (await s.scope()).resync === null && (await s.scope()).live_run === null);
+    const from = new Date(s.now().getTime() - DAY).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    const liveWait = 1_000;
+    const walkWait = 20 * MIN;
+    // The live read yields for a second; the recovery walk then yields for 20 minutes.
+    const held = (wait: number) => (f: { since?: string; until?: string; page?: string }) => ({
+      page: { items: [], done: false, next: { kind: "time" as const, high: f.until ?? f.since ?? new Date(s.now()).toISOString(), ...(f.page === undefined ? {} : { page: f.page }) }, yieldMs: wait, unread: true as const },
+    });
+    v.script.push(held(liveWait), held(walkWait));
+    await s.api.due();
+    const yielded = await until("the pass ended with both reads held", async () => {
+      const row = await s.scope();
+      return row.state === "history" && row.live_run === null && row.resync?.retryAt !== undefined && row;
+    });
+    expect(Date.parse(yielded.resync.retryAt) - s.now().getTime()).toBeGreaterThanOrEqual(walkWait - 1_000);
+    expect(new Date(yielded.next_at).getTime() - s.now().getTime()).toBeLessThan(10_000);
+    // Live resumes at its own slot while the walk stays held until its 20-minute retry.
+    const before = v.log.length;
+    s.w.clock.offsetMs += liveWait + 1_000;
+    await s.api.due();
+    await until("the live poll resumes at its slot", async () => v.log.slice(before).some((l) => l.startsWith("fetch:c1:live")));
+    expect(v.log.slice(before).filter((l) => l.startsWith("fetch:c1:history"))).toHaveLength(0);
+  }), 30_000);
+
+test("fleet_status lists an unfinished history walk and an overdue scope as incomplete coverage with their age", () =>
+  run({ historyDays: 7, scopes: ["c1", "c2"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    await s.idle("c2");
+    const now = s.now();
+    await s.w.q("update core.source_scopes set state = 'history', history = '{}', live_since = $2, next_at = $3 where workspace_id = $1 and scope = 'c1'", [s.w.ws, new Date(now.getTime() - 3 * HOUR), new Date(now.getTime() + 10 * MIN)]);
+    await s.w.q("update core.source_scopes set live_since = $2, next_at = $3 where workspace_id = $1 and scope = 'c2'", [s.w.ws, new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() - 2 * HOUR)]);
+    const s0 = await s.w.tx((x) => fleetStatus(x.tx, x.ws, now));
+    const walking = s0.incomplete_sources.items.find((r) => r.scope === "acct/c1");
+    expect(walking).toMatchObject({ source: "test", account: "acct", state: "history", short: false, overdue_since: null });
+    expect(walking?.age_ms).toBeGreaterThanOrEqual(3 * HOUR - 5_000);
+    const late = s0.incomplete_sources.items.find((r) => r.scope === "acct/c2");
+    expect(late).toMatchObject({ source: "test", account: "acct", state: "live", short: false, overdue_since: new Date(now.getTime() - 2 * HOUR), next_at: new Date(now.getTime() - 2 * HOUR) });
+    expect(late?.age_ms).toBeGreaterThanOrEqual(2 * HOUR - 5_000);
+  }), 30_000);
+
 test("a pause asked on a good page holds the account's other scopes too, and a sibling's pass does not end it early", () =>
   run({ scopes: ["c1", "c2"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
     await s.connect();

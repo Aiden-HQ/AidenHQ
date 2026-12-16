@@ -2,7 +2,7 @@ import { Envelope, sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
 import { stageFiles } from "./files.ts";
 import { conversationKind, isObj, retryAfterMs, str, type Obj } from "./map.ts";
 import { forgetAll, recall, remember } from "./cache.ts";
-import { closedFor, hold, perFetch, slot } from "./pace.ts";
+import { closedFor, hold, PaceYield, perFetch, slot } from "./pace.ts";
 import { APP_ENTRY } from "./map.ts";
 import { channelSizeOf, conversationOf, decl, FEED_ACTIVE_MS, feedGapScopes, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
@@ -32,8 +32,9 @@ const parse = (body: string): Obj => {
 // `who` is the account of a sign-in's calls: Slack's budget is its own per method, workspace and credential (src/pace.ts).
 async function call(ctx: Host, who: string, method: string, params: Record<string, string>, as: { secret: string; secret_key?: string; secret_field?: string } | { credential: true }): Promise<Obj> {
   const lane = `${who}|${"secret" in as ? `${as.secret}:${as.secret_key ?? ""}` : "user"}`;
-  const { waitMs, refused } = slot(lane, method);
+  const { waitMs, refused, yielded } = slot(lane, method);
   if (refused) throw new RateLimited(waitMs, method);
+  if (yielded) throw new PaceYield(waitMs, method);
   if (waitMs > 0) {
     await new Promise((done) => setTimeout(done, waitMs));
     // A refusal that came while this call slept closed the method to it too.

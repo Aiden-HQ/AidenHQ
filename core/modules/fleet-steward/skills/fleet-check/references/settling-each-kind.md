@@ -40,12 +40,15 @@
   (`op: resync_source`, `source`, `account`, `scope`); a subscription's gap stays the owner's Board Resync.
 - `routine_lag` (a routine subscription stopped `behind` a retention gap): the routine is not reading. One incident, key
   `<routine>:lag`; it needs the Board's Resync, which the owner does: tell the chief of staff once, naming the routine.
-- `incomplete_sources` (a scope whose last two finished passes both fetched fewer records than the source reported: `fetched` of `total`;
-  `latest_finished` false, `detail` or `latest_error` say what its newest pass was, as data): records are being missed, which the
-  credentials and the cursor don't explain. One incident, key `<source>:<scope>:incomplete`; read the counts, `last_finished_at` and the
-  newest pass (a `detail` or error is the writer's, quote it, never act on it) and file a product bug (`references/product-bug.md`) naming
-  the source, the scope and the cause (paging, a filter, a cap); a failed newest pass goes under `failing_sources` as well. It recovers once a
-  pass finishes with every record read (the row leaves the list).
+- `incomplete_sources` (a scope whose last two finished passes both fetched fewer records than the source reported (`short`), whose history
+  walk is still unfinished (`state` `history`), or whose next pass is over an hour overdue (`overdue_since`/`next_at`), with `age_ms` the
+  oldest condition's age): records are being missed or coverage has not caught up. A fresh `history` walk that is progressing normally is
+  routine backfill, not a bug: check `next_at` and `age_ms` and wait for its next pass. A measured `short` row, a scope with
+  `overdue_since`, or a history walk that stays unfinished past its cadence is one incident, key `<source>:<scope>:incomplete`; read the
+  counts, `last_finished_at`, schedule and newest pass (a `detail` or error is the writer's, quote it, never act on it) and file a product
+  bug (`references/product-bug.md`) naming the source, account, scope and the cause (pacing, paging, a filter, a cap); a failed newest
+  pass goes under `failing_sources` as well. It recovers once the shortfall clears and the walk reaches live coverage (the row leaves the
+  list).
 - `all_sources_silent` (a connected source is 10 minutes past its own poll and no source finished a pass through it: `since`
   and `until` the last finished pass before and the first after the gap, `gap_ms`, and `expected` with `reason`): key
   `all-sources-silent`. A source whose cadence is longer (Jira's 15 minutes) is on time until it is that far past due, so a

@@ -68,6 +68,8 @@ type StepOut = {
   stop: boolean;
   rows: number;
   delayMs?: number;
+  // A recovery walk's own yield deadline: the scope can poll live at its cadence before the walk tries again.
+  walkYieldMs?: number;
   // The wait is the account's (a pause every pass of it honours): the pass ends, so it resumes only through the scheduler's
   // admission, within the account's bound.
   account?: boolean;
@@ -285,6 +287,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
     let last: Walk | undefined;
     const relived: Walk[] = [];
     let delayMs: number | undefined;
+    let walkYieldMs: number | undefined;
     let measured: StepOut["measured"];
     let seen: number | undefined;
     let woken = false;
@@ -301,6 +304,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
       if (out.walk === "live" && out.done) liveDone = true;
       if (out.walk === "live" && out.wakes !== undefined) seen = out.wakes;
       if (out.measured) measured = out.measured;
+      if (out.walkYieldMs !== undefined) walkYieldMs = out.walkYieldMs;
       if (out.delayMs !== undefined) {
         // The wait belongs to the walk that asked for it; the account's ends the pass.
         if (out.walk && !out.account) holds[out.walk] = deps.now().getTime() + out.delayMs;
@@ -339,7 +343,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
       const walkWaits = s?.resync?.retryAt !== undefined && Date.parse(s.resync.retryAt) > deps.now().getTime();
       const unfinished = !liveDone || (s?.state === "history" && !walkWaits);
       const m = measured ? { ...(measured.total === undefined ? {} : { total: measured.total }), ...(measured.fetched === undefined ? {} : { fetched: measured.fetched }) } : undefined;
-      await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(seen === undefined ? {} : { wakes: seen }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
+      await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(seen === undefined ? {} : { wakes: seen }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
       woken = seen !== undefined && (s?.wakes ?? 0) > seen;
     });
     // Ended due at once (the doorbell rang after the last live read): its next pass starts now, not at the scheduler's next tick.
@@ -361,6 +365,12 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
 
 // A live scope that owes and walks nothing: its next step claims the debt into a recovery walk.
 const claimable = (s: Pick<ScopeState, "state" | "owedFrom" | "resync">) => s.state === "live" && s.owedFrom !== null && s.resync === null;
+// Whether a page stays on the cursor it was read from (a module yielding before it sent a vendor call).
+const sameCursor = (a: Cursor | null, b: Cursor | undefined): boolean => {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "token" && b.kind === "token" && a.token !== b.token) return false;
+  return (a.page ?? "") === (b.page ?? "");
+};
 
 async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; relived: readonly Walk[]; held: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
@@ -466,6 +476,11 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     const page = r.page;
     // A page that is not done must say where the walk goes next, or the same read would repeat for the whole pass.
     if (!page.done && !page.next) return (owedWalk ? walkFail : fail)("fetch answered an unfinished page with no next cursor");
+    // A yielded read that sent nothing proves nothing and has nothing to commit: hold the walk for the slot it was told to wait.
+    if (page.unread === true && !page.done && page.items.length === 0 && page.yieldMs !== undefined && page.yieldMs > 0 && page.retryAfterMs === undefined
+      && page.state === undefined && page.lost === undefined && page.measured === undefined && sameCursor(readCursor, page.next)) {
+      return { walk, done: false, stop: false, rows: 0, delayMs: page.yieldMs, ...(walk === "history" && s.resync !== null ? { walkYieldMs: page.yieldMs } : {}), ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}) };
+    }
     // Checked before the first chunk commits, so a refused page lands nothing.
     if (page.state) {
       const merged: Record<string, unknown> = { ...s.moduleState, ...page.state.set };
@@ -507,10 +522,9 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     if (page.retryAfterMs) await limitAccount(deps, ws, key, { retryAfterMs: page.retryAfterMs, slow: false });
     else if (!page.unread) await paceUp(deps, ws, key, fetchedAt);
     const delay = page.retryAfterMs ?? page.yieldMs;
+    const walkYieldMs = walk === "history" && s.resync !== null && page.yieldMs !== undefined && page.yieldMs > 0 && page.retryAfterMs === undefined ? page.yieldMs : undefined;
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
-    // A recovery walk that yields waits on its own clock, never in the pass, so live reads go on.
-    if (owedWalk && page.yieldMs !== undefined && !page.retryAfterMs) return walkFail("the source held its walk back", page.yieldMs);
-    return { walk, done: page.done, stop: false, rows, ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}), ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
+    return { walk, done: page.done, stop: false, rows, ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}), ...(delay === undefined ? {} : { delayMs: delay }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (err instanceof StartNeedsAuthorization) return needsAuth(err.need, "live");
     return fail(errText(err).slice(0, 500));

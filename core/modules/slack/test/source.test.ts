@@ -10,6 +10,7 @@ import { slack } from "../../../test/fixtures/expected-slack.ts";
 import { forgetAll } from "../src/cache.ts";
 import { stageFiles } from "../src/files.ts";
 import { eventOf, fileKey, isObj, tsAt, type Obj } from "../src/map.ts";
+import { PaceYield } from "../src/pace.ts";
 import { APP_EVENTS, decl, feedGapScopes, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
@@ -953,6 +954,175 @@ test("a rate limit mid-page commits the messages read so far and resumes with th
   expect(env.calls.filter((c) => c.startsWith("conversations.history"))).toHaveLength(1);
   expect(again.page.next?.page).toBe("D1p2");
   expect(again.page.state?.set).toMatchObject({ "live.pending": [], "live.after": [] });
+});
+
+test("a paced-out thread read commits the messages read so far and resumes with the threads left after its slot wait", async () => {
+  const env = homeEnv(tapeEnv());
+  const api = env.api;
+  let paced = true;
+  const limit = { ...env, async api(method: string, params: Record<string, string> = {}) {
+    if (method === "conversations.replies" && paced) {
+      paced = false;
+      throw new PaceYield(7000, method);
+    }
+    return api(method, params);
+  } };
+  const first = await fetchScope(limit, "D1", from("D1"), {});
+  if (!("page" in first)) throw new Error("the page was dropped");
+  expect(first.page.done).toBe(false);
+  expect(first.page.retryAfterMs).toBeUndefined();
+  expect(first.page.yieldMs).toBe(7000);
+  expect(first.page.next?.page).toBe("threads");
+  expect(rowsOf(first.page.items, "message").length).toBeGreaterThan(0);
+  // The retry reads the threads left, then goes on with the history Slack paged.
+  const state = first.page.state?.set ?? {};
+  const again = await fetchScope(limit, "D1", from("D1", "threads"), state);
+  if (!("page" in again)) throw new Error("no page");
+  expect(env.calls.filter((c) => c.startsWith("conversations.history"))).toHaveLength(1);
+  expect(again.page.next?.page).toBe("D1p2");
+  expect(again.page.state?.set).toMatchObject({ "live.pending": [], "live.after": [] });
+});
+
+test("a paced-out thread reply page keeps bounded progress, then scans and emits the whole thread", async () => {
+  const base = homeEnv(tapeEnv());
+  const root = { type: "message", ts: "1701000300.000100", user: "U2", text: "root", reply_count: 2, latest_reply: "1701000340.000100" };
+  const first = { type: "message", ts: "1701000320.000100", user: "U2", text: "one", thread_ts: root.ts };
+  const second = { type: "message", ts: "1701000340.000100", user: "UOWNER", text: "two", thread_ts: root.ts };
+  const cursors: (string | undefined)[] = [];
+  let paced = true;
+  const api: Env["api"] = async (method, params = {}) => {
+    if (method === "conversations.history") return { ok: true, messages: [root], response_metadata: { next_cursor: "" } };
+    if (method === "conversations.info") return { ok: true, channel: { id: params.channel, is_channel: true, num_members: 3 } };
+    if (method !== "conversations.replies") return { ok: true, messages: [] };
+    cursors.push(params.cursor);
+    if (!params.cursor) return { ok: true, messages: [root, first], response_metadata: { next_cursor: "r2" } };
+    if (paced) {
+      paced = false;
+      throw new PaceYield(9000, method);
+    }
+    return { ok: true, messages: [root, second], response_metadata: { next_cursor: "" } };
+  };
+  const env = { ...base, api };
+  const from = { since: ISO(NOW - 3_600_000) };
+  const step = async (previous: Record<string, unknown>, page?: string) => {
+    const r = await fetchScope(env, "C9", { ...from, ...(page ? { page } : {}) }, previous);
+    if (!("page" in r)) throw new Error("the page was dropped");
+    const next = { ...Object.fromEntries(Object.entries(previous).filter(([k]) => !(r.page.state?.del ?? []).includes(k))), ...r.page.state?.set };
+    return { page: r.page, state: next };
+  };
+  const opened = await step({ type: ["public"] });
+  expect(opened.page).toMatchObject({ done: false, next: { page: "threads" } });
+  expect(rowsOf(opened.page.items, "message").map((r) => r.ts)).toEqual([root.ts]);
+  const state = opened.state;
+  expect(state["live.reply"]).toMatchObject({ ts: root.ts, phase: "scan", cursor: "r2", mine: false, ownerFirst: null });
+  expect(state["live.reply"]).not.toHaveProperty("messages");
+  // The next page paces out; the page after finishes the scan, and emission then reads from the thread's start one page at a time.
+  const heldStep = await step(state, "threads");
+  expect(heldStep.page).toMatchObject({ done: false, next: { page: "threads" }, yieldMs: 9000 });
+  const scanned = await step(heldStep.state, "threads");
+  expect(scanned.page).toMatchObject({ done: false, next: { page: "threads" } });
+  expect(scanned.state["live.reply"]).toMatchObject({ phase: "emit", cursor: "", mine: true });
+  const earlier = await step(scanned.state, "threads");
+  expect(earlier.page).toMatchObject({ done: false, next: { page: "threads" } });
+  expect(rowsOf(earlier.page.items, "message").map((r) => r.ts)).toEqual([first.ts]);
+  // The owner appears only on the later page, so the earlier reply is classified after the whole thread is read.
+  expect(earlier.page.items.find((item) => item.row?.ts === first.ts)).toMatchObject({ requiredBy: ["intake"] });
+  const later = await step(earlier.state, "threads");
+  expect(rowsOf(later.page.items, "message").map((r) => r.ts)).toEqual([second.ts]);
+  expect(later.page.done).toBe(true);
+  expect(cursors).toEqual([undefined, "r2", "r2", undefined, "r2"]);
+});
+
+test("a paced-out huge thread keeps bounded progress instead of every raw reply", async () => {
+  const base = homeEnv(tapeEnv());
+  const root = { type: "message", ts: "1701000300.000100", user: "U2", text: "root", reply_count: 201, latest_reply: "1701000400.000100" };
+  const replies = Array.from({ length: 200 }, (_, i) => ({ type: "message", ts: `17010003${String(i).padStart(2, "0")}.000100`, user: "U2", text: "x".repeat(50_000), thread_ts: root.ts }));
+  let paced = true;
+  const api: Env["api"] = async (method, params = {}) => {
+    if (method === "conversations.history") return { ok: true, messages: [root], response_metadata: { next_cursor: "" } };
+    if (method === "conversations.info") return { ok: true, channel: { id: params.channel, is_channel: true, num_members: 3 } };
+    if (method !== "conversations.replies") return { ok: true, messages: [] };
+    if (!params.cursor) return { ok: true, messages: [root, ...replies], response_metadata: { next_cursor: "r2" } };
+    if (paced) {
+      paced = false;
+      throw new PaceYield(9000, method);
+    }
+    return { ok: true, messages: [root], response_metadata: { next_cursor: "" } };
+  };
+  const env = { ...base, api };
+  const first = await fetchScope(env, "C9", { since: ISO(NOW - 3_600_000) }, { type: ["public"] });
+  if (!("page" in first)) throw new Error("the page was dropped");
+  expect(first.page).toMatchObject({ done: false, next: { page: "threads" } });
+  expect(JSON.stringify(first.page.state?.set ?? {}).length).toBeLessThan(10_000);
+  const heldStep = await fetchScope(env, "C9", { since: ISO(NOW - 3_600_000), page: "threads" }, first.page.state?.set ?? {});
+  if (!("page" in heldStep)) throw new Error("the page was dropped");
+  expect(heldStep.page).toMatchObject({ done: false, next: { page: "threads" }, yieldMs: 9000 });
+  expect(JSON.stringify(heldStep.page.state?.set ?? {}).length).toBeLessThan(10_000);
+});
+
+test("a paused thread reply page resumes at the message that paused, never re-emitting the ones before it", async () => {
+  const base = homeEnv(tapeEnv());
+  const root = { type: "message", ts: "1701000300.000100", user: "U2", text: "root", reply_count: 2, reply_users: ["U2", "U3"], reply_users_count: 2, latest_reply: "1701000340.000100" };
+  const first = { type: "message", ts: "1701000320.000100", user: "U2", text: "hi <@U2>", thread_ts: root.ts };
+  const second = { type: "message", ts: "1701000340.000100", user: "U3", text: "hi <@U3>", thread_ts: root.ts };
+  let held = true;
+  const api: Env["api"] = async (method, params = {}) => {
+    if (method === "conversations.history") return { ok: true, messages: [root], response_metadata: { next_cursor: "" } };
+    if (method === "conversations.info") return { ok: true, channel: { id: params.channel, is_channel: true, num_members: 3 } };
+    if (method === "conversations.replies") return { ok: true, messages: [root, first, second], response_metadata: { next_cursor: "" } };
+    return { ok: true, messages: [] };
+  };
+  const env = {
+    ...base,
+    api,
+    read: async (name: string, params: unknown[]) => {
+      if (name === "bots" && JSON.stringify(params).includes("U3") && held) {
+        held = false;
+        throw new PaceYield(5000);
+      }
+      return [];
+    },
+  };
+  const from = { since: ISO(NOW - 3_600_000) };
+  const firstTry = await fetchScope(env, "C9", from, { type: ["public"] });
+  if (!("page" in firstTry)) throw new Error("the page was dropped");
+  expect(firstTry.page).toMatchObject({ done: false, next: { page: "threads" }, yieldMs: 5000 });
+  expect(rowsOf(firstTry.page.items, "message").map((r) => r.ts)).toEqual([root.ts, first.ts]);
+  expect(firstTry.page.state?.set?.["live.reply"]).toMatchObject({ phase: "emit", cursor: "", offset: 2 });
+  const retry = await fetchScope(env, "C9", { ...from, page: "threads" }, firstTry.page.state?.set ?? {});
+  if (!("page" in retry)) throw new Error("the retry page was dropped");
+  expect(rowsOf(retry.page.items, "message").map((r) => r.ts)).toEqual([second.ts]);
+  expect(retry.page.done).toBe(true);
+});
+
+test("a paced-out directory orphan lookup keeps the channels read and resumes after the last orphan", async () => {
+  let listCalls = 0;
+  let paced = true;
+  const api: Env["api"] = async (method, params = {}) => {
+    if (method === "users.conversations") {
+      listCalls++;
+      return { ok: true, channels: [{ id: "C0", name: "general", is_channel: true }], response_metadata: { next_cursor: "" } };
+    }
+    if (method === "conversations.info") {
+      if (params.channel === "C2" && paced) {
+        paced = false;
+        throw new PaceYield(5000, method);
+      }
+      return { ok: true, channel: { id: params.channel, name: params.channel, is_channel: true } };
+    }
+    return { ok: true };
+  };
+  const env = { ...homeEnv(tapeEnv({ stored: (name) => (name === "orphans" ? [{ channel_id: "C2" }, { channel_id: "C1" }] : []) })), api };
+  const from = { since: ISO(NOW - 3_600_000), page: "c:" };
+  const first = await fetchScope(env, "T1", from, {});
+  if (!("page" in first)) throw new Error("the directory page was dropped");
+  expect(first.page).toMatchObject({ done: false, next: { page: "o:C1" }, yieldMs: 5000 });
+  expect(rowsOf(first.page.items, "channel").map((r) => r.channel_id)).toEqual(["C0", "C1"]);
+  const resumed = await fetchScope(env, "T1", { ...from, page: "o:C1" }, {});
+  if (!("page" in resumed)) throw new Error("the resumed directory page was dropped");
+  expect(rowsOf(resumed.page.items, "channel").map((r) => r.channel_id)).toEqual(["C2"]);
+  expect(resumed.page.done).toBe(true);
+  expect(listCalls).toBe(1);
 });
 
 // A pass reads the live walk first and then resumes a paused history walk, in one scope's shared module state.
