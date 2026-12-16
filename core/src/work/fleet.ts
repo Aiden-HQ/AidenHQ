@@ -258,31 +258,193 @@ const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.stri
 const HANDBOOK_PAGE = 6_000;
 /** The agent review read's whole reply, inside the loop's tool reply cap. */
 const REVIEW_REPLY_MAX = 14_000;
-const page = (s: string, from: number) => {
+const page = (s: string, from: number, chars = HANDBOOK_PAGE) => {
   // A page ends on a whole character: never between the two halves of a surrogate pair.
-  const cut = from + HANDBOOK_PAGE;
-  const end = /[\uD800-\uDBFF]/.test(s.charAt(cut - 1)) ? cut - 1 : cut;
+  const cut = from + chars;
+  const end = cut > from && /[\uD800-\uDBFF]/.test(s.charAt(cut - 1)) ? cut - 1 : cut;
   return end < s.length ? `${s.slice(from, end)}\n[cut: ${s.length - end} more characters, pass from=${end}]` : s.slice(from);
 };
+const clippedText = (s: string, chars: number, marker: (more: number) => string) => {
+  const cut = Math.min(chars, s.length);
+  const end = cut > 0 && /[\uD800-\uDBFF]/.test(s.charAt(cut - 1)) ? cut - 1 : cut;
+  return end === s.length ? s : `${s.slice(0, end)}${marker(s.length - end)}`;
+};
+const reviewFits = (value: unknown) => JSON.stringify(value).length <= REVIEW_REPLY_MAX;
+function fitPrefix<T>(items: T[], set: (kept: T[]) => void, over: () => boolean) {
+  let low = 0;
+  let high = items.length;
+  let best = 0;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    set(items.slice(0, mid));
+    if (over()) high = mid - 1;
+    else {
+      best = mid;
+      low = mid + 1;
+    }
+  }
+  set(items.slice(0, best));
+}
+function fitText(text: string, render: (chars: number) => string, set: (text: string) => void, over: () => boolean) {
+  let low = 0;
+  let high = text.length;
+  let best = -1;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    set(render(mid));
+    if (over()) high = mid - 1;
+    else {
+      best = mid;
+      low = mid + 1;
+    }
+  }
+  set(best < 0 ? "" : render(best));
+}
+function fitHandbook(out: AgentReview, handbook: string, from: number, over: () => boolean) {
+  const available = Math.max(0, Math.min(HANDBOOK_PAGE, handbook.length - from));
+  let low = 0;
+  let high = available;
+  let best = -1;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    out.handbook = page(handbook, from, mid);
+    if (over()) high = mid - 1;
+    else {
+      best = mid;
+      low = mid + 1;
+    }
+  }
+  out.handbook = page(handbook, from, Math.max(0, best));
+}
+
+const RUNS_SHOWN = 20;
+const REVIEW_CURSOR = /^(\d{1,2}):(\d{1,2})$/;
+const parseReviewCursor = (cursor: string) => {
+  const at = REVIEW_CURSOR.exec(cursor);
+  if (!at) throw new Error("bad agent review cursor");
+  return { runs: Number(at[1]), traces: Number(at[2]) };
+};
+
+type ReviewRun = z.infer<typeof Run>;
+type ReviewTrace = Awaited<ReturnType<typeof runTraces>>[number];
+type ReviewApp = { name: string; enabled: boolean; repo?: string; sources: string[] };
+type AgentReviewPage = { key: string; runs: ReviewRun[]; runs_more: boolean; traces: ReviewTrace[]; traces_more: boolean; next_cursor?: string };
+type AgentReview = {
+  key: string;
+  name: string;
+  enabled: boolean;
+  enabled_by: string;
+  description: string;
+  handbook: string;
+  handbook_chars: number;
+  skills: string[];
+  skills_more?: number;
+  grants: string[];
+  grants_more?: number;
+  runs: ReviewRun[];
+  runs_more: boolean;
+  traces: ReviewTrace[];
+  traces_more: boolean;
+  spend: Awaited<ReturnType<typeof agentSpend>>;
+  apps: ReviewApp[];
+  apps_more: boolean;
+  memory: string;
+  tool_signals: Awaited<ReturnType<typeof tailSignals>>;
+  next_cursor?: string;
+};
+
+async function latestRuns(tx: Tx, ws: string, agent: string): Promise<ReviewRun[]> {
+  const { rows } = await tx.query(
+    `select t.number, x.state, left(x.why, 300) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+     where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit $3`,
+    [ws, agent, RUNS_SHOWN],
+  );
+  return rows.map((r) => Run.parse(r));
+}
+
+async function reviewPage(tx: Tx, ws: string, agent: { key: string; id: string }, cursor: string): Promise<AgentReviewPage> {
+  const at = parseReviewCursor(cursor);
+  const runs = await latestRuns(tx, ws, agent.id);
+  const traces = await runTraces(tx, ws, agent.id);
+  const runsAt = Math.min(at.runs, runs.length);
+  const tracesAt = Math.min(at.traces, traces.length);
+  let runEnd = runsAt;
+  let traceEnd = tracesAt;
+  const pageAt = (nextRuns: number, nextTraces: number) => ({
+    key: agent.key,
+    runs: runs.slice(runsAt, nextRuns),
+    runs_more: nextRuns < runs.length,
+    traces: traces.slice(tracesAt, nextTraces),
+    traces_more: nextTraces < traces.length,
+    ...(nextRuns < runs.length || nextTraces < traces.length ? { next_cursor: `${nextRuns}:${nextTraces}` } : {}),
+  });
+  let runsOpen = runEnd < runs.length;
+  let tracesOpen = traceEnd < traces.length;
+  while (runsOpen || tracesOpen) {
+    let moved = false;
+    if (runsOpen) {
+      if (runEnd < runs.length) {
+        if (reviewFits(pageAt(runEnd + 1, traceEnd))) {
+          runEnd++;
+          moved = true;
+        } else runsOpen = false;
+      } else runsOpen = false;
+    }
+    if (tracesOpen) {
+      if (traceEnd < traces.length) {
+        const next = traceEnd + 1;
+        if (reviewFits(pageAt(runEnd, next))) {
+          traceEnd = next;
+          moved = true;
+        } else {
+          const shown = traces.slice(tracesAt, next);
+          for (const trace of shown) delete trace.slowest_commands;
+          if (reviewFits(pageAt(runEnd, next))) {
+            traceEnd = next;
+            moved = true;
+          } else {
+            for (const trace of shown) {
+              trace.last_words = [];
+              trace.failed_writes = [];
+            }
+            if (reviewFits(pageAt(runEnd, next))) {
+              traceEnd = next;
+              moved = true;
+            } else tracesOpen = false;
+          }
+        }
+      } else tracesOpen = false;
+    }
+    if (!moved) break;
+  }
+  return pageAt(runEnd, traceEnd);
+}
 
 /** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. `from`
- * pages the handbook (its first page by default); the memory comes whole (it is kept under its own limit). */
-export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; now?: Date }) {
+ * pages the handbook (its first page by default); `cursor` reads an omitted page of runs and traces without the profile. */
+export function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; cursor?: undefined; now?: Date }): Promise<AgentReview | undefined>;
+export function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; cursor: string; from?: number; now?: Date }): Promise<AgentReviewPage | undefined>;
+export async function agentReview(
+  tx: Tx,
+  ws: string,
+  key: string,
+  o: { memory: (agent: string) => Promise<string>; from?: number; cursor?: string | undefined; now?: Date },
+): Promise<AgentReview | AgentReviewPage | undefined> {
   const from = o.from ?? 0;
   const row = (await tx.query(`select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by, a.handbook, a.skills, a.description from core.agents a where a.workspace_id = $1 and a.key = $2`, [ws, key])).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
+  if (o.cursor !== undefined) return reviewPage(tx, ws, a, o.cursor);
   const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
-  const runs = await tx.query(
-    `select t.number, x.state, left(x.why, 300) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
-     where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit 20`,
-    [ws, a.id],
-  );
+  const runs = await latestRuns(tx, ws, a.id);
   const traces = await runTraces(tx, ws, a.id);
   const spend = await agentSpend(tx, ws, a.key, o.now ?? new Date());
-  const apps = (await tx.query("select name, enabled, decl->>'own_repo' as own_repo, decl->>'repo' as repo, decl->'sources' as sources from core.apps where workspace_id = $1 and owner = $2 order by name", [ws, a.key])).rows.map((r) => OwnedApp.parse(r));
-  // The whole read stays inside one tool reply: the oldest traces give way first (`traces_more`), then the oldest runs (`runs_more`), after the handbook page and memory.
-  const out = {
+  const allApps = (await tx.query("select name, enabled, decl->>'own_repo' as own_repo, decl->>'repo' as repo, decl->'sources' as sources from core.apps where workspace_id = $1 and owner = $2 order by updated_at desc, name", [ws, a.key])).rows.map((r) => {
+    const app = OwnedApp.parse(r);
+    const repo = app.own_repo ?? app.repo;
+    return { name: app.name, enabled: app.enabled, ...(repo ? { repo } : {}), sources: app.sources ?? [] };
+  });
+  const out: AgentReview = {
     key: a.key,
     name: a.name,
     enabled: a.enabled,
@@ -292,26 +454,94 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
     handbook_chars: a.handbook.length,
     skills: a.skills,
     grants,
-    runs: runs.rows.map((r) => Run.parse(r)),
+    runs,
     runs_more: false,
     traces,
     traces_more: false,
     spend,
-    apps: apps.slice(0, APPS_SHOWN).map((x) => ({ name: x.name, enabled: x.enabled, ...(x.own_repo ?? x.repo ? { repo: x.own_repo ?? x.repo } : {}), sources: x.sources ?? [] })),
-    apps_more: apps.length > APPS_SHOWN,
+    apps: allApps.slice(0, APPS_SHOWN),
+    apps_more: allApps.length > APPS_SHOWN,
     memory: await o.memory(a.id),
     tool_signals: await tailSignals(tx, ws, a.id),
   };
-  // Older runs give way first, down to 8, then older traces, down to 2: some trace of the newest runs always survives a full handbook page.
-  const over = () => JSON.stringify(out).length > REVIEW_REPLY_MAX;
-  const cutRun = () => (out.runs.pop(), (out.runs_more = true));
-  const cutTrace = () => (out.traces.pop(), (out.traces_more = true));
-  // The timing lists are the first detail to go: a trace's failure reasons and last words matter more.
+  // Budget order: slowest commands; runs to 8 and traces to 2; handbook page; find misses, tail calls, apps and spend days;
+  // grants, skills, description and memory; runs and traces to 1; remaining trace detail. Omitted activity uses next_cursor.
+  const over = () => !reviewFits(out);
+  const allRuns = out.runs.length;
+  const allTraces = out.traces.length;
+  const syncCursor = () => {
+    out.runs_more = out.runs.length < allRuns;
+    out.traces_more = out.traces.length < allTraces;
+    if (out.runs_more || out.traces_more) out.next_cursor = `${out.runs.length}:${out.traces.length}`;
+    else delete out.next_cursor;
+  };
+  const cutRun = () => {
+    if (out.runs.length > 1) {
+      out.runs.pop();
+      syncCursor();
+    }
+  };
+  const cutTrace = () => {
+    if (out.traces.length > 1) {
+      out.traces.pop();
+      syncCursor();
+    }
+  };
   if (over()) for (const t of out.traces) delete t.slowest_commands;
   while (over() && out.runs.length > KEEP_RUNS) cutRun();
   while (over() && out.traces.length > KEEP_TRACES) cutTrace();
-  while (over() && out.runs.length) cutRun();
-  while (over() && out.traces.length) cutTrace();
+  if (over()) {
+    fitHandbook(out, a.handbook, from, over);
+    if (over()) {
+      while (over() && out.tool_signals.find_misses.length) out.tool_signals.find_misses.pop();
+      while (over() && out.tool_signals.tail_calls.length) out.tool_signals.tail_calls.pop();
+      while (over() && out.apps.length) {
+        out.apps.pop();
+        out.apps_more = true;
+      }
+      while (over() && out.spend.days.length) out.spend.days.pop();
+    }
+    if (over()) {
+      const total = out.grants.length;
+      fitPrefix(out.grants, (kept) => {
+        out.grants = kept;
+        if (kept.length < total) out.grants_more = total - kept.length;
+        else delete out.grants_more;
+      }, over);
+    }
+    if (over()) {
+      const total = out.skills.length;
+      fitPrefix(out.skills, (kept) => {
+        out.skills = kept;
+        if (kept.length < total) out.skills_more = total - kept.length;
+        else delete out.skills_more;
+      }, over);
+    }
+    if (over()) {
+      const text = out.description;
+      fitText(text, (chars) => clippedText(text, chars, (more) => `… [cut: ${more} more characters]`), (value) => {
+        out.description = value;
+      }, over);
+    }
+    if (over()) {
+      const text = out.memory;
+      fitText(text, (chars) => clippedText(text, chars, (more) => `\n[cut: ${more} more characters; use memory_read]`), (value) => {
+        out.memory = value;
+      }, over);
+    }
+    fitHandbook(out, a.handbook, from, over);
+  }
+  while (over() && out.runs.length > 1) cutRun();
+  while (over() && out.traces.length > 1) cutTrace();
+  if (over()) {
+    for (const trace of out.traces) {
+      delete trace.slowest_commands;
+      trace.last_words = [];
+      trace.failed_writes = [];
+    }
+  }
+  if (over()) for (const trace of out.traces) delete trace.why;
+  syncCursor();
   return out;
 }
 

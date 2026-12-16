@@ -49,6 +49,7 @@ const FLEET_REPLY_MAX = 14_000;
 // probe, and once LIMIT + 1 unarmed rows are found the rest cannot enter the capped list.
 const WAITS_BATCH = 8;
 const WAITS_BUDGET_MS = 10_000;
+const REVIEW_CURSOR = /^\d{1,2}:\d{1,2}$/;
 // `first`: fields shown first and never cut (the live deploy).
 function fitted(v: unknown, first: Record<string, unknown> = {}): string {
   const whole = (lists: unknown) => JSON.stringify(typeof lists === "object" && lists !== null ? { ...first, ...lists } : lists);
@@ -68,6 +69,8 @@ function fitted(v: unknown, first: Record<string, unknown> = {}): string {
 
 export const FLEET_HANDLERS = {
   fleet_status: async ({ e, a, store, ws, name }, p) => {
+    if (p.cursor !== undefined && p.agent === undefined) return error("bad_args", "cursor pages one agent's runs and traces: pass its `agent` key too");
+    if (p.cursor !== undefined && !REVIEW_CURSOR.test(p.cursor)) return error("bad_cursor", "cursor is not one from an agent review's `next_cursor`: pass it back unchanged");
     // The read checks the attempt still holds its task and its agent is still the settler when it is taken, and a replay
     // returns the journaled answer of that same check.
     const fleetRead = async (tx: Tx, unarmed?: { checked?: readonly TaskId[]; armed?: readonly TaskId[]; after?: number }) => {
@@ -75,7 +78,11 @@ export const FLEET_HANDLERS = {
       if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after, { ...(e.fleet ? { gate: e.fleet } : {}), ...(unarmed ? { unarmed } : {}) }) };
       const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
       if (!settler.rowCount) return { refused: true };
-      return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id), e.now()), from: p.from ?? 0, now: e.now() })) ?? null };
+      const memory = (id: string) => memoryView(tx, ws, AgentId.parse(id), e.now());
+      const agent = p.cursor === undefined
+        ? await agentReview(tx, ws, p.agent, { memory, from: p.from ?? 0, now: e.now() })
+        : await agentReview(tx, ws, p.agent, { memory, cursor: p.cursor, now: e.now() });
+      return { agent: agent ?? null };
     };
     // The fleet read carries the live deploy: the updater's answer, read in the same journaled step.
     const waits = e.waits;

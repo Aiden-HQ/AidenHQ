@@ -587,6 +587,14 @@ test("fleet_status {agent} reads the handbook a page at a time, with the whole m
   expect(first?.memory).toHaveLength(4_000);
   expect((await read(6_000))?.handbook).toBe(`${"b".repeat(6_000)}\n[cut: 100 more characters, pass from=12000]`);
   expect((await read(12_000))?.handbook).toBe("c".repeat(100));
+  // Fixed fields that push the reply over its cap shorten the handbook page, and its cursor names the exact next character.
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, a.id, 'conn-' || g, 'tool-' || g from core.agents a cross join generate_series(1, 200) g where a.key = 'b'", [w.ws]);
+  const shortened = await read(0);
+  const [handbookText = "", handbookCut = ""] = shortened?.handbook.split("\n[cut: ") ?? [];
+  expect(handbookText.length).toBeLessThan(6_000);
+  expect(handbookCut).toBe(`${handbook.length - handbookText.length} more characters, pass from=${handbookText.length}]`);
+  expect(JSON.stringify(shortened).length).toBeLessThanOrEqual(14_000);
+  await w.q("delete from core.grants where connection like 'conn-%'");
   // An emoji on the boundary stays whole: the page ends before it, and the next page starts with it.
   await w.q("update core.agents set handbook = $1 where key = 'b'", [`${"a".repeat(5_999)}😀tail`]);
   expect((await read(0))?.handbook).toBe(`${"a".repeat(5_999)}\n[cut: 6 more characters, pass from=5999]`);
@@ -708,6 +716,9 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   await w.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, 'dash', 'm', 'b', $2), ($1, 'other', 'm', 'someone-else', '{}')", [w.ws, JSON.stringify({ name: "dash", own_repo: "acme/dash", sources: ["github"] })]);
   const read = (memory: string) => w!.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => memory, now: new Date() }));
   const r = await read("- a fact");
+  expect(r?.runs_more).toBe(false);
+  expect(r?.traces_more).toBe(false);
+  expect(r?.next_cursor).toBeUndefined();
   expect(r?.traces.slice(0, 2).map((x) => x.state)).toEqual(["done", "failed"]);
   expect(r?.traces[0]).toMatchObject({ last_words: ["Exported 12 rows."], steps: 1, usd: 0.5 });
   expect(r?.traces[1]).toMatchObject({ why: "the tool refused", failed_writes: ["sheets.append: refused"], last_words: ["Trying the export."], steps: 2, usd: 0.25 });
@@ -722,6 +733,51 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect(JSON.stringify(full).length).toBeLessThanOrEqual(14_000);
   expect(full?.traces.length).toBeGreaterThan(0);
   expect(full?.traces[0]).toMatchObject({ state: "done" });
+  // Fixed profile fields over the cap still keep the newest run and trace, say what was omitted, and page the rest without the profile.
+  const newest = await quiet(w, b, "newest work");
+  const newestNumber = await num(w, newest);
+  await run(w, b, newest, { state: "failed", started: 1, ended: 1, why: "newest trace" });
+  for (let i = 0; i < 13; i++) await run(w, b, t, { state: "failed", started: 40 + i, ended: 40 + i, why: `older ${i}` });
+  await w.q("update core.agents set handbook = $1 where key = 'b'", ["h".repeat(20_000)]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, 'conn-' || g, 'tool-' || g from generate_series(1, 500) g", [w.ws, b]);
+  for (let i = 0; i < 15; i++) {
+    await w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: `tail-${i}`, kind: "tool.tail_call", actor: { kind: "system" }, body: { agent: b, connection: `c${i}-${"x".repeat(90)}`, tool: `t${i}-${"y".repeat(90)}`, found: false }, at: new Date() }));
+    await w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: `miss-${i}`, kind: "tool.find_miss", actor: { kind: "system" }, body: { agent: b, query: `q${i}-${"z".repeat(180)}` }, at: new Date() }));
+  }
+  const loadedRuns = Number((await w.q("select count(*)::int as n from (select id from core.attempts where agent_id = $1 order by started_at desc limit 20) x", [b]))[0].n);
+  const loadedTraces = Number((await w.q("select count(*)::int as n from (select id from core.attempts where agent_id = $1 and ended_at is not null order by ended_at desc limit 4) x", [b]))[0].n);
+  const review = await read("m".repeat(4_096));
+  expect(JSON.stringify(review).length).toBeLessThanOrEqual(14_000);
+  expect(review?.runs[0]).toMatchObject({ number: newestNumber, why: "newest trace" });
+  expect(review?.traces[0]).toMatchObject({ task: newestNumber, why: "newest trace" });
+  expect(review?.runs_more).toBe(true);
+  expect(review?.traces_more).toBe(true);
+  expect(review?.next_cursor).toEqual(expect.any(String));
+  expect(review?.grants_more).toBeGreaterThan(0);
+  expect((review?.grants.length ?? 0) + (review?.grants_more ?? 0)).toBe(500);
+  const seenRuns = new Set((review?.runs ?? []).map((one) => JSON.stringify(one)));
+  const seenTraces = new Set((review?.traces ?? []).map((one) => JSON.stringify(one)));
+  let cursor = review?.next_cursor;
+  while (cursor) {
+    const at = cursor;
+    const page = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => { throw new Error("a cursor read must not load the profile"); }, cursor: at, now: new Date() }));
+    expect(JSON.stringify(page).length).toBeLessThanOrEqual(14_000);
+    for (const field of ["description", "handbook", "skills", "grants", "spend", "apps", "memory", "tool_signals"]) expect(page).not.toHaveProperty(field);
+    for (const one of page?.runs ?? []) seenRuns.add(JSON.stringify(one));
+    for (const one of page?.traces ?? []) seenTraces.add(JSON.stringify(one));
+    expect(page?.runs_more).toBe(seenRuns.size < loadedRuns);
+    expect(page?.traces_more).toBe(seenTraces.size < loadedTraces);
+    cursor = page?.next_cursor;
+  }
+  expect(seenRuns.size).toBe(loadedRuns);
+  expect(seenTraces.size).toBe(loadedTraces);
+});
+
+test("fleet_status accepts the agent review cursor", () => {
+  const status = coreTools().find((one) => one.view.tool === "fleet_status")?.view;
+  const schema = z.object({ properties: z.record(z.string(), z.unknown()) }).parse(status?.parameters);
+  expect(schema.properties).toHaveProperty("cursor");
+  expect(schema.properties.cursor).toMatchObject({ type: "string" });
 });
 
 test("recheck: a link too long for a module is never sent, an old journaled slice still reads, and a full reply keeps every task and hint", () => {
