@@ -316,6 +316,171 @@ test("finding_verdict refuses stale evidence, skips an identical resubmission, a
   expect(await state()).toEqual(reviewed);
 });
 
+test("a stale finding_verdict already recorded on unchanged evidence succeeds as a no-op", async () => {
+  h = await fresh();
+  await scanned(h, result([finding(), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002" }), finding({ finding_id: "f3", package: "tzdata", vuln_id: "CVE-2026-0003" })]));
+  const seq = async (id: string) => String((await rows(h, `select seq from mod_security.findings where finding_id = '${id}'`))[0]?.seq);
+  const wire = async () => String((await rows(h, "select coalesce(max(seq), 0) as seq from mod_security.zerowire"))[0]?.seq ?? 0);
+  const snapshot = async (id: string) => (await rows(h, `select verdict, verdict_reason, verdict_at, seq, changed_at from mod_security.findings where finding_id = '${id}'`))[0];
+  const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { verdict: "confirmed", reason: "reachable: the board terminates TLS with it", ...a }, "security-watch");
+
+  // The seq a run read from src_security.findings before another run recorded the same verdict: it is now the lagging mirror value.
+  const laggingF1 = await seq("f1");
+  expect(await verdict({ finding_id: "f1", seq: laggingF1, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  const recordedF1 = await snapshot("f1");
+  expect(await seq("f1")).not.toBe(laggingF1);
+  // Resubmitting with that stale seq (and even another reason) succeeds as a no-op and keeps the first recorded reason, the
+  // snapshot, verdict_at, seq and changed_at.
+  expect(await verdict({ finding_id: "f1", reason: "reachable, retried by a concurrent run", seq: laggingF1, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  expect(await snapshot("f1")).toEqual(recordedF1);
+
+  // A briefing the stored verdict covered is not new evidence for a stale retry whose zerowire_seq predates it: the mirror lags
+  // there too, and the stored verdict already judged the briefing.
+  const laggingF2 = await seq("f2");
+  const briefing = { guid: "zw-f2", title: "CVE-2026-0002 briefing", cves: ["CVE-2026-0002"], exploitation: "Exploitation observed." };
+  expect(await scanned(h, result([finding(), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002" }), finding({ finding_id: "f3", package: "tzdata", vuln_id: "CVE-2026-0003" })], { zerowire: [briefing] }))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  expect(await seq("f2")).toBe(laggingF2);
+  expect(await verdict({ finding_id: "f2", seq: laggingF2, zerowire_seq: await wire() })).toEqual({ ok: { finding_ids: ["f2"], count: 1, verdict: "confirmed" } });
+  const recordedF2 = await snapshot("f2");
+  expect(await verdict({ finding_id: "f2", seq: laggingF2, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f2"], count: 1, verdict: "confirmed" } });
+  expect(await snapshot("f2")).toEqual(recordedF2);
+
+  // A group mixing an already-satisfied stale row with a fresh row writes the fresh row and leaves the stale row untouched.
+  const freshF3 = await seq("f3");
+  expect(await verdict({ finding_ids: ["f1", "f3"], seq: { f1: laggingF1, f3: freshF3 }, zerowire_seq: { f1: 0, f3: 0 }, reason: "the group's reason" })).toEqual({ ok: { finding_ids: ["f1", "f3"], count: 2, verdict: "confirmed" } });
+  expect(await snapshot("f1")).toEqual(recordedF1);
+  expect(await rows(h, "select verdict, verdict_reason from mod_security.findings where finding_id = 'f3'")).toEqual([{ verdict: "confirmed", verdict_reason: "the group's reason" }]);
+
+  // A briefing committed after the verdict counts even when its transaction began before it (a scan waiting on the lock
+  // carries an earlier ingested_at): the shared sequence puts it after the verdict, so the stale retry refuses.
+  await rows(h, "insert into mod_security.zerowire (guid, title, cves, ingested_at, seq) values ('zw-after', 'CVE-2026-0001 briefing', array['CVE-2026-0001'], now() - interval '1 hour', nextval('mod_security.seq'))");
+  const f1AfterBriefing = await snapshot("f1");
+  const refusedBriefing = await verdict({ finding_id: "f1", seq: laggingF1, zerowire_seq: 0 });
+  expect(refusedBriefing).toEqual({ error: expect.stringContaining(`f1 (stored seq ${f1AfterBriefing?.seq}, stored verdict confirmed; a matching Zero Wire briefing arrived after that verdict)`) });
+  expect(await snapshot("f1")).toEqual(f1AfterBriefing);
+});
+
+test("a stale finding_verdict with a different verdict or changed evidence refuses and names the stored seq and verdict", async () => {
+  h = await fresh();
+  await scanned(h, result([
+    finding(),
+    finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002" }),
+    finding({ finding_id: "f3", package: "tzdata", vuln_id: "CVE-2026-0003" }),
+    finding({ finding_id: "f4", package: "busybox", vuln_id: "CVE-2026-0004" }),
+  ]));
+  const seq = async (id: string) => String((await rows(h, `select seq from mod_security.findings where finding_id = '${id}'`))[0]?.seq);
+  const snapshot = async (id: string) => (await rows(h, `select verdict, verdict_reason, verdict_at, seq, changed_at from mod_security.findings where finding_id = '${id}'`))[0];
+  const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { verdict: "confirmed", reason: "reachable: the board terminates TLS with it", ...a }, "security-watch");
+  const lagging: Record<string, string> = { f1: await seq("f1"), f2: await seq("f2"), f4: await seq("f4") };
+  for (const id of ["f1", "f2", "f4"]) expect(await verdict({ finding_id: id, seq: lagging[id], zerowire_seq: 0 })).toEqual({ ok: { finding_ids: [id], count: 1, verdict: "confirmed" } });
+
+  // A stale retry that asks for another verdict is refused, writes nothing, and names the stored seq and verdict.
+  const beforeF1 = await snapshot("f1");
+  const refusedVerdict = await verdict({ finding_id: "f1", verdict: "not-affected", reason: "the build never links it", seq: lagging.f1, zerowire_seq: 0 });
+  expect(refusedVerdict).toEqual({ error: expect.stringContaining(`f1 (stored seq ${beforeF1?.seq}, stored verdict confirmed)`) });
+  expect(refusedVerdict).toEqual({ error: expect.stringContaining("re-read") });
+  expect(await snapshot("f1")).toEqual(beforeF1);
+
+  // A scan changes f2's severity: its verdict lapses and its seq moves; the stale call names the stored seq and verdict none.
+  expect(await scanned(h, result([
+    finding(),
+    finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002", severity: "critical" }),
+    finding({ finding_id: "f3", package: "tzdata", vuln_id: "CVE-2026-0003" }),
+    finding({ finding_id: "f4", package: "busybox", vuln_id: "CVE-2026-0004" }),
+  ]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const changedF2 = await snapshot("f2");
+  expect(changedF2?.verdict).toBeNull();
+  expect(changedF2?.seq).not.toBe(lagging.f2);
+  expect(await verdict({ finding_id: "f2", seq: lagging.f2, zerowire_seq: 0 })).toEqual({ error: expect.stringContaining(`f2 (stored seq ${changedF2?.seq}, stored verdict none)`) });
+  expect(await snapshot("f2")).toEqual(changedF2);
+
+  // A mixed group with a satisfied stale row (f4), a genuinely changed stale row (f2) and a fresh row (f3) refuses as a whole:
+  // the fresh row is not written either.
+  const currentF3 = await seq("f3");
+  const refusedGroup = await verdict({ finding_ids: ["f4", "f2", "f3"], seq: { f4: lagging.f4, f2: lagging.f2, f3: currentF3 }, zerowire_seq: { f4: 0, f2: 0, f3: 0 } });
+  expect(refusedGroup).toEqual({ error: expect.stringContaining(`f2 (stored seq ${changedF2?.seq}, stored verdict none)`) });
+  expect(refusedGroup).toEqual({ error: expect.stringContaining(`f4 (stored seq ${await seq("f4")}, stored verdict confirmed)`) });
+  expect(await rows(h, "select finding_id, verdict from mod_security.findings where finding_id in ('f2', 'f3', 'f4') order by finding_id")).toEqual([
+    { finding_id: "f2", verdict: null },
+    { finding_id: "f3", verdict: null },
+    { finding_id: "f4", verdict: "confirmed" },
+  ]);
+
+  // A row whose evidence changed while its stored verdict held (a scan committing under an open verdict) also refuses.
+  await rows(h, "update mod_security.findings set severity = 'critical', seq = nextval('mod_security.seq'), changed_at = now() where finding_id = 'f1'");
+  const changedF1 = await snapshot("f1");
+  expect(changedF1?.verdict).toBe("confirmed");
+  const refusedChanged = await verdict({ finding_id: "f1", seq: lagging.f1, zerowire_seq: 0 });
+  expect(refusedChanged).toEqual({ error: expect.stringContaining(`f1 (stored seq ${changedF1?.seq}, stored verdict confirmed; the finding's evidence changed since that verdict; the finding changed after that verdict)`) });
+  expect(await snapshot("f1")).toEqual(changedF1);
+});
+
+test("a finding change committed after the verdict refuses a stale retry even when its transaction began first", async () => {
+  h = await fresh();
+  await scanned(h, result([finding()]));
+  const seq = async () => String((await rows(h, "select seq from mod_security.findings where finding_id = 'f1'"))[0]?.seq);
+  const snapshot = async () => (await rows(h, "select verdict, verdict_at, changed_at, seq from mod_security.findings where finding_id = 'f1'"))[0];
+  const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it", ...a }, "security-watch");
+  const lagging = await seq();
+  // A scan transaction opens first; another run records the verdict before it commits; the scan then commits an EPSS
+  // crossing (outside the at_* snapshot) carrying its earlier transaction clock, so changed_at predates verdict_at.
+  const c = await h.db.owner.pool.connect();
+  try {
+    await c.query("set search_path to mod_security");
+    await c.query("begin");
+    await c.query("select now()");
+    expect(await verdict({ seq: lagging, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+    const q = (sql: string, params: unknown[] = []) => c.query(sql, params).then((r) => ({ rows: r.rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]))), rowCount: r.rowCount ?? 0 }));
+    await record(q, parseResult(result([finding({ epss: 0.5 })])), new Date());
+    await c.query("commit");
+  } finally {
+    c.release();
+  }
+  const changed = await snapshot();
+  expect(changed?.verdict).toBe("confirmed");
+  expect(Number(changed?.seq)).toBeGreaterThan(Number(lagging));
+  const ms = (v: unknown) => (v instanceof Date ? v.getTime() : new Date(String(v)).getTime());
+  expect(ms(changed?.changed_at) < ms(changed?.verdict_at)).toBe(true);
+  // The stale retry refuses: the finding changed after its verdict although changed_at predates verdict_at.
+  expect(await verdict({ seq: lagging, zerowire_seq: 0 })).toEqual({ error: expect.stringContaining("the finding changed after that verdict") });
+  expect(await snapshot()).toEqual(changed);
+});
+
+test("a briefing after the verdict still refreshes the verdict after a later scan moves the finding's seq", async () => {
+  h = await fresh();
+  await scanned(h, result([finding()]));
+  const seq = async () => String((await rows(h, "select seq from mod_security.findings where finding_id = 'f1'"))[0]?.seq);
+  const state = async () => (await rows(h, "select verdict, verdict_at, seq from mod_security.findings where finding_id = 'f1'"))[0];
+  const wireSeq = async () => String((await rows(h, "select seq from mod_security.zerowire where guid = 'zw-late'"))[0]?.seq);
+  const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it", ...a }, "security-watch");
+  const lagging = await seq();
+  // A scan transaction opens first; the verdict lands; a briefing arrives; the scan commits an EPSS crossing (outside the
+  // at_* snapshot) with its earlier transaction clock, moving the finding's seq above the briefing's.
+  const c = await h.db.owner.pool.connect();
+  try {
+    await c.query("set search_path to mod_security");
+    await c.query("begin");
+    await c.query("select now()");
+    expect(await verdict({ seq: lagging, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+    await rows(h, "insert into mod_security.zerowire (guid, title, cves, ingested_at, seq) values ('zw-late', 'CVE-2026-0001 briefing', array['CVE-2026-0001'], now(), nextval('mod_security.seq'))");
+    const briefing = await wireSeq();
+    const before = await state();
+    const q = (sql: string, params: unknown[] = []) => c.query(sql, params).then((r) => ({ rows: r.rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]))), rowCount: r.rowCount ?? 0 }));
+    await record(q, parseResult(result([finding({ epss: 0.5 })])), new Date());
+    await c.query("commit");
+    const moved = await seq();
+    expect(Number(moved)).toBeGreaterThan(Number(briefing));
+    // Re-submitting with the finding's new seq and the briefing it read refreshes the verdict on the briefing.
+    expect(await verdict({ seq: moved, zerowire_seq: briefing })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+    const after = await state();
+    expect(after?.verdict).toBe("confirmed");
+    expect(after?.verdict_at).not.toEqual(before?.verdict_at);
+    expect(Number(after?.seq)).toBeGreaterThan(Number(moved));
+  } finally {
+    c.release();
+  }
+});
+
 test("finding_verdict refuses a matching briefing ingested after the evidence was read, writing nothing", async () => {
   h = await fresh();
   await scanned(h, result([finding()]));
