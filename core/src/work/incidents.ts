@@ -154,6 +154,18 @@ export async function rekeyIncident(w: W, producer: string, from: string, to: st
   return true;
 }
 
+/**
+ * Adds `facts` to the open incident's record when `episode` is still the newest raised on it: what a later recovery check reads,
+ * without filing or saying anything. False: no open incident, or a newer episode replaced it.
+ */
+export async function recordIncidentFacts(w: W, producer: string, cause: string, episode: string, facts: Record<string, string>): Promise<boolean> {
+  await lock(w, producer, cause);
+  const open = await openTask(w, producer, cause);
+  if (!open || open.record.episode !== episode) return false;
+  await w.tx.query("update core.effects set result = $3 where workspace_id = $1 and effect_key = $2", [w.ws, taskRecord(open.id), JSON.stringify({ ...open.record, facts: { ...open.record.facts, ...facts } })]);
+  return true;
+}
+
 /** The producer's open incidents, for it to look for their recovery. */
 export async function openIncidents(w: Pick<W, "tx" | "ws">, producer: string): Promise<OpenIncident[]> {
   const { rows } = await w.tx.query(

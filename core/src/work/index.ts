@@ -20,7 +20,7 @@ export { spendPageKey } from "./owner-call.ts"; // test seam: the episode page l
 export { awaitingOwner, PENDING_QUESTION, questionBrake, questionRoute, questionTarget, type AskRoute } from "./requester.ts";
 export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";
 export { CANARY, PROOF_FILER, ProofEvidence, ProofSpec, proofCause, settleProof, type ProofVerdict } from "./proofs.ts";
-export { IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, rekeyIncident, resolveIncident, type IncidentPort } from "./incidents.ts";
+export { IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, recordIncidentFacts, rekeyIncident, resolveIncident, type IncidentPort } from "./incidents.ts";
 export { unarmedSql } from "./unarmed-sql.ts";
 export { blocksAgentWork } from "./blocking.ts";
 export { startDeliveryHealth } from "./delivery-health.ts";

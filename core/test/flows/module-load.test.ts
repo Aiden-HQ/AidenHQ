@@ -273,16 +273,44 @@ test("a next-release module incident resolves only on positive evidence: a cover
   await waiting([velocity], later, next.release);
   expect((await rows()).map((r) => r.status)).toEqual(["done"]);
 
-  // The same problem coming back after the close is a new task, and a range the loader now accepts closes it.
+  // The recorded release running closes it even when no newer release is waiting, or the module list is unavailable.
   await waiting([velocity]);
   expect((await rows()).map((r) => r.status)).toEqual(["done", "open"]);
-  await waiting([{ ...velocity, core: "^1.0.0 || ^4.0.0" }]);
+  await waiting([velocity], null, "core-2026.12.11.4");
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "open"]);
+  await waiting([velocity], null, next.release);
   expect((await rows()).map((r) => r.status)).toEqual(["done", "done"]);
-  // A direct covering range closes it too.
   await waiting([velocity]);
-  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "open"]);
-  await waiting([{ ...velocity, core: "^1.0.0 || ^5.0.0" }]);
+  await waiting(undefined, null, next.release);
   expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done"]);
+
+  // An incident opened by the previous version recorded no release fact: a naming check refreshes it, so the running release can close it.
+  await waiting([velocity]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "open"]);
+  await w.db.owner.pool.query(
+    `update core.effects fx set result = jsonb_set(fx.result, '{facts}', '{}'::jsonb)
+      where fx.workspace_id = $1 and fx.effect_key = 'incident-task:' || (
+        select t.id::text from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
+         where t.workspace_id = $1 and m.marker = 'incident:core:modules|next-api:velocity' and t.status = 'open' order by t.created_at desc limit 1)`,
+    [w.ws],
+  );
+  expect((await rows()).at(-1)).toMatchObject({ status: "open", facts: {} });
+  await waiting([velocity], null, next.release);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "open"]);
+  await waiting([velocity]);
+  expect((await rows()).at(-1)).toMatchObject({ status: "open", facts: { release: next.release } });
+  await waiting([velocity], null, next.release);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done"]);
+
+  // A range for the previous major, which still loads through its translation, closes an open incident, as does a direct cover.
+  await waiting([velocity]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done", "open"]);
+  await waiting([{ ...velocity, core: "^1.0.0 || ^4.0.0" }]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done", "done"]);
+  await waiting([velocity]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done", "done", "open"]);
+  await waiting([{ ...velocity, core: "^1.0.0 || ^5.0.0" }]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done", "done", "done"]);
 });
 
 test("a module's tools are written as declared, again unchanged by the next start, and a tool it drops goes", async () => {

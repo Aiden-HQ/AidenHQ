@@ -5,7 +5,7 @@ import { recordNotice } from "../events/index.ts";
 import { compareCore, type WorkspaceId } from "../kinds/index.ts";
 import { reservedNameClaim } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
-import { openIncidents, raiseIncident, resolveIncident, type IncidentPort, type IncidentRaise } from "../work/index.ts";
+import { openIncidents, raiseIncident, recordIncidentFacts, resolveIncident, type IncidentPort, type IncidentRaise } from "../work/index.ts";
 
 // The modules an install added itself (local and third-party) that this core, or the release waiting to install, can't run.
 // A local module is the fleet's to fix through a reviewed change: one incident each (the settler, then the chief of staff, then
@@ -49,8 +49,14 @@ async function reconcile(
   const open = (await run(ws, (w) => openIncidents(w, PRODUCER))).filter((o) => o.cause.startsWith(prefix));
   const now = Date.now();
   for (const { key, ...r } of wanted.values()) {
-    const had = open.find((o) => o.cause === r.cause)?.episode;
-    await run(ws, (w) => raiseIncident(w, PRODUCER, { ...r, episode: had?.startsWith(`${key}-`) ? had : `${key}-${now}` }));
+    const existing = open.find((o) => o.cause === r.cause);
+    const episode = existing?.episode.startsWith(`${key}-`) ? existing.episode : `${key}-${now}`;
+    const fresh = r.facts && existing?.episode === episode && Object.entries(r.facts).some(([k, v]) => existing.facts[k] !== v) ? r.facts : undefined;
+    await run(ws, async (w) => {
+      await raiseIncident(w, PRODUCER, { ...r, episode });
+      // A replayed episode keeps its record, so refresh the facts a later recovery check reads.
+      if (fresh) await recordIncidentFacts(w, PRODUCER, r.cause, episode, fresh);
+    });
   }
   for (const o of open) {
     if (wanted.has(o.cause) || keep.has(o.cause)) continue;
@@ -134,41 +140,44 @@ export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: Inc
   await reconcile(d.run, d.ws, { prefix: "drift:", keep, wanted, evidence: "the module runs what the instance's main holds for it now, or it was removed, refused or turned off" });
 }
 
-/** An incident for each loaded local module whose `core:` range misses the waiting release's new module API major; resolved only on positive evidence that the module covers it or the recorded waiting release is gone. */
+/** An incident for each loaded local module whose `core:` range misses the waiting release's new module API major; resolved only on positive evidence that the module covers it or the recorded waiting release is running. */
 export async function checkNextRelease(d: {
   ws: WorkspaceId;
   run: IncidentPort;
   added?: AddedModule[] | undefined;
 } & NextReleaseCheck): Promise<void> {
-  if (!d.next || d.added === undefined) return;
   const { next, added } = d;
   const wanted = new Map<string, Omit<IncidentRaise, "episode"> & { key: string }>();
-  for (const m of added) {
-    // Only a new major refuses a module that loads now (a release never lowers the module API within one). A third-party
-    // module's publisher ships its own fix; the owner hears it if it is refused after the update.
-    const major = majorOf(next.api);
-    // A range for the major just before the new one still loads there, through its translation (`previousMajor`).
-    if (m.tier !== "local" || major <= majorOf(MODULE_API) || coreCovers(m.core, next.api) || previousMajor(m.core, next.api)) continue;
-    // The terms for the running kernel's majors stay (it loads only a range covering its own API), and the new major's base joins them.
-    const range = [...m.core.split(" || ").filter((t) => majorOf(t) < major), `^${major}.0.0`].join(" || ");
-    wanted.set(`next-api:${m.name}`, {
-      key: hash(`${next.release} ${m.core}`),
-      cause: `next-api:${m.name}`,
-      facts: { release: next.release },
-      title: `The local module ${m.name} will be refused after the update to ${next.release}`,
-      body: [
-        `${next.release} is waiting to install here (in the night window, or on Update now). It provides module API ${next.api}, and the local module ${m.name} declares \`core: ${m.core}\`, so the loader would refuse it after the update.`,
-        `Once the module works with module API ${major} (that release's notes say what changed), set \`core: ${range}\` in modules/${m.name}/manifest.yaml with a reviewed change (\`aidenhq apply\` from a computer). ${PINS} For the library, whose header the kernel writes, nothing can be pinned before the update: right after it, make any \`library_change\`, which rewrites the header for the new kernel.`,
-        "The update installs either way; a module left unfixed stops loading until it is fixed.",
-      ].join("\n\n"),
-    });
+  if (next && added !== undefined) {
+    for (const m of added) {
+      // Only a new major refuses a module that loads now (a release never lowers the module API within one). A third-party
+      // module's publisher ships its own fix; the owner hears it if it is refused after the update.
+      const major = majorOf(next.api);
+      // A range for the major just before the new one still loads there, through its translation (`previousMajor`).
+      if (m.tier !== "local" || major <= majorOf(MODULE_API) || coreCovers(m.core, next.api) || previousMajor(m.core, next.api)) continue;
+      // The terms for the running kernel's majors stay (it loads only a range covering its own API), and the new major's base joins them.
+      const range = [...m.core.split(" || ").filter((t) => majorOf(t) < major), `^${major}.0.0`].join(" || ");
+      wanted.set(`next-api:${m.name}`, {
+        key: hash(`${next.release} ${m.core}`),
+        cause: `next-api:${m.name}`,
+        facts: { release: next.release },
+        title: `The local module ${m.name} will be refused after the update to ${next.release}`,
+        body: [
+          `${next.release} is waiting to install here (in the night window, or on Update now). It provides module API ${next.api}, and the local module ${m.name} declares \`core: ${m.core}\`, so the loader would refuse it after the update.`,
+          `Once the module works with module API ${major} (that release's notes say what changed), set \`core: ${range}\` in modules/${m.name}/manifest.yaml with a reviewed change (\`aidenhq apply\` from a computer). ${PINS} For the library, whose header the kernel writes, nothing can be pinned before the update: right after it, make any \`library_change\`, which rewrites the header for the new kernel.`,
+          "The update installs either way; a module left unfixed stops loading until it is fixed.",
+        ].join("\n\n"),
+      });
+    }
   }
   await reconcile(d.run, d.ws, {
     prefix: "next-api:",
     wanted,
     evidence: (o) => {
-      const m = added.find((a) => a.name === o.cause.slice("next-api:".length));
-      if (m && (coreCovers(m.core, next.api) || previousMajor(m.core, next.api))) return "the module's range covers the waiting release's module API now, or no release that refuses it is waiting";
+      if (next && added !== undefined) {
+        const m = added.find((a) => a.name === o.cause.slice("next-api:".length));
+        if (m && (coreCovers(m.core, next.api) || previousMajor(m.core, next.api))) return "the module's range covers the waiting release's module API now, or no release that refuses it is waiting";
+      }
       const recorded = o.facts.release;
       if (recorded !== undefined && typeof d.running === "string" && /^core-/.test(d.running) && compareCore(d.running, recorded) >= 0) {
         return `${recorded} runs now, so it is no longer waiting`;
