@@ -26,9 +26,9 @@ const KEY = "sk-added-NEVER-RETURNED";
 const reviewed: string[] = [];
 const review: ReviewHook = async (r) => (reviewed.push(`${r.write.connection}.${r.write.tool}`), { decision: "approve", reason: "fine" });
 
-async function setup(allow: string[], credentials: Record<string, Record<string, string>> = {}) {
+async function setup(allow: string[], credentials: Record<string, Record<string, string>> = {}, o: { kernelCredentials?: boolean } = {}) {
   reviewed.length = 0;
-  h = await hostWorld({ parts: { board: boardPart }, withBoard: { listen: { port: 0, hostname: "127.0.0.1" } }, dirs: { official: "/nonexistent" }, net: netPolicy({ allow, allowHttp: true }), credentials, review });
+  h = await hostWorld({ parts: { board: boardPart }, withBoard: { listen: { port: 0, hostname: "127.0.0.1" } }, dirs: { official: "/nonexistent" }, net: netPolicy({ allow, allowHttp: true }), credentials, review, ...(o.kernelCredentials ? { kernelCredentials: true } : {}) });
   const w = h;
   const owner = boardCaller(w);
   const call = async (method: "GET" | "POST", path: string, c: { input?: Record<string, unknown>; params?: Record<string, string> } = {}) => {
@@ -212,6 +212,22 @@ test("an owner-added HTTP API: a pasted key, the built-in get under its address,
   expect((await call("POST", "/api/connections/added", { input: { name: "api", kind: "http", url: `${api.url}/v2`, auth: { mode: "none" }, tools, revision: 2 } })).body).toEqual({ revision: expect.any(Number) });
   expect(await w.host.credentials.get("api")).toBeUndefined();
   expect((await w.q("select status from core.connections where name = 'api'"))[0]).toEqual({ status: "connected" });
+}, 60_000);
+
+test("an owner-added HTTP API whose key the vendor refuses asks for a reconnect, not another check", async () => {
+  const api = await fakeHttp();
+  closers.push(() => api.close());
+  api.state.answer = (r) => (r.path === "/v1/ping" ? { status: 200, body: { ok: true } } : { status: 200, body: { path: r.path } });
+  const { w, call } = await setup([`127.0.0.1:${api.port}`], {}, { kernelCredentials: true });
+  const tools = [{ name: "get", class: "read", on: true }, { name: "request", class: "write", on: true }];
+  expect((await call("POST", "/api/connections/added", { input: { name: "api", label: "API", kind: "http", url: `${api.url}/v1`, auth: { mode: "header", header: "X-Api-Key" }, tools, value: KEY, testPath: "/ping" } })).body).toEqual({ revision: 1 });
+  expect(await w.host.signin.check("api")).toEqual({ ok: true });
+  // The pasted key has no renewal: a 401 proves the sign-in is dead, so the check asks the owner to reconnect rather than wait.
+  api.state.answer = () => ({ status: 401, body: {} });
+  const refused = await w.host.signin.check("api");
+  expect(refused).toMatchObject({ ok: false, problem: expect.stringContaining("refused the sign-in"), fix: expect.stringContaining("reconnect") });
+  expect(refused).not.toMatchObject({ waiting: true });
+  expect(await w.q("select status from core.connections where name = 'api'")).toEqual([{ status: "needs_connect" }]);
 }, 60_000);
 
 test("an owner-added OAuth server signs in through 3a's sign-in and returns to the one shared path", async () => {

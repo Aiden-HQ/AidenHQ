@@ -666,3 +666,36 @@ test("a history walk resumes from its page, reads only its window and ends", asy
   // A window that holds none of the rows reads them all and returns none.
   expect((await walk({ since: "2020-01-01T00:00:00.000Z", until: "2020-01-02T00:00:00.000Z" })).found).toEqual([]);
 });
+
+const docSection = (text: string, heading: string) => {
+  const start = text.indexOf(heading);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const end = text.indexOf("\n## ", start + 1);
+  return end === -1 ? text.slice(start) : text.slice(start, end);
+};
+
+test("the Red Teamer finds its log by the canonical marker then the legacy source prefix, and creates it with both markers", () => {
+  const log = docSection(readFileSync(new URL("../agents/red-teamer/AGENTS.md", import.meta.url), "utf8"), "## Your log");
+  const canonical = log.indexOf("`red-team:log`");
+  const legacy = log.indexOf("`source:red-team:log`");
+  expect(canonical).toBeGreaterThanOrEqual(0);
+  expect(legacy).toBeGreaterThan(canonical);
+  const firstOpenHit = log.indexOf("first open hit");
+  expect(firstOpenHit).toBeGreaterThan(legacy);
+  expect(log.indexOf('marker: "red-team:log"')).toBeGreaterThan(firstOpenHit);
+  expect(log).toMatch(/markers\s*:\s*\[\s*["']red-team:log["']\s*\]/);
+  expect(log).toMatch(/standing\s*:\s*true/);
+  expect(log).toContain("Red team log");
+  expect(log).toMatch(/assignee\s*:\s*\{\s*agent\s*:\s*red-teamer\s*\}/);
+});
+
+test("the Red Teamer looks up finding and fix tasks by the canonical marker then the legacy source prefix, and creates both", () => {
+  const report = docSection(readFileSync(new URL("../skills/red-team/SKILL.md", import.meta.url), "utf8"), "## Reporting a finding");
+  for (const marker of ["red-team:finding:<target>:<short-slug>", "red-team:fix:<target>:<short-slug>"]) {
+    const canonical = report.indexOf(`\`${marker}\``);
+    const legacy = report.indexOf(`\`source:${marker}\``);
+    expect({ marker, canonical: canonical >= 0, ordered: legacy > canonical }).toEqual({ marker, canonical: true, ordered: true });
+    expect(report).toMatch(new RegExp(`\\bmarker\\s*:\\s*["']${marker}["']`));
+    expect(report).toMatch(new RegExp(`markers\\s*:\\s*\\[\\s*["']${marker}["']\\s*\\]`));
+  }
+});

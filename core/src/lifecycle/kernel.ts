@@ -360,6 +360,11 @@ export async function runKernel(env: Env): Promise<void> {
         // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
         repo: () => PRODUCT_REPO,
         now: x.now,
+        // The running module host probes a candidate sign-in before the owner is paged; read when a pass runs, after startCore returns.
+        get signinCheck() {
+          const signin = startedCore?.modules?.signin;
+          return signin ? (connection: string) => signin.check(connection) : undefined;
+        },
       });
       return problems.revalidateNotice;
     },
@@ -482,7 +487,10 @@ export async function runKernel(env: Env): Promise<void> {
       };
       if (host) await resume().catch((err: unknown) => kernelLog("error", "kernel", "re-checking the saved sign-ins failed", err));
       if (stopping) return;
-      const added = () => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
+      const added = () => {
+        if (!host) return undefined;
+        return [...host.registry.modules.values()].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
+      };
       telemetry?.start();
       health?.start();
       if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added, ...(problems ? { problems } : {}) });

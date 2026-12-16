@@ -41,6 +41,8 @@ const DROPPED_MS = 7 * DAY;
 const LAG_MS = 10 * MIN;
 /** The most log events one waiting count reads, so a stale cursor cannot walk the whole log on every poll. */
 const WAITING_SCAN = 50_000;
+/** Queued owner notices still retrying after this long are a delivery backlog. */
+const NOTICE_BACKLOG_MS = 15 * MIN;
 
 const age = (t: Date, now: Date) => now.getTime() - t.getTime();
 
@@ -68,6 +70,7 @@ export type DetectorLists = {
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
   dead_events: List<{ subject: string; reader: string | null; outcome: string; count: number; why: string; since: Date }>;
   routine_lag: List<{ routine: string; subscription: string; state: string; since: Date }>;
+  queued_notices: List<{ count: number; since: Date }>;
 };
 
 /** A module's declared worklists and a read in its own schema: the module host's, through the read gate. */
@@ -630,6 +633,16 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
       [ws],
     )
   ).rows.map((r) => z.object({ routine: z.string(), subscription: z.string(), state: z.string(), since: z.date() }).parse(r));
+  // Retrying owner notices past the oldest age: the count includes every retrying queued notice, so the singleton
+  // reports a backlog even when the oldest is the only one that crossed the threshold.
+  const queuedNotices = (
+    await tx.query(
+      `select count(*)::int as count, min(created_at) as since from core.notices
+       where workspace_id = $1 and state = 'queued' and attempts > 0
+       having min(created_at) < $2`,
+      [ws, before(NOTICE_BACKLOG_MS)],
+    )
+  ).rows.map((r) => z.object({ count: z.number(), since: z.date() }).parse(r));
 
   return {
     shared_failures: cut(sharedFailures(await ended(SHARED_FAIL.windowMs, SHARED_FAIL.lookups))),
@@ -643,6 +656,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     unanswered_chats: cut(unanswered),
     dead_events: cut(dead),
     routine_lag: cut(routineLag),
+    queued_notices: cut(queuedNotices),
     feed_lag: cut(feedLag(await moduleReaders(tx, ws, o.gate), now.getTime(), clock)),
     stale_worklist: cut(await staleWorklist(o.gate ?? {}, now)),
     spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },

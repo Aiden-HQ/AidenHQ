@@ -88,11 +88,19 @@ const Viewed = z.object({ write_id: z.string(), digest: z.string(), open: z.bool
 
 const Cursor = z.coerce.bigint();
 
-/** The order to try: the channel the owner last wrote from, then the owner's channel setting (unsaved: every channel, in
- *  the modules' declared order), among the connected channels; silent ones go last for what needs the owner now. */
+/** The order to try: the channel the owner last wrote from, then the owner's channel setting among the connected channels
+ *  (a saved name for no installed module falls back to every channel, in the modules' declared order); silent ones go
+ *  last for what needs the owner now. An explicit empty setting tries none. */
 function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
+  const modules = connected.map((c) => c.module);
   const saved = z.array(z.string()).safeParse(setting);
-  const listed = saved.success ? saved.data : connected.map((c) => c.module);
+  let listed: string[];
+  if (!saved.success) listed = modules;
+  else if (saved.data.length === 0) listed = [];
+  else {
+    const installed = saved.data.filter((m) => modules.includes(m));
+    listed = installed.length > 0 ? installed : modules;
+  }
   const order = last && listed.includes(last) ? [last, ...listed.filter((m) => m !== last)] : listed;
   const to = order.flatMap((m) => connected.filter((c) => c.module === m));
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;

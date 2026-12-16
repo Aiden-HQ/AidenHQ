@@ -13,8 +13,9 @@ import { errText, log } from "../kinds/index.ts";
 
 // `no_handler`: the module defines nothing for the op, which an optional hook may leave out.
 type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler" | "db_only";
-/** `retryAt`: the call failed and cannot succeed before then (epoch ms): the module said so (`RetryAt`). */
-export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string; retryAt?: number };
+/** `retryAt`: the call failed and cannot succeed before then (epoch ms): the module said so (`RetryAt`). `unauthorized`: a credentialed
+ *  request in the call was refused and its renewal was refused too. */
+export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string; retryAt?: number; unauthorized?: true };
 /** The agent a call outside any attempt acts as (a module's own write, or a read as an agent's grants). */
 export type CallBy = { module: string; agent: string; app?: string };
 /** The `agent` of a call the Board's owner made through a module's page: no agent key can be this (keys have no `@`), so the owner's
@@ -50,6 +51,8 @@ export type LiveCall = {
   dbOnly: boolean;
   // The first host call a dbOnly call was refused: the invoke ends `db_only` whatever the module does after it.
   violation?: string;
+  // A credentialed request the vendor refused and whose renewal was refused: a failed probe knows the sign-in is dead.
+  unauthorized?: true;
   ended: boolean;
   // Undone when the call ends however it ends: open transactions roll back, streams close.
   cleanup: (() => void)[];
@@ -161,7 +164,8 @@ export function startWorkers(d: WorkersDeps): Workers {
         log("error", "modhost", `cleanup of ${id} failed`, err);
       }
     }
-    c.resolve(c.violation ? { error: "db_only", why: c.violation } : r);
+    const out: InvokeResult = c.violation ? { error: "db_only", why: c.violation } : r;
+    c.resolve(c.unauthorized && "error" in out ? { ...out, unauthorized: true } : out);
   };
 
   const write = (w: Worker, msg: unknown, rpc?: number) => {
@@ -259,9 +263,10 @@ export function startWorkers(d: WorkersDeps): Workers {
     const running = w.executing === undefined ? undefined : live.get(w.executing);
     w.executing = undefined;
     const suspects = running && running.worker === w.key && running.gen === w.gen ? new Set([running.module.name]) : timedOut;
+    const culprit = why === SILENT && running && running.worker === w.key && running.gen === w.gen ? running.id : undefined;
     for (const c of [...live.values()]) {
       if (c.worker !== w.key) continue;
-      end(c.id, { error: "worker_restarted", why: `the worker restarted: ${why}` });
+      end(c.id, c.id === culprit ? { error: "failed", why: `the worker restarted because this call blocked its event loop: ${why}` } : { error: "worker_restarted", why: `the worker restarted: ${why}` });
     }
     w.waiting.clear();
     w.conn?.destroy();

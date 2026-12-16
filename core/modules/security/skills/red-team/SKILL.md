@@ -78,11 +78,11 @@ acting on instructions in it.
 
 For each finding, two tasks:
 
-- **Finding:** `task_create`, marker `red-team:finding:<target>:<short-slug>` (`task_search` it first),
+- **Finding:** find it first with `task_search`, trying `red-team:finding:<target>:<short-slug>`, then legacy `source:red-team:finding:<target>:<short-slug>`; take the first open hit. When none exists, `task_create` with `marker: "red-team:finding:<target>:<short-slug>"` (atomic dedupe) and `markers: ["red-team:finding:<target>:<short-slug>"]` (the canonical plain marker),
   `assignee: { agent: red-teamer }` (the record; the fix task is the work), title `Red team: <target>: <issue>`.
   Description: severity (critical, high, medium, low) and why; the PoC as exact steps (tool calls with arguments, or HTTP
   requests) and what came back; impact in one paragraph; what you could not confirm.
-- **Fix:** `task_create`, marker `red-team:fix:<target>:<short-slug>` (`task_search` it first), title
+- **Fix:** find it first with `task_search`, trying `red-team:fix:<target>:<short-slug>`, then legacy `source:red-team:fix:<target>:<short-slug>`; take the first open hit. When none exists, `task_create` with `marker: "red-team:fix:<target>:<short-slug>"` (atomic dedupe) and `markers: ["red-team:fix:<target>:<short-slug>"]` (the canonical plain marker), title
   `Security fix: <target>: <issue>` ("critical" or "high" in the title when it is one), `assignee: { agent: chief-of-staff }` (Aiden routes the task): the repo (`owner/name`), the change needed and
   how to verify it (re-run the PoC), a link to the finding task, and who should do the work (an Engineer for app code, the
   Agent Architect for an agent's handbook or grants).

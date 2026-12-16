@@ -6,7 +6,7 @@ import { z } from "zod";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import type { DeployPort } from "../loop/index.ts";
 import type { FleetHost } from "../runtime/index.ts";
-import type { NextRelease } from "./module-compat.ts";
+import type { NextReleaseCheck } from "./module-compat.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 import { compareCore, log } from "../kinds/index.ts";
 import { TelemetryHost } from "../kinds/telemetry.ts";
@@ -203,7 +203,7 @@ type UpdateLoopDeps = {
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
   problems?: { run(release: string, product: string): Promise<void> };
   /** The modules the install added that the waiting release (its module API) would refuse, raised for the fleet (module-compat.ts). */
-  modules?: { check(next?: NextRelease): Promise<void> };
+  modules?: { check(a: NextReleaseCheck): Promise<void> };
   refusals: Refusals;
   /** A platform picks this install's release (`exposure: gateway`): the loop finds and files nothing, and keeps the status, alerts and incidents. */
   platform?(): boolean;
@@ -259,9 +259,10 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
 
   // A waiting release that names its module API is checked against the modules the install added (never a veto on the update).
   async function nextRelease(s: UpdaterStatus): Promise<void> {
-    const a = s.available && s.available.release !== s.running ? s.available : undefined;
+    const a = s.available;
     const api = a?.manifest.module_api;
-    await d.modules?.check(a && typeof api === "string" ? { release: a.release, api } : undefined).catch((e: unknown) => log("error", "update loop", "the module check failed", e));
+    const next = a !== null && s.running !== null && compareCore(a.release, s.running) > 0 && typeof api === "string" ? { release: a.release, api } : undefined;
+    await d.modules?.check({ running: s.running, next }).catch((e: unknown) => log("error", "update loop", "the module check failed", e));
   }
 
   // `chain`: the owner's Update now, which goes on hop by hop to the newest release (a Retry stays on its one release).
