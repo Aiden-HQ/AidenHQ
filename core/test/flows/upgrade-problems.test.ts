@@ -787,6 +787,41 @@ test("a stale needs_connect row is not paged when its health probe gets no answe
   expect((await h.q("select status from core.connections where workspace_id = $1 and name = 'github'", [h.ws]))[0]).toMatchObject({ status: "needs_connect" });
 }, 60_000);
 
+// A retained unexpired token the vendor refuses, and whose renewal is refused too, is a dead sign-in: the worker-backed probe
+// reports the refusal and the check pages the owner instead of waiting for a token that will keep failing.
+test("a stale needs_connect row whose live probe is refused with a refused renewal pages the owner once", async () => {
+  const g = await githubWorld({ kernelCredentials: true });
+  close = g.close;
+  const h = g.h;
+  await h.host.credentials.put("github", "default", {
+    access_token: "token-gh",
+    refresh_token: "refresh-gh",
+    client_id: "client-test",
+    token_endpoint: `${g.vendor.url}/token`,
+    expires_at: Date.now() + 3_600_000,
+  });
+  g.vendor.state.answer = (r) => {
+    if (r.path === "/user") return { status: 401, body: { message: "Bad credentials" } };
+    if (r.path === "/token") return { status: 400, body: { error: "invalid_grant" } };
+    return { status: 200, body: {} };
+  };
+  const owner: Q = async (sql, p = []) => (await h.db.owner.pool.query(sql, p)).rows;
+  await owner("update events.log set at = now() - interval '2 hours' where kind = 'connection.status' and body->>'connection' = 'github'");
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [RELEASE]);
+  await owner("update core.connections set status = 'needs_connect', problem = null where workspace_id = $1 and name = 'github'", [h.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now, signinCheck: h.host.signin.check });
+  const alerts = async () => (await h.q("select body from events.log where kind = 'notice.owner' and source = 'core' and body->>'kind' = 'alert'")).map((r) => r.body);
+  await check.run(RELEASE, PRODUCT);
+  expect(await alerts()).toEqual([
+    { kind: "alert", subject: "connection:github", text: `github stopped working after the update to ${RELEASE}: it was connected before and needs connecting again now. Only you can sign in: Connections → github → Connect.` },
+  ]);
+  expect((await h.q("select status, problem from core.connections where workspace_id = $1 and name = 'github'", [h.ws]))[0]).toMatchObject({ status: "needs_connect", problem: expect.stringContaining("refused the sign-in") });
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await alerts()).toHaveLength(1);
+}, 60_000);
+
 // A page is a notice on its way (recorded and not yet taken in, queued, or delivered). One whose send ended `unknown` may never
 // have reached the owner, and `notify` stops trying it, so it must not suppress the reconnect alert.
 test("a page on its way or delivered suppresses the next; an unknown one does not", async () => {

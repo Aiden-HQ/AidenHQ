@@ -78,7 +78,8 @@ const Declared = z.record(z.string(), z.record(z.string(), z.object({ descriptio
 const said = (r: ToolResult): string | undefined => (r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : undefined);
 
 
-const invokeFailure = (r: Exclude<InvokeResult, { ok: true }>): ToolResult => (r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why, ...(r.retryAt === undefined ? {} : { retryAt: r.retryAt }) });
+const invokeFailure = (r: Exclude<InvokeResult, { ok: true }>): ToolResult =>
+  r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why, ...(r.unauthorized ? { unauthorized: true as const } : {}), ...(r.retryAt === undefined ? {} : { retryAt: r.retryAt }) };
 
 /** The text an MCP tool result carries: its text parts, and anything else as JSON. */
 export function mcpText(result: unknown): string {
@@ -333,7 +334,10 @@ export function createToolHost(d: Deps): ToolHost {
     const first = each[0]?.r;
     if (first?.kind === "refused" && each.every((e) => e.r.kind === "refused" && e.r.code === first.code)) return first;
     // No account answering is a failure, so a check reading the sweep never takes all-failed as healthy.
-    if (each.every((e) => e.r.kind !== "ok")) return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${said(r) ?? "unknown"}`).join("; ") };
+    if (each.every((e) => e.r.kind !== "ok")) {
+      const unauthorized = each.every((e) => e.r.kind === "failed" && e.r.unauthorized === true);
+      return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${said(r) ?? "unknown"}`).join("; "), ...(unauthorized ? { unauthorized: true as const } : {}) };
+    }
     const rows = each.map(({ account, r }) => (r.kind === "ok" ? { account, result: r.result } : { account, error: said(r) ?? "the answer is unknown" }));
     // Every account keeps its label and a way to continue: past the model's share, an account's answer is replaced by how
     // to read it alone, never cut off with the accounts after it.
@@ -363,7 +367,7 @@ export function createToolHost(d: Deps): ToolHost {
     let { r, status } = await get(cred.headers);
     if (status === 401 && cred.account !== undefined && cred.value !== undefined) {
       const renewal = await renewOn401(d.credentials, connection, { headers: cred.headers, account: cred.account, value: cred.value }, startedAt);
-      if (!("sent" in renewal)) return r;
+      if (!("sent" in renewal)) return "refused" in renewal && r.kind === "failed" ? { ...r, unauthorized: true } : r;
       ({ r, status } = await get(renewal.sent.headers));
       if (status === 401) await d.credentials.observe?.(connection, "unavailable", startedAt, "the API refused a renewed sign-in (401)", cred.account);
     }
