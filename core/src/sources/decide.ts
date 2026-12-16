@@ -264,7 +264,10 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // wait is due by the new one. A failing or refused scope keeps its backoff.
       const due = new Date(now.getTime() + e.everyMs);
       const sooner = e.everyMs > 0 && (s.everyMs === 0 || e.everyMs < s.everyMs) && (s.state === "live" || s.state === "history") && s.liveRun === null && s.fails === 0 && s.auth === null && (s.nextAt === null || s.nextAt > due);
-      return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs, ...(sooner ? { nextAt: due } : {}) }, effects: [] };
+      // A first connect whose scopes an ordinary listing declared first still owes its Day-0 window: fold the debt in and
+      // make a healthy idle scope walk it now.
+      const owed = e.owe ? { owedFrom: minDate(s.owedFrom, e.owe), baselineFrom: s.baselineFrom ?? e.owe, ...(s.liveRun === null && s.fails === 0 && s.auth === null ? { nextAt: minDate(s.nextAt, now) } : {}) } : {};
+      return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs, ...(sooner ? { nextAt: due } : {}), ...owed }, effects: [] };
     }
     // A scope back from a disconnect keeps its activation, coverage and debt; any other restart is a fresh activation.
     const back = s && s.owedFrom !== null;
