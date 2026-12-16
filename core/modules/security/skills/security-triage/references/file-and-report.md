@@ -86,5 +86,6 @@
    the owner (marker `security:vibe-audit:<name>`, `assignee: "owner"`): "Run `/vibe-audit https://github.com/<repo>` in Slack
    (AppSec's App Auditor) and forward the result to Aiden", with the repo from `app_status`. When a forwarded report reaches one of
    your tasks, file its P0/P1 findings like any other.
-9. Close your run task with `task_close`: counts (new, verified, confirmed, not affected, tasks filed, resolved), the posture
-   line, and anything that failed.
+9. Finish the run with counts (new, verified, confirmed, not affected, tasks filed, resolved), the posture line, and anything
+   that failed. If this task is the routine's standing task, end your turn with that summary and leave it open; otherwise
+   close it with `task_close`.

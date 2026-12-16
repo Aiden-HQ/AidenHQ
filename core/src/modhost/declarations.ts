@@ -452,7 +452,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       );
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
       if (first && event) {
-        await syncRoutineSubscription(tx, ws, { routine: key, agent: AgentId.parse(agentId), filter: event.filter, schedule: row.id, ...(event.history ? { history: true } : {}) });
+        await syncRoutineSubscription(tx, ws, { routine: key, agent: AgentId.parse(agentId), filter: event.filter, schedule: row.id, now: o.now(), ...(event.history ? { history: true } : {}) });
       }
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
       const rezoned = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, line.tz)) === "written" && row.tz !== line.tz;

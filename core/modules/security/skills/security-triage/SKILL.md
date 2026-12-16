@@ -68,4 +68,4 @@ version); each target to fix gets one task for the whole briefing, marker `secur
      the reverse proxy) or the advisory says it is exploited; otherwise the weekly summary.
    - `low`, `negligible`, `unknown`: weekly summary only.
 
-The columns and views you read are in `references/data.md`. Steps 4 (verify, and finish inside the run) are in `references/verify.md`; steps 5-9 (file a fix task, tell the owner, scan health, App Auditor, close the run) are in `references/file-and-report.md`. Read both before judging the first group.
+The columns and views you read are in `references/data.md`. Steps 4 (verify, and finish inside the run) are in `references/verify.md`; steps 5-9 (file a fix task, tell the owner, scan health, App Auditor, end the run) are in `references/file-and-report.md`. Read both before judging the first group.

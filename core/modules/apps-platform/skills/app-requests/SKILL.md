@@ -14,8 +14,9 @@ description: "How the App builder handles an `app-incident` (diagnose, restart o
    answering after a healthy deploy: the platform looks at every app each minute and raises one incident per outage). Work on each
    app with an open `incident`, or whose last deploy `failed` and whose status isn't healthy (its deploy `detail` says why), most
    recent first. If every app is healthy and none has an open `incident` (a crash-looping app can answer healthy right after each restart, so a passing `status` alone closes nothing),
-   they already recovered: `task_close` with a one-line note and notify no one. Then `app_status` and `app_logs`; read the app's `AGENTS.md` (in its
-   repo) if the logs aren't enough.
+   they already recovered: end your turn with a one-line note and notify no one; close it with `task_close` only when this is
+   not the routine's standing task. For each affected app, `app_status` and `app_logs`; read the app's `AGENTS.md` (in its repo)
+   if the logs aren't enough.
 2. Fix the smallest thing that works, in this order: a crash or hung process, `app_restart`; a bad release (healthy before
    the last deploy), `app_rollback`; a config or code defect, a code change (skill `app-code-changes`). A `rolled_back` incident is a bad
    auto-deploy the platform already rolled back (its detail names the commit, why and the commit now running): the app is
@@ -23,8 +24,8 @@ description: "How the App builder handles an `app-incident` (diagnose, restart o
    fixed commit deploys healthy.
 3. **Verify.** `app_status` healthy, `app_check` no hard finding, and the logs stop showing the error. An action that ran is
    not a fix. A failed deploy says why in its `detail`.
-4. `task_close` with a one-line note: what was wrong, what you did, the result. If you couldn't fix it, say so plainly and
-   `notify` once.
+4. End your turn with a one-line note: what was wrong, what you did, the result. If you couldn't fix it, say so plainly and
+   `notify` once. Close the task with `task_close` only when it is not the routine's standing task.
 
 ## In-app requests (an `app-request` task)
 

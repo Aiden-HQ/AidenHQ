@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { startRouter } from "../../src/conversation/index.ts";
 import { append, prune } from "../../src/events/index.ts";
@@ -9,7 +10,7 @@ import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { assign, close, createTask, dropParked, enqueue, conversationChat, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, startScheduler, syncModuleSubscriptions, syncRoutineSubscription, HandlerBreach, HandlerRetry } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
-import { matches } from "@aidenhq/core-sdk";
+import { matches, parseManifest } from "@aidenhq/core-sdk";
 import { world, type Delivered } from "../fixture.ts";
 import { until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
@@ -1211,10 +1212,10 @@ test("whyNot finds a held, a refused and a poisoned item by text", () =>
 const filter = Selector.parse({ connection: CONN, kind: ["message"], contains: ["invoice"] });
 // An event routine as a publish leaves it: its schedule row (the one authority on whether and when it runs) and its
 // subscription. Its standing task is filed at its first event.
-const routine = async (s: S, key: string, routineKey: string, o: { cron?: string; slot?: Date; paused?: boolean; tools?: string[]; filter?: Selector; history?: boolean; granted?: boolean } = {}) => {
+const routine = async (s: S, key: string, routineKey: string, o: { cron?: string; slot?: Date; paused?: boolean; tools?: string[]; filter?: Selector; history?: boolean; granted?: boolean; body?: string; settings?: Record<string, unknown> } = {}) => {
   const agent = await s.w.agent(key);
   if (o.granted !== false) await s.grantRead(agent);
-  const template = JSON.stringify({ title: `routine ${key}`, ...(o.tools ? { tools: o.tools } : {}) });
+  const template = JSON.stringify({ title: `routine ${key}`, ...(o.body ? { body: o.body } : {}), ...(o.settings ? { settings: o.settings } : {}), ...(o.tools ? { tools: o.tools } : {}) });
   const sched = z.string().parse(
     (await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [s.w.ws, agent, template, o.cron ?? null, o.cron ? "UTC" : null, o.slot ?? new Date(8.64e15), routineKey.split(".")[0], routineKey, o.paused ?? false]))[0]?.id,
   );
@@ -1233,11 +1234,11 @@ const standing = async (s: S, r: Awaited<ReturnType<typeof routine>>) => {
   return TaskId.parse(await r.task());
 };
 // Another schedule line for a routine: the row a re-registration (or a rename) writes, with the same agent and title.
-const respawn = async (s: S, routineKey: string, agent: AgentId, title: string) =>
+const respawn = async (s: S, routineKey: string, agent: AgentId, title: string, extra: { body?: string; settings?: Record<string, unknown> } = {}) =>
   z.string().parse(
     (await s.w.q(
       "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, null, null, $4, $5, $6, false) returning id",
-      [s.w.ws, agent, JSON.stringify({ title }), new Date(8.64e15), routineKey.split(".")[0], routineKey],
+      [s.w.ws, agent, JSON.stringify({ title, ...extra }), new Date(8.64e15), routineKey.split(".")[0], routineKey],
     ))[0]?.id,
   );
 const reregister = (s: S, routineKey: string, agent: AgentId, schedule: string) => s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: routineKey, agent, filter, schedule }));
@@ -1459,6 +1460,69 @@ test("a routine registered again after its schedule row was retracted reuses the
     await s.w.core.pass();
     expect(await standingTasks(s)).toEqual([{ id: before }]);
   }));
+
+test("an event routine renders declared settings into its standing task and keeps adoption across setting changes and renames", () =>
+  run(async (s) => {
+    const body = "Greeting: ${settings.greeting}${settings.punctuation}";
+    const settings = { greeting: "hello", punctuation: "!" };
+    const stored = async (id: TaskId) => String((await s.w.q("select body from core.tasks where id = $1", [id]))[0]?.body);
+    const setGreeting = (value: string) => s.w.q("insert into core.settings (workspace_id, key, value) values ($1, 'greeting', $2) on conflict (workspace_id, key) do update set value = excluded.value", [s.w.ws, JSON.stringify(value)]);
+    await setGreeting("Hi");
+    const r = await routine(s, "biller", "billing.invoices", { body, settings });
+    const before = await standing(s, r);
+    expect(await stored(before)).toBe("Greeting: Hi!");
+    // A setting changed before a rename does not stop adoption: the stored body still fits the template, and the body refreshes.
+    await setGreeting("Howdy");
+    // The renamed routine carries the rendered task, not a second task from the template's raw text.
+    const renamed = await respawn(s, "billing.invoices-v2", r.agent, "routine biller", { body, settings });
+    await s.w.tx((x) => retractRoutineSubscriptions(x.tx, x.ws, "billing", ["billing.invoices-v2"]));
+    await reregister(s, "billing.invoices-v2", r.agent, renamed);
+    expect(await taskOf(s, "billing.invoices-v2")).toBe(before);
+    expect(await stored(before)).toBe("Greeting: Howdy!");
+    expect((await s.w.events("task.edited")).filter((e) => e.task_id === before)).toHaveLength(1);
+    // A retracted schedule and its subscription re-register on the same rendered task.
+    await s.w.q("delete from core.schedules where id = $1", [renamed]);
+    expect(await s.w.q("select 1 from core.subscriptions where routine = 'billing.invoices-v2'")).toEqual([]);
+    const again = await respawn(s, "billing.invoices-v2", r.agent, "routine biller", { body, settings });
+    await reregister(s, "billing.invoices-v2", r.agent, again);
+    expect(await taskOf(s, "billing.invoices-v2")).toBe(before);
+    // Once the saved value is gone, the next standing task uses the declared default.
+    await s.w.tx((w) => close(w, before, "cancelled", { kind: "system" }));
+    await s.w.q("delete from core.settings where workspace_id = $1 and key = 'greeting'", [s.w.ws]);
+    await s.send({ id: "i2", text: "another invoice" });
+    await s.w.core.pass();
+    const after = TaskId.parse(await taskOf(s, "billing.invoices-v2"));
+    expect(after).not.toBe(before);
+    expect(await stored(after)).toBe("Greeting: hello!");
+  }));
+
+test("a routine with the same title but a different body does not adopt another routine's standing task", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices", { body: "First body." });
+    const before = await standing(s, r);
+    // The module stamp proves only the module, so a different routine of the same module and title must still not take it.
+    await s.w.q("update core.tasks set created_by = created_by || '{\"module\": \"billing\"}'::jsonb where id = $1", [before]);
+    const other = await respawn(s, "billing.other", r.agent, "routine biller", { body: "Another body." });
+    await s.w.tx((x) => retractRoutineSubscriptions(x.tx, x.ws, "billing", ["billing.other"]));
+    await reregister(s, "billing.other", r.agent, other);
+    expect(await taskOf(s, "billing.other")).toBeNull();
+  }));
+
+test("every event routine description renders without time placeholders and never tells the agent to close its standing task", () => {
+  const modules = join(import.meta.dir, "../../modules");
+  const files = readdirSync(modules, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name === "manifest.yaml");
+  const eventRoutines = files.flatMap((e) => {
+    const file = join(e.parentPath, e.name);
+    const parsed = parseManifest(Bun.YAML.parse(readFileSync(file, "utf8")), "official");
+    if (!parsed.ok) throw new Error(`${file}: ${parsed.errors.join("; ")}`);
+    return Object.entries(parsed.manifest.routines ?? {}).filter(([, r]) => r.event).map(([key, r]) => ({ name: `${parsed.manifest.name}.${key}`, description: r.description }));
+  });
+  expect(eventRoutines.length).toBeGreaterThan(0);
+  expect(eventRoutines.flatMap((r) => [
+    ...(/\{\{(?:date|timestamp)\}\}/.test(r.description) ? [`${r.name}: time placeholder`] : []),
+    ...(/\btask_close\b|\bclose (?:this|the) task\b/i.test(r.description) ? [`${r.name}: close instruction`] : []),
+  ])).toEqual([]);
+});
 
 test("a routine whose title was split still adopts the standing task it filed", () =>
   run(async (s) => {
