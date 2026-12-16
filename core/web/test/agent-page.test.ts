@@ -292,6 +292,62 @@ describe("agent page", () => {
     expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: null, base: 7 }] });
   });
 
+  it("selects a connection's tools in bulk, saves only on Save, and discards back to what is held", async () => {
+    const tools = [
+      { name: "get_pr", class: "read" },
+      { name: "post_review", class: "write" },
+      { name: "delete_branch", class: "destructive" },
+    ];
+    let held = ["get_pr", "post_review"];
+    const grants = () => [{ id: "github", rev: 7, defaults: null, tools: tools.map((t) => ({ ...t, granted: held.includes(t.name) })) }];
+    const sent = stubKernel(agentRoutes((p, m, b) => {
+      if (p === "/api/agents/iris") return agentPage({ grants: grants() });
+      if (p === "/api/settings" && m === "POST") {
+        held = b.changes[0].value;
+        return { revision: "rev-1", rev: {} };
+      }
+      return undefined;
+    }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
+    await act(async () => (el.querySelector(".agp-grant summary, .agp-grant button") as HTMLElement).click());
+    const ticked = () => [...el.querySelectorAll<HTMLInputElement>(".agp-tools input[type=checkbox]")].filter((i) => i.checked).map((i) => i.closest("label")!.textContent!.trim());
+    const bulk = (label: string) => act(async () => button(el, label).click());
+    const save = async () => {
+      await act(async () => el.querySelector<HTMLButtonElement>(".agp-grant-actions .btn.primary")!.click());
+      await settle();
+    };
+
+    expect(ticked()).toEqual(["get_pr", "post_review"]);
+    await bulk("Read all");
+    expect(ticked()).toEqual(["get_pr"]);
+    expect(posts(sent, "/api/settings")).toHaveLength(0);
+    await save();
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: ["get_pr"], base: 7 }] });
+
+    await bulk("Write all");
+    expect(ticked()).toEqual(["post_review", "delete_branch"]);
+    expect(posts(sent, "/api/settings")).toHaveLength(1);
+    await save();
+    expect(posts(sent, "/api/settings")[1]!.body).toMatchObject({ changes: [{ value: ["delete_branch", "post_review"] }] });
+
+    await bulk("Read and Write all");
+    expect(ticked()).toEqual(["get_pr", "post_review", "delete_branch"]);
+    expect(posts(sent, "/api/settings")).toHaveLength(2);
+    await save();
+    expect(posts(sent, "/api/settings")[2]!.body).toMatchObject({ changes: [{ value: ["delete_branch", "get_pr", "post_review"] }] });
+
+    await bulk("Deselect all");
+    expect(ticked()).toEqual([]);
+    expect(posts(sent, "/api/settings")).toHaveLength(3);
+    await act(async () => button(el, "Discard").click());
+    expect(ticked()).toEqual(["get_pr", "post_review", "delete_branch"]);
+    expect(posts(sent, "/api/settings")).toHaveLength(3);
+    await bulk("Deselect all");
+    expect(ticked()).toEqual([]);
+    await save();
+    expect(posts(sent, "/api/settings")[3]!.body).toMatchObject({ changes: [{ value: [] }] });
+  });
+
 });
 
 describe("agent page: memory, the week, Pause and stop now", () => {

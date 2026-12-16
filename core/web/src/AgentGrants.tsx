@@ -25,6 +25,7 @@ function ConnectionGrant({ page, c, live }: { page: AgentPage; c: Grants; live: 
   // What the page now holds (after a save, an Undo or a change elsewhere) replaces the picks; a save is on the revision it showed.
   const shown = held.join(",");
   useEffect(() => setPicked(new Set(shown ? shown.split(",") : [])), [shown]);
+  const pick = (tools: Grants["tools"]) => setPicked(new Set(tools.map((t) => t.name)));
   const save = async () => {
     const subject: SettingSubject = { kind: "grant", agent: page.profile.id, connection: c.id };
     await live.save([{ subject, value: [...picked].sort(), base: c.rev }]);
@@ -38,6 +39,12 @@ function ConnectionGrant({ page, c, live }: { page: AgentPage; c: Grants; live: 
   return (
     <div className="agp-grant">
       <Disclosure summary={<>{c.id} <Tag tone="accent">{held.length} of {c.tools.length} tools</Tag></>}>
+        <div className="agp-grant-bulk">
+          <Button size="sm" variant="quiet" onClick={() => pick(c.tools.filter((t) => t.class === "read"))}>Read all</Button>
+          <Button size="sm" variant="quiet" onClick={() => pick(c.tools.filter((t) => t.class !== "read"))}>Write all</Button>
+          <Button size="sm" variant="quiet" onClick={() => pick(c.tools)}>Read and Write all</Button>
+          <Button size="sm" variant="quiet" onClick={() => setPicked(new Set())}>Deselect all</Button>
+        </div>
         <ul className="agp-tools">
           {c.tools.map((t) => (
             <li key={t.name}>
