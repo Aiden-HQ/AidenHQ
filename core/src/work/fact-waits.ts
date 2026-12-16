@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, Authority, TaskId, WorkspaceId, WriteId } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, WriteId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
@@ -100,7 +100,7 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
     },
     async writeFailed(tx, ws, write, o) {
       const { rows } = await tx.query(
-        `select t.id as task, t.number, w.connection, w.tool, w.authority, w.policy_id is not null as bound, g.name as agent, a.work_item
+        `select t.id as task, t.number, w.connection, w.tool, w.authority, w.policy_id is not null as bound, g.name as agent, a.work_item, w.attempt_id as attempt
          from core.writes w
          join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
          left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
@@ -109,7 +109,7 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
         [ws, write],
       );
       if (!rows[0]) return;
-      const r = z.object({ task: TaskId, number: z.coerce.number(), connection: z.string(), tool: z.string(), authority: Authority, bound: z.boolean(), agent: z.string().nullable(), work_item: z.string().nullable() }).parse(rows[0]);
+      const r = z.object({ task: TaskId, number: z.coerce.number(), connection: z.string(), tool: z.string(), authority: Authority, bound: z.boolean(), agent: z.string().nullable(), work_item: z.string().nullable(), attempt: AttemptId.nullable() }).parse(rows[0]);
       const tool = `${r.connection}.${r.tool}`;
       const agent = r.agent ?? "its agent";
       // A request policy withholds a vendor's words from everyone downstream of its run (`releaseResult`).
@@ -118,9 +118,9 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
       const why = `${tool} did not happen (nothing was sent) for ${agent.slice(0, 80)}: ${reason}`;
       const text = `Task #${r.number}: ${agent.slice(0, 80)}'s ${tool} did not happen (nothing was sent): ${reason}`;
       await tellRequester(at(tx, ws), r.task, "failure", {
-        key: `write-failed:${write}`,
+        key: `write-failed:${r.task}:${r.attempt ?? write}`,
         item: r.work_item ?? `write:${write}`,
-        title: "A delegated action failed",
+        title: `A delegated action failed: ${tool}`,
         body: { kind: "child.failed", child: r.task, number: r.number, why },
         notice: { kind: "alert", text },
         by: o.by,
