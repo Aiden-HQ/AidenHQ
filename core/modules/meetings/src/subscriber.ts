@@ -3,8 +3,9 @@
 // it files each publication's actions as tasks through the core's writer and settles the publication only once the core
 // shows every filing key, and it hands Nora the Drive files and source revisions that are due, claimed so a dead run's
 // claim expires and the rows come due again. Each event's row changes and effects commit under its position, so a retried
-// batch replays the first answer instead of acting on rows already claimed or backed off.
-import { dateIn, deliverBatch, deliverEach, EVENT_BUDGET_MS, isMap, type HostApi } from "@aidenhq/core-sdk";
+// batch replays the first answer instead of acting on rows already claimed or backed off. Each unit is bounded by the call's
+// deadline: a cut commits only the units that finished, returns their effects plus a continuation, and leaves the rest due.
+import { dateIn, deliverBatch, EVENT_BUDGET_MS, isMap, isPassCut, PassCut, passRead, passRoom, RetryAt, type HostApi } from "@aidenhq/core-sdk";
 import { inline, type Action } from "./extraction.ts";
 import { words } from "./text.ts";
 
@@ -33,6 +34,45 @@ const KINDS = new Set(["enqueue", "create_task", "emit"]);
 const stored = (effects: unknown): Effect[] =>
   Array.isArray(effects) ? effects.filter((o): o is Effect => isMap(o) && typeof o.kind === "string" && KINDS.has(o.kind)) : [];
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+const tag = (position: string, out: Out[]): Effect[] => out.map((o) => ({ position, ...o }));
+const receiptKey = (position: string) => `own|${position}`;
+const stageKey = (position: string) => `own|${position}|staged`;
+const claimPrefix = (position: string) => `own|${position}|`;
+
+/** A transaction in the work pass: its body commits only when it finishes with room left. If the room runs out while a read is
+ *  in flight, the pass stops waiting and the transaction rolls back rather than committing work the pass gave up on. */
+async function passTx<T>(ctx: HostApi, what: string, run: (q: Query) => Promise<T>, o: { reserve?: number } = {}): Promise<T> {
+  const room = ctx.call.deadline() - Date.now() - (o.reserve ?? 3_000);
+  if (room <= 0) throw new PassCut(what);
+  let cut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tx = ctx.db.tx(async ({ query }) => {
+    const out = await run(query);
+    if (cut) throw new PassCut(what);
+    return out;
+  });
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      cut = true;
+      reject(new PassCut(what));
+    }, room);
+  });
+  try {
+    return await Promise.race([tx, timeout]);
+  } catch (err) {
+    if (isPassCut(err)) void tx.catch(() => undefined);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Effects a completed unit commits are staged with its rows; the final write adds the continuation and moves them to the
+ *  event's complete receipt, so a pass cut or redelivered half-way resumes rather than replaying a partial answer. */
+const appendStaged = (q: Query, key: string, effects: Effect[]) =>
+  effects.length
+    ? q("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do update set effects = deliveries.effects || excluded.effects, at = now()", [key, JSON.stringify(effects)])
+    : Promise.resolve();
 
 // A meeting older than this at filing time files no tasks: backfilled notes of old meetings are history, not open loops.
 const MAX_FILING_AGE_DAYS = 14;
@@ -72,19 +112,19 @@ function teammateOf(who: string | null, roster: Teammate[]): Teammate | undefine
 }
 
 /** The install's enabled agents, from the core's team directory. */
-async function teamRoster(host: HostApi["host"]): Promise<Teammate[]> {
-  const raw = await host("agents.directory", { connections: [] });
+async function teamRoster(ctx: Pick<HostApi, "call">, host: HostApi["host"]): Promise<Teammate[]> {
+  const raw = await passRead(ctx, "reading the team directory", () => host("agents.directory", { connections: [] }));
   return (Array.isArray(raw) ? raw : []).flatMap((t) => (isMap(t) && t.enabled === true && typeof t.key === "string" && typeof t.name === "string" ? [{ key: t.key, name: t.name }] : []));
 }
 
 type Found = { key: string; open: boolean };
 /** The filing keys the core shows, any status, read back (never assumed). */
-async function found(host: HostApi["host"], keys: string[]): Promise<Map<string, Found>> {
+async function found(ctx: Pick<HostApi, "call">, host: HostApi["host"], keys: string[]): Promise<Map<string, Found>> {
   const out = new Map<string, Found>();
   let after: string | undefined;
   if (!keys.length) return out;
   do {
-    const r = await host("tasks.find", { keys, ...(after ? { after } : {}) });
+    const r = await passRead(ctx, "reading filed tasks", () => host("tasks.find", { keys, ...(after ? { after } : {}) }));
     const tasks = isMap(r) && Array.isArray(r.tasks) ? r.tasks : [];
     for (const t of tasks) {
       if (!isMap(t) || !Array.isArray(t.filings)) continue;
@@ -95,8 +135,8 @@ async function found(host: HostApi["host"], keys: string[]): Promise<Map<string,
   return out;
 }
 
-async function ownerSettings(host: HostApi["host"]): Promise<{ name?: string; timezone: string }> {
-  const got = await host("settings.read", { keys: ["timezone", "owner_name"] });
+async function ownerSettings(ctx: Pick<HostApi, "call">, host: HostApi["host"]): Promise<{ name?: string; timezone: string }> {
+  const got = await passRead(ctx, "reading the owner's settings", () => host("settings.read", { keys: ["timezone", "owner_name"] }));
   const at = (k: string) => (isMap(got) && isMap(got[k]) ? str(got[k].value) : undefined);
   const name = at("owner_name");
   return { ...(name ? { name } : {}), timezone: at("timezone") ?? "UTC" };
@@ -149,67 +189,216 @@ export function taskFor(a: Action, m: { id: string; title: string; start_at: str
 }
 
 const backoffMin = (fails: number): number => Math.min(2 ** fails, 60);
+type Pass = { position: string; stage: string; out: Effect[]; held: Set<string> };
 
-/** The publications owed their filing: files each missing action's task, settles one the core shows complete. */
-async function file(q: Query, host: HostApi["host"], out: Out[]): Promise<boolean> {
-  const { rows } = await q(
-    `select p.meeting_id, p.rev, p.actions, p.legacy, p.position, p.fails from publications p where p.filed_at is null and p.next_at <= now() and (p.claim is null or p.claim_until < now())
-     order by p.next_at, p.rev limit ${PASS_PUBLICATIONS} for update skip locked`,
-  );
-  if (!rows.length) return false;
-  const owner = await ownerSettings(host);
-  const roster = await teamRoster(host);
-  let more = false;
-  for (const r of rows) {
-    if (out.length >= PASS_EFFECTS) {
-      more = true;
-      break;
+async function releasePublication(ctx: HostApi, token: string): Promise<boolean> {
+  try {
+    await passTx(ctx, "releasing a publication claim", (q) => q("update publications set claim = null, claim_until = null where claim = $1", [token]), { reserve: 1_000 });
+    return true;
+  } catch (err) {
+    if (isPassCut(err)) return false;
+    throw err;
+  }
+}
+
+/** The publications owed their filing: claims a bounded page with skip-locked semantics, then reads the core and finalizes
+ *  each publication in its own bounded transaction, so no row lock is held across a host call. */
+async function file(ctx: HostApi, pass: Pass): Promise<boolean> {
+  const prefix = claimPrefix(pass.position);
+  const token = `${prefix}${crypto.randomUUID()}`;
+  pass.held.add(token);
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await passTx(ctx, "claiming due publications", async (q) => {
+      const claimed = await q(
+        `with due as (
+           select ctid, next_at, rev from publications
+           where filed_at is null and next_at <= now() and (claim is null or claim_until < now() or starts_with(claim, $2))
+           order by next_at, rev limit ${PASS_PUBLICATIONS}
+           for update skip locked
+         ), claimed as (
+           update publications p set claim = $1, claim_until = now() + interval '${LEASE}'
+           from due where p.ctid = due.ctid
+           returning p.meeting_id, p.rev, p.actions, p.legacy, p.position, p.fails, due.next_at as order_at, due.rev as order_rev
+         )
+         select meeting_id, rev, actions, legacy, position, fails from claimed order by order_at, order_rev`,
+        [token, prefix],
+      );
+      // Hold the staged row until this claim commits, so a pass finalization that started on a cut waits for the claims before releasing them.
+      if (claimed.rowCount) await q("select 1 from deliveries where position = $1 for update", [pass.stage]);
+      return claimed.rows;
+    });
+  } catch (err) {
+    if (isPassCut(err)) return true;
+    pass.held.delete(token);
+    throw err;
+  }
+  if (!rows.length) {
+    pass.held.delete(token);
+    return false;
+  }
+  try {
+    const owner = await ownerSettings(ctx, ctx.host);
+    const roster = await teamRoster(ctx, ctx.host);
+    for (const r of rows) {
+      if (pass.out.length >= PASS_EFFECTS || !passRoom(ctx)) return true;
+      const meetingId = String(r.meeting_id);
+      const where = [r.meeting_id, r.rev, token];
+      const { rows: ms } = await passRead(ctx, `reading the meeting for publication ${meetingId}`, () => ctx.db.query(
+        "select id, title, start_at, attendees, html_link, organized_by_owner, dated, deleted from meetings where id = $1",
+        [r.meeting_id],
+      ));
+      const m = ms[0];
+      const actions = Array.isArray(r.actions) ? fromJson<Action[]>(r.actions) : [];
+      const meeting = m && { id: String(m.id), title: String(m.title), start_at: m.start_at instanceof Date ? m.start_at.toISOString() : String(m.start_at), attendees: Array.isArray(m.attendees) ? fromJson<Attendee[]>(m.attendees) : [], ...(str(m.html_link) ? { html_link: str(m.html_link) } : {}), organized_by_owner: m.organized_by_owner === true, dated: m.dated !== false };
+      // A meeting that lost its last source is retired: its publication settles without filing anything.
+      const wanted = meeting && m?.deleted !== true ? actions.flatMap((a) => { const t = taskFor(a, meeting, owner, r.legacy === true, str(r.position) ?? null, roster); return t && t.kind === "create_task" ? [t] : []; }) : [];
+      const have = await found(ctx, ctx.host, wanted.map((t) => t.key));
+      const missing = wanted.filter((t) => !have.has(t.key));
+      const fails = Number(r.fails) || 0;
+      const effects = tag(pass.position, missing);
+      const committed = await passTx(ctx, `finalizing publication ${meetingId}`, async (q) => {
+        if (!missing.length) {
+          const settled = await q("update publications set filed_at = now(), next_at = null, fails = 0, claim = null, claim_until = null where meeting_id = $1 and rev = $2 and claim = $3", where);
+          return settled.rowCount > 0 ? [] : undefined;
+        }
+        // The next look reads the core back; a refused or lost effect is asked for again, backing off.
+        const backed = await q(
+          "update publications set fails = $4, next_at = now() + make_interval(mins => $5), claim = null, claim_until = null where meeting_id = $1 and rev = $2 and claim = $3 returning meeting_id",
+          [...where, fails + 1, backoffMin(fails)],
+        );
+        if (!backed.rowCount) return undefined;
+        await appendStaged(q, pass.stage, effects);
+        return effects;
+      });
+      if (committed === undefined) continue;
+      pass.out.push(...committed);
     }
-    const { rows: ms } = await q("select id, title, start_at, attendees, html_link, organized_by_owner, dated, deleted from meetings where id = $1", [r.meeting_id]);
-    const m = ms[0];
-    const actions = Array.isArray(r.actions) ? fromJson<Action[]>(r.actions) : [];
-    const meeting = m && { id: String(m.id), title: String(m.title), start_at: m.start_at instanceof Date ? m.start_at.toISOString() : String(m.start_at), attendees: Array.isArray(m.attendees) ? fromJson<Attendee[]>(m.attendees) : [], ...(str(m.html_link) ? { html_link: str(m.html_link) } : {}), organized_by_owner: m.organized_by_owner === true, dated: m.dated !== false };
-    // A meeting that lost its last source is retired: its publication settles without filing anything.
-    const wanted = meeting && m?.deleted !== true ? actions.flatMap((a) => { const t = taskFor(a, meeting, owner, r.legacy === true, str(r.position) ?? null, roster); return t && t.kind === "create_task" ? [t] : []; }) : [];
-    const have = await found(host, wanted.map((t) => t.key));
-    const missing = wanted.filter((t) => !have.has(t.key));
-    const fails = Number(r.fails) || 0;
-    if (!missing.length) {
-      await q("update publications set filed_at = now(), next_at = null, fails = 0, claim = null, claim_until = null where meeting_id = $1 and rev = $2", [r.meeting_id, r.rev]);
+    return false;
+  } catch (err) {
+    if (await releasePublication(ctx, token).catch(() => false)) pass.held.delete(token);
+    if (!isPassCut(err)) throw err;
+    return true;
+  }
+}
+
+/** Hands Nora the Drive files and source revisions that are due, claimed until the lease ends, in one bounded transaction with
+ *  the enqueue, so a cut rolls the claims back rather than leaving them held. */
+async function hand(ctx: HostApi, pass: Pass): Promise<boolean> {
+  if (!passRoom(ctx)) return true;
+  try {
+    const effects = await passTx(ctx, "claiming meetings files and sources", async (q) => {
+      const files = await q(
+        `update files set claim = $1, claim_until = now() + interval '${LEASE}', fails = fails + 1,
+           next_at = now() + make_interval(mins => least(power(2, least(fails + 1, 6))::int, 60))
+         where file_id in
+           (select file_id from files where next_at <= now() and (claim is null or claim_until < now())
+              and (read_revision is null or (listed_revision is not null and revision_newer(listed_revision, read_revision)))
+            order by next_at limit 25 for update skip locked) returning file_id`,
+        [pass.position],
+      );
+      const sources = await q(
+        `update sources set claim = $1, claim_until = now() + interval '${LEASE}' where id in
+           (select id from sources where status in ('pending', 'matched', 'unmatched', 'failed') and next_at <= now() and (claim is null or claim_until < now()) order by next_at limit 25 for update skip locked) returning id`,
+        [pass.position],
+      );
+      if (!files.rowCount && !sources.rowCount) return [];
+      const enqueued = tag(pass.position, [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "meetings.work", claim: pass.position, files: files.rowCount, sources: sources.rowCount, text: "Meet documents and sources wait for you. Follow your skill meeting-notes: call meetings_scan with this claim." } }]);
+      await appendStaged(q, pass.stage, enqueued);
+      return enqueued;
+    });
+    pass.out.push(...effects);
+    return false;
+  } catch (err) {
+    if (isPassCut(err)) return true;
+    throw err;
+  }
+}
+
+async function work(ctx: HostApi, position: string): Promise<Effect[]> {
+  const key = receiptKey(position);
+  const stage = stageKey(position);
+  let prior: unknown;
+  try {
+    const opened = await passTx(ctx, "opening the meetings pass receipt", async (q) => {
+      await q("insert into deliveries (position, effects) values ($1, '[]') on conflict (position) do nothing", [stage]);
+      // A final commit that was in flight during the open may have completed and deleted the stage: its answer wins.
+      const complete = (await q("select effects from deliveries where position = $1", [key])).rows[0];
+      if (complete) {
+        await q("delete from deliveries where position = $1", [stage]);
+        return { complete: true as const, effects: complete.effects };
+      }
+      return { complete: false as const, effects: (await q("select effects from deliveries where position = $1", [stage])).rows[0]?.effects };
+    });
+    if (opened.complete) return stored(opened.effects);
+    prior = opened.effects;
+  } catch (err) {
+    if (isPassCut(err)) throw new RetryAt("meetings: the pass ran out of room starting its work: it runs again shortly", Date.now() + 1_000);
+    throw err;
+  }
+  const out = stored(prior);
+  const held = new Set<string>();
+  const pass = { position, stage, out, held };
+  const fileMore = await file(ctx, pass);
+  const handed = out.some((e) => e.kind === "enqueue" && e.agent === AGENT && e.routine === ROUTINE);
+  const handMore = handed ? false : out.length >= PASS_EFFECTS || !passRoom(ctx) ? true : await hand(ctx, pass);
+  const more = fileMore || handMore;
+  try {
+    return await passTx(
+      ctx,
+      "storing the meetings pass answer",
+      async (q) => {
+        // A unit transaction still committing holds this row, so this wait sees its committed rows and staged effects together.
+        const staged = (await q("select effects from deliveries where position = $1 for update", [stage])).rows[0];
+        const effects = stored(staged?.effects);
+        if (more) effects.push({ position, kind: "emit", event: DUE, body: {} });
+        await q("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do update set effects = excluded.effects, at = now()", [key, JSON.stringify(effects)]);
+        if (held.size) await q("update publications set claim = null, claim_until = null where claim = any($1::text[])", [[...held]]);
+        await q("delete from deliveries where position = $1", [stage]);
+        return effects;
+      },
+      { reserve: 1_000 },
+    );
+  } catch (err) {
+    if (isPassCut(err)) throw new RetryAt("meetings: the pass ran out of room storing its answer: it runs again shortly", Date.now() + 1_000);
+    throw err;
+  }
+}
+
+/** One `own` work batch: each event's receipt is replayed as the first answer, and the wake event runs the bounded work pass,
+ *  its receipt committed with each unit so a cut returns the completed effects plus a continuation. */
+async function ownBatch(ctx: HostApi, events: Delivered[], wake: string): Promise<Effect[]> {
+  const start = Date.now();
+  let fresh = 0;
+  const out: Effect[] = [];
+  for (const e of events) {
+    const key = receiptKey(e.position);
+    let prior: Record<string, unknown> | undefined;
+    try {
+      prior = (await passRead(ctx, "reading meetings' delivery receipt", () => ctx.db.query("select effects from deliveries where position = $1", [key]))).rows[0];
+    } catch (err) {
+      if (isPassCut(err)) throw new RetryAt("meetings: the pass ran out of room reading its delivery receipt: it runs again shortly", Date.now() + 1_000);
+      throw err;
+    }
+    if (prior) {
+      out.push(...stored(prior.effects));
       continue;
     }
-    out.push(...missing);
-    // The next look reads the core back; a refused or lost effect is asked for again, backing off.
-    await q("update publications set fails = $3, next_at = now() + make_interval(mins => $4), claim = null where meeting_id = $1 and rev = $2", [r.meeting_id, r.rev, fails + 1, backoffMin(fails)]);
+    if (fresh > 0 && (Date.now() - start >= EVENT_BUDGET_MS || !passRoom(ctx))) {
+      throw new RetryAt(`${fresh} events handled in ${Date.now() - start} ms: the rest run in the next call`, Date.now());
+    }
+    fresh++;
+    if (e.position !== wake) {
+      try {
+        await passTx(ctx, "recording a meetings event", (q) => q("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [key, "[]"]), { reserve: 1_000 });
+      } catch (err) {
+        if (isPassCut(err)) throw new RetryAt("meetings: the pass ran out of room recording an event: it runs again shortly", Date.now() + 1_000);
+        throw err;
+      }
+      continue;
+    }
+    out.push(...(await work(ctx, e.position)));
   }
-  return more;
-}
-
-/** Hands Nora the Drive files and source revisions that are due, claimed until the lease ends. */
-async function hand(q: Query, position: string, out: Out[]): Promise<void> {
-  const files = await q(
-    `update files set claim = $1, claim_until = now() + interval '${LEASE}', fails = fails + 1,
-       next_at = now() + make_interval(mins => least(power(2, least(fails + 1, 6))::int, 60))
-     where file_id in
-       (select file_id from files where next_at <= now() and (claim is null or claim_until < now())
-          and (read_revision is null or (listed_revision is not null and revision_newer(listed_revision, read_revision)))
-        order by next_at limit 25 for update skip locked) returning file_id`,
-    [position],
-  );
-  const sources = await q(
-    `update sources set claim = $1, claim_until = now() + interval '${LEASE}' where id in
-       (select id from sources where status in ('pending', 'matched', 'unmatched', 'failed') and next_at <= now() and (claim is null or claim_until < now()) order by next_at limit 25 for update skip locked) returning id`,
-    [position],
-  );
-  if (!files.rowCount && !sources.rowCount) return;
-  out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "meetings.work", claim: position, files: files.rowCount, sources: sources.rowCount, text: "Meet documents and sources wait for you. Follow your skill meeting-notes: call meetings_scan with this claim." } });
-}
-
-async function work(q: Query, host: HostApi, position: string): Promise<Out[]> {
-  const out: Out[] = [];
-  const more = await file(q, host.host, out);
-  await hand(q, position, out);
-  if (more) out.push({ kind: "emit", event: DUE, body: {} });
   return out;
 }
 
@@ -262,17 +451,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   // One dispatcher pass a batch, at its first wake.
   const wake = events.find((e) => e.kind === DUE || e.kind === TICK)?.position;
-  const tag = (position: string, out: Out[]): Effect[] => out.map((o) => ({ position, ...o }));
-  if (handler === "own" && wake !== undefined) {
-    return deliverEach(
-      ctx,
-      events,
-      stored,
-      async (e, { query: q }) => tag(e.position, e.position === wake ? await work(q, ctx, e.position) : []),
-      EVENT_BUDGET_MS,
-      handler,
-    );
-  }
+  if (handler === "own" && wake !== undefined) return ownBatch(ctx, events, wake);
   return deliverBatch(
     ctx,
     events,
