@@ -169,6 +169,15 @@ test("a routine the caller's own module declares is edited there, not duplicated
   // A key the module does not declare is a new library routine.
   expect((await r.change({ kind: "routine_def", key: "improve", routine: { title: "Improve", description: "d" } })).kind).toBe("ok");
   expect(await r.manifest()).toMatchObject({ routines: { "ui-reviewer-improve": { agent: "ui-reviewer" } } });
+  // A bare key in the caller's own module does not take precedence over the prefixed routine that chose that module.
+  const collided = await libraryRig({
+    module: "design",
+    files: { "modules/design/manifest.yaml": DESIGN.replace("routines:\n", "routines:\n  improve_note: { title: Bare, agent: ui-reviewer, description: Bare, schedules: [{ schedule: '0 9 * * 1' }] }\n") },
+  });
+  expect((await collided.change(routine("Prefixed"))).kind).toBe("ok");
+  expect(await collided.manifest("design")).toMatchObject({
+    routines: { improve_note: { description: "Bare" }, "ui-reviewer-improve_note": { description: "Prefixed" } },
+  });
   // A module that lists a library skill is not held to the library's own skill folder when its routine is edited.
   const listed = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN.replace("agents:\n", "agent_skills:\n  ui-reviewer: [library.owner-taste]\nagents:\n") } });
   expect((await listed.change(routine("d"))).kind).toBe("ok");
