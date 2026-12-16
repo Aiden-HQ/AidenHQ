@@ -319,6 +319,8 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.equal(skillFindings("I could not read the target.", (p) => p), undefined, "anything else is no review");
   assert.deepEqual(skillFindings("a.js:2 — Important — Off by one.", (p) => p)?.findings.map((f) => f.severity), ["important"], "its words in any case");
   // The real low-effort shapes: tilde lines and ranges, parenthetical context, bold/bullet/prose intros, severity-first and file-only locations.
+  const scratchPrefix = "/tmp/review-scratch/repo/";
+  const scratchShape = "important /tmp/review-scratch/repo/core/src/sources/fleet-lists.ts:~150 — The `incomplete_sources` coverage condition...";
   const captured: { line: string; want: [string, string, number, number | undefined, string] }[] = [
     { line: "- core/src/loop/tools/fleet.ts:~112 — nit — Deadline path sets `after` only when `last !== undefined`...", want: ["nit", "core/src/loop/tools/fleet.ts", 112, undefined, "Deadline path sets `after` only when `last !== undefined`..."] },
     { line: "core/src/loop/tools/fleet.ts:~55-66 — important — The new `.passthrough()` keeps the `after` cursor on `unarmed`...", want: ["important", "core/src/loop/tools/fleet.ts", 55, 66, "The new `.passthrough()` keeps the `after` cursor on `unarmed`..."] },
@@ -328,10 +330,49 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
     { line: "**Findings**  - `core/src/loop/tools/fleet.ts` (`fleet_status` handler, `read()` no-waits path ...) — important — `after` ...", want: ["important", "core/src/loop/tools/fleet.ts", 1, undefined, "(`fleet_status` handler, `read()` no-waits path ...) `after` ..."] },
     { line: "important: core/src/loop/tools/task-ops.ts:~70-73 (`task_schedule`): the owner-only gate was dropped...", want: ["important", "core/src/loop/tools/task-ops.ts", 70, 73, "(`task_schedule`) the owner-only gate was dropped..."] },
     { line: "Findings for `33c7ad1..HEAD` (test files excluded). I read the full diff, with one pass for bugs only.  core/src/loop/tools/fleet.ts:~105 — nit — ...", want: ["nit", "core/src/loop/tools/fleet.ts", 105, undefined, "..."] },
+    // The reopened report's severity-first shapes: no colon, a dash, an absolute scratch path, plus range and pre_existing variants.
+    { line: "important core/src/sources/pass.ts (yield branch, ~line 479): the new `yieldMs` hold only fires when...", want: ["important", "core/src/sources/pass.ts", 1, undefined, "(yield branch, ~line 479) the new `yieldMs` hold only fires when..."] },
+    { line: "nit — core/src/sources/fleet-lists.ts:145 — the new `coverage` CTE joins...", want: ["nit", "core/src/sources/fleet-lists.ts", 145, undefined, "the new `coverage` CTE joins..."] },
+    { line: "important core/modules/ship/src/duties.ts:377 — `drainPaused` skips every PR...", want: ["important", "core/modules/ship/src/duties.ts", 377, undefined, "`drainPaused` skips every PR..."] },
+    { line: scratchShape, want: ["important", "/tmp/review-scratch/repo/core/src/sources/fleet-lists.ts", 150, undefined, "The `incomplete_sources` coverage condition..."] },
+    { line: "pre_existing — core/src/sources/fleet-lists.ts:~145-150 (`coverage` CTE): the old path...", want: ["pre_existing", "core/src/sources/fleet-lists.ts", 145, 150, "(`coverage` CTE) the old path..."] },
   ];
   for (const { line, want } of captured) {
     assert.deepEqual(skillFindings(line, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.end_line, f.why]), [want], `captured shape parses: ${line}`);
   }
+  assert.equal(skillFindings(scratchShape, (p) => p.startsWith(scratchPrefix) ? p.slice(scratchPrefix.length) : p)?.findings[0]?.path, "core/src/sources/fleet-lists.ts", "a scratch-prefixed absolute path maps repo-relative through rel");
+  assert.deepEqual(skillFindings("nit-handler.ts:12 — important — Wrong default.", (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "nit-handler.ts", 12, "Wrong default."]], "a hyphenated filename is not misread as severity-first");
+  const noSeverityShape = "1. `core/modules/ship/src/work.ts` (paused branch, `if (cfg.paused) return out.map(...)`): this early return now sits before `delete from due where repo = $1 and number = $2`...";
+  assert.equal(skillFindings(noSeverityShape, (p) => p), undefined, "a severity-less numbered location still fails closed");
+  const noSeverityBeside = skillFindings(`a.js:2 — important — Off by one.\n${noSeverityShape}`, (p) => p);
+  assert.deepEqual(noSeverityBeside?.findings.map((f) => [f.path, f.line]), [["a.js", 2]], "a severity-less numbered location is not invented as a finding");
+  assert.equal(noSeverityBeside?.incomplete, "1 unreadable finding in Claude Code's answer", "a severity-less numbered location beside a readable one marks the answer incomplete");
+  const noSeverityBullet = skillFindings("a.js:2 — important — Off by one.\n- `core/modules/ship/src/work.ts`: this early return...", (p) => p);
+  assert.equal(noSeverityBullet?.incomplete, "1 unreadable finding in Claude Code's answer", "a severity-less bulleted location beside a readable one marks the answer incomplete");
+  const dottedLabel = skillFindings("a.js:2 — important — Off by one.\n- Node.js: tests pass", (p) => p);
+  assert.equal(dottedLabel?.incomplete, undefined, "an ordinary dotted list label is not an unreadable finding");
+  const unbacktickedPathBullet = skillFindings("a.js:2 — important — Off by one.\n- src/config.ts: supplies the default", (p) => p);
+  assert.equal(unbacktickedPathBullet?.incomplete, "1 unreadable finding in Claude Code's answer", "a sibling-level path bullet after an inline finding stays unreadable");
+  const firstBodyBullet = skillFindings(["### `src/loop.ts:4` — important", "- src/config.ts: supplies the default", "It then ignores the override."].join("\n"), (p) => p);
+  assert.deepEqual(firstBodyBullet?.findings.map((f) => [f.path, f.why]), [["src/loop.ts", "- src/config.ts: supplies the default\nIt then ignores the override."]], "an unindented first bullet stays inside the finding body");
+  assert.equal(firstBodyBullet?.incomplete, undefined, "an explanatory first bullet is not an unreadable finding");
+  const laterBodyBullet = skillFindings(["### `src/loop.ts:4` — important", "It fails when the config is absent.", "- src/config.ts: supplies the default"].join("\n"), (p) => p);
+  assert.deepEqual(laterBodyBullet?.findings.map((f) => [f.path, f.why]), [["src/loop.ts", "It fails when the config is absent.\n- src/config.ts: supplies the default"]], "an unindented later bullet stays inside the finding body");
+  const headingSibling = skillFindings(["### `src/loop.ts:4` — important", "First finding body.", "- `src/config.ts`: second finding body."].join("\n"), (p) => p);
+  assert.deepEqual(headingSibling?.findings.map((f) => [f.path, f.why]), [["src/loop.ts", "First finding body."]], "an explicit sibling finding ends the heading finding body");
+  assert.equal(headingSibling?.incomplete, "1 unreadable finding in Claude Code's answer", "an explicit severity-less sibling after a heading finding is still marked incomplete");
+  const explanation = skillFindings(["### `src/loop.ts:4` — important", "  - `src/other.ts` (context): this explains it."].join("\n"), (p) => p);
+  assert.deepEqual(explanation?.findings.map((f) => [f.path, f.line, f.why]), [["src/loop.ts", 4, "- `src/other.ts` (context): this explains it."]], "an indented bullet inside an explanation stays in the finding body");
+  assert.equal(explanation?.incomplete, undefined, "an indented explanation bullet is never counted as an unreadable finding");
+  const inlineExplanation = skillFindings("src/loop.ts:4 — important — Off by one.\n  - `src/config.ts`: this sets the default.", (p) => p);
+  assert.equal(inlineExplanation?.incomplete, undefined, "an indented explanatory bullet after an inline finding is not unreadable");
+  const codeBullet = skillFindings("src/loop.ts:4 — important — Off by one.\n- `getValue()`: returns undefined", (p) => p);
+  assert.equal(codeBullet?.incomplete, undefined, "a bulleted code explanation is not a located finding");
+  const bodyMalformed = skillFindings(["### `src/loop.ts:4` — nit", "Some explanation.", "b.js:4 — important —"].join("\n"), (p) => p);
+  assert.deepEqual(bodyMalformed?.findings.map((f) => [f.path, f.line]), [["src/loop.ts", 4]], "a malformed finding ends the body of the finding above it");
+  assert.equal(bodyMalformed?.incomplete, "1 unreadable finding in Claude Code's answer", "a malformed finding inside a body is marked incomplete");
+  assert.equal(skillFindings("Important note: all tests passed", (p) => p), undefined, "prose starting with a severity word is not a finding");
+  assert.equal(skillFindings("a.js:2 — important — Off by one.\nImportant note: all tests passed", (p) => p)?.incomplete, undefined, "prose starting with a severity word does not mark an answer incomplete");
   assert.deepEqual(skillFindings("src/range.ts:55-66 — important — Both ends matter.", (p) => p)?.findings.map((f) => [f.path, f.line, f.end_line]), [["src/range.ts", 55, 66]], "a colon range maps its start and end");
   assert.deepEqual(skillFindings("src/range.ts:66-55 — nit — Backwards range.", (p) => p)?.findings.map((f) => [f.line, f.end_line]), [[66, undefined]], "a reversed range is not a real range");
   assert.deepEqual(skillFindings("- Makefile — nit — Update the target.", (p) => p)?.findings.map((f) => [f.path, f.line]), [["Makefile", 1]], "an extensionless file-only location defaults to line 1");
