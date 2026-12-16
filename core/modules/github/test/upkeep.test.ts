@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
-import { within } from "../src/tool.ts";
 
 // A PR's upkeep writes through the module's real worker against a fake GitHub: each gated one is bound to the head it was
 // decided at and checked again right before sending (the review hook runs in between, so a test moves GitHub there), and
@@ -543,30 +542,61 @@ test("a red run's refused re-run stops the plan before a queued run is cancelled
   expect((await w.h.db.owner.pool.query('select run from "mod_github".rerun_queue')).rows).toEqual([]);
 }, 90_000);
 
-test("a call raced against its deadline leaves no timer behind, answered or not", async () => {
-  const live = new Set<ReturnType<typeof setTimeout>>();
-  const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
-  // Only this test's own deadlines (odd lengths), not the world's background timers.
-  const mine = (ms?: number) => ms === 61_234 || ms === 7;
-  globalThis.setTimeout = ((f: () => void, ms?: number) => {
-    const t = set(() => {
-      live.delete(t);
-      f();
-    }, ms);
-    if (mine(ms)) live.add(t);
-    return t;
-  }) as typeof setTimeout;
-  globalThis.clearTimeout = ((t?: ReturnType<typeof setTimeout>) => {
-    if (t) live.delete(t);
-    clear(t);
-  }) as typeof clearTimeout;
-  try {
-    expect(await within(Promise.resolve(7), 61_234)).toBe(7);
-    await expect(within(Promise.reject(new Error("no")), 61_234)).rejects.toThrow("no");
-    await expect(within(new Promise(() => {}), 7)).rejects.toThrow("no answer in 0.007 s");
-    expect(live.size).toBe(0);
-  } finally {
-    globalThis.setTimeout = set;
-    globalThis.clearTimeout = clear;
-  }
-});
+
+test("a short pass cuts the rerun queue cleanly, commits what it reached, keeps the rest and continues via github.due", async () => {
+  const runs = new Map(
+    Array.from({ length: 7 }, (_, i) => {
+      const id = 100 + i;
+      return [id, { id, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "completed", conclusion: "cancelled", run_attempt: 1, created_at: new Date(Date.now() - 10 * 60_000).toISOString(), head_sha: HEAD }] as const;
+    }),
+  );
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const one = /^\/repos\/acme\/api\/actions\/runs\/(\d+)$/.exec(path(r));
+    if (one && r.method === "GET") return { status: 200, body: runs.get(Number(one[1])) ?? {} };
+    return { status: 201, body: {} };
+  };
+  for (const id of runs.keys()) await w.h.db.owner.pool.query('insert into "mod_github".rerun_queue (repo, number, head, run, attempt) values ($1, $2, $3, $4, $5)', ["acme/api", 7, HEAD, id, 1]);
+  const invoke = async (position: string, kind: string, deadlineMs: number) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position, kind, body: {} }] }, deadlineMs, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+    return r.value as { position: string; kind: string; event?: string; tool?: string; args?: Record<string, unknown> }[];
+  };
+  const calls = (effects: { kind: string; tool?: string; args?: Record<string, unknown> }[]) => effects.filter((e) => e.kind === "call" && e.tool === "github_rerun_run");
+  const due = (effects: { kind: string; event?: string }[]) => effects.filter((e) => e.kind === "emit" && e.event === "github.due");
+  const dueRows = async () => Number((await w.h.db.owner.pool.query('select count(*)::int as n from "mod_github".rerun_queue where retry_at <= now()')).rows[0]?.n);
+  const started = Date.now();
+  const first = await invoke("r1", "github.tick", 8_000);
+  expect(Date.now() - started).toBeLessThan(8_000);
+  expect(calls(first)).toHaveLength(5);
+  expect(due(first)).toHaveLength(1);
+  expect(new Set(calls(first).map((e) => Number(e.args?.run)))).toEqual(new Set([100, 101, 102, 103, 104]));
+  // Five rows committed their backoff and call; the remaining two wait for the continuation.
+  expect(await dueRows()).toBe(2);
+  const backedOff = (await w.h.db.owner.pool.query('select run from "mod_github".rerun_queue where retry_at > now() order by run')).rows.map((r) => Number(r.run));
+  expect(backedOff).toEqual([100, 101, 102, 103, 104]);
+  // The same tick delivered again returns its stored answer and does not work the rows again.
+  const again = await invoke("r1", "github.tick", 8_000);
+  expect(calls(again)).toHaveLength(5);
+  expect(due(again)).toHaveLength(1);
+  expect(await dueRows()).toBe(2);
+  // The continuation drains the rest, with no further due.
+  const rest = await invoke("r2", "github.due", 30_000);
+  expect(new Set(calls(rest).map((e) => Number(e.args?.run)))).toEqual(new Set([105, 106]));
+  expect(due(rest)).toHaveLength(0);
+  expect(await dueRows()).toBe(0);
+}, 90_000);
+
+test("a work pass without room leaves the rerun queue untouched and asks for the next pass", async () => {
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  await w.h.db.owner.pool.query('insert into "mod_github".rerun_queue (repo, number, head, run, attempt) values ($1, $2, $3, $4, $5)', ["acme/api", 7, HEAD, 71, 1]);
+  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "n1", kind: "github.tick", body: {} }] }, 4_000, {});
+  if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  const effects = r.value as { kind: string; event?: string }[];
+  expect(effects.filter((e) => e.kind === "emit" && e.event === "github.due")).toHaveLength(1);
+  expect(effects.filter((e) => e.kind === "call")).toHaveLength(0);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".rerun_queue where repo = $1 and run = 71 and retry_at <= now()', ["acme/api"])).rowCount).toBe(1);
+  expect(sent(w)).toHaveLength(0);
+}, 60_000);

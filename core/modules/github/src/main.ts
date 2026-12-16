@@ -1,5 +1,5 @@
 import { defineModule, isMap, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
-import { churnTick, flowReads, queueMerges } from "./churn-pass.ts";
+import { flowReads } from "./churn-pass.ts";
 import { approveWrites } from "./approve.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
 import { canonicalArgs, client, GITHUB, Refused, type Api } from "./client.ts";
@@ -15,8 +15,9 @@ import { shareReads, shareWrites } from "./share.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
-import { reconcileRerunQueue, recordRerunQueued, rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
-import { DUE, onProblems, problemCalls, problemsOwed } from "./upgrade.ts";
+import { reconcileRerunQueue, recordRerunQueued, upkeepReads, upkeepWrites } from "./upkeep.ts";
+import { DUE, onProblems } from "./upgrade.ts";
+import { handleWork } from "./work-pass.ts";
 import { armedFor, onDeploy, onWait, waitReads } from "./waits.ts";
 import { linkedState } from "./linked.ts";
 import { appSetup } from "./app-setup.ts";
@@ -82,19 +83,18 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
         // `on_deploy` hears the kernel's own events: a settled deploy, and a problem its check after an update found (upgrade.ts).
         if (rest === "github.on_deploy") return [...(await onDeploy(input, ctx)), ...(await onProblems(input, ctx))];
         if (rest !== "github.on_wait") throw new Error(`github has no subscriber ${rest}`);
-        const events = z.object({ events: z.array(z.unknown()) }).parse(input).events;
-        // The merges among them are only queued for churn here; the tick counts them (churn-pass.ts), off the waits' path.
-        await queueMerges(events, ctx);
-        const out = await onWait(input, ctx);
-        // A tick counts a few merges within a short budget (churn-pass.ts), after the waits' own work; a queue behind a busy feed would never drain if ticks were skipped.
-        const tick = events.map((e) => z.object({ kind: z.literal("github.tick"), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
-        if (tick) await churnTick(ctx);
-        // The work pass: `github.due` (a recorded upgrade problem, upgrade.ts) or the tick, whichever comes first in the batch.
-        const pass = events.map((e) => z.object({ kind: z.literal(DUE), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
-        // Runs `pr_rerun` cancelled for a job stuck queued are re-run as calls of the module's own (upkeep.ts `rerunTick`).
-        // The problems are filed at `github.due`'s own position, apart from a tick's re-runs (a retry must not shift whose key is whose); a tick only asks for that pass.
-        const problems = pass ? await problemCalls(ctx, pass.position) : tick ? await problemsOwed(ctx, tick.position) : [];
-        return [...out, ...problems, ...(tick ? await rerunTick(ctxOf(ctx), tick.position) : [])];
+        const raw = z.object({ events: z.array(z.unknown()) }).parse(input).events;
+        // Feed events and call outcomes are database work only (the waits, the merges queued for churn, an outcome); ticks and
+        // `github.due` run the bounded work pass, which commits as it goes and asks for `github.due` when work remains.
+        const db: unknown[] = [];
+        const work: { position: string; kind: string }[] = [];
+        for (const v of raw) {
+          const e = z.object({ position: z.string(), kind: z.string() }).loose().safeParse(v);
+          if (e.success && (e.data.kind === "github.tick" || e.data.kind === DUE)) work.push({ position: e.data.position, kind: e.data.kind });
+          else db.push(v);
+        }
+        const out = db.length ? await onWait({ events: db }, ctx) : [];
+        return [...out, ...(work.length ? await handleWork(ctx, work) : [])];
       },
       codehost: (rest, input, ctx) => {
         if (rest === "published") return recordPublication(input, ctx);

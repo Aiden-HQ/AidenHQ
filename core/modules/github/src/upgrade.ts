@@ -5,7 +5,7 @@ import { z, type HostApi } from "@aidenhq/core-sdk";
 // 2026-12-09, whatever github_product_repo names), made as this module's own write, so the tool's scrub, fingerprint dedupe and
 // comment-on-the-existing-issue all hold. The kernel built every word from a closed vocabulary; this only maps the fields.
 // `ref` is the fingerprint: the kernel reads the call's outcome to tell the owner of a report nobody could file.
-// The event handler (`onProblems`) only records each problem; the work pass (`problemCalls`, the tick or `github.due`) files it.
+// The event handler (`onProblems`) only records each problem; the work pass (`problemCalls`, on `github.due`) files it, and the tick asks for a due pass when one is owed.
 
 // The subscription reads retained history (for `deploy.settled`): a problem older than the kernel's one-day check, read again
 // when the module is turned back on, is not filed twice.
@@ -20,6 +20,7 @@ const Problem = z.object({
 type Call = { position: string; kind: "call"; connection: "github"; tool: "github_product_issue"; args: unknown; ref: string };
 export type Wake = { position: string; kind: "emit"; event: string; body: Record<string, never> };
 export const DUE = "github.due";
+type Query = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
 
 /** Records each fresh problem among the delivered events; says the work pass is owed when one is new. */
 export async function onProblems(input: unknown, ctx: HostApi, now = Date.now()): Promise<Wake[]> {
@@ -35,11 +36,11 @@ export async function onProblems(input: unknown, ctx: HostApi, now = Date.now())
   return out;
 }
 
-/** The work pass: each recorded problem as its call, at the pass's `position`. */
-export async function problemCalls(ctx: HostApi, position: string): Promise<Call[]> {
-  await ctx.db.query("delete from upgrade_problems where at < now() - interval '7 days'");
+/** The work pass: each recorded problem as its call, at the pass's `position`, inside the pass's transaction. */
+export async function problemCalls(q: Query, position: string): Promise<Call[]> {
+  await q("delete from upgrade_problems where at < now() - interval '7 days'");
   // One row per fingerprint per pass: an outcome names only its ref and this pass, so two same-fingerprint rows in one pass could not be told apart.
-  const { rows } = await ctx.db.query(
+  const { rows } = await q(
     `select position, fingerprint, args
        from (
          select position, fingerprint, args, row_number() over (partition by fingerprint order by (sent = $1) desc nulls last, position::bigint) as n
@@ -51,14 +52,13 @@ export async function problemCalls(ctx: HostApi, position: string): Promise<Call
       limit 50`,
     [position],
   );
-  if (rows.length) await ctx.db.query("update upgrade_problems set sent = $1 where position = any($2::text[]) and sent is null", [position, rows.map((r) => String(r.position))]);
+  if (rows.length) await q("update upgrade_problems set sent = $1 where position = any($2::text[]) and sent is null", [position, rows.map((r) => String(r.position))]);
   return rows.map((r) => ({ position, kind: "call", connection: "github", tool: "github_product_issue", ref: String(r.fingerprint), args: r.args }));
 }
 
-/** The tick's ask for the work pass when a problem is still unsent (the wake it was recorded with was lost). */
-export async function problemsOwed(ctx: HostApi, position: string): Promise<Wake[]> {
-  const owed = await ctx.db.query(`select 1 from upgrade_problems where ${RETRY_DUE} limit 1`);
-  return owed.rowCount ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+/** Whether a problem is still unsent (the wake it was recorded with was lost, or a pass stopped before filing it). */
+export async function problemsOwed(q: Query): Promise<boolean> {
+  return (await q(`select 1 from upgrade_problems where ${RETRY_DUE} limit 1`)).rowCount > 0;
 }
 
 const Outcome = z.object({

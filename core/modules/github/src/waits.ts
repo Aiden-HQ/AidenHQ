@@ -1,6 +1,7 @@
 import { deliverBatch, z, type HostApi } from "@aidenhq/core-sdk";
 import { parseRef, ref, Refused, splitRepo, type GitHub } from "./client.ts";
 import { feedWatches } from "./source-op.ts";
+import { queueMerges } from "./churn-pass.ts";
 import { read, type Ctx, type Read } from "./tool.ts";
 import { onProblemOutcome } from "./upgrade.ts";
 
@@ -198,6 +199,8 @@ async function wakeFlipped(q: Query, position: string, repo: string, flipped: Re
  * them; a push of the default branch (the feed's, which lists its commits) ends the commit waits on any commit it brought. */
 export function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
   return deliverBatch(ctx, eventsOf(input, Ev), stored, async (e, { query: q }) => {
+    // A merge among the feed's events is queued for the churn pass in the same transaction and receipt as the waits' own work.
+    await queueMerges([e], q);
     if (e.kind === "call.outcome") {
       await onProblemOutcome(q, e.body);
       return [];

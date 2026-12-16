@@ -108,7 +108,7 @@ connections:
         - branch_sweep
         - github_product_issue_status
         - github_wait
-        # Flow's churn of one merged PR, called by the module's own tick (src/churn-pass.ts).
+        # Flow's churn of one merged PR, called by the module's own work pass (src/churn-pass.ts).
         - flow_churn_merge
         # Flow's code-churn section, which the Board declares below as a `board.reads`.
         - flow_churn_stats
@@ -144,7 +144,7 @@ connections:
         - branch_delete
         - pr_update_branch
         - pr_rerun
-        # A run `pr_rerun` cancelled for a job stuck queued, re-run by the module's tick once GitHub finished cancelling it.
+        # A run `pr_rerun` cancelled for a job stuck queued, re-run by the module's work pass once GitHub finished cancelling it.
         - github_rerun_run
         - github_issue_comment
         - github_issue_create
@@ -159,7 +159,7 @@ connections:
         - github_issue_state
         - github_issue_verdict
       named:
-        # The run `pr_rerun` cancelled, read by the tick before it re-runs it (src/upkeep.ts `rerunTick`).
+        # The run `pr_rerun` cancelled, read by the work pass before it re-runs it (src/upkeep.ts `rerunWork`).
         - github_rerun_state
         - github_maintained_repos
         - github_issue_list
@@ -361,7 +361,7 @@ connections:
             /expected_head_sha: ["[0-9a-f]{40}"]
       pr_rerun:
         recheck: true
-        none: re-runs the failed jobs of a pull request's red Actions runs and its wedged jobs, and cancels a run whose job stayed queued (the module's tick re-runs it at the same head once GitHub finished cancelling it); it carries no text
+        none: re-runs the failed jobs of a pull request's red Actions runs and its wedged jobs, and cancels a run whose job stayed queued (the module's work pass re-runs it at the same head once GitHub finished cancelling it); it carries no text
         verify:
           format: json
           routes:
@@ -770,10 +770,10 @@ connections:
         - search_users
       write: []
       destructive: []
-# The module's tick works the queue of merged PRs waiting to be counted for Flow's churn (src/churn-pass.ts) and re-runs the PR runs
-# `pr_rerun` cancelled for a stuck queued job once GitHub finished cancelling them (src/upkeep.ts `rerunTick`); its subscriber reads
-# GitHub through the `flow-churn` identity (no task is ever filed for it) for those, and files the kernel's upgrade problems
-# (src/upgrade.ts) as product bugs with it.
+# The module's work pass works the queue of merged PRs waiting to be counted for Flow's churn (src/churn-pass.ts), re-runs the PR runs
+# `pr_rerun` cancelled for a stuck queued job once GitHub finished cancelling them (src/upkeep.ts `rerunWork`), and files the kernel's
+# upgrade problems (src/upgrade.ts) as product bugs; its subscriber reads GitHub through the `flow-churn` identity (no task is ever
+# filed for it). A pass that leaves work continues on `github.due`.
 # Flow's code-churn section: the Board shows what this read answers beside the journeys.
 contributes:
   board.reads?:
@@ -810,7 +810,7 @@ prompts:
 # a problem the kernel's check found after an update (`upgrade.problem`) is recorded (database only) and filed as a product bug by the work pass.
 subscribes:
   github:
-    # The feed's events (database only: the waits, and the merges queued for churn), the work pass (`github.tick`: churn counts, re-runs; `github.due`: an upgrade problem to file), and how this module's own calls ended.
+    # The feed's events (database only: the waits, and the merges queued for churn), the work pass (`github.tick`: churn counts, re-runs; `github.due`: an upgrade problem to file or unfinished work to continue), and how this module's own calls ended.
     handler: on_wait
     filter:
       kind: [pull_request.closed, issues.closed, codehost.pr_changed, push, github.tick, github.due, call.outcome]

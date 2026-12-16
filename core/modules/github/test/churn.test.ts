@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { churn, diffOf } from "../src/churn.ts";
+import { churn, DEFAULT_CHURN_EXCLUDE, diffOf } from "../src/churn.ts";
 import { flowChurnPort } from "../../../src/board/contributions.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
@@ -192,3 +192,88 @@ test("Flow's churn section is what the module's flow_churn_stats read answers, f
   for (const by of ["o/r#8", "o/r#9", "o/r#10"]) await put("rewritten", "o/r#7", by, 20, 10, 3);
   expect(await port.churn(w.h.ws)).toEqual({ added: 102, rewritten: 60, share30d: 0.6, hotLines: 60 });
 }, 120_000);
+
+
+test("a short pass cuts the churn recount cleanly, keeps the queue row and continues via github.due with the exact counts", async () => {
+  g = await pool("bare");
+  const w = g;
+  const now = Date.now();
+  const DAY = 86_400_000;
+  const prs: { number: number; merged_at: string; diff: string; pr: string }[] = [];
+  for (let i = 1; i <= 24; i++) {
+    const merged_at = new Date(now - (30 - i) * DAY).toISOString();
+    const line = `const v${i} = compute(${i});`;
+    const prev = `const v${i - 1} = compute(${i - 1});`;
+    const diff = diffOf([file("a.ts", i === 1 ? `@@ -0,0 +1,1 @@\n+${line}` : patch(1, [prev], [line]), i === 1 ? "added" : "modified")]);
+    prs.push({ number: i, merged_at, diff, pr: `acme/api#${i}` });
+  }
+  const last_at = new Date(now - DAY).toISOString();
+  const lastDiff = diffOf([file("a.ts", patch(1, ["const v24 = compute(24);"], ["const v25 = compute(25);"]))]);
+  for (const p of prs) await w.h.db.owner.pool.query('insert into "mod_github".churn_prs (repo, number, merged_at, diff) values ($1, $2, $3, $4)', ["acme/api", p.number, p.merged_at, p.diff]);
+  // An old complete row stays untouched while the recount is partial, and is replaced only when the snapshot publishes.
+  await w.h.db.owner.pool.query(`insert into "mod_github".churn_counts (key, kind, pr, by_pr, lines, days, merged_at) values ('added:acme/api#1', 'added', 'acme/api#1', null, 999, null, now())`);
+  const sha = "e".repeat(40);
+  w.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0] ?? "";
+    if (path === "/repos/acme/api/pulls/25") return { status: 200, body: { merged_at: last_at, merge_commit_sha: sha, base: { ref: "main", repo: { default_branch: "main" } } } };
+    if (path === `/repos/acme/api/commits/${sha}`) return { status: 200, body: { files: [file("a.ts", patch(1, ["const v24 = compute(24);"], ["const v25 = compute(25);"]))] } };
+    return { status: 404, body: {} };
+  };
+  const deliver = async (position: string, events: { kind: string; body: unknown }[], deadlineMs: number) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: events.map((e, i) => ({ position: `${position}.${i}`, ...e })) }, deadlineMs, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+    return r.value as { position: string; kind: string; event?: string; tool?: string }[];
+  };
+  const dueCount = (effects: { kind: string; event?: string }[]) => effects.filter((e) => e.kind === "emit" && e.event === "github.due").length;
+  const merged = { kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 25, merged: true } } };
+  const tick = { kind: "github.tick", body: { name: "churn", slot: "c1" } };
+  const started = Date.now();
+  const first = await deliver("c1", [merged, tick], 8_000);
+  expect(Date.now() - started).toBeLessThan(8_000);
+  expect(dueCount(first)).toBe(1);
+  // Some of the snapshot's PRs committed; the queue row, the job cursor and the old published counts stay until the last one.
+  const job = (await w.h.db.owner.pool.query('select cursor_seq from "mod_github".churn_recount where repo = $1', ["acme/api"])).rows[0];
+  expect(Number(job?.cursor_seq)).toBeGreaterThan(0);
+  expect(Number(job?.cursor_seq)).toBeLessThan(25);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_queue where repo = $1 and number = 25', ["acme/api"])).rowCount).toBe(1);
+  expect((await w.h.db.owner.pool.query('select lines from "mod_github".churn_counts where key = $1', ["added:acme/api#1"])).rows).toEqual([{ lines: 999 }]);
+  expect(Number((await w.h.db.owner.pool.query('select count(*)::int as n from "mod_github".churn_stage')).rows[0]?.n)).toBeGreaterThan(0);
+  // The same batch delivered again replays its answer and advances nothing.
+  const again = await deliver("c1", [merged, tick], 8_000);
+  expect(dueCount(again)).toBe(1);
+  expect((await w.h.db.owner.pool.query('select cursor_seq from "mod_github".churn_recount where repo = $1', ["acme/api"])).rows).toEqual([{ cursor_seq: job?.cursor_seq }]);
+  // Each continuation finishes what remains; the final pass publishes the counts and deletes the queue row.
+  let effects = first;
+  for (let pass = 0; dueCount(effects) > 0; pass++) {
+    if (pass > 5) throw new Error("the churn recount did not finish");
+    effects = await deliver(`c2x${pass}`, [{ kind: "github.due", body: {} }], 30_000);
+  }
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_queue')).rowCount).toBe(0);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_recount')).rowCount).toBe(0);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_stage')).rowCount).toBe(0);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_files')).rowCount).toBe(0);
+  const all = [...prs, { number: 25, merged_at: last_at, diff: lastDiff, pr: "acme/api#25" }];
+  const expected = churn(all.map((p) => ({ pr: p.pr, mergedAt: p.merged_at, diff: p.diff })), { windowDays: 30, exclude: DEFAULT_CHURN_EXCLUDE });
+  const at = new Map(all.map((p) => [p.pr, new Date(p.merged_at).toISOString()]));
+  const want = [
+    ...Object.entries(expected.added).flatMap(([pr, lines]) => (lines && at.has(pr) ? [{ key: `added:${pr}`, kind: "added", pr, by_pr: null, lines, days: null, merged_at: at.get(pr) }] : [])),
+    ...expected.rewritten.flatMap((r) => (at.has(r.by_pr) ? [{ key: `rewritten:${r.pr}:${r.by_pr}`, kind: "rewritten", pr: r.pr, by_pr: r.by_pr, lines: r.lines, days: r.days, merged_at: at.get(r.by_pr) }] : [])),
+  ].sort((a, b) => a.key.localeCompare(b.key));
+  const got = (await w.h.db.owner.pool.query('select key, kind, pr, by_pr, lines, days, merged_at from "mod_github".churn_counts order by key')).rows
+    .map((r) => ({ ...r, merged_at: (r.merged_at instanceof Date ? r.merged_at : new Date(String(r.merged_at))).toISOString() }))
+    .sort((a, b) => String(a.key).localeCompare(String(b.key)));
+  expect(got).toEqual(want);
+}, 120_000);
+
+test("a work pass without room leaves the churn queue untouched and asks for the next pass", async () => {
+  g = await pool("bare");
+  const w = g;
+  await w.h.db.owner.pool.query('insert into "mod_github".churn_queue (repo, number) values ($1, $2)', ["acme/api", 7]);
+  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "n1", kind: "github.tick", body: { name: "churn", slot: "n1" } }] }, 4_000, {});
+  if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  const effects = r.value as { kind: string; event?: string }[];
+  expect(effects.filter((e) => e.kind === "emit" && e.event === "github.due")).toHaveLength(1);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_queue where repo = $1 and number = 7', ["acme/api"])).rowCount).toBe(1);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_recount')).rowCount).toBe(0);
+  expect(w.vendor.seen.filter((x) => x.path.includes("/pulls/7"))).toHaveLength(0);
+}, 60_000);
