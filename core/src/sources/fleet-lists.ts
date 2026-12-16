@@ -31,21 +31,26 @@ const Source = z.object({
   overdue_since: z.date().nullable(), connected: z.boolean(),
 });
 
-// A scope whose passes finish but read fewer records than the source held (its last two finished passes, both measured, `fetched < total`):
-// records are being missed. A pass that ends with more to read is not a cut here (the scope walks on at once), so only the shortfall lists
-// a scope. `latest_*` say what its newest pass was (`detail` is the writer's own words and `latest_error` the failure of one that failed:
-// neither is the core's, so the tool fences them).
+// A scope whose coverage is incomplete: either its passes finish but read fewer records than the source held (its last two finished passes,
+// both measured, `fetched < total`), or its history walk is still unfinished, or its next pass is over an hour overdue. The first rows keep
+// the measured counts and the newest pass's own words; coverage rows give the scope's state and schedule. `age_ms` is the age of the
+// oldest applicable condition. A pass that ends with more to read is not a measured cut here (the scope walks on at once).
 const Incomplete = z.object({
   source: z.string(),
+  account: z.string().nullable(),
   scope: z.string(),
+  state: z.string().nullable(),
   short: z.boolean(),
   total: z.coerce.number().nullable(),
   fetched: z.coerce.number().nullable(),
   last_finished_at: z.date().nullable(),
-  latest_at: z.date(),
+  latest_at: z.date().nullable(),
   latest_finished: z.boolean().nullable(),
   detail: z.string().nullable(),
   latest_error: z.string().nullable(),
+  overdue_since: z.date().nullable(),
+  next_at: z.date().nullable(),
+  age_ms: z.coerce.number().nullable(),
 });
 
 // A source whose tables hold no rows while a recent finished pass reported rows: its passes are green but nothing is
@@ -126,33 +131,62 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
        order by s.source, s.account, s.scope`,
       [ws, before(SOURCE_STALL_MS)],
     ),
-    // Passes read from the ingest log: a gap marker and a pass still running are not passes, a retirement is a cutoff for its
-    // scope's history (a re-added scope starts fresh), and a scope whose newest pass is retired is in no list. Listed while the
-    // shortfall is recent.
+    // Measured shortfalls read from the ingest log (a gap marker and a pass still running are not passes; a retirement is a cutoff for
+    // its scope's history, and a scope whose newest pass is retired is in no list), plus active scopes whose history walk is unfinished or
+    // whose next pass is over an hour past greatest(next_at, paused_until). Both are one row per scope, oldest first.
     incomplete_sources: await list(
       tx,
       Incomplete,
-      // Read per scope, only for scopes with a short pass in the window: a listed scope's latest pass is short and inside it.
-      `with cand as (select distinct source, scope from src_meta.ingest_run
-                     where workspace_id = $1 and status is null and error is null and finished is true and fetched < total and finished_at > $2)
-       select c.source, c.scope, r.short, r.total, r.fetched, r.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
-       from cand c
-       cross join lateral (select max(i.finished_at) as at from src_meta.ingest_run i where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and i.status = 'retired') s
-       cross join lateral (select i.status from src_meta.ingest_run i where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope
-                             and i.status is distinct from 'gap' and i.status is distinct from 'running' order by i.finished_at desc limit 1) w
-       cross join lateral (select i.finished_at as latest_at, i.finished as latest_finished, left(i.detail, 300) as detail, left(i.error, 300) as latest_error from src_meta.ingest_run i
-                             where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and i.status is null and i.finished_at > coalesce(s.at, '-infinity')
-                             order by i.finished_at desc limit 1) l
-       -- The scope's last two finished passes: short when both measured less than their total. The first is the latest.
-       cross join lateral (select count(*) = 2 and bool_and(q.total is not null and q.fetched is not null and q.fetched < q.total) as short,
-                                  (array_agg(q.total order by q.finished_at desc))[1] as total, (array_agg(q.fetched order by q.finished_at desc))[1] as fetched,
-                                  max(q.finished_at) as last_finished_at
-                           from (select i.total, i.fetched, i.finished_at from src_meta.ingest_run i
-                                 where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and ${pass("i")} and i.finished_at > coalesce(s.at, '-infinity')
-                                 order by i.finished_at desc limit 2) q) r
-       where w.status is distinct from 'retired' and r.short and r.last_finished_at > $2
-       order by c.source, c.scope`,
-      [ws, before(INCOMPLETE_MS)],
+      `with cand as (
+         -- Read per scope, only for scopes with a short pass in the window: a listed scope's latest pass is short and inside it.
+         select distinct source, scope from src_meta.ingest_run
+         where workspace_id = $1 and status is null and error is null and finished is true and fetched < total and finished_at > $2
+       ),
+       short as (
+         select c.source, c.scope, r.short, r.total, r.fetched, r.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error,
+                coalesce(r.last_finished_at, l.latest_at) as since
+         from cand c
+         cross join lateral (select max(i.finished_at) as at from src_meta.ingest_run i where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and i.status = 'retired') s
+         cross join lateral (select i.status from src_meta.ingest_run i where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope
+                               and i.status is distinct from 'gap' and i.status is distinct from 'running' order by i.finished_at desc limit 1) w
+         cross join lateral (select i.finished_at as latest_at, i.finished as latest_finished, left(i.detail, 300) as detail, left(i.error, 300) as latest_error from src_meta.ingest_run i
+                               where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and i.status is null and i.finished_at > coalesce(s.at, '-infinity')
+                               order by i.finished_at desc limit 1) l
+         -- The scope's last two finished passes: short when both measured less than their total. The first is the latest.
+         cross join lateral (select count(*) = 2 and bool_and(q.total is not null and q.fetched is not null and q.fetched < q.total) as short,
+                                    (array_agg(q.total order by q.finished_at desc))[1] as total, (array_agg(q.fetched order by q.finished_at desc))[1] as fetched,
+                                    max(q.finished_at) as last_finished_at
+                             from (select i.total, i.fetched, i.finished_at from src_meta.ingest_run i
+                                   where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and ${pass("i")} and i.finished_at > coalesce(s.at, '-infinity')
+                                   order by i.finished_at desc limit 2) q) r
+         where w.status is distinct from 'retired' and r.short and r.last_finished_at > $2
+       ),
+       coverage as (
+         select s.source, s.account, s.account || '/' || s.scope as scope, s.state, s.next_at,
+                case when s.next_at is not null and greatest(s.next_at, a.paused_until) < $3 then greatest(s.next_at, a.paused_until) end as overdue_since,
+                case when s.state = 'history' then least(coalesce((s.resync->>'startedAt')::timestamptz, s.live_since), case when s.next_at is not null then greatest(s.next_at, a.paused_until) end)
+                     when s.next_at is not null then greatest(s.next_at, a.paused_until)
+                     else null end as since
+         from core.source_scopes s
+         join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
+         where s.workspace_id = $1 and a.live and a.disconnected_at is null and s.state <> 'retired'
+           and exists (select 1 from core.source_schemas ss join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled
+                       where ss.workspace_id = s.workspace_id and ss.source = s.source)
+           and (s.state = 'history' or (s.next_at is not null and greatest(s.next_at, a.paused_until) < $3))
+       ),
+       joined as (
+         select coalesce(sh.source, cv.source) as source,
+                coalesce(cv.account, case when strpos(sh.scope, '/') > 0 then split_part(sh.scope, '/', 1) else null end) as account,
+                coalesce(sh.scope, cv.scope) as scope,
+                cv.state, coalesce(sh.short, false) as short, sh.total, sh.fetched, sh.last_finished_at, sh.latest_at, sh.latest_finished, sh.detail, sh.latest_error,
+                cv.overdue_since, cv.next_at, least(sh.since, cv.since) as since
+         from short sh full outer join coverage cv on cv.source = sh.source and cv.scope = sh.scope
+       )
+       select source, account, scope, state, short, total, fetched, last_finished_at, latest_at, latest_finished, detail, latest_error, overdue_since, next_at,
+              case when since is null then null else greatest(0, floor(extract(epoch from ($4 - since)) * 1000))::bigint end as age_ms
+       from joined
+       order by age_ms desc nulls last, source, scope`,
+      [ws, before(INCOMPLETE_MS), before(SOURCE_STALL_MS), now],
     ),
     empty_sources: await emptySources(tx, ws, now),
     // One row per all-sources stop: no pass for ten minutes while a connected, enabled scope is ten minutes past the poll it

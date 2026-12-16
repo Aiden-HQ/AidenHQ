@@ -1,4 +1,5 @@
 import { recall, remember } from "./cache.ts";
+import { PaceYield } from "./pace.ts";
 import type { Cursor, FetchResult, Item, Json, SourceDecl, SourceEvent, StartResult, WebhookResult } from "@aidenhq/core-sdk";
 import { APP_ENTRY, BOT_ENTRY, bodyText, carriesCode, conversationKind, conversationType, eventOf, eventWrite, guessType, isObj, jsonOf, list, mentionText, mentionedUsers, messageEvent, messageWrite, objs, pinEvent, str, TASK_EMOJI, tombstone, tsAt, tsDate, type Mapped, type Obj, type Route, type StagedFiles, type Target, type Team } from "./map.ts";
 
@@ -15,7 +16,7 @@ const THREADS = "threads";
 // The file keys a scope remembers staging (the overlap re-reads recent messages): the most recent this many.
 const FILES_KEPT = 500;
 // What a walk keeps in the scope's module state between pages, each under its walk's prefix.
-const KEYS = ["newest", "readFrom", "seen", "threads", "pending", "after", "cold"];
+const KEYS = ["newest", "readFrom", "seen", "threads", "pending", "after", "reply", "cold"];
 
 const MESSAGE = {
   name: "message",
@@ -547,17 +548,36 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   };
   // A thread's participation: the owner started it, answered in it, or the warehouse already knows it holds them.
   const participates = async (root: Obj | undefined, replies: Obj[], ts: string) => owner !== undefined && (root?.user === owner || strings(root?.reply_users).includes(owner) || replies.some((m) => m.user === owner) || (await known()).has(ts) || (await env.openAsk(team.team, channel, ts)));
-  const readThread = async (ts: string, fromTs: string) => {
+  type ThreadProgress = { ts: string; fromTs: string; cursor: string; done: boolean; messages: Obj[] };
+  const readThread = async (ts: string, fromTs: string, prior: ThreadProgress | undefined): Promise<{ progress: ThreadProgress; retryAfterMs?: number; yieldMs?: number } | undefined> => {
+    const all = prior ? [...prior.messages] : [];
+    let cursor = prior?.cursor ?? "";
+    let done = prior?.done ?? false;
+    const progress = (): ThreadProgress => ({ ts, fromTs, cursor, done, messages: all });
     try {
-      const all: Obj[] = [];
-      for await (const m of pages(call, "conversations.replies", { channel, ts, ...(week ? {} : { oldest: fromTs }), ...(latest ? { latest } : {}) }, "messages")) if (isObj(m)) all.push(m);
+      if (!done) {
+        for (;;) {
+          const page = await call("conversations.replies", { channel, ts, ...(week ? {} : { oldest: fromTs }), ...(latest ? { latest } : {}), limit: "200", ...(cursor ? { cursor } : {}) });
+          const next = nextOf(page, "conversations.replies", "messages");
+          for (const m of objs(page.messages)) all.push(m);
+          if (!next) {
+            done = true;
+            break;
+          }
+          cursor = next;
+        }
+      }
+      // Participation is decided over the whole thread, not a page (a later reply can prove the owner is in it).
       const mine = week ? false : await participates(all.find((m) => m.ts === ts), all, ts);
-      // The parent comes back with every page.
       const ownerFirst = Math.min(...all.filter((x) => owner !== undefined && x.user === owner && !x.bot_id).map((x) => Number(x.ts)));
       for (const m of all) if (m.ts !== ts) await add(m, mine, Number(m.ts) > ownerFirst);
       threads.add(ts);
+      return undefined;
     } catch (err) {
-      if (!(err instanceof SlackError && GONE_THREAD.test(err.code))) throw err;
+      if (err instanceof RateLimited) return { progress: progress(), retryAfterMs: err.retryAfterMs };
+      if (err instanceof PaceYield) return { progress: progress(), yieldMs: Math.max(1, err.waitMs) };
+      if (err instanceof SlackError && GONE_THREAD.test(err.code)) return undefined;
+      throw err;
     }
   };
 
@@ -565,11 +585,17 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   await route.observe?.(objs(r.messages).map(mentionText).join(" "));
   // The threads to read, each from where its replies have not been read: a paused read's are kept in the state as `thread@from`.
   const named = new Map<string, string>(resume ? held("pending").map((p) => (p.includes("@") ? ([p.slice(0, p.indexOf("@")), p.slice(p.indexOf("@") + 1)] as const) : ([p, oldest] as const))) : []);
-  for (const m of objs(r.messages)) {
-    const ts = String(m.ts);
-    const replied = Number(m.reply_count) > 0;
-    await add(m, !week && owner !== undefined && replied && (strings(m.reply_users).includes(owner) || (await known()).has(ts)));
-    if (replied && Number(m.latest_reply) > Number(oldest)) named.set(ts, oldest);
+  try {
+    for (const m of objs(r.messages)) {
+      const ts = String(m.ts);
+      const replied = Number(m.reply_count) > 0;
+      await add(m, !week && owner !== undefined && replied && (strings(m.reply_users).includes(owner) || (await known()).has(ts)));
+      if (replied && Number(m.latest_reply) > Number(oldest)) named.set(ts, oldest);
+    }
+  } catch (err) {
+    if (!(err instanceof PaceYield)) throw err;
+    // What was read is kept; the same history page is read again when the next Slack slot is free.
+    return { items, done: false as const, cursor: from.page, yieldMs: Math.max(1, err.waitMs), state: { set: { type: [type], reader: [reader] } } };
   }
   // A first reply to a parent older than the window never names a thread in the history: the threads the warehouse knows the owner is
   // in are read too, wherever they began. A thread active in the last week is read on every poll, an older one on the weekly pass; a
@@ -587,18 +613,23 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     }
   }
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const out: Record<string, Json> = { type: [type], reader: [reader], [key("newest")]: [String(newest)], [key("readFrom")]: [readFrom], ...filesState(), [key("pending")]: [], [key("after")]: [] };
+  const out: Record<string, Json> = { type: [type], reader: [reader], [key("newest")]: [String(newest)], [key("readFrom")]: [readFrom], ...filesState(), [key("pending")]: [], [key("after")]: [], [key("reply")]: [] };
   // What the page has seen so far, read after its threads (they add to it): the weekly pass tombstones the rest.
   const progress = (): Record<string, Json> => ({ ...filesState(), ...(week ? { [key("seen")]: [...seen], [key("threads")]: [...threads] } : {}) });
   const todo = [...named];
+  const reply = state[key("reply")];
+  const priorReply: ThreadProgress | undefined = isObj(reply) && typeof reply.ts === "string" && typeof reply.fromTs === "string"
+    ? { ts: reply.ts, fromTs: reply.fromTs, cursor: str(reply.cursor) ?? "", done: reply.done === true, messages: objs(reply.messages) }
+    : undefined;
   for (let i = 0; i < todo.length; i++) {
-    try {
-      await readThread(todo[i]?.[0] ?? "", todo[i]?.[1] ?? oldest);
-    } catch (err) {
-      if (!(err instanceof RateLimited)) throw err;
-      // What was read is committed; the rest of the threads wait for the retry.
-      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), [key("pending")]: todo.slice(i).map(([t, f]) => `${t}@${f}`), [key("after")]: [more ?? ""] } }, newest };
-    }
+    const [ts, fromTs] = todo[i] ?? ["", oldest];
+    const paused = await readThread(ts, fromTs, priorReply?.ts === ts && priorReply.fromTs === fromTs ? priorReply : undefined);
+    if (!paused) continue;
+    // What was read is committed; this thread's reply cursor and the rest of the threads wait for the retry.
+    return {
+      items, done: false as const, cursor: THREADS, ...(paused.retryAfterMs !== undefined ? { retryAfterMs: paused.retryAfterMs } : { yieldMs: paused.yieldMs ?? 1 }),
+      state: { set: { ...out, ...progress(), [key("pending")]: todo.slice(i).map(([t, f]) => `${t}@${f}`), [key("after")]: [more ?? ""], [key("reply")]: { ts: paused.progress.ts, fromTs: paused.progress.fromTs, cursor: paused.progress.cursor, done: paused.progress.done, messages: jsonOf(paused.progress.messages) ?? [] } } }, newest,
+    };
   }
 
   if (more) return { items, done: false as const, cursor: more, state: { set: { ...out, ...progress() } }, newest, retryAfterMs: undefined };
@@ -680,7 +711,7 @@ async function rootOf(read: Env["read"], team: string, channel: string, ts: stri
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
 // the owner is not in.
-async function directoryPage(env: Env, me: Me, from: From) {
+async function directoryPage(env: Env, me: Me, from: From): Promise<{ items: Item[]; next: string | undefined; yieldMs?: number }> {
   const items: Item[] = [];
   const { team } = me;
   const { paired, ours } = await who(env, me);
@@ -696,16 +727,27 @@ async function directoryPage(env: Env, me: Me, from: From) {
     const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
     return { items, next: more ? `u:${more}` : "c:" };
   }
-  const r = await env.api("users.conversations", { ...CONVERSATIONS, limit: "200", ...(cursor ? { cursor } : {}) });
-  for (const c of objs(r.channels)) items.push({ at, table: "channel", row: { team_id: team, channel_id: String(c.id), name: str(c.name) ?? str(c.user) ?? null, channel_type: conversationType(c) } });
-  const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  if (more) return { items, next: `c:${more}` };
-  for (const o of await env.read("orphans", [team])) {
-    const id = String(o.channel_id);
-    const got = await firstReader(env, paired, ours, undefined, (rd) => conversation(env, id, rd));
-    // A channel no reader of ours can describe gets a nameless row, so it isn't asked again; a transient error retries.
-    const info = got?.got ?? {};
-    items.push({ at, table: "channel", row: { team_id: team, channel_id: id, name: str(info.name) ?? str(info.user) ?? null, channel_type: got ? conversationType(info) : null } });
+  if (!page.startsWith("o:")) {
+    const r = await env.api("users.conversations", { ...CONVERSATIONS, limit: "200", ...(cursor ? { cursor } : {}) });
+    for (const c of objs(r.channels)) items.push({ at, table: "channel", row: { team_id: team, channel_id: String(c.id), name: str(c.name) ?? str(c.user) ?? null, channel_type: conversationType(c) } });
+    const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
+    if (more) return { items, next: `c:${more}` };
+  }
+  const orphans = (await env.read("orphans", [team])).map((o) => String(o.channel_id)).sort();
+  const after = page.startsWith("o:") ? page.slice(2) : "";
+  let previous = after;
+  for (const id of orphans) {
+    if (id <= after) continue;
+    try {
+      const got = await firstReader(env, paired, ours, undefined, (rd) => conversation(env, id, rd));
+      // A channel no reader of ours can describe gets a nameless row, so it isn't asked again; a transient error retries.
+      const info = got?.got ?? {};
+      items.push({ at, table: "channel", row: { team_id: team, channel_id: id, name: str(info.name) ?? str(info.user) ?? null, channel_type: got ? conversationType(info) : null } });
+      previous = id;
+    } catch (err) {
+      if (err instanceof PaceYield) return { items, next: `o:${previous}`, yieldMs: Math.max(1, err.waitMs) };
+      throw err;
+    }
   }
   return { items, next: undefined };
 }
@@ -721,7 +763,7 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
       // The directory is a snapshot: a recovery walk has nothing to read back.
       if (from.until !== undefined) return { page: { items: [], done: true } };
       const d = await directoryPage(env, me, from);
-      return { page: { items: d.items, done: d.next === undefined, next: d.next === undefined ? { kind: "time", high: nowIso } : { ...held, page: d.next } } };
+      return { page: { items: d.items, done: d.next === undefined, next: d.next === undefined ? { kind: "time", high: nowIso } : { ...held, page: d.next }, ...(d.yieldMs === undefined ? {} : { yieldMs: d.yieldMs }) } };
     }
     if (scope === pinsScope(me.team)) {
       const p = await pinsPage(env, me, from, state);
@@ -741,11 +783,17 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     if ("unreadable" in p) return { page: { items: [], done: true, unread: true as const } };
     // A lost range keeps the cursor and coverage too: the skipped window is read when a reader can serve it again.
     if ("lost" in p) return { page: { items: [], done: true, lost: [p.lost], unread: true as const, state: p.state } };
-    if (!p.done) return { page: { items: p.items, done: false, next: { ...held, page: p.cursor }, state: p.state, ...(p.retryAfterMs === undefined ? {} : { retryAfterMs: p.retryAfterMs }) } };
+    if (!p.done) return {
+      page: {
+        items: p.items, done: false, next: { ...held, ...(p.cursor === undefined ? {} : { page: p.cursor }) }, state: p.state,
+        ...(p.retryAfterMs === undefined ? {} : { retryAfterMs: p.retryAfterMs }), ...(p.yieldMs === undefined ? {} : { yieldMs: p.yieldMs }),
+      },
+    };
     const high = week ? nowIso : iso(Math.max(Date.parse(held.high), p.newest * 1000));
     return { page: { items: p.items, done: true, ...(from.until !== undefined ? {} : { next: liveCursor(high) }), state: p.state } };
   } catch (err) {
     if (err instanceof RateLimited) return { rateLimited: { retryAfterMs: err.retryAfterMs, why: err.message } };
+    if (err instanceof PaceYield) return { page: { items: [], done: false, next: { ...held, ...(from.page === undefined ? {} : { page: from.page }) }, yieldMs: Math.max(1, err.waitMs), unread: true } };
     if (err instanceof SlackError && err.code === "invalid_cursor") return { cursorInvalid: true };
     throw err;
   }

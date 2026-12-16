@@ -114,7 +114,7 @@ type AuthState = AuthNeed & { fails: number; walk: Walk };
 // A history walk's frozen range. With `owed`, a recovery walk: it announces, its claim is fenced by `id`, it keeps the
 // ranges its reads could not serve (`lost`) and its own retry clock (`retryAt`, `fails`), so a failing walk never holds up
 // live intake. Without it, the silent re-baseline of a retired or empty scope (or the first-connect history window).
-type WalkRange = { from: string; to: string; id?: string | undefined; owed?: true | undefined; lost?: { from: string; to: string }[] | undefined; retryAt?: string | undefined; fails?: number | undefined };
+type WalkRange = { from: string; to: string; id?: string | undefined; owed?: true | undefined; lost?: { from: string; to: string }[] | undefined; startedAt?: string | undefined; retryAt?: string | undefined; fails?: number | undefined };
 
 export type ScopeState = {
   state: "starting" | "history" | "live" | "needs_authorization" | "retired";
@@ -232,7 +232,8 @@ export type ScopeEvent =
   | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean; gap?: Date | null }
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
   // `wakes`: the doorbell count the pass saw before its last live read.
-  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; wakes?: number }
+  // `walkYieldMs`: a recovery walk yielded for its own clock, leaving live polling on its cadence.
+  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; walkYieldMs?: number; wakes?: number }
   // S10: the run died without ending the pass.
   | { kind: "lost"; run: string }
   // A run that found its account paused before reading anything gives the scope back: no pass happened, so none is recorded,
@@ -355,7 +356,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "claim": {
       if (!mine || s.state !== "live" || s.owedFrom === null || s.resync !== null) return { refused: "nothing to claim" };
       const from = s.owedFrom.toISOString();
-      return { state: { ...s, state: "history", history: { kind: "time", high: from }, resync: { from, to: e.to.toISOString(), id: e.id, owed: true, lost: [] }, owedFrom: null }, effects: [] };
+      return { state: { ...s, state: "history", history: { kind: "time", high: from }, resync: { from, to: e.to.toISOString(), id: e.id, owed: true, lost: [], startedAt: now.toISOString() }, owedFrom: null }, effects: [] };
     }
     case "walkFailed": {
       if (!mine || s.state !== "history" || !s.resync) return { refused: "superseded" };
@@ -423,7 +424,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A retired scope or one whose source tables hold no rows: keep its live position (a fresh one from now when it has
       // none) and walk history when the source keeps one. A source with no history (a feed) just reads forward from it.
       // A kept cursor keeps its checkpoints.
-      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, history: e.history, baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, history: e.history, baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to, startedAt: now.toISOString() } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
     }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };
@@ -441,6 +442,19 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     }
     case "ended": {
       if (!mine) return { refused: "superseded" };
+      if (s.state === "history" && s.resync !== null && e.walkYieldMs !== undefined) {
+        const until = new Date(now.getTime() + e.walkYieldMs);
+        const cadence = s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
+        const owed = s.owedFrom !== null ? now : null;
+        const woken = e.wakes !== undefined && (s.wakes ?? 0) > e.wakes ? now : null;
+        const next = minDate(cadence, owed, until, woken);
+        const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
+        const nextAt = next ? new Date(Math.max(next.getTime(), held)) : next;
+        return {
+          state: { ...s, resync: { ...s.resync, retryAt: until.toISOString() }, liveRun: null, nextAt },
+          effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }],
+        };
+      }
       const cadence = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
       // Owed work with no walk in flight is due now (a walk to claim); a walk waiting out its own retry is due when that ends,
       // and debt that came meanwhile waits for it (the walk's end claims it).
