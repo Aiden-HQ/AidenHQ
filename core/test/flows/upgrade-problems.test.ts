@@ -751,6 +751,25 @@ test("a sign-in the live probe still finds refused pages the owner once", async 
   expect(await alerts()).toHaveLength(1);
 }, 60_000);
 
+// A health tool read is the live proof for GitHub and Google; the probe must reach the vendor even though the stored row
+// still reads `needs_connect`.
+test("a stale needs_connect row with a health tool is probed live and restored", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  g.vendor.state.answer = (r) => (r.path === "/user" ? { status: 200, body: { login: "owner" } } : { status: 200, body: {} });
+  const owner: Q = async (sql, p = []) => (await h.db.owner.pool.query(sql, p)).rows;
+  await owner("update events.log set at = now() - interval '2 hours' where kind = 'connection.status' and body->>'connection' = 'github'");
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [RELEASE]);
+  await owner("update core.connections set status = 'needs_connect', problem = null where workspace_id = $1 and name = 'github'", [h.ws]);
+  const now = new Date();
+  const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now, signinCheck: h.host.signin.check });
+  await check.run(RELEASE, PRODUCT);
+  const alerts = await h.q("select body from events.log where kind = 'notice.owner' and source = 'core' and body->>'kind' = 'alert'");
+  expect(alerts).toEqual([]);
+  expect((await h.q("select status from core.connections where workspace_id = $1 and name = 'github'", [h.ws]))[0]).toMatchObject({ status: "connected" });
+}, 60_000);
+
 // A page is a notice on its way (recorded and not yet taken in, queued, or delivered). One whose send ended `unknown` may never
 // have reached the owner, and `notify` stops trying it, so it must not suppress the reconnect alert.
 test("a page on its way or delivered suppresses the next; an unknown one does not", async () => {

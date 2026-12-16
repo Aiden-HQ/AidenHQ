@@ -86,7 +86,7 @@ const RECHECK_POOL = 4;
 const BACKOFF_MIN = [1, 2, 4, 8, 16, 30];
 // What a check says of a vendor that is not answering: AidenHQ retries it, and a reconnect would not help.
 const RETRYING = "it is retried by itself; no need to reconnect";
-type Bounds = { timeoutMs?: number; signal?: AbortSignal; observedAt?: number };
+type Bounds = { timeoutMs?: number; signal?: AbortSignal; observedAt?: number; probe?: true };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const words = (err: unknown) => errText(err).slice(0, 300);
 const pathOf = (d: Decl) => d.callback_path ?? `/${d.id}/callback`;
@@ -384,7 +384,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const probeAt = Date.now();
     const bounds = { ...o.bounds, observedAt: probeAt };
     const probed = c.health
-      ? await d.probe(connection, c.health.tool, c.health.args ?? {}, bounds).then((r) => (r.kind === "ok" || (r.kind === "failed" && r.answered) ? true : r))
+      ? await d.probe(connection, c.health.tool, c.health.args ?? {}, { ...bounds, probe: true }).then((r) => (r.kind === "ok" || (r.kind === "failed" && r.answered) ? true : r))
       : c.transport.kind === "mcp" && d.ping
         ? await d.ping(connection, bounds)
         : undefined;

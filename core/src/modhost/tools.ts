@@ -50,7 +50,7 @@ type ToolHost = {
   ports: ToolPorts;
   // A read module code makes as its caller: prepared and capped like an agent's, within the caller's own call.
   // `parent` absent: a read on its own (a sign-in's probe), bounded by the connection's timeout, or by `own` (a recheck's deadline and end).
-  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number }): Promise<ToolResult>;
+  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number; probe?: true }): Promise<ToolResult>;
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
   // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
@@ -168,7 +168,7 @@ const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties
 // A deadline and a signal for one call and every stage of it: a module's own call bounds a read it makes, and ending
 // that call ends the read at whatever stage it is in.
 // `observedAt`: when a check whose probe this read is began, so what the exchange shows is ordered with the check's own report.
-type Bounds = { deadline: number; signal: AbortSignal; observedAt?: number };
+type Bounds = { deadline: number; signal: AbortSignal; observedAt?: number; probe?: true };
 
 /** An MCP server's complete tools/list, page by page (at most 50); undefined when it can't be had whole, so a partial
  *  list never counts as the vendor's. */
@@ -220,7 +220,8 @@ export function createToolHost(d: Deps): ToolHost {
     // An agent never presses the owner's setup action; the executor holds the same line for every other origin.
     if (ref && ownerOnly(o.m, c.connection, c.tool)) return refuse("owner_only", `${c.connection}.${c.tool} is the owner's own setup action`);
     if (typeof rows[0].drift === "string") return refuse("tool_disabled", rows[0].drift);
-    if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it on ${CONNECTIONS_PAGE}`);
+    // A sign-in check's health probe tests a stored needs_connect row; every other read waits for a reconnect.
+    if (rows[0].status === "needs_connect" && b?.probe !== true) return refuse("not_connected", `${c.connection} is not connected: connect it on ${CONNECTIONS_PAGE}`);
     let args = c.args;
     let account: string | undefined;
     // A connection that sends a secret map's entries has its account pinned by the module's own hook from who is asking: an
@@ -524,8 +525,8 @@ export function createToolHost(d: Deps): ToolHost {
 
   // A read module code makes lives within its caller's call: never started after it, ended the moment it ends.
   // With no caller (a sign-in's probe), the read runs on its own with the connection's timeout.
-  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number }): Promise<ToolResult> => {
-    if (!parent) return readIn(ref, c, own ? { deadline: Date.now() + (own.timeoutMs ?? timeoutOf(c.connection)), signal: own.signal ?? new AbortController().signal, ...(own.observedAt === undefined ? {} : { observedAt: own.observedAt }) } : undefined, by);
+  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number; probe?: true }): Promise<ToolResult> => {
+    if (!parent) return readIn(ref, c, own ? { deadline: Date.now() + (own.timeoutMs ?? timeoutOf(c.connection)), signal: own.signal ?? new AbortController().signal, ...(own.observedAt === undefined ? {} : { observedAt: own.observedAt }), ...(own.probe === true ? { probe: true as const } : {}) } : undefined, by);
     if (parent.ended || Date.now() >= parent.deadline) return cancelled();
     const stop = new AbortController();
     const hook = () => stop.abort();
