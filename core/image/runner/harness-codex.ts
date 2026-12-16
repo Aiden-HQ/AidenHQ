@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ProgressFact, SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
-import { forgetSession, report, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+import { contextOverflow, forgetSession, report, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 import { clip, sameOf, withArg } from "./steps.ts";
 
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
@@ -36,9 +36,10 @@ const NO_RETRIES = 0;
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 // A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
 const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
-type Turn = { id?: string; status?: string; error?: { message?: string } | null };
+type TurnError = { message?: string; codexErrorInfo?: unknown };
+type Turn = { id?: string; status?: string; error?: TurnError | null };
 type Item = { id?: string; type?: string; status?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
-export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; itemId?: string; delta?: unknown } };
+export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string; codexErrorInfo?: unknown; data?: unknown }; params?: { turn?: Turn; error?: unknown; willRetry?: boolean; item?: Item; itemId?: string; delta?: unknown } };
 // A running command's output is a sign of life at most this often (the judge reads minutes, not lines).
 const BUSY_EVERY_MS = 60_000;
 // The items that are tool calls.
@@ -147,12 +148,27 @@ const missingTool = (m: Message): string | undefined => {
   return refusedOutput(m.params?.item);
 };
 
+/** Whether Codex's error payload or RPC rejection says the model's context window is exhausted, by its structured code or its message. */
+const overflowError = (e: unknown): boolean => {
+  if (typeof e === "string") return contextOverflow(e);
+  if (typeof e !== "object" || e === null) return false;
+  if ("codexErrorInfo" in e && e.codexErrorInfo !== undefined) {
+    const info = typeof e.codexErrorInfo === "string" ? e.codexErrorInfo : JSON.stringify(e.codexErrorInfo) ?? "";
+    if (contextOverflow(info)) return true;
+  }
+  if ("message" in e && typeof e.message === "string" && contextOverflow(e.message)) return true;
+  return "data" in e && overflowError(e.data);
+};
+const overflowText = (final: string, overflow: boolean): string =>
+  overflow && !contextOverflow(final) ? `context window exceeded${final ? `: ${final}` : ""}` : final;
+
 export const codex: Harness = {
   name: "codex",
   async run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
     const env = { ...process.env, CODEX_HOME: o.stateDir, AIDENHQ_SANDBOX_TOKEN: o.token };
     let said = "";
     let failure = "";
+    let failureOverflow = false;
     let steps = 0;
     let seq = 0;
     let turnId = "";
@@ -228,11 +244,14 @@ export const codex: Harness = {
         } else if (m.id !== undefined) {
           const c = calls.get(m.id);
           calls.delete(m.id);
-          if (m.error) c?.no(new Error(m.error.message ?? JSON.stringify(m.error)));
+          if (m.error) c?.no(new Error(overflowText(m.error.message ?? JSON.stringify(m.error), overflowError(m.error))));
           else c?.ok(m.result);
         } else if (m.method === "turn/started" && m.params?.turn?.id) turnId ||= m.params.turn.id;
         else if (m.method === "turn/completed" && m.params?.turn) turnDone(m.params.turn);
-        else if (m.method === "error" && m.params?.error) failure = JSON.stringify(m.params.error).slice(0, 500);
+        else if (m.method === "error" && m.params?.error) {
+          failure = JSON.stringify(m.params.error).slice(0, 500);
+          failureOverflow = m.params.willRetry !== true && overflowError(m.params.error);
+        }
         else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
         else if (m.method === "item/agentMessage/delta" && typeof m.params?.delta === "string" && m.params.delta) o.delta?.(m.params.delta);
@@ -248,6 +267,14 @@ export const codex: Harness = {
         proc.child.stdin?.write(`${JSON.stringify({ id: seq, method, params })}\n`);
       });
     let session: string | null = o.resume;
+    // A failure that ran out of room drops the thread, so the next attempt (or the agent's retry) starts fresh.
+    const failed = (final: string, overflow: boolean): HarnessResult => {
+      if (overflow) {
+        forgetSession(o.stateDir);
+        return withTimes({ exit: "failed", final: overflowText(final, true), session: null, steps });
+      }
+      return withTimes({ exit: "failed", final, session, steps });
+    };
     const end = proc.exited.then((code) => ({ exited: code }));
     const polling = new AbortController();
     try {
@@ -267,14 +294,15 @@ export const codex: Harness = {
       if (missing) return withTimes({ exit: "failed", final: missing, session: null });
       if ("exited" in result) {
         if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
-        return withTimes({ exit: "failed", final: failure || `codex app-server exited (${result.exited})`, session });
+        return failed(failure || `codex app-server exited (${result.exited})`, failureOverflow);
       }
       if (result.status === "completed") return withTimes({ exit: "done", final: said, session, steps });
-      return withTimes({ exit: "failed", final: result.error?.message || failure || `the turn ended ${result.status}`, session });
+      return failed(result.error?.message || failure || `the turn ended ${result.status}`, overflowError(result.error) || failureOverflow);
     } catch (e) {
       if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
       if (missing) return withTimes({ exit: "failed", final: missing, session: null });
-      return withTimes({ exit: "failed", final: e instanceof Error ? e.message : String(e), session });
+      const why = e instanceof Error ? e.message : String(e);
+      return failed(why, contextOverflow(why));
     } finally {
       polling.abort();
       // What the turn read before it ended is acknowledged first: the run's finish counts those comments as answered.

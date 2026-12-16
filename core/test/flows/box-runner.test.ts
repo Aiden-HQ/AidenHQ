@@ -193,6 +193,85 @@ test("a thread Codex can't find reruns once on a fresh thread with the full prom
   expect(failed).toMatchObject({ exit: "harness_failed", why: "the turn ended failed" });
 });
 
+test("a resumed thread that ran out of room reruns once fresh with the full prompt, and never loops", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  const seed = fakeHarness();
+  const first = await agentRun(agentSpec(), b, seed.harness);
+  const overflow = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+  const rerun = fakeHarness([(o) => ({ exit: "failed", final: overflow, session: o.resume, steps: 2, commands: [{ cmd: "npm test", at: new Date().toISOString(), ms: 120, exit: 0 }] })]);
+  const retried = await agentRun(agentSpec(), b, rerun.harness);
+  expect(rerun.calls.map((c) => [c.resume !== null, c.prompt])).toEqual([[true, "short"], [false, "FULL"]]);
+  expect(retried).toMatchObject({ exit: "done", final: "said", steps: 2 });
+  expect(retried.commands).toEqual([{ cmd: "npm test", at: expect.any(String), ms: 120, exit: 0 }]);
+  expect(retried.why).toBeUndefined();
+  expect(retried.harnessSession).not.toBe(first.harnessSession);
+  expect(retried.harnessSession).toBe(loadSession(home));
+
+  // Another failure on a resumed thread keeps that thread and does not rerun.
+  const kept = fakeHarness([(o) => ({ exit: "failed", final: "the provider rejected the request", session: o.resume })]);
+  const failed = await agentRun(agentSpec(), b, kept.harness);
+  expect(kept.calls.map((c) => c.resume)).toEqual([retried.harnessSession]);
+  expect(failed).toMatchObject({ exit: "harness_failed", why: "the provider rejected the request", harnessSession: retried.harnessSession });
+  expect(loadSession(home)).toBe(retried.harnessSession);
+
+  // Both attempts overflowing ends the run: no third attempt and no session comes back.
+  const twice = fakeHarness([
+    (o) => ({ exit: "failed", final: overflow, session: o.resume }),
+    () => ({ exit: "failed", final: overflow, session: "thread-fresh" }),
+  ]);
+  const stopped = await agentRun(agentSpec(), b, twice.harness);
+  expect(twice.calls.map((c) => c.resume !== null)).toEqual([true, false]);
+  expect(stopped).toMatchObject({ exit: "harness_failed", why: overflow, harnessSession: null });
+  expect(loadSession(home)).toBeNull();
+});
+
+test("a fresh retry after context overflow sees the comments the interrupted turn read", async () => {
+  const b = box();
+  const seed = fakeHarness();
+  const first = await agentRun(agentSpec(), b, seed.harness);
+  const overflow = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+  const calls: { resume: string | null; prompt: string }[] = [];
+  const inbox: Inbox = { poll: async () => [{ id: "c1", text: "Also check staging." }], read: async () => {} };
+  const harness: Harness = {
+    name: "codex",
+    async run(_spec, o) {
+      calls.push({ resume: o.resume, prompt: o.prompt });
+      if (calls.length === 1) {
+        const got = (await o.inbox?.poll(new AbortController().signal)) ?? [];
+        await o.inbox?.read(got.map((c) => c.id));
+        return { exit: "failed", final: overflow, session: o.resume };
+      }
+      return { exit: "done", final: "said", session: "thread-fresh" };
+    },
+  };
+  const result = await runAgent(agentSpec(), { ...b, token: "tok", harness, deadline: new Date(Date.now() + 30_000), abort: new AbortController().signal, progress() {}, log() {}, bundle, inbox });
+  expect(calls.map((c) => c.resume)).toEqual([first.harnessSession, null]);
+  expect(calls[1]?.prompt).toContain("FULL");
+  expect(calls[1]?.prompt).toContain("Also check staging.");
+  expect(result).toMatchObject({ exit: "done", final: "said" });
+});
+
+test("a plan run or a fresh thread that overflows clears the thread without a second process", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "claude");
+  const overflow = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+  // A plan session on a resumed thread clears the thread for the next attempt instead of spending its whole budget again.
+  mkdirSync(home, { recursive: true });
+  saveSession(home, "claude-thread");
+  const plan = fakeHarness([(o) => ({ exit: "failed", final: overflow, session: o.resume })]);
+  const planFailed = await agentRun(agentSpec({ harness: "claude", plan: { budgetUsd: 5 } }), b, plan.harness);
+  expect(plan.calls.map((c) => c.resume)).toEqual(["claude-thread"]);
+  expect(planFailed).toMatchObject({ exit: "harness_failed", why: overflow, harnessSession: null });
+  expect(loadSession(home)).toBeNull();
+  // A fresh thread that overflows also leaves no session for the next run to resume.
+  const fresh = fakeHarness([() => ({ exit: "failed", final: overflow, session: "claude-fresh" })]);
+  const freshFailed = await agentRun(agentSpec({ harness: "claude", plan: { budgetUsd: 5 } }), b, fresh.harness);
+  expect(fresh.calls).toHaveLength(1);
+  expect(freshFailed).toMatchObject({ exit: "harness_failed", why: overflow, harnessSession: null });
+  expect(loadSession(home)).toBeNull();
+});
+
 test("the task's repos are cloned at their default branch, then fetched without touching the agent's work", async () => {
   const b = box();
   const { harness, calls } = fakeHarness();
@@ -502,6 +581,13 @@ for (const row of [
   { name: "a tool the thread's catalog lacks ends the run on the pinned registry's answer, and no thread comes back", env: { FAKE_CODEX_MODE: "missing" }, resume: null, exit: "failed", final: "unsupported call: core__task_get", session: null },
   { name: "a resumed thread's provider error for a tool absent from it also ends the run", env: { FAKE_CODEX_MODE: "missing-provider" }, resume: "thr-1", exit: "failed", final: "does not exist in this conversation", session: null },
   { name: "a tool's own output leaves the run and its thread alone even when it is the refusal text", env: { FAKE_CODEX_MODE: "reads-marker" }, resume: null, exit: "done", final: "", session: "thr-1" },
+  { name: "a context-overflow turn failure ends the run with no thread, even on a fresh one", env: { FAKE_CODEX_MODE: "context-overflow" }, resume: null, exit: "failed", final: "ran out of room", session: null },
+  { name: "a resumed thread's context-overflow failure also ends the run with no thread", env: { FAKE_CODEX_MODE: "context-overflow" }, resume: "thr-1", exit: "failed", final: "ran out of room", session: null },
+  { name: "a structured context-window error with a generic message ends the run with no thread", env: { FAKE_CODEX_MODE: "context-overflow-info" }, resume: "thr-1", exit: "failed", final: "context window exceeded", session: null },
+  { name: "a context-overflow rejection from turn/start ends the run with no thread", env: { FAKE_CODEX_MODE: "context-overflow-rpc" }, resume: "thr-1", exit: "failed", final: "maximum context length", session: null },
+  { name: "a context-overflow error notification before the process exits ends the run with no thread", env: { FAKE_CODEX_MODE: "context-overflow-exit" }, resume: "thr-1", exit: "failed", final: "contextWindowExceeded", session: null },
+  { name: "a retryable context-window notification before the process exits keeps the thread", env: { FAKE_CODEX_MODE: "context-overflow-retryable" }, resume: "thr-1", exit: "failed", final: "contextWindowExceeded", session: "thr-1" },
+  { name: "an unrelated request failure keeps the thread", env: { FAKE_CODEX_MODE: "request-failure" }, resume: "thr-1", exit: "failed", final: "rejected the request", session: "thr-1" },
 ] as const)
   test(row.name, async () => {
     const { result, state } = await turn(row.env, scripted([]).inbox, row.resume);

@@ -8,7 +8,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, r
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
-import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
+import { contextOverflow, forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { BundleUnavailable, syncRepo } from "./clone.ts";
 
 /** What no run leaves for a later one. */
@@ -22,6 +22,7 @@ const STALE_SESSION = /no rollout found for thread id|No conversation found with
 /** The log's diagnostic lines: Codex's stdout is its JSON stream, so a phrase there is text the run read, never Codex refusing a thread. */
 const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
 const LOG_TAIL = 64 * 1024;
+const exhausted = (r: HarnessResult) => contextOverflow(r.final) || (r.error !== undefined && contextOverflow(r.error));
 
 export type AgentRunOpts = {
   ws: string;
@@ -176,11 +177,19 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   // The comments the turn read, across a stale rerun and a reconnect: the result says which.
   const steered: string[] = [];
   const raw = o.inbox;
+  // What each attempt was handed and read, so a fresh retry also sees the comments the interrupted turn read.
+  const seen = new Map<string, string>();
+  const readInAttempt: string[] = [];
   const inbox: Inbox | undefined = raw && {
-    poll: (signal) => raw.poll(signal),
+    async poll(signal) {
+      const got = await raw.poll(signal);
+      for (const c of got) seen.set(c.id, c.text);
+      return got;
+    },
     async read(ids) {
       await raw.read(ids);
       steered.push(...ids);
+      readInAttempt.push(...ids);
     },
   };
   try {
@@ -211,6 +220,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     let tail = "";
     const attempt = (from: string | null, prompt: string) => {
       tail = "";
+      readInAttempt.length = 0;
       resumed = from !== null;
       return runHarness(o.harness, spec, {
         workdir: o.ws, stateDir: home, resume: from, prompt, deadline: o.deadline, token: o.token, abort: o.abort, progress: o.progress,
@@ -223,11 +233,29 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     };
     harness = await attempt(resume, resume ? withNotes(spec.prompt) : full);
     rmSync(trimmed, { force: true });
-    const stale = (r: HarnessResult) => STALE_SESSION.test(r.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l));
-    if (resume && harness.exit === "failed" && !o.abort.aborted && stale(harness)) {
-      o.progress("thread not found: the turn runs again on a fresh thread");
-      forgetSession(home);
-      harness = await attempt(null, full);
+    if (harness.exit === "failed" && !o.abort.aborted) {
+      const overflow = exhausted(harness);
+      const stale = resume ? STALE_SESSION.test(harness.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l)) : false;
+      if (resume && (stale || overflow) && !(overflow && spec.plan)) {
+        const replay = [...new Set(readInAttempt)].map((id) => seen.get(id)).filter((text): text is string => text !== undefined);
+        o.progress(stale ? "thread not found: the turn runs again on a fresh thread" : "thread ran out of room: the turn runs again on a fresh thread");
+        forgetSession(home);
+        const prior = harness;
+        harness = await attempt(null, replay.length ? `${full}\n\n(Comments this turn read before it stopped:\n${replay.join("\n\n")})` : full);
+        if (harness.exit === "failed" && exhausted(harness)) {
+          forgetSession(home);
+          harness = { ...harness, session: null };
+        }
+        harness = {
+          ...harness,
+          ...(prior.steps === undefined && harness.steps === undefined ? {} : { steps: (prior.steps ?? 0) + (harness.steps ?? 0) }),
+          ...(prior.commands?.length || harness.commands?.length ? { commands: [...(prior.commands ?? []), ...(harness.commands ?? [])].sort((a, b) => b.ms - a.ms).slice(0, 20) } : {}),
+        };
+      } else if (overflow) {
+        // A fresh thread that ran out of room, or a plan run (which would get its whole budget again in the same run), starts fresh next time.
+        forgetSession(home);
+        harness = { ...harness, session: null };
+      }
     }
   } catch (e) {
     why = e instanceof Error ? e.message : String(e);
