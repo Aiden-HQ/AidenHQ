@@ -19,11 +19,12 @@
      the verdict is bound to the evidence you reviewed, Zero Wire briefings included. `src_security.findings` and
      `src_security.zerowire` mirror the store on a ~5-minute refresh, so right after another run records a verdict or a
      briefing is ingested the view can still show the old `finding_seq`, `verdict` and `zerowire_seq`. If a scan changed any
-     of those rows or a matching briefing was ingested first, the call refuses the whole group and says to re-read, naming
-     each stale finding's stored `seq` and stored `verdict`. On that refusal, compare the stored seq/verdict in the error
-     with the verdict you attempted: if the stored verdict already matches on unchanged evidence, stop — it is recorded;
-     otherwise wait for the mirror refresh (~5 minutes), re-read `src_security.findings` (and `src_security.zerowire`) and
-     judge again rather than retrying tightly. Name the targets you verified
+     of those rows or a matching briefing was ingested first, the call refuses the whole group, writes nothing, and says to
+     re-read, naming each stale finding's stored `seq` and stored `verdict` and why it does not already count. On that
+     refusal, compare the stored seq/verdict and reason in the error with the verdict you attempted: if the error shows
+     every finding in the call already recorded with the verdict you attempted and no changed evidence, later briefing or
+     other unwritten row, stop — it is recorded; otherwise wait for the mirror refresh (~5 minutes), re-read
+     `src_security.findings` (and `src_security.zerowire`) and judge again rather than retrying tightly. Name the targets you verified
      (`targets`) whenever that package, version and vuln_id also exists on a target you did not, so the scope never sweeps
      in an unverified row; use explicit `finding_ids` when the verified set isn't one clean target list. Neither verdict is
      recorded for a row you did not verify. A `not-affected` finding drops out of `source_new` until it changes (severity, fix, presence)

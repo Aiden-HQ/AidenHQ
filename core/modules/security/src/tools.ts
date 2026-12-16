@@ -162,23 +162,39 @@ export async function writeVerdict(query: HostApi["db"]["query"], ids: string[],
   if (findings) {
     // A stale version is satisfied when the row already carries this verdict on the same evidence: the caller read a
     // mirror that has not caught up yet (it refreshes every 5 minutes), and another run recorded the verdict meanwhile.
+    // A verdict write dates verdict_at and changed_at from the same transaction start, so any finding change committed
+    // after it leaves a different changed_at (later, or earlier when the scan's transaction began first).
     const rows = (await query(
       `select finding_id, seq, verdict,
-         (verdict = $2 and changed_at <= verdict_at
-          and (at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added)
-              is not distinct from (severity, fixed_version, fix_state, present, kev, kev_added)
-          and not ${briefingSinceVerdict}) as satisfied
+         (verdict = $2) as verdict_matches,
+         ((at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added)
+             is not distinct from (severity, fixed_version, fix_state, present, kev, kev_added)) as snapshot_matches,
+         (changed_at = verdict_at) as ordering_matches,
+         (not ${briefingSinceVerdict}) as no_new_briefing
        from findings where finding_id = any($1::text[])`,
       [ids, verdict],
     )).rows;
     const stored = new Map(rows.map((r) => [String(r.finding_id), r]));
+    const satisfied = (row: Record<string, unknown> | undefined): boolean =>
+      row?.verdict_matches === true && row.snapshot_matches === true && row.ordering_matches === true && row.no_new_briefing === true;
     const stale = new Map(ids.flatMap((id) => {
       const row = stored.get(id);
       return !row || String(row.seq) !== findings.get(id) ? [[id, row] as const] : [];
     }));
-    if ([...stale.values()].some((row) => row?.satisfied !== true)) {
-      const detail = [...stale].map(([id, row]) => `${id} (stored seq ${row ? String(row.seq) : "none"}, stored verdict ${row?.verdict ?? "none"})`).join(", ");
-      throw new Refused(`the evidence for ${detail} changed since it was read; nothing was written: re-read it from src_security.findings and record the verdict again`);
+    if ([...stale.values()].some((row) => !satisfied(row))) {
+      const detail = [...stale].map(([id, row]) => {
+        const why = !row
+          ? ["the finding no longer exists"]
+          : row.verdict !== verdict
+            ? []
+            : [
+                ...(row.snapshot_matches === true ? [] : ["the finding's evidence changed since that verdict"]),
+                ...(row.ordering_matches === true ? [] : ["the finding changed after that verdict"]),
+                ...(row.no_new_briefing === true ? [] : ["a matching Zero Wire briefing arrived after that verdict"]),
+              ];
+        return `${id} (stored seq ${row ? String(row.seq) : "none"}, stored verdict ${row?.verdict ?? "none"}${why.length ? `; ${why.join("; ")}` : ""})`;
+      }).join(", ");
+      throw new Refused(`the verdict was not recorded for ${detail}; nothing was written: re-read it from src_security.findings and record the verdict again`);
     }
     // Stale rows are already recorded: leave them out of the update and the caller-version briefing check, so a retry
     // never rewrites their reason or refuses them for a briefing the stored verdict already covered.

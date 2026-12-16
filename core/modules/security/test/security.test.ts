@@ -355,7 +355,8 @@ test("a stale finding_verdict already recorded on unchanged evidence succeeds as
   // carries an earlier ingested_at): the shared sequence puts it after the verdict, so the stale retry refuses.
   await rows(h, "insert into mod_security.zerowire (guid, title, cves, ingested_at, seq) values ('zw-after', 'CVE-2026-0001 briefing', array['CVE-2026-0001'], now() - interval '1 hour', nextval('mod_security.seq'))");
   const f1AfterBriefing = await snapshot("f1");
-  expect(await verdict({ finding_id: "f1", seq: laggingF1, zerowire_seq: 0 })).toEqual({ error: expect.stringContaining(`f1 (stored seq ${f1AfterBriefing?.seq}, stored verdict confirmed)`) });
+  const refusedBriefing = await verdict({ finding_id: "f1", seq: laggingF1, zerowire_seq: 0 });
+  expect(refusedBriefing).toEqual({ error: expect.stringContaining(`f1 (stored seq ${f1AfterBriefing?.seq}, stored verdict confirmed; a matching Zero Wire briefing arrived after that verdict)`) });
   expect(await snapshot("f1")).toEqual(f1AfterBriefing);
 });
 
@@ -409,8 +410,40 @@ test("a stale finding_verdict with a different verdict or changed evidence refus
   await rows(h, "update mod_security.findings set severity = 'critical', seq = nextval('mod_security.seq'), changed_at = now() where finding_id = 'f1'");
   const changedF1 = await snapshot("f1");
   expect(changedF1?.verdict).toBe("confirmed");
-  expect(await verdict({ finding_id: "f1", seq: lagging.f1, zerowire_seq: 0 })).toEqual({ error: expect.stringContaining(`f1 (stored seq ${changedF1?.seq}, stored verdict confirmed)`) });
+  const refusedChanged = await verdict({ finding_id: "f1", seq: lagging.f1, zerowire_seq: 0 });
+  expect(refusedChanged).toEqual({ error: expect.stringContaining(`f1 (stored seq ${changedF1?.seq}, stored verdict confirmed; the finding's evidence changed since that verdict; the finding changed after that verdict)`) });
   expect(await snapshot("f1")).toEqual(changedF1);
+});
+
+test("a finding change committed after the verdict refuses a stale retry even when its transaction began first", async () => {
+  h = await fresh();
+  await scanned(h, result([finding()]));
+  const seq = async () => String((await rows(h, "select seq from mod_security.findings where finding_id = 'f1'"))[0]?.seq);
+  const snapshot = async () => (await rows(h, "select verdict, verdict_at, changed_at, seq from mod_security.findings where finding_id = 'f1'"))[0];
+  const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it", ...a }, "security-watch");
+  const lagging = await seq();
+  // A scan transaction opens first; another run records the verdict before it commits; the scan then commits an EPSS
+  // crossing (outside the at_* snapshot) carrying its earlier transaction clock, so changed_at predates verdict_at.
+  const c = await h.db.owner.pool.connect();
+  try {
+    await c.query("set search_path to mod_security");
+    await c.query("begin");
+    await c.query("select now()");
+    expect(await verdict({ seq: lagging, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+    const q = (sql: string, params: unknown[] = []) => c.query(sql, params).then((r) => ({ rows: r.rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]))), rowCount: r.rowCount ?? 0 }));
+    await record(q, parseResult(result([finding({ epss: 0.5 })])), new Date());
+    await c.query("commit");
+  } finally {
+    c.release();
+  }
+  const changed = await snapshot();
+  expect(changed?.verdict).toBe("confirmed");
+  expect(Number(changed?.seq)).toBeGreaterThan(Number(lagging));
+  const ms = (v: unknown) => (v instanceof Date ? v.getTime() : new Date(String(v)).getTime());
+  expect(ms(changed?.changed_at) < ms(changed?.verdict_at)).toBe(true);
+  // The stale retry refuses: the finding changed after its verdict although changed_at predates verdict_at.
+  expect(await verdict({ seq: lagging, zerowire_seq: 0 })).toEqual({ error: expect.stringContaining("the finding changed after that verdict") });
+  expect(await snapshot()).toEqual(changed);
 });
 
 test("finding_verdict refuses a matching briefing ingested after the evidence was read, writing nothing", async () => {
