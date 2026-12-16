@@ -349,6 +349,18 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.equal(noSeverityBeside?.incomplete, "1 unreadable finding in Claude Code's answer", "a severity-less numbered location beside a readable one marks the answer incomplete");
   const noSeverityBullet = skillFindings("a.js:2 — important — Off by one.\n- `core/modules/ship/src/work.ts`: this early return...", (p) => p);
   assert.equal(noSeverityBullet?.incomplete, "1 unreadable finding in Claude Code's answer", "a severity-less bulleted location beside a readable one marks the answer incomplete");
+  const dottedLabel = skillFindings("a.js:2 — important — Off by one.\n- Node.js: tests pass", (p) => p);
+  assert.equal(dottedLabel?.incomplete, undefined, "an ordinary dotted list label is not an unreadable finding");
+  const unbacktickedPathBullet = skillFindings("a.js:2 — important — Off by one.\n- src/config.ts: supplies the default", (p) => p);
+  assert.equal(unbacktickedPathBullet?.incomplete, "1 unreadable finding in Claude Code's answer", "a sibling-level path bullet after an inline finding stays unreadable");
+  const firstBodyBullet = skillFindings(["### `src/loop.ts:4` — important", "- src/config.ts: supplies the default", "It then ignores the override."].join("\n"), (p) => p);
+  assert.deepEqual(firstBodyBullet?.findings.map((f) => [f.path, f.why]), [["src/loop.ts", "- src/config.ts: supplies the default\nIt then ignores the override."]], "an unindented first bullet stays inside the finding body");
+  assert.equal(firstBodyBullet?.incomplete, undefined, "an explanatory first bullet is not an unreadable finding");
+  const laterBodyBullet = skillFindings(["### `src/loop.ts:4` — important", "It fails when the config is absent.", "- src/config.ts: supplies the default"].join("\n"), (p) => p);
+  assert.deepEqual(laterBodyBullet?.findings.map((f) => [f.path, f.why]), [["src/loop.ts", "It fails when the config is absent.\n- src/config.ts: supplies the default"]], "an unindented later bullet stays inside the finding body");
+  const headingSibling = skillFindings(["### `src/loop.ts:4` — important", "First finding body.", "- `src/config.ts`: second finding body."].join("\n"), (p) => p);
+  assert.deepEqual(headingSibling?.findings.map((f) => [f.path, f.why]), [["src/loop.ts", "First finding body."]], "an explicit sibling finding ends the heading finding body");
+  assert.equal(headingSibling?.incomplete, "1 unreadable finding in Claude Code's answer", "an explicit severity-less sibling after a heading finding is still marked incomplete");
   const explanation = skillFindings(["### `src/loop.ts:4` — important", "  - `src/other.ts` (context): this explains it."].join("\n"), (p) => p);
   assert.deepEqual(explanation?.findings.map((f) => [f.path, f.line, f.why]), [["src/loop.ts", 4, "- `src/other.ts` (context): this explains it."]], "an indented bullet inside an explanation stays in the finding body");
   assert.equal(explanation?.incomplete, undefined, "an indented explanation bullet is never counted as an unreadable finding");

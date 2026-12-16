@@ -244,8 +244,8 @@ interface ParsedFinding {
 
 /** Whether a location is unmistakable in prose: it has a line, is backticked, or names a file path. */
 const fileLike = (location: Located) => location.hasLine || location.backticked || location.path.includes("/") || location.path.includes(".");
-/** Whether a location has path evidence without relying on backticks: a line, a directory or a file extension. */
-const pathLike = (location: Located) => location.hasLine || location.path.includes("/") || /\.[A-Za-z0-9_-]+$/.test(location.path);
+/** Whether a location has path evidence without relying on a dotted label: a line or a directory path. */
+const pathLike = (location: Located) => location.hasLine || location.path.includes("/");
 
 /** The lines that are a code fence or inside one, so an example never reads as a heading, table or finding. */
 function fenceMask(lines: string[]): boolean[] {
@@ -437,15 +437,25 @@ function malformedLine(line: string): boolean {
   return false;
 }
 
-/** A sibling-level numbered or bulleted location with colon text and no severity: an unreadable finding attempt. */
-function severitylessListLine(line: string): boolean {
+/** Whether a sibling-level numbered or bulleted location with colon text and no severity satisfies the context's path rule. */
+function severitylessListLineMatching(line: string, matches: (location: Located) => boolean): boolean {
   if (!LIST_MARKER.test(line)) return false;
   const rest = withoutPrefixes(line);
   if (SEVERITY_FIRST.test(rest)) return false;
   return locationCandidates(rest, 0, true).some((location) => {
     const c = contextAt(rest, location.end);
-    return pathLike(location) && COLON_TEXT.test(rest.slice(c.at));
+    return COLON_TEXT.test(rest.slice(c.at)) && matches(location);
   });
+}
+
+/** A sibling-level located list item with no severity is an unreadable finding attempt when its location is unmistakably a path. */
+function severitylessListLine(line: string): boolean {
+  return severitylessListLineMatching(line, pathLike);
+}
+
+/** A list item that still starts a new finding inside a location-only body: it carries a line or is explicitly backticked. */
+function severitylessBodyBoundary(line: string): boolean {
+  return severitylessListLineMatching(line, (location) => location.hasLine || location.backticked);
 }
 
 /** A line that tried to name a located finding but still can't be read, so a readable answer beside it is marked incomplete. */
@@ -516,7 +526,7 @@ export function skillFindings(message: string, rel: (p: string) => string): Engi
       for (let j = i + 1; j < lines.length; j++) {
         const l = lines[j]!;
         const level = inFence[j] ? undefined : headingLevel(l);
-        if (!inFence[j] && (TABLE_ROW.test(l) || parseLine(l) || malformedLine(l) || severitylessListLine(l) || (level !== undefined && (own === undefined || level <= own)))) { end = j; break; }
+        if (!inFence[j] && (TABLE_ROW.test(l) || parseLine(l) || malformedLine(l) || severitylessBodyBoundary(l) || (level !== undefined && (own === undefined || level <= own)))) { end = j; break; }
         // Keep an example's indentation; prose loses the list's own indent.
         if (inFence[j]) below.push(l);
         else if (l.trim()) below.push(l.trim());
