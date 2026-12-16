@@ -579,6 +579,12 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           const code = result.kind === "refused" ? result.code : undefined;
           const why = result.kind === "refused" ? result.why : result.kind === "failed" ? result.error : undefined;
           const digest = tracked && e.args !== undefined ? argsDigest(e.args) : undefined;
+          if (result.kind === "ok" && tracked && digest) {
+            await w.tx.query(
+              "update core.upgrade_problems set told = true, filed = true where workspace_id = $1 and fingerprint = $2 and filing_digest = $3 and position < $4::bigint",
+              [w.ws, e.ref, digest, e.position],
+            );
+          }
           await toModule(CALL_RECEIPT, `${k}:call.outcome`, { position: e.position, ref: e.ref, connection: e.connection, tool: e.tool, outcome, ...(code ? { code } : {}), ...(why ? { why: why.slice(0, 500) } : {}), ...(digest ? { args_digest: digest } : {}) });
         }
         break;

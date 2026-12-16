@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { argsDigest } from "@aidenhq/core-sdk";
-import { append, LOG_DAYS, pagedSince } from "../events/index.ts";
+import { append, pagedSince } from "../events/index.ts";
 import { AGENT_FAILED, onceEvery, type WorkspaceId, log } from "../kinds/index.ts";
 import { CAP_REFUSAL } from "../policy/index.ts";
 import { singleFlight } from "../proc/index.ts";
@@ -25,8 +25,6 @@ import type { OwnerNotice } from "./review.ts";
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
 
 const DAY_MS = 86_400_000;
-/** Keep fallback scanning within the event log's retained outcomes. */
-const EVENT_LOG_MS = LOG_DAYS * DAY_MS;
 /** Matches the github module's seven-day cleanup of its recorded upgrade-problem retries. */
 const RETRY_WINDOW_MS = 7 * DAY_MS;
 /** How often the check runs while a release is in its first day. */
@@ -291,6 +289,11 @@ const Pending = z.object({ release: z.string(), fingerprints: z.array(z.string()
 export function upgradeProblems(d: ProblemDeps) {
   const due = onceEvery(PASS_MS, () => d.now().getTime());
   const q = async (sql: string, params: unknown[]) => (await d.store.pool.query(sql, params)).rows;
+  const hasFiling = `(p.filing_digest is not null or exists (
+    select 1 from events.log e
+     where e.workspace_id = p.workspace_id and e.kind = 'call.outcome' and e.position > p.position
+       and e.body->>'ref' = p.fingerprint and e.body->>'connection' = 'github' and e.body->>'tool' = 'github_product_issue'
+  ))`;
   // The connection fingerprints (and the connections themselves, because a tier's fingerprint groups several) the previous
   // pass saw broken; a release change starts over, so a state carried in from an earlier release's day is never counted as
   // this release's confirmation. The sets are kept on core.upgrade_baseline too, so a kernel restart between passes keeps the
@@ -340,7 +343,7 @@ export function upgradeProblems(d: ProblemDeps) {
         for (const problem of confirmed) {
           const scope = release;
           const body = compose(problem, ctx);
-          const fresh = await tx.query("insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [d.ws, scope, problem.fingerprint, JSON.stringify(body), now]);
+          const fresh = await tx.query("insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at, filing_digest) values ($1, $2, $3, $4, $5, $6) on conflict do nothing", [d.ws, scope, problem.fingerprint, JSON.stringify(body), now, filingDigest(body) ?? null]);
           if (!fresh.rowCount) continue;
           const e = await append(tx, d.ws, { source: "core", sourceId: `upgrade.problem:${scope}:${problem.fingerprint}`, kind: "upgrade.problem", actor: { kind: "system" }, body });
           if ("position" in e) await tx.query("update core.upgrade_problems set position = $4 where workspace_id = $1 and scope = $2 and fingerprint = $3", [d.ws, scope, problem.fingerprint, e.position.toString()]);
@@ -499,21 +502,37 @@ export function upgradeProblems(d: ProblemDeps) {
     if (!current) return undefined;
     return new Set((await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [] })).map((p) => p.fingerprint));
   }
-  async function observe<T extends { position?: unknown; fingerprint?: unknown; body?: unknown }>(rows: T[], now: Date) {
+  async function observe<T extends { scope?: unknown; position?: unknown; fingerprint?: unknown; body?: unknown; filing_digest?: unknown; retry_seen?: unknown; filed?: unknown }>(rows: T[], now: Date) {
     const refs = rows.flatMap((row) => {
+      const scope = row.scope == null ? undefined : String(row.scope);
       const position = row.position == null ? undefined : String(row.position);
       const fingerprint = row.fingerprint == null ? undefined : String(row.fingerprint);
       const digest = filingDigest(row.body);
-      return position !== undefined && fingerprint !== undefined && digest !== undefined ? [{ position, fingerprint, digest }] : [];
+      return scope !== undefined && position !== undefined && fingerprint !== undefined && digest !== undefined
+        ? [{ scope, position, fingerprint, digest, stored: typeof row.filing_digest === "string" ? row.filing_digest : undefined }]
+        : [];
     });
+    const missingDigest = refs.filter((ref) => ref.stored === undefined);
+    if (missingDigest.length) {
+      await d.store.pool.query(
+        `update core.upgrade_problems p set filing_digest = v.digest
+           from unnest($2::text[], $3::text[], $4::text[]) v(scope, fingerprint, digest)
+          where p.workspace_id = $1 and p.scope = v.scope and p.fingerprint = v.fingerprint and p.filing_digest is null`,
+        [d.ws, missingDigest.map((r) => r.scope), missingDigest.map((r) => r.fingerprint), missingDigest.map((r) => r.digest)],
+      );
+    }
     const outcomes = refs.length
       ? await q(
-          `select p.position as problem_position, lo.outcome_position, lo.outcome, lo.first_outcome_at
+          `select p.position as problem_position, lo.outcome_position, lo.outcome,
+                  (select min(e.at)
+                     from events.log e
+                    where e.workspace_id = $1 and e.kind = 'github.due'
+                      and e.position > p.position::bigint
+                      and e.source_id like 'sub:%:' || p.position || ':%') as queued_at
              from unnest($2::text[], $3::text[], $4::text[]) as p(position, fingerprint, digest)
              join lateral (
                select (array_agg(e.position order by e.position desc))[1] as outcome_position,
-                      (array_agg(e.body order by e.position desc))[1] as outcome,
-                      min(e.at) as first_outcome_at
+                      (array_agg(e.body order by e.position desc))[1] as outcome
                  from events.log e
                 where e.workspace_id = $1 and e.kind = 'call.outcome'
                   and e.position > p.position::bigint
@@ -525,21 +544,30 @@ export function upgradeProblems(d: ProblemDeps) {
           [d.ws, refs.map((r) => r.position), refs.map((r) => r.fingerprint), refs.map((r) => r.digest)],
         )
       : [];
-    const found = new Map(outcomes.map((row) => [String(row.problem_position), { position: String(row.outcome_position), body: row.outcome, firstOutcomeAt: row.first_outcome_at }]));
-    return classify(rows.map((row) => {
+    const found = new Map(outcomes.map((row) => [String(row.problem_position), { position: String(row.outcome_position), body: row.outcome, queuedAt: row.queued_at }]));
+    const result = await classify(rows.map((row) => {
       const outcome = found.get(String(row.position));
-      return { ...row, outcome_position: outcome?.position ?? null, outcome: outcome?.body ?? null, first_outcome_at: outcome?.firstOutcomeAt ?? null };
+      return { ...row, outcome_position: outcome?.position ?? null, outcome: outcome?.body ?? null, queued_at: outcome?.queuedAt ?? null };
     }), now);
+    const retry = result.evaluated.filter((row) => row.retry && row.retry_seen !== true);
+    if (retry.length) {
+      await d.store.pool.query(
+        "update core.upgrade_problems set retry_seen = true where workspace_id = $1 and (scope, fingerprint) in (select * from unnest($2::text[], $3::text[]))",
+        [d.ws, retry.map((row) => String(row.scope)), retry.map((row) => String(row.fingerprint))],
+      );
+    }
+    return result;
   }
   async function classify<T extends Record<string, unknown>>(rows: T[], now: Date) {
     const evaluated = rows.map((row) => {
       const outcome = parsedOutcome(row.outcome);
       const retry = retryPendingOutcome(outcome);
-      // The module records the problem before its first filing outcome, so the first outcome safely starts its retry window.
-      return { ...row, outcome, retry, fresh: retry && retryFresh(row.first_outcome_at ?? row.at, now) };
+      const delivered = row.filed === true || filedOutcome(outcome);
+      // The module records the problem when it emits `github.due`; that event starts the module's seven-day queue window.
+      return { ...row, outcome, retry, delivered, fresh: retry && retryFresh(row.queued_at ?? row.at, now) };
     });
     const active = evaluated.some((row) => row.retry && row.fresh) ? await githubRunning() : false;
-    const pending = evaluated.filter((row) => !filedOutcome(row.outcome) && !(row.retry && row.fresh && active));
+    const pending = evaluated.filter((row) => !row.delivered && !(row.retry && row.fresh && active));
     return { evaluated, pending, active };
   }
   function causeOf(row: { outcome: CallOutcome | undefined; retry: boolean; fresh: boolean }, active: boolean, missing: string | undefined): string {
@@ -568,14 +596,14 @@ export function upgradeProblems(d: ProblemDeps) {
     const wanted = [...new Set(fingerprints)].filter((f) => live.has(f));
     if (!wanted.length) return undefined;
     const rows = await q(
-      `select p.fingerprint, p.body, p.at, p.position from core.upgrade_problems p
-        where p.workspace_id = $1 and p.scope = $2 and p.fingerprint = any($3::text[])
+      `select p.scope, p.fingerprint, p.body, p.at, p.position, p.retry_seen, p.filing_digest, p.filed from core.upgrade_problems p
+        where p.workspace_id = $1 and p.scope = $2 and p.fingerprint = any($3::text[]) and ${hasFiling}
         order by p.at, p.fingerprint`,
       [d.ws, release, wanted],
     );
     const { evaluated, pending, active } = await observe(rows, now);
     const dropped = evaluated.filter((row) => row.retry && row.fresh && active).map((row) => String(row.fingerprint));
-    if (dropped.length) await d.store.pool.query("update core.upgrade_problems set told = false where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, release, dropped]);
+    if (dropped.length) await d.store.pool.query("update core.upgrade_problems set told = false, notice_revision = notice_revision + 1 where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, release, dropped]);
     const first = pending[0];
     if (!first) return undefined;
     const loaded = await context(release, Body.parse(first.body).product);
@@ -617,27 +645,30 @@ export function upgradeProblems(d: ProblemDeps) {
   }
   /** Problems of this release nobody filed within a few minutes: the owner gets each as a link, once. */
   async function tellRelease(scope: string, now: Date): Promise<void> {
-    const live = await liveFingerprints(scope, now);
-    if (!live) return;
     const rows = await q(
-      `select p.scope, p.fingerprint, p.body, p.at, p.position from core.upgrade_problems p
-        where p.workspace_id = $1 and p.scope = $2 and not p.told and p.at <= $3 and p.at > $4
+      `select p.scope, p.fingerprint, p.body, p.at, p.position, p.notice_revision, p.retry_seen, p.filing_digest, p.filed from core.upgrade_problems p
+        where p.workspace_id = $1 and p.scope = $2 and not p.told and p.at <= $3 and ${hasFiling}
        order by p.at, p.fingerprint`,
-      [d.ws, scope, new Date(now.getTime() - FILE_WAIT_MS), new Date(now.getTime() - EVENT_LOG_MS)],
+      [d.ws, scope, new Date(now.getTime() - FILE_WAIT_MS)],
     );
-    const current = rows.filter((row) => live.has(String(row.fingerprint)));
-    if (!current.length) return;
-    const { evaluated, pending, active } = await observe(current, now);
-    const filed = evaluated.filter((row) => filedOutcome(row.outcome)).map((row) => String(row.fingerprint));
-    if (filed.length) await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, scope, filed]);
-    if (!pending.length) return;
-    const missing = pending.some((row) => outcomeCause(row.outcome) === undefined || (row.retry && row.fresh && !active)) ? await missingCause() : undefined;
-    const items = pending.map((row) => ({
+    if (!rows.length) return;
+    const { evaluated, pending, active } = await observe(rows, now);
+    const filed = evaluated.filter((row) => row.delivered).map((row) => String(row.fingerprint));
+    if (filed.length) await d.store.pool.query("update core.upgrade_problems set told = true, filed = true where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, scope, filed]);
+    const rechecked = pending.filter((row) => row.retry_seen === true || row.retry);
+    const live = rechecked.length ? await liveFingerprints(scope, now) : undefined;
+    if (rechecked.length && !live) return;
+    const retired = live ? rechecked.filter((row) => !live.has(String(row.fingerprint))).map((row) => String(row.fingerprint)) : [];
+    if (retired.length) await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, scope, retired]);
+    const visible = live ? pending.filter((row) => !(row.retry_seen === true || row.retry) || live.has(String(row.fingerprint))) : pending;
+    if (!visible.length) return;
+    const missing = visible.some((row) => outcomeCause(row.outcome) === undefined || (row.retry && row.fresh && !active)) ? await missingCause() : undefined;
+    const items = visible.map((row) => ({
       scope: String(row.scope),
       fingerprint: String(row.fingerprint),
       body: Body.parse(row.body),
       cause: causeOf(row, active, missing),
-      outcomeKey: row.outcome_position == null ? "" : `:${String(row.outcome_position)}`,
+      noticeKey: `${row.outcome_position == null ? "" : `:${String(row.outcome_position)}`}${Number(row.notice_revision) > 0 ? `:r${String(row.notice_revision)}` : ""}`,
     }));
     // As many links as one notice holds; the rest in the next ones, all in this pass.
     for (let i = 0; i < items.length; ) {
@@ -649,13 +680,13 @@ export function upgradeProblems(d: ProblemDeps) {
         shown.push(r);
       }
       i += shown.length;
-      const id = createHash("sha256").update(shown.map((r) => `${r.scope}:${r.fingerprint}${r.outcomeKey}`).join("\n")).digest("hex").slice(0, 16);
+      const id = createHash("sha256").update(shown.map((r) => `${r.scope}:${r.fingerprint}${r.noticeKey}`).join("\n")).digest("hex").slice(0, 16);
       await d.owner.once(`upgrade-problems:${scope}:${id}`, noticeText(scope, shown), undefined, coverage(scope, shown.map((r) => r.fingerprint)));
       await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and (scope, fingerprint) in (select * from unnest($2::text[], $3::text[]))", [d.ws, shown.map((r) => r.scope), shown.map((r) => r.fingerprint)]);
     }
   }
   async function tell(release: string, now: Date): Promise<void> {
-    const scopes = await q("select distinct scope from core.upgrade_problems where workspace_id = $1 and not told and at > $2 order by scope", [d.ws, new Date(now.getTime() - EVENT_LOG_MS)]);
+    const scopes = await q("select distinct scope from core.upgrade_problems where workspace_id = $1 and not told order by scope", [d.ws]);
     for (const scope of new Set([release, ...scopes.map((row) => String(row.scope))])) await tellRelease(scope, now);
   }
   const passing = singleFlight(pass);
