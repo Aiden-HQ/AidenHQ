@@ -498,7 +498,7 @@ test("a call that names a ref comes back to its module as one call.outcome recei
     const receipts = async () => (await s.w.q("select source, body from events.log where kind = 'call.outcome' order by position")).map((r) => ({ source: r.source, ...r.body }));
     expect(await receipts()).toEqual([
       { source: "watcher", position: expect.any(String), ref: "run-1", connection: CONN, tool: "post", outcome: "delivered" },
-      { source: "watcher", position: expect.any(String), ref: "run-2", connection: CONN, tool: "nogrant", outcome: "refused", why: expect.any(String) },
+      { source: "watcher", position: expect.any(String), ref: "run-2", connection: CONN, tool: "nogrant", outcome: "refused", code: "not_granted", why: expect.any(String) },
     ]);
     // A re-run batch adds no second receipt.
     await s.w.q("update core.subscriptions set position = 0 where id = $1", [sub]);

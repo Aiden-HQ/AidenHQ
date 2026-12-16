@@ -39,8 +39,12 @@ The release image, the updater, how module services are placed, and what the ker
   code, so the owner is told (one info notice naming it and its Modules page, where its loader text stays), never filed. A
   local or third-party agent or routine is counted, never named. The github module files it on the repository the release came from
   (`github_product_issue` with `upstream`, whatever `github_product_repo` names) as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
-  comment). One nobody delivered within 5 minutes (GitHub not connected, no release settled yet) reaches the owner once, as
-  an info notice holding a prefilled new-issue link on the repository the release came from. A connection connected before and
+  comment). A retryable `spend_limit` refusal or `unknown` delivery clears the pass claim: the first retry is due on the next
+  minute tick, and repeated failures back off to an hour in `mod_github.upgrade_problems`. A problem whose latest outcome is
+  terminal or absent after 5 minutes reaches the owner once, as an info notice holding a prefilled new-issue link on the
+  repository the release came from and the actual cause from that outcome or the missing GitHub/module/repository precondition.
+  Retry-pending problems stay out of that fallback and out of a held notice's rebuild while the GitHub module can still
+  retry them within its seven-day window. A connection connected before and
   `needs_connect` after is also the owner's alone to fix: they are paged once per sign-in (a borrower is told as its lender), an
   alert on the `connection:<name>` subject an agent's `access` page uses, unless a page on it is already queued or delivered.
 

@@ -376,7 +376,7 @@ test("a product-issue call outcome retries only when it ended unknown for this p
   g = await pool("bare");
   const w = g;
   const fingerprint = "product-bug:upgrade-module-x";
-  const row = async () => (await w.h.db.owner.pool.query('select sent from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows[0];
+  const row = async () => (await w.h.db.owner.pool.query('select sent, tries from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows[0];
   await w.h.db.owner.pool.query('insert into "mod_github".upgrade_problems (position, fingerprint, args, sent) values ($1, $2, $3, $4)', ["9001", fingerprint, "{}", "9002"]);
   const outcome = (position: string, pass: string, ref: string, body: Record<string, unknown>) =>
     deliver(w, [{ position, kind: "call.outcome", body: { position: pass, ref, connection: "github", tool: "github_product_issue", ...body } }]);
@@ -395,6 +395,37 @@ test("a product-issue call outcome retries only when it ended unknown for this p
   expect((await row())?.sent).toBeNull();
   const tick = (await deliver(w, [{ position: "9107", kind: "github.tick", body: { name: "churn", slot: "s" } }])) as unknown as { position: string; kind: string; event?: string; body?: unknown }[];
   expect(tick).toContainEqual({ position: "9107", kind: "emit", event: "github.due", body: {} });
+}, 60_000);
+
+test("a spend-limit refusal retries on the next tick, then backs off until due", async () => {
+  g = await pool("bare");
+  const w = g;
+  const fingerprint = "product-bug:upgrade-spend";
+  const rows = async () => (await w.h.db.owner.pool.query('select sent, tries, retry_at <= now() as due from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows[0];
+  const outcome = (position: string, pass: string, ref: string, body: Record<string, unknown>) =>
+    deliver(w, [{ position, kind: "call.outcome", body: { position: pass, ref, connection: "github", tool: "github_product_issue", ...body } }]);
+  const tick = async (position: string) =>
+    deliver(w, [{ position, kind: "github.tick", body: { name: "churn", slot: position } }]) as unknown as { position: string; kind: string; event?: string; body?: unknown }[];
+  const pass = async (position: string) =>
+    (await deliver(w, [{ position, kind: "github.due", body: {} }])) as unknown as { kind: string; ref?: string; position: string }[];
+  await w.h.db.owner.pool.query('insert into "mod_github".upgrade_problems (position, fingerprint, args, sent) values ($1, $2, $3, $4)', ["9001", fingerprint, "{}", "9002"]);
+  // A spend-limit refusal for another problem, pass or tool leaves this claim alone.
+  await outcome("9100", "9003", "product-bug:other", { outcome: "refused", code: "spend_limit", why: "limit" });
+  await outcome("9101", "9003", fingerprint, { outcome: "refused", code: "spend_limit", why: "limit" });
+  await outcome("9102", "9002", fingerprint, { outcome: "refused", code: "spend_limit", why: "limit", tool: "pr_open" });
+  expect(await rows()).toMatchObject({ sent: "9002", tries: 0 });
+  // The matching refusal clears the claim and is due for the next tick.
+  await outcome("9103", "9002", fingerprint, { outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached" });
+  expect(await rows()).toMatchObject({ sent: null, tries: 1, due: true });
+  expect(await tick("9104")).toContainEqual({ position: "9104", kind: "emit", event: "github.due", body: {} });
+  // The retry claims the same problem again; a second refusal backs off, so the tick asks for nothing.
+  expect((await pass("9105")).map((e) => e.kind)).toEqual(["call"]);
+  await outcome("9106", "9105", fingerprint, { outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached" });
+  expect(await rows()).toMatchObject({ sent: null, tries: 2, due: false });
+  expect(await tick("9107")).toEqual([]);
+  // Once the persisted retry time arrives, the next tick owes the work pass again.
+  await w.h.db.owner.pool.query('update "mod_github".upgrade_problems set retry_at = now() where fingerprint = $1', [fingerprint]);
+  expect(await tick("9108")).toContainEqual({ position: "9108", kind: "emit", event: "github.due", body: {} });
 }, 60_000);
 
 test("two problems with the same fingerprint are claimed one pass at a time", async () => {

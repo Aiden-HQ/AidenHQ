@@ -1,6 +1,7 @@
 // What a module subscriber returns (the `Effect` union) and how the kernel applies it, in the transaction that moves the
 // subscription's checkpoint.
 import { z } from "zod";
+import { argsDigest } from "@aidenhq/core-sdk";
 import { effectOf } from "../../../sdk/src/effects.ts";
 import { append, lockHead, recordNotice } from "../../events/index.ts";
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, isMap, TaskId, UNBOUND, UserId, WorkspaceId, type Provenance, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
@@ -35,9 +36,9 @@ export const STOP_RECEIPT = "stop.outcome";
 export const CALL_RECEIPT = "call.outcome";
 export const COMMENT_RECEIPT = "comment.outcome";
 
-// Calls whose subscriber retries an unknown outcome (`module:connection.tool`): only these skip the refused disposition
-// that would make a lost answer a dead event, so a module that never retries still leaves the refused effect for operators.
-const RETRIES_UNKNOWN = new Set(["github:github.github_product_issue"]);
+// Calls whose subscriber retries an unknown outcome or a spend-limit refusal (`module:connection.tool`): only these skip
+// the refused disposition that would make a retryable failure a dead event.
+const RETRYABLE_CALLS = new Set(["github:github.github_product_issue"]);
 
 export type Keyed = { effect: Effect; n: number; result?: ToolResult };
 export type KeyOf = (position: string, n: number) => string;
@@ -553,15 +554,19 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         await toModule(e.event, k, e.body ?? null);
         break;
       case "call": {
-        // A retried call whose result is unknown stays retryable for the module that named it (`ref`), which hears `call.outcome`
-        // and tries again; any other refused or unknown call leaves its refused disposition for operators.
-        const retried = result?.kind === "unknown" && e.ref !== undefined && RETRIES_UNKNOWN.has(`${s.module}:${e.connection}.${e.tool}`);
-        if (result && result.kind !== "ok" && !retried) await refused(e, `${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`);
+        // A retryable result for a named call stays with the module that hears `call.outcome`; any other failure leaves its
+        // refused disposition for operators.
+        const tracked = RETRYABLE_CALLS.has(`${s.module}:${e.connection}.${e.tool}`);
+        const retryable = e.ref !== undefined && tracked
+          && (result?.kind === "unknown" || (result?.kind === "refused" && result.code === "spend_limit"));
+        if (result && result.kind !== "ok" && !retryable) await refused(e, `${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`);
         // The module hears how a call it named (`ref`) ended: its own emitted event, once per effect.
         if (result && e.ref !== undefined) {
           const outcome = result.kind === "ok" ? "delivered" : result.kind;
+          const code = result.kind === "refused" ? result.code : undefined;
           const why = result.kind === "refused" ? result.why : result.kind === "failed" ? result.error : undefined;
-          await toModule(CALL_RECEIPT, `${k}:call.outcome`, { position: e.position, ref: e.ref, connection: e.connection, tool: e.tool, outcome, ...(why ? { why: why.slice(0, 500) } : {}) });
+          const digest = tracked && e.args !== undefined ? argsDigest(e.args) : undefined;
+          await toModule(CALL_RECEIPT, `${k}:call.outcome`, { position: e.position, ref: e.ref, connection: e.connection, tool: e.tool, outcome, ...(code ? { code } : {}), ...(why ? { why: why.slice(0, 500) } : {}), ...(digest ? { args_digest: digest } : {}) });
         }
         break;
       }

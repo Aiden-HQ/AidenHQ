@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { argsDigest } from "@aidenhq/core-sdk";
 import { append, pagedSince } from "../events/index.ts";
 import { AGENT_FAILED, onceEvery, type WorkspaceId, log } from "../kinds/index.ts";
 import { CAP_REFUSAL } from "../policy/index.ts";
@@ -16,13 +17,16 @@ import type { OwnerNotice } from "./review.ts";
 // names of official modules, connections, settings and routines, and an official module's own load error. An enabled official
 // module refused at load is filed; a local or third-party one (or one using an official name) is the install's own code, the
 // fleet's incident or the owner's news (module-compat.ts), never filed. A local or third-party agent or routine is counted,
-// never named. Nobody filed a problem within a few minutes (GitHub not connected, no product repo set, the github module off):
-// the owner is told once, with a prefilled new-issue link for each.
+// never named. A problem whose latest filing outcome is terminal (or that never got one) reaches the owner once, with a
+// prefilled new-issue link and the outcome or missing precondition that explains why; retryable spend-limit and unknown
+// outcomes stay out of that fallback while the github module retries.
 // A connection problem waits for two passes in a row before it is recorded: one pass can catch a transient status blip.
 // A sign-in that was connected under the release before and needs connecting now is also the owner's alone to fix, whatever
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
 
 const DAY_MS = 86_400_000;
+/** Matches the github module's seven-day cleanup of its recorded upgrade-problem retries. */
+const RETRY_WINDOW_MS = 7 * DAY_MS;
 /** How often the check runs while a release is in its first day. */
 const PASS_MS = 10 * 60_000;
 /** How long a recorded problem waits for its filer before the owner gets the link instead. */
@@ -58,7 +62,44 @@ const Body = z.object({
   local: z.number().optional(),
   thirdParty: z.number().optional(),
 });
+const FilingBody = z.object({
+  fingerprint: z.string(),
+  module: z.string(),
+  title: z.string(),
+  text: z.string(),
+  reproduction: z.string(),
+  log: z.string(),
+  product: z.string(),
+}).loose();
+const filingDigest = (raw: unknown): string | undefined => {
+  const body = FilingBody.safeParse(raw);
+  if (!body.success) return undefined;
+  const b = body.data;
+  return argsDigest({ fingerprint: b.fingerprint, title: b.title, body: b.text, upstream: true, evidence: { module: b.module, version: b.product, reproduction: b.reproduction, log: b.log } });
+};
 type NoticeBody = Pick<ProblemBody, "fingerprint" | "title" | "text" | "reproduction">;
+const CallOutcome = z.object({
+  outcome: z.string().optional(),
+  code: z.unknown().optional(),
+  why: z.unknown().optional(),
+  error: z.unknown().optional(),
+}).loose();
+type CallOutcome = z.infer<typeof CallOutcome>;
+type NoticeProblem = { body: NoticeBody; cause: string };
+const parsedOutcome = (raw: unknown): CallOutcome | undefined => {
+  const parsed = CallOutcome.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+};
+const textOf = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+const outcomeCode = (outcome: CallOutcome | undefined) => textOf(outcome?.code);
+const outcomeWhy = (outcome: CallOutcome | undefined) => textOf(outcome?.why) ?? textOf(outcome?.error);
+const filedOutcome = (outcome: CallOutcome | undefined) => outcome?.outcome === "delivered";
+const retryPendingOutcome = (outcome: CallOutcome | undefined) =>
+  outcome?.outcome === "unknown" || (outcome?.outcome === "refused" && outcomeCode(outcome) === "spend_limit");
+const retryFresh = (at: unknown, now: Date) => {
+  const parsed = at instanceof Date ? at : new Date(String(at ?? ""));
+  return Number.isFinite(parsed.getTime()) && now.getTime() - parsed.getTime() < RETRY_WINDOW_MS;
+};
 /** A connection's name as kept on a recorded problem: a local module's connection is never named in the event feed. */
 const nameKey = (name: string) => createHash("sha256").update(name).digest("hex");
 
@@ -67,6 +108,16 @@ const fp = (...parts: string[]) => `product-bug:upgrade-${parts.map(slug).filter
 const cut = (s: string) => (s.length > LINE_MAX ? `${s.slice(0, LINE_MAX - 1)}…` : s);
 type Tier = "official" | "local" | "third-party";
 const Tiers = z.enum(["official", "local", "third-party"]);
+
+const outcomeCause = (outcome: CallOutcome | undefined): string | undefined => {
+  if (!outcome?.outcome) return undefined;
+  const code = outcomeCode(outcome);
+  const why = outcomeWhy(outcome);
+  if (outcome.outcome === "refused") return cut(`GitHub refused the filing${code || why ? ` (${[code, why].filter(Boolean).join(": ")})` : ""}`);
+  if (outcome.outcome === "failed") return cut(`the last filing attempt failed${why ? `: ${why}` : ""}`);
+  if (outcome.outcome === "unknown") return "the last filing attempt's outcome is unknown";
+  return cut(`the last filing attempt ended ${outcome.outcome}${code || why ? ` (${[code, why].filter(Boolean).join(": ")})` : ""}`);
+};
 
 /** An official module's own load error with any quoted text taken out (a setting's value can sit in quotes). */
 const loadError = (why: string) => cut(why.replace(/"[^"]*"|`[^`]*`|'[^']*'/g, "…"));
@@ -387,11 +438,80 @@ export function upgradeProblems(d: ProblemDeps) {
       thirdParty: mods.filter((m) => m.tier === "third-party").length,
     };
   }
-  /** The owner's text for a set of problems: the count and one prefilled link each. */
-  function noticeText(release: string, bodies: NoticeBody[]): string {
-    const n = bodies.length;
-    const head = `AidenHQ found ${n === 1 ? "a problem" : `${n} problems`} after updating to ${release} and couldn't report ${n === 1 ? "it" : "them"} to the AidenHQ team itself (GitHub isn't connected here). Open each link to file it; nothing in it names you or this install:`;
-    return bodies.reduce((text, b) => `${text}\n\n- ${issueLink(d.repo(), b)}`, head);
+  /** The owner's text for a set of problems: the count, its cause, and one prefilled link each. */
+  function noticeText(release: string, problems: NoticeProblem[]): string {
+    const n = problems.length;
+    const causes = [...new Set(problems.map((p) => p.cause))];
+    const reason = causes.length === 1 ? ` (${causes[0]})` : "";
+    const head = `AidenHQ found ${n === 1 ? "a problem" : `${n} problems`} after updating to ${release} and couldn't report ${n === 1 ? "it" : "them"} to the AidenHQ team itself${reason}. Open ${n === 1 ? "this link" : "each link"} to file ${n === 1 ? "it" : "them"}; nothing in it names you or this install:`;
+    return problems.reduce((text, problem) => `${text}\n\n- ${causes.length > 1 ? `${problem.cause}: ` : ""}${issueLink(d.repo(), problem.body)}`, head);
+  }
+
+  /** Why no filing outcome has arrived: name the live precondition that is actually missing. */
+  async function missingCause(): Promise<string> {
+    if (!d.repo().trim()) return "no product repo is configured";
+    const row = (await q(
+      `select m.enabled, m.state, c.status
+         from (select 1) one
+         left join core.modules m on m.workspace_id = $1 and m.name = 'github'
+         left join core.connections c on c.workspace_id = $1 and c.name = 'github'`,
+      [d.ws],
+    ))[0];
+    if (row?.enabled !== true || row?.state !== "loaded") return "the GitHub module is off";
+    if (row?.status === "problem") return "the GitHub connection has a problem";
+    if (row?.status === "disabled") return "the GitHub connection is disabled";
+    if (row?.status !== "connected") return "GitHub isn't connected here";
+    return "the filing hasn't reported an outcome yet";
+  }
+  async function githubRunning(): Promise<boolean> {
+    return (await q("select 1 from core.modules where workspace_id = $1 and name = 'github' and enabled and state = 'loaded' limit 1", [d.ws])).length === 1;
+  }
+  async function observe<T extends { position?: unknown; fingerprint?: unknown; body?: unknown }>(rows: T[], now: Date) {
+    const refs = rows.flatMap((row) => {
+      const position = row.position == null ? undefined : String(row.position);
+      const fingerprint = row.fingerprint == null ? undefined : String(row.fingerprint);
+      const digest = filingDigest(row.body);
+      return position !== undefined && fingerprint !== undefined && digest !== undefined ? [{ position, fingerprint, digest }] : [];
+    });
+    const outcomes = refs.length
+      ? await q(
+          `select p.position as problem_position, lo.position as outcome_position, lo.body as outcome
+             from unnest($2::text[], $3::text[], $4::text[]) as p(position, fingerprint, digest)
+             join lateral (
+               select e.position, e.body
+                 from events.log e
+                where e.workspace_id = $1 and e.kind = 'call.outcome'
+                  and e.position > p.position::bigint
+                  and e.body->>'ref' = p.fingerprint
+                  and e.body->>'connection' = 'github'
+                  and e.body->>'tool' = 'github_product_issue'
+                  and (e.body->>'args_digest' is null or e.body->>'args_digest' = p.digest)
+                order by e.position desc
+                limit 1
+             ) lo on true`,
+          [d.ws, refs.map((r) => r.position), refs.map((r) => r.fingerprint), refs.map((r) => r.digest)],
+        )
+      : [];
+    const found = new Map(outcomes.map((row) => [String(row.problem_position), { position: String(row.outcome_position), body: row.outcome }]));
+    return classify(rows.map((row) => {
+      const outcome = found.get(String(row.position));
+      return { ...row, outcome_position: outcome?.position ?? null, outcome: outcome?.body ?? null };
+    }), now);
+  }
+  async function classify<T extends Record<string, unknown>>(rows: T[], now: Date) {
+    const evaluated = rows.map((row) => {
+      const outcome = parsedOutcome(row.outcome);
+      const retry = retryPendingOutcome(outcome);
+      return { ...row, outcome, retry, fresh: retry && retryFresh(row.at, now) };
+    });
+    const active = evaluated.some((row) => row.retry && row.fresh) ? await githubRunning() : false;
+    const pending = evaluated.filter((row) => !filedOutcome(row.outcome) && !(row.retry && row.fresh && active));
+    return { evaluated, pending, active };
+  }
+  function causeOf(row: { outcome: CallOutcome | undefined; retry: boolean; fresh: boolean }, active: boolean, missing: string | undefined): string {
+    if (row.retry && !row.fresh) return cut(`${outcomeCause(row.outcome) ?? "the last filing attempt failed"}; the 7-day retry window has ended`);
+    if (row.retry && !active) return missing ?? "the filing cannot be retried";
+    return outcomeCause(row.outcome) ?? missing ?? "the filing hasn't reported an outcome yet";
   }
   /** The release and problems a held notice covers; the digest passes them back to `revalidate`. */
   const coverage = (release: string, fingerprints: string[]): string => `${COVERAGE}${JSON.stringify([release, ...fingerprints])}`;
@@ -409,17 +529,20 @@ export function upgradeProblems(d: ProblemDeps) {
   async function revalidate(release: string, fingerprints: string[]): Promise<string | undefined> {
     const current = await inputs(release);
     if (!current || !fingerprints.length) return undefined;
-    const live = new Map((await collectProblems(d.store, d.ws, { ...current, now: d.now(), declErrors: d.declErrors?.() ?? [] })).map((p) => [p.fingerprint, p]));
+    const now = d.now();
+    const live = new Map((await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [] })).map((p) => [p.fingerprint, p]));
     const wanted = [...new Set(fingerprints)].filter((f) => live.has(f));
     if (!wanted.length) return undefined;
     const rows = await q(
-      `select p.fingerprint, p.body from core.upgrade_problems p
+      `select p.fingerprint, p.body, p.at, p.position from core.upgrade_problems p
         where p.workspace_id = $1 and p.scope = $2 and p.fingerprint = any($3::text[])
-          and not exists (select 1 from events.log e where e.workspace_id = $1 and e.kind = 'call.outcome' and e.position > p.position and e.body->>'ref' = p.fingerprint and e.body->>'outcome' = 'delivered')
         order by p.at, p.fingerprint`,
       [d.ws, release, wanted],
     );
-    const first = rows[0];
+    const { evaluated, pending, active } = await observe(rows, now);
+    const dropped = evaluated.filter((row) => row.retry && row.fresh && active).map((row) => String(row.fingerprint));
+    if (dropped.length) await d.store.pool.query("update core.upgrade_problems set told = false where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, release, dropped]);
+    const first = pending[0];
     if (!first) return undefined;
     const loaded = await context(release, Body.parse(first.body).product);
     // The report keeps the environment the release was recorded with (its product commit and module versions), while its lines
@@ -433,10 +556,14 @@ export function upgradeProblems(d: ProblemDeps) {
       baseline: stored.baseline ?? [],
     });
     // The link describes the problem as it is now, not the lines it had when it was recorded.
-    return noticeText(release, rows.map((r) => {
+    const missing = pending.some((row) => outcomeCause(row.outcome) === undefined || (row.retry && row.fresh && !active)) ? await missingCause() : undefined;
+    return noticeText(release, pending.map((r) => {
       const problem = live.get(String(r.fingerprint));
       const stored = Body.parse(r.body);
-      return problem ? compose(problem, environment(stored)) : stored;
+      return {
+        body: problem ? compose(problem, environment(stored)) : stored,
+        cause: causeOf(r, active, missing),
+      };
     }));
   }
   /** A notice recorded before the coverage subject existed: its source names the release, its links the problems. */
@@ -455,28 +582,42 @@ export function upgradeProblems(d: ProblemDeps) {
     return text === undefined ? { drop: true } : { text };
   }
   /** Problems of this release nobody filed within a few minutes: the owner gets each as a link, once. */
-  async function tell(release: string, now: Date): Promise<void> {
+  async function tellRelease(scope: string, now: Date): Promise<void> {
     const rows = await q(
-      `select p.scope, p.fingerprint, p.body from core.upgrade_problems p where p.workspace_id = $1 and p.scope = $2 and not p.told and p.at <= $3
-         and not exists (select 1 from events.log e where e.workspace_id = $1 and e.kind = 'call.outcome' and e.position > p.position and e.body->>'ref' = p.fingerprint and e.body->>'outcome' = 'delivered')
+      `select p.scope, p.fingerprint, p.body, p.at, p.position from core.upgrade_problems p
+        where p.workspace_id = $1 and p.scope = $2 and not p.told and p.at <= $3
        order by p.at, p.fingerprint`,
-      [d.ws, release, new Date(now.getTime() - FILE_WAIT_MS)],
+      [d.ws, scope, new Date(now.getTime() - FILE_WAIT_MS)],
     );
     if (!rows.length) return;
+    const { pending, active } = await observe(rows, now);
+    if (!pending.length) return;
+    const missing = pending.some((row) => outcomeCause(row.outcome) === undefined || (row.retry && row.fresh && !active)) ? await missingCause() : undefined;
+    const items = pending.map((row) => ({
+      scope: String(row.scope),
+      fingerprint: String(row.fingerprint),
+      body: Body.parse(row.body),
+      cause: causeOf(row, active, missing),
+      outcomeKey: row.outcome_position == null ? "" : `:${String(row.outcome_position)}`,
+    }));
     // As many links as one notice holds; the rest in the next ones, all in this pass.
-    for (let i = 0; i < rows.length; ) {
-      const shown: typeof rows = [];
-      for (const r of rows.slice(i)) {
+    for (let i = 0; i < items.length; ) {
+      const shown: typeof items = [];
+      for (const r of items.slice(i)) {
         const next = [...shown, r];
         // The subject carries the coverage to the digest, so it is bounded too.
-        if (shown.length && (noticeText(release, next.map((x) => Body.parse(x.body))).length > NOTICE_MAX || coverage(release, next.map((x) => String(x.fingerprint))).length > 200)) break;
+        if (shown.length && (noticeText(scope, next).length > NOTICE_MAX || coverage(scope, next.map((x) => x.fingerprint)).length > 200)) break;
         shown.push(r);
       }
       i += shown.length;
-      const id = createHash("sha256").update(shown.map((r) => `${String(r.scope)}:${String(r.fingerprint)}`).join("\n")).digest("hex").slice(0, 16);
-      await d.owner.once(`upgrade-problems:${release}:${id}`, noticeText(release, shown.map((r) => Body.parse(r.body))), undefined, coverage(release, shown.map((r) => String(r.fingerprint))));
-      await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and (scope, fingerprint) in (select * from unnest($2::text[], $3::text[]))", [d.ws, shown.map((r) => String(r.scope)), shown.map((r) => String(r.fingerprint))]);
+      const id = createHash("sha256").update(shown.map((r) => `${r.scope}:${r.fingerprint}${r.outcomeKey}`).join("\n")).digest("hex").slice(0, 16);
+      await d.owner.once(`upgrade-problems:${scope}:${id}`, noticeText(scope, shown), undefined, coverage(scope, shown.map((r) => r.fingerprint)));
+      await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and (scope, fingerprint) in (select * from unnest($2::text[], $3::text[]))", [d.ws, shown.map((r) => r.scope), shown.map((r) => r.fingerprint)]);
     }
+  }
+  async function tell(release: string, now: Date): Promise<void> {
+    const scopes = await q("select distinct scope from core.upgrade_problems where workspace_id = $1 and not told order by scope", [d.ws]);
+    for (const scope of new Set([release, ...scopes.map((row) => String(row.scope))])) await tellRelease(scope, now);
   }
   const passing = singleFlight(pass);
   return {

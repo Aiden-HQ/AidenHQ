@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { argsDigest } from "@aidenhq/core-sdk";
 import { append, fileDeploySettled, pagedSince, recordNotice } from "../../src/events/index.ts";
 import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -377,6 +378,202 @@ async function recordProblem(g: GithubWorld, fingerprint: string, title: string,
 
 const refusedDispositions = async (h: HostWorld): Promise<unknown[]> => h.q("select why from core.dispositions where outcome = 'refused'");
 const deadEvents = async (h: HostWorld): Promise<unknown[]> => (await h.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items;
+
+test("retry-pending upgrade problems stay out of the owner fallback and terminal failures name their cause", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, params = []) => (await w.db.owner.pool.query(sql, params)).rows;
+  const refused = (name: string) => owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws, name]);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected')", [w.ws]);
+  await opened(owner);
+  for (const name of ["kit-limit", "kit-unknown", "kit-terminal", "kit-quiet"]) await refused(name);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "AidenHQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  const outcome = (name: string, body: Record<string, unknown>) =>
+    w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: `outcome:${name}`, kind: "call.outcome", actor: { kind: "system" }, body: { position: "9999", ref: `product-bug:upgrade-module-${name}`, connection: "github", tool: "github_product_issue", ...body } }));
+  await outcome("kit-limit", { outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached" });
+  await outcome("kit-unknown", { outcome: "unknown" });
+  await outcome("kit-terminal", { outcome: "failed", why: "no release has settled on this install yet, so the repository it came from is not known: nothing is filed" });
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  const notices = await w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'");
+  expect(notices).toHaveLength(1);
+  const text = decodeURIComponent(String((notices[0]?.body as { text?: string } | undefined)?.text ?? ""));
+  expect(text).toContain("Fingerprint: product-bug:upgrade-module-kit-terminal");
+  expect(text).toContain("Fingerprint: product-bug:upgrade-module-kit-quiet");
+  expect(text).not.toContain("Fingerprint: product-bug:upgrade-module-kit-limit");
+  expect(text).not.toContain("Fingerprint: product-bug:upgrade-module-kit-unknown");
+  expect(text).toContain("no release has settled on this install yet");
+  expect(text).not.toContain("GitHub isn't connected here");
+}, 60_000);
+
+test("retry-pending outcomes stop suppressing the fallback when retries cannot run or have expired", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, params = []) => (await w.db.owner.pool.query(sql, params)).rows;
+  const refused = (name: string) => owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws, name]);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected')", [w.ws]);
+  await opened(owner);
+  await refused("kit-off");
+  await refused("kit-expired");
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "AidenHQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  for (const name of ["kit-off", "kit-expired"]) {
+    await w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: `retry:${name}`, kind: "call.outcome", actor: { kind: "system" }, body: { position: "9999", ref: `product-bug:upgrade-module-${name}`, outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached", connection: "github", tool: "github_product_issue" } }));
+  }
+  await owner("update core.upgrade_problems set at = now() - interval '8 days' where workspace_id = $1 and fingerprint = $2", [w.ws, "product-bug:upgrade-module-kit-expired"]);
+  await owner("update core.modules set enabled = false where workspace_id = $1 and name = 'github'", [w.ws]);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  const notice = (await w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'"))[0];
+  const text = decodeURIComponent(String((notice?.body as { text?: string } | undefined)?.text ?? ""));
+  expect(text).toContain("Fingerprint: product-bug:upgrade-module-kit-off");
+  expect(text).toContain("Fingerprint: product-bug:upgrade-module-kit-expired");
+  expect(text).toContain("the GitHub module is off");
+  expect(text).toContain("7-day retry window has ended");
+}, 60_000);
+
+test("a retry-pending problem from an earlier release is still checked after a newer release opens", async () => {
+  const next = "core-2026.12.10.1";
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, params = []) => (await w.db.owner.pool.query(sql, params)).rows;
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected')", [w.ws]);
+  await opened(owner);
+  await owner("insert into core_meta.reopened (release, at) values ($1, now())", [next]);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit-old', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws]);
+  const fingerprint = "product-bug:upgrade-module-kit-old";
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "AidenHQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: "retry:kit-old", kind: "call.outcome", actor: { kind: "system" }, body: { position: "9999", ref: fingerprint, outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached", connection: "github", tool: "github_product_issue" } }));
+  await owner("update core.modules set state = 'loaded', why = null where workspace_id = $1 and name = 'kit-old'", [w.ws]);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(next, PRODUCT);
+  expect(await w.q("select 1 from events.log where kind = 'notice.owner' and body->>'kind' = 'info'")).toHaveLength(0);
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: "terminal:kit-old", kind: "call.outcome", actor: { kind: "system" }, body: { position: "9999", ref: fingerprint, outcome: "failed", why: "the product repo is unavailable", connection: "github", tool: "github_product_issue" } }));
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(next, PRODUCT);
+  const notice = (await w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'"))[0];
+  const text = decodeURIComponent(String((notice?.body as { text?: string } | undefined)?.text ?? ""));
+  expect(text).toContain("Fingerprint: product-bug:upgrade-module-kit-old");
+  expect(text).toContain("the product repo is unavailable");
+}, 60_000);
+
+test("a later release's product-issue outcome does not label an earlier release's problem", async () => {
+  const next = "core-2026.12.10.1";
+  const fingerprint = "product-bug:upgrade-module-shared";
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, params = []) => (await w.db.owner.pool.query(sql, params)).rows;
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected')", [w.ws]);
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [next]);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "AidenHQ/AidenHQ", now: () => now });
+  await check.run(next, PRODUCT);
+  const body = (release: string) => ({ fingerprint, module: "kit", title: "Upgrade: kit", text: `after updating to ${release}`, reproduction: "r", log: "l", product: PRODUCT });
+  const make = async (release: string) => {
+    const event = await w.core.store.tx((tx) => append(tx, w.ws, { source: "core", sourceId: `test:${release}`, kind: "upgrade.problem", actor: { kind: "system" }, body: body(release) }));
+    if ("duplicate" in event) throw new Error("duplicate upgrade.problem");
+    return String(event.position);
+  };
+  const [positionA, positionB] = [await make(RELEASE), await make(next)];
+  await owner(
+    "insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at, position) values ($1, $2, $3, $4, now() - interval '11 minutes', $5), ($1, $6, $3, $7, now() - interval '11 minutes', $8)",
+    [w.ws, RELEASE, fingerprint, JSON.stringify(body(RELEASE)), positionA, next, JSON.stringify(body(next)), positionB],
+  );
+  const later = body(next);
+  const digest = argsDigest({ fingerprint, title: later.title, body: later.text, upstream: true, evidence: { module: later.module, version: later.product, reproduction: later.reproduction, log: later.log } });
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: "outcome:shared-b", kind: "call.outcome", actor: { kind: "system" }, body: { position: "9999", ref: fingerprint, outcome: "failed", why: "release-b-failure", connection: "github", tool: "github_product_issue", args_digest: digest } }));
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(next, PRODUCT);
+  const notices = await w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info' order by position");
+  expect(notices).toHaveLength(2);
+  const texts = notices.map((notice) => decodeURIComponent(String((notice.body as { text?: string }).text ?? "")));
+  const earlier = texts.find((text) => text.includes(`after updating to ${RELEASE}`));
+  const laterText = texts.find((text) => text.includes(`after updating to ${next}`));
+  expect(earlier).toContain("the filing hasn't reported an outcome yet");
+  expect(earlier).not.toContain("release-b-failure");
+  expect(laterText).toContain("release-b-failure");
+}, 60_000);
+
+test("the owner fallback says GitHub isn't connected only when it is not connected", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, params = []) => (await w.db.owner.pool.query(sql, params)).rows;
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "AidenHQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  const notice = (await w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'"))[0];
+  expect(decodeURIComponent(String((notice?.body as { text?: string } | undefined)?.text ?? ""))).toContain("GitHub isn't connected here");
+}, 60_000);
+
+test("a spend-limit refusal stays retryable without a dead event and delivers after room returns", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await deployed(g);
+  const fingerprint = "product-bug:upgrade-spend-limit";
+  let posted = 0;
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0];
+    if (path === "/search/issues") return { status: 200, body: { items: [] } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues") {
+      posted++;
+      return { status: 201, body: { number: 9, html_url: "https://github.com/upstream-org/product/issues/9" } };
+    }
+    return { status: 404, body: {} };
+  };
+  await g.setting("spend_day_usd", 0.01);
+  await h.db.owner.pool.query("insert into core.spend_days (workspace_id, day, usd) values ($1, current_date, 0.02)", [h.ws]);
+  expect(await h.core.store.tx((tx) => h.core.billing.reserveKeyed(tx, h.ws, { key: "test:upgrade-spend-limit", component: "test", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
+  await recordProblem(g, fingerprint, "Upgrade: spend-limit retry", `upgrade.problem:test:${fingerprint}`);
+  const outcomes = async () => (await h.q("select body from events.log where kind = 'call.outcome' and body->>'ref' = $1 order by position", [fingerprint])).map((r) => r.body as Record<string, unknown>);
+  await until("the spend-limit outcome", async () => (await outcomes()).some((o) => o.outcome === "refused" && o.code === "spend_limit") || undefined, 20_000);
+  expect((await outcomes()).find((o) => o.code === "spend_limit")).toMatchObject({
+    args_digest: argsDigest({ fingerprint, title: "Upgrade: spend-limit retry", body: "Upgrade: spend-limit retry.", upstream: true, evidence: { module: "x", version: PRODUCT, reproduction: "1. run", log: "boom" } }),
+  });
+  const row = async () => (await h.db.owner.pool.query('select sent, tries, retry_at <= now() as due from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows[0];
+  await until("the spend-limit outcome to clear the claim", async () => {
+    const current = await row();
+    return current?.sent === null && current.tries === 1 ? true : undefined;
+  }, 20_000);
+  expect(await row()).toMatchObject({ sent: null, tries: 1, due: true });
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+  const tick = (slot: string) => h.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: `tick:${slot}:${fingerprint}`, kind: "github.tick", actor: { kind: "system" }, body: { name: "churn", slot } }));
+  await tick("retry");
+  await until("the second spend-limit outcome", async () => (await outcomes()).filter((o) => o.outcome === "refused" && o.code === "spend_limit").length >= 2 || undefined, 20_000);
+  await until("the second spend-limit outcome to back off", async () => {
+    const current = await row();
+    return current?.sent === null && current.tries === 2 ? true : undefined;
+  }, 20_000);
+  expect(await row()).toMatchObject({ sent: null, tries: 2, due: false });
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+  await g.setting("spend_day_usd", 1);
+  await h.db.owner.pool.query('update "mod_github".upgrade_problems set retry_at = now() where fingerprint = $1', [fingerprint]);
+  await tick("room");
+  await until("the issue is filed", async () => {
+    const rows = await h.q("select state from core.writes where tool = 'github_product_issue'");
+    return rows.length === 1 && rows[0]?.state === "delivered" ? true : undefined;
+  }, 20_000);
+  expect(posted).toBe(1);
+  expect(await h.q("select state from core.writes where tool = 'github_product_issue'")).toEqual([{ state: "delivered" }]);
+  expect(await refusedDispositions(h)).toEqual([]);
+  expect(await deadEvents(h)).toEqual([]);
+}, 90_000);
 
 test("with no filer the owner gets each problem once as a link, and nothing public names the install", async () => {
   const w = await world();
@@ -858,6 +1055,40 @@ test("a held upgrade-problem notice keeps only what still stands when the digest
   const report = (await w.q("select text from core.notices where workspace_id = $1 and kind = 'report'", [w.ws]))[0];
   expect(String(report?.text)).toContain("Digest: 1 update");
   expect(String(report?.text)).toContain("issues/new?title=");
+}, 90_000);
+
+test("a held upgrade-problem notice is dropped when its latest filing outcome is retry-pending", async () => {
+  let upgrade: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({
+    upgradeReview: (x) => {
+      upgrade = upgradeProblems({ store: x.store, ws: x.ws, owner: ownerNotice(x.store, x.ws, "info"), repo: () => "AidenHQ/AidenHQ", now: x.now });
+      return upgrade.revalidateNotice;
+    },
+  });
+  close = g.close;
+  const w = g.h;
+  const check = upgrade!;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit-wait', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws]);
+  await check.run(RELEASE, PRODUCT);
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(RELEASE, PRODUCT);
+  await holdToday(w);
+  await w.core.notices!.pass();
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["digest"]);
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: "retry:kit-wait", kind: "call.outcome", actor: { kind: "system" }, body: { position: "9999", ref: "product-bug:upgrade-module-kit-wait", outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached", connection: "github", tool: "github_product_issue" } }));
+  nextMorning(w);
+  await w.core.notices!.pass();
+  expect(await w.q("select 1 from core.notices where workspace_id = $1 and kind = 'report'", [w.ws])).toHaveLength(0);
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["duplicate"]);
+  const noticeEvents = () => w.q("select body from events.log where kind = 'notice.owner' and body->>'subject' like 'upgrade-problems:%' order by position");
+  expect(await noticeEvents()).toHaveLength(1);
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: "terminal:kit-wait", kind: "call.outcome", actor: { kind: "system" }, body: { position: "9999", ref: "product-bug:upgrade-module-kit-wait", outcome: "failed", why: "the product repo is unavailable", connection: "github", tool: "github_product_issue" } }));
+  await check.run(RELEASE, PRODUCT);
+  const later = await noticeEvents();
+  expect(later).toHaveLength(2);
+  expect(decodeURIComponent(String((later[1]?.body as { text?: string } | undefined)?.text ?? ""))).toContain("the product repo is unavailable");
 }, 90_000);
 
 test("a held notice keeps the baseline its release recorded after a later release overwrites it", async () => {
