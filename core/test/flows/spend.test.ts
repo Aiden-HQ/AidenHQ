@@ -633,7 +633,7 @@ test("a retried task refused again at the install limit backs off instead of spi
   }
 });
 
-test("install spend-limit refusals page once per episode, and again after a successful call or limit change", async () => {
+test("install spend-limit refusals page once per episode, and again after the cooldown or a limit change", async () => {
   const limits: Limits = { dayUsd: 0, monthUsd: 1000, taskUsd: 100 };
   const x = await world({ limits });
   w = x;
@@ -651,6 +651,7 @@ test("install spend-limit refusals page once per episode, and again after a succ
   let told = await notices();
   expect(told).toHaveLength(1);
   expect(told[0]?.subject).toMatch(/^spend-limit:/);
+  const subject = z.string().parse(told[0]?.subject);
   // A delivery whose outcome is unknown is not a page: the next refusal records a fresh page.
   const first = z.object({ source_id: z.string(), body: z.object({ subject: z.string(), text: z.string() }) }).parse((await x.events("notice.owner"))[0]);
   await x.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject) values ($1, $2, 'alert', $3, $4, 'unknown', $5)", [x.ws, `core:${first.source_id}`, first.body.text, `unknown-${first.source_id}`, first.body.subject]);
@@ -658,16 +659,25 @@ test("install spend-limit refusals page once per episode, and again after a succ
   await x.settled(resent);
   told = await notices();
   expect(told).toHaveLength(2);
-  // A successful model call re-arms the alert for a later refusal.
+  // Mark the second page delivered so the next check runs against a page in the notice ledger.
+  const second = z.object({ source_id: z.string(), body: z.object({ subject: z.string(), text: z.string() }) }).parse((await x.events("notice.owner"))[1]);
+  await x.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject) values ($1, $2, 'alert', $3, $4, 'delivered', $5)", [x.ws, `core:${second.source_id}`, second.body.text, `delivered-${second.source_id}`, subject]);
+  // A successful model call does not re-arm the alert inside the cooldown.
   limits.dayUsd = 100;
   const ok = await x.task(a, { title: "Success" });
   await x.settled(ok);
   limits.dayUsd = 0;
   const afterSuccess = await x.task(a, { title: "Refused after success" });
   await x.settled(afterSuccess);
+  expect(await notices()).toHaveLength(2);
+  // After the cooldown, a refusal pages again.
+  await x.q("update core.notices set created_at = now() - interval '16 minutes' where workspace_id = $1 and source = $2", [x.ws, `core:${second.source_id}`]);
+  await x.q("update events.log set at = now() - interval '16 minutes' where kind = 'notice.owner' and body->>'subject' = $1", [subject]);
+  const afterCooldown = await x.task(a, { title: "Refused after cooldown" });
+  await x.settled(afterCooldown);
   told = await notices();
   expect(told).toHaveLength(3);
-  // A limit change re-arms it too, even with no successful call in between.
+  // A limit change re-arms it immediately, even inside the cooldown.
   await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "spend_day_usd" }, value: 150, base: 0 }], "board");
   const changed = await x.task(a, { title: "Refused after limit change" });
   await x.settled(changed);
@@ -677,6 +687,59 @@ test("install spend-limit refusals page once per episode, and again after a succ
   const another = await x.task(a, { title: "Another refusal" });
   await x.settled(another);
   expect(await notices()).toHaveLength(4);
+});
+
+test("an undelivered spend-limit page does not age out of the cooldown", async () => {
+  const limits: Limits = { dayUsd: 0, monthUsd: 1000, taskUsd: 100 };
+  const x = await world({ limits });
+  w = x;
+  const a = await x.agent("a");
+  x.bodies.set(a, async (ctx) => {
+    await ctx.model("call", { schema: z.object({}), estimateUsd: 0.01, call: async () => ({ value: {}, receipt: { model: "m", tokens: {}, costUsd: 0.01, call: { outcome: "ok" } } }) });
+    return {};
+  });
+  const notices = async () => (await x.events("notice.owner")).map((e) => z.object({ subject: z.string().optional(), text: z.string() }).parse(e.body));
+  const first = await x.task(a, { title: "Refused" });
+  await x.settled(first);
+  const told = await notices();
+  expect(told).toHaveLength(1);
+  const subject = z.string().parse(told[0]?.subject);
+  const event = z.object({ source_id: z.string(), body: z.object({ subject: z.string(), text: z.string() }) }).parse((await x.events("notice.owner"))[0]);
+  // The page is queued but undelivered, and more than the cooldown has passed.
+  await x.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, created_at) values ($1, $2, 'alert', $3, $4, 'queued', $5, now() - interval '16 minutes')", [x.ws, `core:${event.source_id}`, event.body.text, `queued-${event.source_id}`, subject]);
+  await x.q("update events.log set at = now() - interval '16 minutes' where kind = 'notice.owner' and body->>'subject' = $1", [subject]);
+  // While it is still queued, another refusal does not queue a second page.
+  const again = await x.task(a, { title: "Refused while the page is queued" });
+  await x.settled(again);
+  expect(await notices()).toHaveLength(1);
+  // Once it is past notify's stale-backlog window, a refusal may queue a fresh page.
+  await x.q("update core.notices set created_at = now() - interval '2 hours 1 minute' where workspace_id = $1 and source = $2", [x.ws, `core:${event.source_id}`]);
+  const stale = await x.task(a, { title: "Refused after the stale-backlog window" });
+  await x.settled(stale);
+  expect(await notices()).toHaveLength(2);
+});
+
+test("a spend-limit page waiting for notice intake does not age out of the cooldown", async () => {
+  const limits: Limits = { dayUsd: 0, monthUsd: 1000, taskUsd: 100 };
+  const x = await world({ limits });
+  w = x;
+  const a = await x.agent("a");
+  x.bodies.set(a, async (ctx) => {
+    await ctx.model("call", { schema: z.object({}), estimateUsd: 0.01, call: async () => ({ value: {}, receipt: { model: "m", tokens: {}, costUsd: 0.01, call: { outcome: "ok" } } }) });
+    return {};
+  });
+  const notices = async () => (await x.events("notice.owner")).map((e) => z.object({ subject: z.string().optional(), text: z.string() }).parse(e.body));
+  const first = await x.task(a, { title: "Refused" });
+  await x.settled(first);
+  const told = await notices();
+  expect(told).toHaveLength(1);
+  const subject = z.string().parse(told[0]?.subject);
+  // The page event is not yet in the notice ledger, and more than the cooldown has passed.
+  await x.q("update events.log set at = now() - interval '16 minutes' where kind = 'notice.owner' and body->>'subject' = $1", [subject]);
+  // While intake has not queued it, another refusal does not record a second page.
+  const again = await x.task(a, { title: "Refused before notice intake" });
+  await x.settled(again);
+  expect(await notices()).toHaveLength(1);
 });
 
 test("an install spend-limit page serialises on its episode lock", async () => {
