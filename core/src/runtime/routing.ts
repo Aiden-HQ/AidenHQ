@@ -3,7 +3,7 @@ import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget } from "../conversation/index.ts";
 import type { LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { dropParked, HandlerBreach, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
+import { dropParked, HandlerBreach, HandlerRetry, Selector, syncModuleSubscriptions, WorkerRestarted, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
 import { tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
@@ -64,6 +64,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
       async handle(module, handler, events, o) {
         const r = await host.workers.invoke(module, `subscriber:${module}.${handler}`, { events }, o.deadlineMs, o.dbOnly ? { dbOnly: true } : {});
         if ("ok" in r) return r.value;
+        if (r.error === "worker_restarted") throw new WorkerRestarted(`${r.error}: ${r.why}`);
         if (r.error === "timeout" || r.error === "db_only") throw new HandlerBreach(`${r.error}: ${r.why}`, r.error);
         if (r.retryAt !== undefined) throw new HandlerRetry(`${r.error}: ${r.why}`, r.retryAt);
         throw new Error(`${r.error}: ${r.why}`);

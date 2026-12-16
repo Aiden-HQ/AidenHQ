@@ -158,7 +158,8 @@ test("a refused local module, and one the waiting release would refuse, are the 
   );
   const next: NextRelease = { release: "core-2026.12.11", api: "5.0.0" };
   const refusals = () => checkRefusedModules({ store: w.core.store, ws: w.ws, run });
-  const waiting = (added: AddedModule[], n: NextRelease | undefined = next) => checkNextRelease({ ws: w.ws, run, added, ...(n ? { next: n } : {}) });
+  const waiting = (added: AddedModule[] | undefined, n: NextRelease | null = next, running?: string | null) =>
+    checkNextRelease({ ws: w.ws, run, added, next: n ?? undefined, running });
   const velocity: AddedModule = { name: "velocity", tier: "local", core: "^3.0.0" };
   const tasks = async () =>
     (await w.db.owner.pool.query(
@@ -209,16 +210,107 @@ test("a refused local module, and one the waiting release would refuse, are the 
   await refusals();
   expect((await tasks()).filter((t) => t.marker.endsWith("refused:library")).map((t) => t.status)).toEqual(["done", "open"]);
   // A range that names the new major at a later minor still misses it: the fix keeps the running major's terms.
-  await waiting([{ name: "later", tier: "local", core: "^3.0.0 || ^5.1.0" }]);
+  const later: AddedModule = { name: "later", tier: "local", core: "^3.0.0 || ^5.1.0" };
+  await waiting([later]);
   expect((await tasks()).find((t) => t.marker.endsWith("next-api:later") && t.status === "open")?.body).toContain("set `core: ^3.0.0 || ^5.0.0`");
   // A range for the major just before the new one still loads there, through its translation: nothing to fix ahead.
-  await waiting([{ name: "previous", tier: "local", core: "^3.0.0 || ^4.0.0" }]);
+  await waiting([later, { name: "previous", tier: "local", core: "^3.0.0 || ^4.0.0" }]);
   expect((await tasks()).filter((t) => t.marker.endsWith("next-api:previous"))).toEqual([]);
   // A release within the running major never refuses a module that loads now.
-  await waiting([{ name: "minor", tier: "local", core: "^3.1.0" }], { release: "core-2026.12.12", api: "3.0.0" });
+  await waiting([later, { name: "minor", tier: "local", core: "^3.1.0" }], { release: "core-2026.12.12", api: "3.0.0" });
   expect((await tasks()).filter((t) => t.marker.includes("next-api:") && t.status === "open")).toEqual([]);
   // The local modules never reached the owner.
   expect((await news()).length).toBe(2);
+});
+
+test("a next-release module incident resolves only on positive evidence: a covering range or the recorded release running", async () => {
+  const w = await fresh();
+  await w.tx((x) => createAgent(x, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
+  const run: IncidentPort = (_ws, fn) => w.tx(fn);
+  const velocity: AddedModule = { name: "velocity", tier: "local", core: "^1.0.0" };
+  const next: NextRelease = { release: "core-2026.12.11.5", api: "5.0.0" };
+  const waiting = (added: AddedModule[] | undefined, n: NextRelease | null = next, running?: string | null) =>
+    checkNextRelease({ ws: w.ws, run, added, next: n ?? undefined, running });
+  const rows = async () =>
+    (await w.db.owner.pool.query(
+      `select t.number, t.status, fx.result->'facts' as facts from core.tasks t
+         join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
+         join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
+        where t.workspace_id = $1 and m.marker = 'incident:core:modules|next-api:velocity' order by t.number`,
+      [w.ws],
+    )).rows;
+
+  await waiting([velocity]);
+  const first = await rows();
+  expect(first).toHaveLength(1);
+  expect(first[0]).toMatchObject({ status: "open", facts: { release: next.release } });
+
+  // A check naming no release, or with no next, leaves the incident untouched; the next naming check is a repeat pass, no new task.
+  await waiting([velocity], null);
+  expect(await rows()).toEqual(first);
+  await waiting([velocity]);
+  expect(await rows()).toEqual(first);
+
+  // An unavailable module list, or one omitting the module, leaves the incident open.
+  await waiting(undefined);
+  expect(await rows()).toEqual(first);
+  await waiting(undefined, null);
+  expect(await rows()).toEqual(first);
+  await waiting([]);
+  expect(await rows()).toEqual(first);
+  await waiting([{ name: "other", tier: "local", core: "^1.0.0" }]);
+  expect(await rows()).toEqual(first);
+
+  // A newer waiting release within the running major wants nothing; only positive confirmation closes the incident:
+  // the recorded release runs now, not an older release, a dev build, or no running release.
+  const later: NextRelease = { release: "core-2026.12.12", api: "3.0.0" };
+  await waiting([velocity], later, "core-2026.12.11.4");
+  expect(await rows()).toEqual(first);
+  await waiting([velocity], later, "dev-abcdef123456");
+  expect(await rows()).toEqual(first);
+  await waiting([velocity], later, null);
+  expect(await rows()).toEqual(first);
+  await waiting([velocity], later, next.release);
+  expect((await rows()).map((r) => r.status)).toEqual(["done"]);
+
+  // The recorded release running closes it even when no newer release is waiting, or the module list is unavailable.
+  await waiting([velocity]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "open"]);
+  await waiting([velocity], null, "core-2026.12.11.4");
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "open"]);
+  await waiting([velocity], null, next.release);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done"]);
+  await waiting([velocity]);
+  await waiting(undefined, null, next.release);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done"]);
+
+  // An incident opened by the previous version recorded no release fact: a naming check refreshes it, so the running release can close it.
+  await waiting([velocity]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "open"]);
+  await w.db.owner.pool.query(
+    `update core.effects fx set result = jsonb_set(fx.result, '{facts}', '{}'::jsonb)
+      where fx.workspace_id = $1 and fx.effect_key = 'incident-task:' || (
+        select t.id::text from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
+         where t.workspace_id = $1 and m.marker = 'incident:core:modules|next-api:velocity' and t.status = 'open' order by t.created_at desc limit 1)`,
+    [w.ws],
+  );
+  expect((await rows()).at(-1)).toMatchObject({ status: "open", facts: {} });
+  await waiting([velocity], null, next.release);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "open"]);
+  await waiting([velocity]);
+  expect((await rows()).at(-1)).toMatchObject({ status: "open", facts: { release: next.release } });
+  await waiting([velocity], null, next.release);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done"]);
+
+  // A range for the previous major, which still loads through its translation, closes an open incident, as does a direct cover.
+  await waiting([velocity]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done", "open"]);
+  await waiting([{ ...velocity, core: "^1.0.0 || ^4.0.0" }]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done", "done"]);
+  await waiting([velocity]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done", "done", "open"]);
+  await waiting([{ ...velocity, core: "^1.0.0 || ^5.0.0" }]);
+  expect((await rows()).map((r) => r.status)).toEqual(["done", "done", "done", "done", "done", "done"]);
 });
 
 test("a module's tools are written as declared, again unchanged by the next start, and a tool it drops goes", async () => {

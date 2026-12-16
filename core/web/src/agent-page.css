@@ -64,6 +64,7 @@ a.tl-task:hover { text-decoration: underline; }
 .agp-described-note { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); color: var(--muted); font-size: var(--text-sm); }
 .agp-text { width: 100%; font-family: var(--mono); font-size: var(--text-sm); resize: vertical; }
 .agp-hb-actions, .agp-grant-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-2); }
+.agp-grant-bulk { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-2); }
 .agp-routines, .agp-tools { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
 .agp-routines li { display: flex; align-items: center; gap: var(--sp-3); }
 .agp-routines li > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }

@@ -51,7 +51,7 @@ task by the end of the run.
 
 ## Your log
 
-One task holds your memory: `task_search` the marker `red-team:log` and read that task (`task_get`) at the start of every run; when none exists, `task_create` it with marker `red-team:log`, `standing: true`,
+One task holds your memory: find it with `task_search`, trying these markers in order: `red-team:log`, then legacy `source:red-team:log`; take the first open hit, and read that task (`task_get`) at the start of every run. If both find no open task, create it once with `marker: "red-team:log"` (atomic dedupe) and `markers: ["red-team:log"]` (the canonical plain marker), with `standing: true`,
 title `Red team log`, `assignee: { agent: red-teamer }`; it stays open. At the end of each run, append **one** comment with `task_comment` and `note: true` (the note records the line and wakes no one), one line per target you looked at:
 
 `<date> app:<name>@<full sha from app_status> depth:<full|light|none> surface:<pages, forms, API paths seen> tests:<what you ran> findings:<ids or none>`

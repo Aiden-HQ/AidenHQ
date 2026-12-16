@@ -9,7 +9,7 @@ export { armFactWait, endFactWaits, taskWaits } from "./fact-waits.ts";
 export { readTeams, teamsProblems, type TeamMember } from "./teams.ts";
 export { runAfterSetup, retryTrial, runNow, runTrial, trialRuns, startScheduler } from "./scheduler.ts";
 export { Selector } from "@aidenhq/core-sdk";
-export { HandlerBreach, HandlerRetry, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
+export { HandlerBreach, HandlerRetry, WorkerRestarted, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
 export { resync, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription } from "./subscribe/routines.ts";
 export { postOperatorAsk, settleChat, sideChat, startChat } from "./chats.ts";
 export { assign, attach, attachOnce, authorityFor, chatTask, close, comment, conversationChat, conversationKey, correct, createAgent, createTask, emit, enqueue, eventConversation, notice, recur, reopen, resumeWait, retry, startsWork, stop, stopRecurring, unblock, tellRequester, waitOn, type Conversation, type W, type WorkDeps } from "./tasks.ts";
@@ -20,7 +20,7 @@ export { spendPageKey } from "./owner-call.ts"; // test seam: the episode page l
 export { awaitingOwner, PENDING_QUESTION, questionBrake, questionRoute, questionTarget, type AskRoute } from "./requester.ts";
 export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";
 export { CANARY, PROOF_FILER, ProofEvidence, ProofSpec, proofCause, settleProof, type ProofVerdict } from "./proofs.ts";
-export { IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, rekeyIncident, resolveIncident, type IncidentPort } from "./incidents.ts";
+export { IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, recordIncidentFacts, rekeyIncident, resolveIncident, type IncidentPort } from "./incidents.ts";
 export { unarmedSql } from "./unarmed-sql.ts";
 export { blocksAgentWork } from "./blocking.ts";
 export { startDeliveryHealth } from "./delivery-health.ts";

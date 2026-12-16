@@ -19,6 +19,8 @@ import { until } from "../until.ts";
 const SKILL = "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n";
 
 const ADD_SKILL = { kind: "skills", add: ["library.owner-taste"] };
+const LIBRARY_HEAD = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n";
+const BARE_LIBRARY = `${LIBRARY_HEAD}routines:\n  inbox-cleanup-2h-weekdays:\n    title: Inbox cleanup\n    agent: ui-reviewer\n    description: Old description\n    schedules:\n      - schedule: '0 9 * * 1-5'\n`;
 const DESIGN = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
 const STALE = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: library\ndescription: The agents' own skills.\n";
 
@@ -100,6 +102,79 @@ test("a routine key with `_` is accepted, and another agent's routine under the 
   expect(refusal(await held.change({ ...routine, routine: { title: "Y", description: "d" } }))).toBe("bad_routine");
 }, 90_000);
 
+test("an existing bare library routine owned by the caller is edited in place, while a new key is still prefixed", async () => {
+  const r = await libraryRig({ files: { "modules/library/manifest.yaml": BARE_LIBRARY } });
+  const out = await r.change(
+    { kind: "routine_def", key: "inbox-cleanup-2h-weekdays", routine: { title: "Inbox cleanup", description: "Use the new brief.", schedules: [{ schedule: "30 8 * * 1-5" }] } },
+    { kind: "routine_def", key: "weekly-digest", routine: { title: "Weekly digest", description: "Send the weekly digest.", schedules: [{ schedule: "0 9 * * 1" }] } },
+  );
+  expect(out.kind).toBe("ok");
+  expect(await r.manifest()).toMatchObject({
+    routines: {
+      "inbox-cleanup-2h-weekdays": { title: "Inbox cleanup", agent: "ui-reviewer", description: "Use the new brief.", schedules: [{ schedule: "30 8 * * 1-5" }] },
+      "ui-reviewer-weekly-digest": { title: "Weekly digest", agent: "ui-reviewer", description: "Send the weekly digest.", schedules: [{ schedule: "0 9 * * 1" }] },
+    },
+  });
+  expect(await r.at("modules/library/manifest.yaml")).not.toContain("ui-reviewer-inbox-cleanup-2h-weekdays");
+}, 90_000);
+
+test("an existing bare library routine with a long key is edited in place", async () => {
+  const key = "inbox-cleanup-2h-weekdays-daily-follow-up";
+  const manifest = `${LIBRARY_HEAD}routines:\n  ${key}:\n    title: Inbox cleanup\n    agent: ui-reviewer\n    description: Old description\n    schedules:\n      - schedule: '0 9 * * 1-5'\n`;
+  const r = await libraryRig({ files: { "modules/library/manifest.yaml": manifest } });
+  const out = await r.change({ kind: "routine_def", key, routine: { title: "Inbox cleanup", description: "Use the new brief.", schedules: [{ schedule: "0 9 * * 1-5" }] } });
+  expect(out.kind).toBe("ok");
+  expect(await r.manifest()).toMatchObject({ routines: { [key]: { agent: "ui-reviewer", description: "Use the new brief." } } });
+  expect(await r.at("modules/library/manifest.yaml")).not.toContain(`ui-reviewer-${key}`);
+}, 90_000);
+
+test("a new routine key longer than 40 characters is refused", async () => {
+  const r = await libraryRig();
+  const out = await r.change({ kind: "routine_def", key: "x".repeat(41), routine: { title: "Long key", description: "d", schedules: [{ schedule: "0 9 * * 1" }] } });
+  expect(refusal(out)).toBe("bad_args");
+  await expect(r.tree()).resolves.toEqual([""]);
+}, 60_000);
+
+test("an existing bare library routine not owned by the caller is refused without changing the manifest", async () => {
+  const foreign = await libraryRig({ files: { "modules/library/manifest.yaml": BARE_LIBRARY.replace("agent: ui-reviewer", "agent: inbox-agent") } });
+  const before = await foreign.at("modules/library/manifest.yaml");
+  const out = await foreign.change({ kind: "routine_def", key: "inbox-cleanup-2h-weekdays", routine: { title: "Inbox cleanup", description: "Change it.", schedules: [{ schedule: "0 9 * * 1-5" }] } });
+  expect(refusal(out)).toBe("bad_routine");
+  expect(out.why).toContain("inbox-agent");
+  expect(await foreign.at("modules/library/manifest.yaml")).toBe(before);
+  expect(before).not.toContain("ui-reviewer-inbox-cleanup-2h-weekdays");
+
+  const malformed = await libraryRig({ files: { "modules/library/manifest.yaml": `${LIBRARY_HEAD}routines:\n  inbox-cleanup-2h-weekdays: null\n` } });
+  const was = await malformed.at("modules/library/manifest.yaml");
+  const bad = await malformed.change({ kind: "routine_def", key: "inbox-cleanup-2h-weekdays", routine: { title: "Inbox cleanup", description: "Change it.", schedules: [{ schedule: "0 9 * * 1-5" }] } });
+  expect(refusal(bad)).toBe("bad_routine");
+  expect(await malformed.at("modules/library/manifest.yaml")).toBe(was);
+  expect(was).not.toContain("ui-reviewer-inbox-cleanup-2h-weekdays");
+}, 120_000);
+
+test("a bare library key wins over the caller module's prefixed routine, and the module routine stays addressable by its full key", async () => {
+  const libraryManifest = `${LIBRARY_HEAD}routines:\n  improve_note:\n    title: Improve note\n    agent: ui-reviewer\n    description: Old description\n    schedules:\n      - schedule: '0 9 * * 1'\n`;
+  const r = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN, "modules/library/manifest.yaml": libraryManifest } });
+  const update = (description: string) => ({ kind: "routine_def", key: "improve_note", routine: { title: "Improve note", description, schedules: [{ schedule: "0 9 * * 1" }] } });
+  expect((await r.change(update("Library description"))).kind).toBe("ok");
+  expect(await r.manifest()).toMatchObject({ routines: { improve_note: { agent: "ui-reviewer", description: "Library description" } } });
+  expect(await r.manifest("design")).toMatchObject({ routines: { "ui-reviewer-improve_note": { description: "d" } } });
+  expect(await r.at("modules/library/manifest.yaml")).not.toContain("ui-reviewer-improve_note");
+
+  // The full key still edits the module's prefixed routine.
+  expect((await r.change({ kind: "routine_def", key: "ui-reviewer-improve_note", delete: true })).kind).toBe("ok");
+  expect(await r.manifest("design")).not.toHaveProperty("routines.ui-reviewer-improve_note");
+  expect(await r.manifest()).toMatchObject({ routines: { improve_note: { description: "Library description" } } });
+
+  // A bare library key another agent owns is refused, never rerouted to the module's prefixed routine.
+  const foreign = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN, "modules/library/manifest.yaml": libraryManifest.replace("agent: ui-reviewer", "agent: inbox-agent") } });
+  const moduleBefore = await foreign.at("modules/design/manifest.yaml");
+  const answer = await foreign.change(update("Change it"));
+  expect(refusal(answer)).toBe("bad_routine");
+  expect(answer.why).toContain("inbox-agent");
+  expect(await foreign.at("modules/design/manifest.yaml")).toBe(moduleBefore);
+}, 120_000);
+
 const refused: { title: string; changes: unknown[]; code: string; files?: Record<string, string | Uint8Array>; exec?: string[] }[] = [
   { title: "another agent's skill list", changes: [{ kind: "skills", agent: "someone-else", add: ["library.a"] }], code: "not_yourself" },
   { title: "a skill the library does not have", changes: [{ kind: "skills", add: ["library.ghost"] }], code: "bad_skills" },
@@ -134,6 +209,15 @@ test("a routine the caller's own module declares is edited there, not duplicated
   // A key the module does not declare is a new library routine.
   expect((await r.change({ kind: "routine_def", key: "improve", routine: { title: "Improve", description: "d" } })).kind).toBe("ok");
   expect(await r.manifest()).toMatchObject({ routines: { "ui-reviewer-improve": { agent: "ui-reviewer" } } });
+  // A bare key in the caller's own module does not take precedence over the prefixed routine that chose that module.
+  const collided = await libraryRig({
+    module: "design",
+    files: { "modules/design/manifest.yaml": DESIGN.replace("routines:\n", "routines:\n  improve_note: { title: Bare, agent: ui-reviewer, description: Bare, schedules: [{ schedule: '0 9 * * 1' }] }\n") },
+  });
+  expect((await collided.change(routine("Prefixed"))).kind).toBe("ok");
+  expect(await collided.manifest("design")).toMatchObject({
+    routines: { improve_note: { description: "Bare" }, "ui-reviewer-improve_note": { description: "Prefixed" } },
+  });
   // A module that lists a library skill is not held to the library's own skill folder when its routine is edited.
   const listed = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN.replace("agents:\n", "agent_skills:\n  ui-reviewer: [library.owner-taste]\nagents:\n") } });
   expect((await listed.change(routine("d"))).kind).toBe("ok");
