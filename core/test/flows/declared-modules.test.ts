@@ -124,6 +124,7 @@ test("every recipe loads and its run is held to its uses", async () => {
     expect([r, tools.filter((t) => !allowed(t))]).toEqual([r, []]);
     if (recipe.web_search === true) expect(tools).toEqual(expect.arrayContaining(["web.search", "web.fetch"]));
   }
+  expect((await h.q("select paused from core.schedules where key = 'inbox-zero.inbox-zero'"))[0]?.paused).toBe(false);
 }, 60_000);
 
 test("a recipe's run reads its saved settings, its defaults and the date", async () => {
