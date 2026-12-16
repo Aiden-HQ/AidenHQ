@@ -493,6 +493,8 @@ export const RosterAgent = z.object({
   name: z.string(),
   model: z.string(),
   reportsTo: Id.nullable(),
+  /** Internal identities are never the team's lead. */
+  internal: z.boolean(),
   state: AgentState,
   /** Failing: the latest failure's reason. */
   stateNote: z.string().optional(),

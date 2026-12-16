@@ -4,7 +4,7 @@ import { AgentId, FAILED, RECORD_DAYS, refuse, TaskId, type Actor, type Refusal,
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, leadAgent, markRead, merge, order, plan, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
 import { Board, Bucket, CostsWindow, Home, Priority, Teammates, type SettingRow } from "./contract.ts";
 import type { BoardDeps, BoxProofRow } from "./ports.ts";
 import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammateStaff, teammates, trialOf } from "./reads/agents.ts";
@@ -82,8 +82,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
   // The agent a request names (its key, or its id), or with none named the team's lead (the one agent that reports to no one).
   // `live`: only one that is on and not internal; the lead always is.
   async function teammate(tx: Tx, ws: WorkspaceId, named: string | undefined, live = true): Promise<AgentId | undefined> {
-    const which = named === undefined ? "reports_to is null and enabled and not internal" : `(key = $2 or id = $3::uuid)${live ? " and enabled and not internal" : ""}`;
-    const { rows } = await tx.query(`select id from core.agents where workspace_id = $1 and ${which}`, named === undefined ? [ws] : [ws, named, AgentId.safeParse(named).data ?? null]);
+    if (named === undefined) return leadAgent(tx, ws);
+    const { rows } = await tx.query(
+      `select id from core.agents where workspace_id = $1 and (key = $2 or id = $3::uuid)${live ? " and enabled and not internal" : ""}`,
+      [ws, named, AgentId.safeParse(named).data ?? null],
+    );
     return rows.length === 1 ? AgentId.parse(rows[0].id) : undefined;
   }
   const identifierOf = async (tx: Tx, ws: WorkspaceId, task: string) => identifier(Num.parse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, task])).rows[0]?.number));
