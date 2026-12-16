@@ -699,6 +699,58 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
   expect(await alerts()).toHaveLength(2);
 }, 60_000);
 
+// After a host wake a stored `needs_connect` row can be stale while the sign-in still works live. The check probes the sign-in
+// before paging: a working sign-in is restored and no reconnect alert is sent, and the stored row alone never pages.
+test("a stale needs_connect row is probed live and a working sign-in is restored without an alert", async () => {
+  const s = await setup({ kernelCredentials: true });
+  const w = s.w;
+  close = closeSignin;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  const creds = w.host.credentials;
+  const vendor = s.v;
+  const issued = vendor.seed();
+  await creds.put("sgn-public", "default", { access_token: issued.access_token, refresh_token: issued.refresh_token, client_id: "client-test", token_endpoint: `${vendor.base}/token`, expires_at: Date.now() + 3_600_000 });
+  await owner("update events.log set at = now() - interval '2 hours' where kind = 'connection.status' and body->>'connection' in ('sgn-public', 'sgn-borrow')");
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [RELEASE]);
+  // A wake left both the sign-in and its borrower reading `needs_connect` although the grant still answers.
+  await owner("update core.connections set status = 'needs_connect', problem = null where workspace_id = $1 and name in ('sgn-public', 'sgn-borrow')", [w.ws]);
+  const now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now, signinCheck: w.host.signin.check });
+  const alerts = async () => (await w.q("select body from events.log where kind = 'notice.owner' and source = 'core' and body->>'kind' = 'alert'")).map((r) => r.body);
+  await check.run(RELEASE, PRODUCT);
+  expect(await alerts()).toEqual([]);
+  expect(await s.status("sgn-public")).toMatchObject({ status: "connected" });
+  expect(await s.status("sgn-borrow")).toMatchObject({ status: "connected" });
+}, 60_000);
+
+test("a sign-in the live probe still finds refused pages the owner once", async () => {
+  const s = await setup({ kernelCredentials: true });
+  const w = s.w;
+  close = closeSignin;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  const creds = w.host.credentials;
+  const vendor = s.v;
+  const issued = vendor.seed();
+  await creds.put("sgn-public", "default", { access_token: issued.access_token, refresh_token: issued.refresh_token, client_id: "client-test", token_endpoint: `${vendor.base}/token`, expires_at: Date.now() + 3_600_000 });
+  await owner("update events.log set at = now() - interval '2 hours' where kind = 'connection.status' and body->>'connection' in ('sgn-public', 'sgn-borrow')");
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [RELEASE]);
+  // The vendor revoked the grant: the saved credential is refused and the sign-in still needs the owner.
+  vendor.cfg.revoked = true;
+  const dead = vendor.seed();
+  await creds.put("sgn-public", "default", { access_token: dead.access_token, refresh_token: dead.refresh_token, client_id: "client-test", token_endpoint: `${vendor.base}/token`, expires_at: Date.now() - 1 });
+  expect(await creds.get("sgn-public")).toBeUndefined();
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now, signinCheck: w.host.signin.check });
+  const alerts = async () => (await w.q("select body from events.log where kind = 'notice.owner' and source = 'core' and body->>'kind' = 'alert'")).map((r) => r.body);
+  await check.run(RELEASE, PRODUCT);
+  expect(await alerts()).toEqual([
+    { kind: "alert", subject: "connection:sgn-public", text: `sgn-public stopped working after the update to ${RELEASE}: it was connected before and needs connecting again now. Only you can sign in: Connections → sgn-public → Connect.` },
+  ]);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await alerts()).toHaveLength(1);
+}, 60_000);
+
 // A page is a notice on its way (recorded and not yet taken in, queued, or delivered). One whose send ended `unknown` may never
 // have reached the owner, and `notify` stops trying it, so it must not suppress the reconnect alert.
 test("a page on its way or delivered suppresses the next; an unknown one does not", async () => {
