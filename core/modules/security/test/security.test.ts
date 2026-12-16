@@ -526,7 +526,7 @@ test("a group names each finding's own briefing read, so a lower briefing anothe
   expect(await verdict({ seq: seqs, zerowire_seq: { a1: unseen, b1: readB } })).toEqual({ ok: { finding_ids: ["a1", "b1"], count: 2, verdict: "confirmed" } });
 });
 
-test("finding_verdict refuses an unrelated zerowire_seq or 0 while a matching briefing exists, and accepts the highest matching one", async () => {
+test("finding_verdict refuses an unrelated, lower, or zero zerowire_seq, and accepts the highest matching one", async () => {
   h = await fresh();
   const row = finding({ finding_id: "z1", package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001", aliases: ["CVE-2026-0002"] });
   const brief = (guid: string, cve: string) => ({ guid, title: `${cve} briefing`, cves: [cve], exploitation: "Exploitation observed." });
@@ -551,14 +551,6 @@ test("finding_verdict refuses an unrelated zerowire_seq or 0 while a matching br
   const unrelatedHigh = String((await rows(h, "select seq from mod_security.zerowire where guid = 'zw-unrelated-high'"))[0]?.seq);
   expect(BigInt(high) > BigInt(low)).toBe(true);
   expect(BigInt(unrelatedHigh) > BigInt(high)).toBe(true);
-
-  // A matching briefing ingested more than 30 days ago is outside the window and is not accepted.
-  await rows(h, "insert into mod_security.zerowire (guid, title, cves, ingested_at, seq) values ('zw-old', 'CVE-2026-0001 old briefing', array['CVE-2026-0001'], now() - interval '31 days', nextval('mod_security.seq'))");
-  const old = String((await rows(h, "select seq from mod_security.zerowire where guid = 'zw-old'"))[0]?.seq);
-  const refusedOld = await verdict({ seq: await seq(), zerowire_seq: old });
-  expect(refusedOld).toEqual({ error: expect.stringContaining(`z1 (zerowire_seq ${old})`) });
-  expect(refusedOld).toEqual({ error: expect.stringContaining("nothing was written") });
-  expect(await snapshot()).toEqual(before);
 
   const refusedZero = await verdict({ seq: await seq(), zerowire_seq: 0 });
   expect(refusedZero).toEqual({ error: expect.stringContaining("z1 (zerowire_seq 0)") });
@@ -595,11 +587,51 @@ test("a group call refuses an unrelated higher zerowire_seq that would mask a lo
   expect(await verdict({ seq: seqs, zerowire_seq: { a1: wireA, b1: wireB } })).toEqual({ ok: { finding_ids: ["a1", "b1"], count: 2, verdict: "confirmed" } });
   expect(await rows(h, "select finding_id, verdict from mod_security.findings order by finding_id")).toEqual([{ finding_id: "a1", verdict: "confirmed" }, { finding_id: "b1", verdict: "confirmed" }]);
 
-  // Even when both rows are stale already-recorded no-ops, a bad nonzero version for one refuses the whole call.
+  // When every row is already a satisfied no-op, its supplied versions are not written and the retry succeeds.
   const recorded = await rows(h, "select finding_id, verdict, verdict_at, seq from mod_security.findings order by finding_id");
-  const staleBad = await verdict({ seq: seqs, zerowire_seq: { a1: wireB, b1: wireB } });
-  expect(staleBad).toEqual({ error: expect.stringContaining(`a1 (zerowire_seq ${wireB})`) });
+  expect(await verdict({ seq: seqs, zerowire_seq: { a1: wireB, b1: wireB } })).toEqual({ ok: { finding_ids: ["a1", "b1"], count: 2, verdict: "confirmed" } });
   expect(await rows(h, "select finding_id, verdict, verdict_at, seq from mod_security.findings order by finding_id")).toEqual(recorded);
+});
+
+test("a satisfied stale retry succeeds after its briefing was updated and the old sequence replaced", async () => {
+  h = await fresh();
+  const brief = (exploitation: string) => ({ guid: "zw-f1", title: "CVE-2026-0001 briefing", cves: ["CVE-2026-0001"], exploitation });
+  await scanned(h, result([finding()], { zerowire: [brief("No exploitation has been observed.")] }));
+  const seq = async () => String((await rows(h, "select seq from mod_security.findings where finding_id = 'f1'"))[0]?.seq);
+  const wire = async () => String((await rows(h, "select seq from mod_security.zerowire where guid = 'zw-f1'"))[0]?.seq);
+  const snapshot = async () => (await rows(h, "select verdict, verdict_reason, verdict_at, seq, changed_at from mod_security.findings where finding_id = 'f1'"))[0];
+  const verdict = (findingSeq: string, wireSeq: string) => tool(h as HostWorld, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it", seq: findingSeq, zerowire_seq: wireSeq }, "security-watch");
+  const laggingFinding = await seq();
+  const laggingWire = await wire();
+  // A briefing update replaces its sequence, then another run records the same verdict on the updated briefing.
+  await scanned(h, result([finding()], { zerowire: [brief("Exploitation observed.")] }));
+  expect(await wire()).not.toBe(laggingWire);
+  expect(await verdict(await seq(), await wire())).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  const recorded = await snapshot();
+  // The lagging retry carries both old versions and remains a no-op.
+  expect(await verdict(laggingFinding, laggingWire)).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  expect(await snapshot()).toEqual(recorded);
+});
+
+test("finding_verdict accepts a matching briefing outside the 30-day window while refusing an older one with a newer in-window matching briefing", async () => {
+  h = await fresh();
+  const one = finding({ finding_id: "o1", package: "openssl", vuln_id: "CVE-2026-0001" });
+  const two = finding({ finding_id: "o2", package: "zlib", vuln_id: "CVE-2026-0002" });
+  const brief = (guid: string, cve: string) => ({ guid, title: `${cve} briefing`, cves: [cve], exploitation: "Exploitation observed." });
+  await scanned(h, result([one, two], { zerowire: [brief("zw-old-1", "CVE-2026-0001"), brief("zw-old-2", "CVE-2026-0002")] }));
+  const dict = Object.fromEntries((await rows(h, "select guid, seq::text as seq from mod_security.zerowire")).map((r) => [String(r.guid), String(r.seq)]));
+  const seq = async (id: string) => String((await rows(h, `select seq from mod_security.findings where finding_id = '${id}'`))[0]?.seq);
+  const verdict = async (id: string, zerowireSeq: string) => tool(h as HostWorld, "finding_verdict", { finding_id: id, verdict: "not-affected", reason: "the build never links it", seq: await seq(id), zerowire_seq: zerowireSeq }, "security-watch");
+  await rows(h, "update mod_security.zerowire set ingested_at = now() - interval '31 days' where guid in ('zw-old-1', 'zw-old-2')");
+  await scanned(h, result([one, two], { zerowire: [brief("zw-new-2", "CVE-2026-0002")] }));
+  const new2 = String((await rows(h, "select seq from mod_security.zerowire where guid = 'zw-new-2'"))[0]?.seq);
+  expect(BigInt(new2) > BigInt(dict["zw-old-2"] ?? "0")).toBe(true);
+
+  // o1 has only the old matching briefing: its sequence is accepted.
+  expect(await verdict("o1", dict["zw-old-1"] ?? "")).toEqual({ ok: { finding_ids: ["o1"], count: 1, verdict: "not-affected" } });
+  // o2 also has a newer in-window matching briefing, so its old sequence still refuses.
+  expect(await verdict("o2", dict["zw-old-2"] ?? "")).toEqual({ error: expect.stringContaining(`zw-new-2 for o2 (zerowire_seq ${dict["zw-old-2"]})`) });
+  expect(await verdict("o2", new2)).toEqual({ ok: { finding_ids: ["o2"], count: 1, verdict: "not-affected" } });
 });
 
 test("an identical finding_verdict rewrites nothing, while a changed finding records it again", async () => {
