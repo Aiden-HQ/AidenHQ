@@ -9,6 +9,7 @@ import { TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
 import type { ModuleHost } from "../../src/modhost/index.ts";
 import { consumerPorts } from "../../src/runtime/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
+import type { Store, Tx } from "../../src/store/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { assign, close, createTask, dropParked, enqueue, conversationChat, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, startScheduler, syncModuleSubscriptions, syncRoutineSubscription, HandlerBreach, HandlerRetry } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
@@ -2479,6 +2480,34 @@ test("a reply to an agent's chat lands on its chat task, and names one target", 
     expect(await s.refused()).toEqual([expect.stringContaining("names one task"), expect.stringContaining("names one task")]);
   }));
 
+// Pass-through wrapper keeps the real client identity for afterCommit while recording query results.
+function watchEventReads(store: Store, onRead: (sql: string, rows: unknown[]) => void): Store {
+  return {
+    ...store,
+    tx: <T>(fn: (tx: Tx) => Promise<T>): Promise<T> =>
+      store.tx(async (tx) => {
+        const original = tx.query;
+        Object.defineProperty(tx, "query", {
+          configurable: true,
+          writable: true,
+          value: async (sql: unknown, values?: unknown[]) => {
+            const result: unknown = await Reflect.apply(original, tx, [sql, values]);
+            if (typeof sql === "string") {
+              const parsed = z.object({ rows: z.array(z.unknown()) }).safeParse(result);
+              if (parsed.success) onRead(sql, parsed.data.rows);
+            }
+            return result;
+          },
+        });
+        try {
+          return await fn(tx);
+        } finally {
+          Object.defineProperty(tx, "query", { configurable: true, writable: true, value: original });
+        }
+      }),
+  };
+}
+
 type Held = {
   w: Awaited<ReturnType<typeof world>>;
   hostReboot(id: string): Promise<unknown>;
@@ -2544,14 +2573,16 @@ test("the router advances over a no-op burst in bulk, and a module receives the 
     const head = BigInt(String((await h.w.q("select position from events.heads"))[0]?.position));
     const router = h.router({ budgetMs: 60_000 });
     const txs = spyOn(h.w.core.store, "tx");
+    let transactions = 0;
     try {
       await router.pass();
+      transactions = txs.mock.calls.length;
     } finally {
       txs.mockRestore();
     }
     // A handful of bounded batches move the checkpoint over the no-op burst and the core event, not one transaction per event.
     expect(await h.position()).toBe(head);
-    expect(txs.mock.calls.length).toBeLessThan(10);
+    expect(transactions).toBeLessThan(10);
     // Module delivery reads only to the router checkpoint: the core event is delivered once it has moved.
     const delivered: Delivered[][] = [];
     const consumer = startConsumer(h.w.core.store, h.w.core.work, {
@@ -2569,6 +2600,42 @@ test("the router advances over a no-op burst in bulk, and a module receives the 
     }
     expect(BigInt(String((await h.w.q("select position from core.subscriptions where id = $1", [sub]))[0]?.position))).toBe(head);
     expect(delivered.flat().map((e) => [e.kind, e.taskId])).toEqual([["task.done", task]]);
+  }));
+
+test("the router pages large no-op bodies without skipping the next routed message", () =>
+  held(async (h) => {
+    const large = "x".repeat(600_000);
+    await h.w.tx(async (x) => {
+      for (const index of [1, 2]) {
+        await append(x.tx, x.ws, {
+          source: "security",
+          sourceId: `security.finding:large:${index}`,
+          kind: "security.finding",
+          actor: { kind: "connector", connection: "security", externalId: "", attestedOwner: false },
+          body: { id: `finding:large:${index}`, resource: "repo:product", data: { target: "repo:product" }, text: large },
+        });
+      }
+      await append(x.tx, x.ws, {
+        source: "security",
+        sourceId: "security.finding:oversized",
+        kind: "security.finding",
+        actor: { kind: "connector", connection: "security", externalId: "", attestedOwner: false },
+        body: { id: "finding:oversized", resource: "repo:product", data: { target: "repo:product" }, text: "x".repeat(1_200_000) },
+      });
+    });
+    await h.w.tx((x) => append(x.tx, x.ws, message({ id: "after-large", text: "hello", owner: true, resource: "dm" })));
+    const head = BigInt(String((await h.w.q("select position from events.heads"))[0]?.position));
+    const reads: number[] = [];
+    const store = watchEventReads(h.w.core.store, (sql, rows) => {
+      if (!sql.includes('source_id as "sourceId"')) return;
+      reads.push(Buffer.byteLength(JSON.stringify(rows.map((row) => z.object({ body: z.unknown() }).parse(row).body))));
+    });
+    const router = startRouter({ ...h.w.core.work, store, summonOf: () => undefined, summonsOn: async () => true, signature: () => "" }, { budgetMs: 60_000 });
+    await router.pass();
+    expect(await h.position()).toBe(head);
+    // The byte budget keeps any full-row read under 1.5 MB, even with a body larger than the 1 MiB page budget.
+    expect(reads.some((bytes) => bytes > 1_000_000)).toBe(true);
+    expect(Math.max(...reads)).toBeLessThan(1_500_000);
   }));
 
 test("module lanes deliver already-routed events while the pass's route is still blocked", () =>

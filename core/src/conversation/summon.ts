@@ -46,6 +46,7 @@ const DEBOUNCE_MS = 5_000;
 const ROUTE_PASS_EVENTS = 200;
 const ROUTE_PASS_MS = 250;
 const ROUTE_SKIP_BATCH = 500;
+const ROUTE_SKIP_BYTES = 1024 * 1024;
 const ROUTE_SKIP_LOOKAHEAD = 8;
 const ROUTE_PASS_SKIPPED = 10_000;
 const Fields = z.looseObject({
@@ -259,6 +260,30 @@ const noRouting = (attests: (connection: string) => boolean, e: Logged): boolean
   if (f.from_owner !== undefined || f.to_agent !== undefined || f.entry !== undefined) return false;
   return !(attests(e.actor.connection) && (f.data?.agent_address?.length ?? 0) > 0);
 };
+
+const SkipSize = z.object({ position: z.coerce.bigint(), bytes: z.coerce.number().int().nonnegative() });
+
+// Read one bulk-skip page, bounded by both event count and serialized payload bytes. One oversized event is still read
+// alone so the router advances instead of stalling on it.
+async function readSkipPage(tx: Tx, ws: WorkspaceId, after: bigint, limit: number): Promise<{ rows: Logged[]; byteLimited: boolean }> {
+  const { rows } = await tx.query(
+    "select position, octet_length(body::text) as bytes from events.log where workspace_id = $1 and position > $2 order by position limit $3",
+    [ws, after.toString(), limit],
+  );
+  const sizes = rows.map((row) => SkipSize.parse(row));
+  let totalBytes = 0;
+  let count = 0;
+  let through: bigint | undefined;
+  for (const size of sizes) {
+    if (count > 0 && totalBytes + size.bytes > ROUTE_SKIP_BYTES) break;
+    totalBytes += size.bytes;
+    through = size.position;
+    count++;
+  }
+  if (through === undefined) return { rows: [], byteLimited: false };
+  const page = await read(tx, ws, after, { limit: count, through });
+  return { rows: page.rows, byteLimited: count < sizes.length || totalBytes >= ROUTE_SKIP_BYTES };
+}
 
 async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const { tx, ws } = w;
@@ -583,21 +608,27 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?:
         skipped = 1;
         to = first.position;
         let cursor = first.position;
-        // Grow the lookahead from a small page so a short run does not materialize the rest of the batch.
-        for (let page = ROUTE_SKIP_LOOKAHEAD; skipped < skipLimit; page *= 4) {
+        // Grow the lookahead from a small page so a short run does not materialize the rest of the batch. Each page is
+        // bounded by payload bytes too, and a byte-limited page keeps the next read at the same small size.
+        let page = ROUTE_SKIP_LOOKAHEAD;
+        while (skipped < skipLimit) {
           const limit = Math.min(skipLimit - skipped, page);
-          const bulk = await read(tx, ws, cursor, { limit });
+          const bulk = await readSkipPage(tx, ws, cursor, limit);
+          if (bulk.rows.length === 0) break;
           let complete = true;
-          for (const e of bulk.rows) {
-            if (!noRouting(d.attests, e)) {
+          for (const event of bulk.rows) {
+            if (!noRouting(d.attests, event)) {
               complete = false;
               break;
             }
             skipped++;
-            to = e.position;
-            cursor = e.position;
+            to = event.position;
+            cursor = event.position;
           }
-          if (!complete || bulk.rows.length < limit || skipped >= skipLimit) break;
+          if (!complete || skipped >= skipLimit) break;
+          if (bulk.byteLimited) page = Math.max(1, bulk.rows.length);
+          else if (bulk.rows.length < limit) break;
+          else page *= 4;
         }
       }
       // A backlog retention removed whole still moves the router to the watermark, so readers see their gap.
