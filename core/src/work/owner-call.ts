@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { lockHead, pagedSince, recordNotice } from "../events/index.ts";
-import { refuse, STANDING, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
+import { refuse, OPEN_TASK, PARKED, STANDING, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
 import { hasSpendRoom, SPEND_DEFAULTS, taskSpentUsd, TASK_USD, type LimitsOf } from "../policy/index.ts";
 import { lockSigninPage, lockSpendPage, type Store, type Tx } from "../store/index.ts";
 
@@ -104,6 +104,7 @@ const SpendAlert = z.object({
   text: z.string(),
   at: z.number(),
   channel: z.string().nullable(),
+  task_id: z.string().nullable(),
 });
 type SpendAlert = z.infer<typeof SpendAlert>;
 const later = (a: SpendAlert, b: SpendAlert): boolean =>
@@ -111,22 +112,52 @@ const later = (a: SpendAlert, b: SpendAlert): boolean =>
 type SpendReview = (notice: { subject: string | null; source: string; text: string }, context: { id: string; stale: boolean }) => Promise<{ text: string } | { drop: true } | undefined>;
 
 /**
- * Re-checks a stale install spend-limit alert against live spend. When the day or month limit is still reached, one
- * newest queued alert stands for the series and older unstarted queued copies, current-subject or legacy, settle as
- * duplicates; when the install has room again, the alert does not stand. Other alerts return undefined.
+ * The tasks the install-limit retry sweep still holds: open, unmerged, parked on a failed item, and whose latest attempt
+ * ended at `spend_limit`. The same rule `installLimitTasks` applies, so a task that has since run, finished, failed
+ * another way or closed no longer counts.
+ */
+async function retryBlockedTasks(tx: Tx, ws: WorkspaceId, tasks: readonly string[]): Promise<Set<string>> {
+  if (!tasks.length) return new Set();
+  const { rows } = await tx.query(
+    `select distinct t.id
+       from core.tasks t
+       join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+       join lateral (
+         select a.outcome from core.attempts a
+          where a.workspace_id = t.workspace_id and a.task_id = t.id
+          order by a.started_at desc, a.id desc limit 1
+       ) l on l.outcome->>'code' = 'spend_limit'
+      where t.workspace_id = $1 and t.id = any($2::uuid[])
+        and ${OPEN_TASK("t")} and t.merged_into is null and ${PARKED("p")} and p.item is not null`,
+    [ws, tasks],
+  );
+  return new Set(rows.map((r) => z.string().parse(r.id)));
+}
+
+/**
+ * Re-checks an install spend-limit alert against live spend. When the day or month limit is still reached, one newest
+ * queued alert stands for the series and older unstarted queued copies, current-subject or legacy, settle as duplicates.
+ * When the install has room again, an alert stands only while its task is still parked at the install limit (its latest
+ * attempt refused there): with less than a call's cost left, calls are still refused even though a minimum call would
+ * fit. Other alerts return undefined.
  */
 export function spendLimitReview(store: Store, ws: WorkspaceId, limits: LimitsOf): SpendReview {
   return async (n, context) => {
     if (!isSpendLimitNotice(n.subject, n.text)) return undefined;
     return store.tx(async (tx) => {
       const live = await limits(tx, ws);
-      if (await hasSpendRoom(tx, live)) return { drop: true };
-      if (!context.stale) return { text: n.text };
+      const room = await hasSpendRoom(tx, live);
+      if (!context.stale) {
+        if (!room) return { text: n.text };
+        const { rows } = await tx.query("select task_id from core.notices where workspace_id = $1 and id = $2", [ws, context.id]);
+        const task = z.string().nullable().parse(rows[0]?.task_id ?? null);
+        return task !== null && (await retryBlockedTasks(tx, ws, [task])).has(task) ? { text: n.text } : { drop: true };
+      }
       const rows = SpendAlert.array()
         .parse(
           (
             await tx.query(
-              `select id, created_at, state, subject, text, at, channel from core.notices
+              `select id, created_at, state, subject, text, at, channel, task_id from core.notices
                 where workspace_id = $1 and kind = 'alert' and state in ('queued', 'delivered')
                   and (subject like $2 or (subject is null and text like $3))`,
               [ws, `${SPEND_LIMIT_PREFIX}%`, SPEND_LIMIT_TEXT_LIKE],
@@ -136,13 +167,16 @@ export function spendLimitReview(store: Store, ws: WorkspaceId, limits: LimitsOf
         .filter((r) => isSpendLimitNotice(r.subject, r.text));
       const current = rows.find((r) => r.id === context.id);
       if (!current) return { drop: true };
-      const others = rows.filter((r) => r.id !== current.id);
+      const blocked = room ? await retryBlockedTasks(tx, ws, rows.flatMap((r) => (r.task_id ? [r.task_id] : []))) : undefined;
+      const stands = (r: SpendAlert): boolean => !blocked || (r.task_id !== null && blocked.has(r.task_id));
+      if (!stands(current)) return { drop: true };
+      const others = rows.filter((r) => r.id !== current.id && stands(r));
       // A newer queued alert will stand for the series; only a newer delivery supersedes a stale row, since an older
       // delivery may belong to an earlier episode.
       if (others.some((r) => r.state === "queued" && later(r, current)) || others.some((r) => r.state === "delivered" && later(r, current))) return { drop: true };
       // A peer already mid-send may still deliver, so leave it as the series' one and drop this row.
       if (others.some((r) => r.state === "queued" && (r.at > 0 || r.channel !== null))) return { drop: true };
-      const duplicates = others.filter((r) => r.state === "queued" && r.at === 0 && r.channel === null).map((r) => r.id);
+      const duplicates = rows.filter((r) => r.id !== current.id && r.state === "queued" && r.at === 0 && r.channel === null).map((r) => r.id);
       if (duplicates.length) {
         await tx.query("update core.notices set state = 'duplicate' where workspace_id = $1 and state = 'queued' and id = any($2::uuid[])", [ws, duplicates]);
       }

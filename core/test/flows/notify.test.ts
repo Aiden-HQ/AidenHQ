@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateVAPIDKeys } from "web-push";
 import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
-import type { TaskId } from "../../src/kinds/index.ts";
+import { TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -159,13 +159,43 @@ const notices = (x: HostWorld) => x.q("select * from core.notices where workspac
 const paths = () => (vendor?.seen ?? []).map((r) => r.path);
 const spendLimitText = (task: number, agent = "Tess") =>
   `Task #${task}: ${agent}'s run was refused: the install's spend limit is reached (raise it in Settings to go on)`;
-const staleSpendAlert = async (x: HostWorld, o: { text: string; subject?: string | null; age: string }) => {
+const staleSpendAlert = async (x: HostWorld, o: { text: string; subject?: string | null; age: string; task?: TaskId }) => {
   const source = `stale-spend:${++n}`;
   await x.q(
-    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, at, channel, attempts, next_at, created_at, subject)
-     values ($1, $2, 'alert', $3, $2, 'queued', '{}', 0, null, 1, now() - interval '1 minute', now() - $4::interval, $5)`,
-    [x.ws, source, o.text, o.age, o.subject ?? null],
+    `insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, channels, at, channel, attempts, next_at, created_at, subject)
+     values ($1, $2, $6, 'alert', $3, $2, 'queued', '{}', 0, null, 1, now() - interval '1 minute', now() - $4::interval, $5)`,
+    [x.ws, source, o.text, o.age, o.subject ?? null, o.task ?? null],
   );
+};
+// A task parked on a failed item whose latest attempt ended at `spend_limit` (or another outcome the test names). Inserted
+// without an owed input, so the world's own scheduler never starts a run ahead of the alert review.
+const spendParkedTask = async (x: HostWorld, o: { code?: string; kind?: string; state?: string; status?: string } = {}) => {
+  const agent = await x.agent(`spend-agent-${++n}`);
+  const task = TaskId.parse(
+    String(
+      (
+        await x.q(
+          "insert into core.tasks (workspace_id, number, title, assignee_agent_id, status, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3, $4, '{\"kind\":\"system\"}', 'owner') returning id",
+          [x.ws, `Spend task ${n}`, agent, o.status ?? "open"],
+        )
+      )[0]?.id,
+    ),
+  );
+  const item = `spend-item-${++n}`;
+  await x.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, agent, task]);
+  const code = o.code ?? "spend_limit";
+  const kind = o.kind ?? "refused";
+  await x.q(
+    `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, outcome, why, ended_at)
+     values ($1, $2, $3, $4, $2, $2, 'owner', $5, $6::jsonb, $7, now())`,
+    [x.ws, item, agent, task, o.state ?? "refused", JSON.stringify({ kind, code, why: code }), code],
+  );
+  await x.q(
+    `insert into core.pending (workspace_id, agent_id, task_id, revision, acked, failed_rev, item) values ($1, $2, $3, 1, 1, 1, $4)
+     on conflict (workspace_id, agent_id, task_id) do update set revision = 1, acked = 1, failed_rev = 1, live_run = null, item = $4`,
+    [x.ws, agent, task, item],
+  );
+  return task;
 };
 
 test("notify falls through on failure and stops on unknown", async () => {
@@ -381,6 +411,58 @@ test("a stale spend-limit alert drops when only running reservations hold the re
   await pass(x);
   expect((await notices(x)).map((r) => r.state)).toEqual(["duplicate"]);
   expect(paths()).toEqual([]);
+});
+
+test("a stale spend-limit alert stands on partial headroom while its task is still refused", async () => {
+  const { x } = await world();
+  // $0.02 left is room for a minimum call, but far less than the call that refused the task.
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-partial', 'call', 1, 'settled', 49.98, 49.98, now())",
+    [x.ws],
+  );
+  const task = await spendParkedTask(x);
+  const text = spendLimitText(1340);
+  await staleSpendAlert(x, { text, subject: "spend-limit:50:1000", age: "3 hours", task });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["delivered"]);
+  expect(paths()).toHaveLength(1);
+});
+
+test("a stale spend-limit alert drops once its task moved past the refusal", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-moved', 'call', 1, 'settled', 49.98, 49.98, now())",
+    [x.ws],
+  );
+  const done = await spendParkedTask(x, { code: "done", kind: "done", state: "done" });
+  const closed = await spendParkedTask(x, { status: "cancelled" });
+  const failed = await spendParkedTask(x, { code: "harness_failed", kind: "failed", state: "failed" });
+  await staleSpendAlert(x, { text: spendLimitText(1350), subject: "spend-limit:50:1000", age: "5 hours", task: done });
+  await staleSpendAlert(x, { text: spendLimitText(1351), subject: "spend-limit:50:1000", age: "4 hours", task: closed });
+  await staleSpendAlert(x, { text: spendLimitText(1352), subject: "spend-limit:50:1000", age: "3 hours", task: failed });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["duplicate", "duplicate", "duplicate"]);
+  expect(paths()).toEqual([]);
+});
+
+test("a newer stale spend-limit alert that no longer stands does not suppress an older one still refused", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-order', 'call', 1, 'settled', 49.98, 49.98, now())",
+    [x.ws],
+  );
+  const blocked = await spendParkedTask(x);
+  const done = await spendParkedTask(x, { code: "done", kind: "done", state: "done" });
+  const older = spendLimitText(1360);
+  const newer = spendLimitText(1361);
+  await staleSpendAlert(x, { text: older, subject: "spend-limit:50:1000", age: "5 hours", task: blocked });
+  await staleSpendAlert(x, { text: newer, subject: "spend-limit:50:1000", age: "3 hours", task: done });
+  await pass(x);
+  expect((await notices(x)).map((r) => [r.text, r.state])).toEqual([
+    [older, "delivered"],
+    [newer, "duplicate"],
+  ]);
+  expect(paths()).toHaveLength(1);
 });
 
 test("typing is sent again while the chat run is live, and stops when it ends", async () => {
