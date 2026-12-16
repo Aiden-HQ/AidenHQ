@@ -139,7 +139,7 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
       assignee: { agent },
       by: { kind: "schedule", schedule: "00000000-0000-4000-8000-000000000001", standing: true },
       authority: "owner",
-      tools: ["slack.read"],
+      tools: ["slack.read", "core.task_comment"],
       quiet: true,
     }),
   );
@@ -147,11 +147,11 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
   const event = (id: string, text: string) => ({
     sender: { kind: "connector" as const, connection: "attesting", externalId: id, attestedOwner: false },
     authority: "external" as const,
-    body: { kind: "event", position: id === "i1" ? "1" : "2", source: "attesting", event: "message", body: { id, text } },
+    body: { kind: "event", position: id.slice(1), source: "attesting", event: "message", body: { id, text } },
   });
   await l.tx(async (x) => {
-    await enqueue(x, { agent, task, key: "event:1", tools: ["slack.read"], hold: true, input: event("i1", "invoice one") });
-    await enqueue(x, { agent, task, key: "event:2", tools: ["slack.read"], input: event("i2", "invoice two") });
+    await enqueue(x, { agent, task, key: "event:1", tools: ["slack.read", "core.task_comment"], hold: true, input: event("i1", "invoice one") });
+    await enqueue(x, { agent, task, key: "event:2", tools: ["slack.read", "core.task_comment"], input: event("i2", "invoice two") });
   });
   const Box = z.object({ id: z.string(), wait: z.string(), gen: z.number(), work_item: z.string(), spec: z.looseObject({ fullPrompt: z.string() }) });
   const boxes = async () => (await l.q("select id, wait, gen, work_item, spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' order by created_at", [task])).map((r) => Box.parse(r));
@@ -174,6 +174,8 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
   expect(names).toContain("core__task_retry_later");
   expect(names).not.toContain("core__task_get");
   expect((await ac.call(caller, "core__task_retry_later", { note: "   " }, "retry-blank")).text).toStartWith("error: schema:");
+  expect((await ac.call(caller, "core__task_comment", { body: "Holding the whole snapshot for a retry." }, "progress-1")).isError).toBe(false);
+  expect(await l.comments(task)).toEqual([]);
   const retried = await ac.call(caller, "core__task_retry_later", { note }, "retry-1");
   expect(retried.isError).toBe(false);
   expect(retried.text).toContain("unfinished");
@@ -200,9 +202,17 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
   expect(due).toBeGreaterThan(Date.now() + l.clock.offsetMs);
   const item = (await l.q("select to_rev from core.work_items where id = $1", [first.work_item]))[0];
   expect(String(item?.to_rev)).toBe("2");
-  expect(await l.comments(task)).toEqual([]);
+  expect(await l.comments(task)).toEqual([expect.objectContaining({ body: "Holding the whole snapshot for a retry." })]);
   expect(await l.events("notice.owner")).toEqual([]);
   expect(await l.events("attempt.retry")).toEqual([]);
+
+  // New input extends the retained item without moving its retry deadline or spawning ahead of it.
+  await l.tx((x) => enqueue(x, { agent, task, key: "event:3", tools: ["slack.read", "core.task_comment"], input: event("i3", "invoice three") }));
+  const extended = await l.pending(agent, task);
+  expect(extended?.item).toBe(first.work_item);
+  expect(String(extended?.revision)).toBe("3");
+  expect(new Date(String(extended?.due_at)).getTime()).toBe(new Date(String(pending?.due_at)).getTime());
+  expect(await l.attempts(task)).toHaveLength(1);
 
   l.clock.offsetMs += Math.max(0, due - (Date.now() + l.clock.offsetMs)) + 1_000;
   await l.core.pass();
@@ -210,13 +220,15 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
   expect(second.work_item).toBe(first.work_item);
   expect(second.spec.fullPrompt).toContain("invoice one");
   expect(second.spec.fullPrompt).toContain("invoice two");
+  expect(second.spec.fullPrompt).toContain("invoice three");
   await finishBox(second, { exit: "done", final: "Done.", harnessSession: "thread-2" });
   await l.settled(task, 2);
-  const doneAttempts = await l.q("select state, work_item from core.attempts where task_id = $1 order by started_at", [task]);
+  const doneAttempts = await l.q("select state, work_item, handled from core.attempts where task_id = $1 order by started_at", [task]);
   expect(doneAttempts.map((r) => r.state)).toEqual(["failed", "done"]);
   expect(doneAttempts[1]?.work_item).toBe(first.work_item);
+  expect(String(doneAttempts[1]?.handled)).toBe("3");
   const after = await l.pending(agent, task);
-  expect(String(after?.acked)).toBe(String(item?.to_rev));
+  expect(String(after?.acked)).toBe("3");
   expect(after?.item).toBeNull();
   expect(after?.failed_rev).toBeNull();
   expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("open");
