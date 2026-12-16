@@ -350,6 +350,13 @@ test("a stale finding_verdict already recorded on unchanged evidence succeeds as
   expect(await verdict({ finding_ids: ["f1", "f3"], seq: { f1: laggingF1, f3: freshF3 }, zerowire_seq: { f1: 0, f3: 0 }, reason: "the group's reason" })).toEqual({ ok: { finding_ids: ["f1", "f3"], count: 2, verdict: "confirmed" } });
   expect(await snapshot("f1")).toEqual(recordedF1);
   expect(await rows(h, "select verdict, verdict_reason from mod_security.findings where finding_id = 'f3'")).toEqual([{ verdict: "confirmed", verdict_reason: "the group's reason" }]);
+
+  // A briefing committed after the verdict counts even when its transaction began before it (a scan waiting on the lock
+  // carries an earlier ingested_at): the shared sequence puts it after the verdict, so the stale retry refuses.
+  await rows(h, "insert into mod_security.zerowire (guid, title, cves, ingested_at, seq) values ('zw-after', 'CVE-2026-0001 briefing', array['CVE-2026-0001'], now() - interval '1 hour', nextval('mod_security.seq'))");
+  const f1AfterBriefing = await snapshot("f1");
+  expect(await verdict({ finding_id: "f1", seq: laggingF1, zerowire_seq: 0 })).toEqual({ error: expect.stringContaining(`f1 (stored seq ${f1AfterBriefing?.seq}, stored verdict confirmed)`) });
+  expect(await snapshot("f1")).toEqual(f1AfterBriefing);
 });
 
 test("a stale finding_verdict with a different verdict or changed evidence refuses and names the stored seq and verdict", async () => {
