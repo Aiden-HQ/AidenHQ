@@ -281,14 +281,14 @@ test("an earlier identical report does not prove a later product-issue write del
   expect(await deadEvents(h)).toEqual([]);
 }, 90_000);
 
-// A completed issue's report posts a comment and then reopens it: if the reopen answer is lost and the comment is not
+// A completed issue's report posts a comment and then reopens it: if GitHub refuses the reopen and the comment is not
 // yet visible to proof, the upgrade retry keeps the same operation and recovers only the missing reopen.
 test("an upgrade retry after a partial product-issue delivery does not duplicate the comment", async () => {
   const g = await githubWorld();
   close = g.close;
   const h = g.h;
   await deployed(g);
-  const fingerprint = "product-bug:upgrade-reopen-lost";
+  const fingerprint = "product-bug:upgrade-reopen-refused";
   const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: `Earlier report.\n\n${fingerprint}` };
   const comments: string[] = [];
   let commentsVisible = false;
@@ -304,7 +304,7 @@ test("an upgrade retry after a partial product-issue delivery does not duplicate
     }
     if (r.method === "PATCH" && path === "/repos/upstream-org/product/issues/41") {
       patches++;
-      if (patches === 1) return { drop: true };
+      if (patches === 1) return { status: 422, body: { message: "Validation Failed" } };
       expect(JSON.parse(String(r.body))).toEqual({ state: "open", state_reason: "reopened" });
       issue.state = "open";
       issue.state_reason = "reopened";
@@ -315,7 +315,7 @@ test("an upgrade retry after a partial product-issue delivery does not duplicate
     if (path === "/repos/upstream-org/product/issues/41/comments") return { status: 200, body: commentsVisible ? comments.map((body, i) => ({ id: i + 1, body, created_at: "2026-12-16T19:00:00Z" })) : [] };
     return { status: 404, body: {} };
   };
-  await recordProblem(g, fingerprint, "Upgrade: reopen lost", `upgrade.problem:test:${fingerprint}`);
+  await recordProblem(g, fingerprint, "Upgrade: reopen refused", `upgrade.problem:test:${fingerprint}`);
   await until(
     "the partial delivery to stay unknown",
     async () => {
@@ -373,7 +373,7 @@ test("a resumed product-issue reopen is reauthorized before sending", async () =
     }
     if (r.method === "PATCH" && path === "/repos/upstream-org/product/issues/41") {
       patches++;
-      if (patches === 1) return { drop: true };
+      if (patches === 1) return { status: 422, body: { message: "Validation Failed" } };
       issue.state = "open";
       issue.state_reason = "reopened";
       applied++;

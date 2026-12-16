@@ -601,7 +601,7 @@ export function createWrites(d: WriteDeps) {
         const sending = { ...w, state: "sending" as const };
         if (out.outcome === "delivered") await move(tx, ws, sending, { kind: "sent", ok: true }, actor, out.result ?? null);
         else if (out.outcome === "failed") await failed(tx, ws, w, "sending", { kind: "sent", ok: false }, actor, out.error, out.unreached === true);
-        else await move(tx, ws, sending, { kind: "lost", status: "unknown" }, actor, { why: out.why, ...(out.sent ? { sent: out.sent } : {}) });
+        else await move(tx, ws, sending, { kind: "lost", status: "unknown" }, actor, { why: out.why, ...(out.sent ? { sent: out.sent } : {}), ...(out.notAppliedFrom !== undefined ? { notAppliedFrom: out.notAppliedFrom } : {}) });
         return result(await loadWrite(tx, ws, id));
       });
     }

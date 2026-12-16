@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { normaliseFingerprint } from "../../modules/github/src/product.ts";
+import { WriteId } from "../../src/kinds/index.ts";
 import { echoOf } from "../../src/writes/index.ts";
 import { sharedGithub, CONN, type GithubWorld } from "../github-world.ts";
 
@@ -256,46 +257,115 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
   expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [{ number: 41 }] } });
 }, 60_000);
 
-test("a product report that lands its comment before a dropped or refused reopen recovers the reopen once", async () => {
-  for (const mode of ["dropped", "422"] as const) {
-    g = await pool("bare");
-    await g.setting("github_product_repo", "acme/product");
-    const issue = { number: 43, html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
-    const comments: string[] = [];
-    const patchBodies: unknown[] = [];
-    let applied = 0;
-    g.vendor.state.answer = (r) => {
-      const p = path(r);
-      if (p === "/search/issues") return { status: 200, body: { items: [issue] } };
-      if (r.method === "POST" && p === "/repos/acme/product/issues/43/comments") {
-        comments.push(String(json(r).body));
-        return { status: 201, body: { id: 1, html_url: `${issue.html_url}#issuecomment-1` } };
-      }
-      if (r.method === "PATCH" && p === "/repos/acme/product/issues/43") {
-        patchBodies.push(json(r));
-        if (patchBodies.length === 1) return mode === "dropped" ? { drop: true } : { status: 422, body: { message: "Validation Failed" } };
-        issue.state = "open";
-        issue.state_reason = "reopened";
-        applied++;
-        return { status: 200, body: issue };
-      }
-      if (r.method === "GET" && p === "/repos/acme/product/issues/43") return { status: 200, body: issue };
-      if (r.method === "GET" && p === "/repos/acme/product/issues/43/comments") return { status: 200, body: comments.map((body, i) => ({ id: i + 1, body, created_at: "2026-12-16T19:00:00Z" })) };
-      return { status: 404, body: {} };
-    };
-    const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
-    expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 43, state: "open", reopened: true } });
-    expect(comments).toHaveLength(1);
-    expect(patchBodies).toEqual([{ state: "open", state_reason: "reopened" }, { state: "open", state_reason: "reopened" }]);
-    expect(applied).toBe(1);
-    expect(issue.state).toBe("open");
-    expect(await g.h.q("select state from core.writes where tool = 'github_product_issue'")).toEqual([{ state: "delivered" }]);
-    // Re-proof of the delivered open issue sends no write.
-    const row = (await g.h.q("select effect_key from core.writes where tool = 'github_product_issue'"))[0];
-    const before = writes(g).length;
-    expect(await g.h.host.executor.status?.({ ws: g.h.ws, connection: CONN, effectKey: String(row?.effect_key) })).toMatchObject({ state: "delivered", result: { number: 43, state: "open", reopened: true } });
-    expect(writes(g)).toHaveLength(before);
-  }
+test("a product report whose reopen GitHub definitely refused recovers the reopen once", async () => {
+  g = await pool("bare");
+  await g.setting("github_product_repo", "acme/product");
+  const issue = { number: 43, html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const comments: string[] = [];
+  const patchBodies: unknown[] = [];
+  let applied = 0;
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (r.method === "POST" && p === "/repos/acme/product/issues/43/comments") {
+      comments.push(String(json(r).body));
+      return { status: 201, body: { id: 1, html_url: `${issue.html_url}#issuecomment-1` } };
+    }
+    if (r.method === "PATCH" && p === "/repos/acme/product/issues/43") {
+      patchBodies.push(json(r));
+      if (patchBodies.length === 1) return { status: 422, body: { message: "Validation Failed" } };
+      issue.state = "open";
+      issue.state_reason = "reopened";
+      applied++;
+      return { status: 200, body: issue };
+    }
+    if (r.method === "GET" && p === "/repos/acme/product/issues/43") return { status: 200, body: issue };
+    if (r.method === "GET" && p === "/repos/acme/product/issues/43/comments") return { status: 200, body: comments.map((body, i) => ({ id: i + 1, body, created_at: "2026-12-16T19:00:00Z" })) };
+    return { status: 404, body: {} };
+  };
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 43, state: "open", reopened: true } });
+  expect(comments).toHaveLength(1);
+  expect(patchBodies).toEqual([{ state: "open", state_reason: "reopened" }, { state: "open", state_reason: "reopened" }]);
+  expect(applied).toBe(1);
+  expect(issue.state).toBe("open");
+  expect(await g.h.q("select state from core.writes where tool = 'github_product_issue'")).toEqual([{ state: "delivered" }]);
+  // Re-proof of the delivered open issue sends no write.
+  const row = (await g.h.q("select effect_key from core.writes where tool = 'github_product_issue'"))[0];
+  const before = writes(g).length;
+  expect(await g.h.host.executor.status?.({ ws: g.h.ws, connection: CONN, effectKey: String(row?.effect_key) })).toMatchObject({ state: "delivered", result: { number: 43, state: "open", reopened: true } });
+  expect(writes(g)).toHaveLength(before);
+}, 90_000);
+
+// A lost answer may still be in flight at GitHub: neither the immediate proof nor any later one may send the reopen again.
+test("a product report whose reopen answer was lost stays unknown and is never replayed", async () => {
+  g = await pool("bare");
+  await g.setting("github_product_repo", "acme/product");
+  const issue = { number: 43, html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const comments: string[] = [];
+  let patches = 0;
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (r.method === "POST" && p === "/repos/acme/product/issues/43/comments") {
+      comments.push(String(json(r).body));
+      return { status: 201, body: { id: 1, html_url: `${issue.html_url}#issuecomment-1` } };
+    }
+    if (r.method === "PATCH" && p === "/repos/acme/product/issues/43") return (patches++, { drop: true });
+    if (r.method === "GET" && p === "/repos/acme/product/issues/43") return { status: 200, body: issue };
+    if (r.method === "GET" && p === "/repos/acme/product/issues/43/comments") return { status: 200, body: comments.map((body, i) => ({ id: i + 1, body, created_at: "2026-12-16T19:00:00Z" })) };
+    return { status: 404, body: {} };
+  };
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toEqual({ kind: "unknown" });
+  expect(comments).toHaveLength(1);
+  expect(patches).toBe(1);
+  const row = (await g.h.q("select id, state, outcome from core.writes where tool = 'github_product_issue'"))[0];
+  expect(row?.state).toBe("unknown");
+  expect(row?.outcome).toMatchObject({ sent: [0, 1] });
+  expect(row?.outcome).not.toHaveProperty("notAppliedFrom");
+  const id = WriteId.parse(String(row?.id));
+  expect(await g.h.core.writes.proveUnknown(g.h.ws, id)).toBe("unknown");
+  await g.h.q("update core.writes set updated_at = now() - interval '16 minutes' where id = $1", [row?.id]);
+  expect(await g.h.core.writes.proveUnknown(g.h.ws, id)).toBe("unknown");
+  expect(patches).toBe(1);
+  expect(comments).toHaveLength(1);
+  expect(issue.state).toBe("closed");
+}, 90_000);
+
+test("a resumed reopen whose answer is lost is not sent again", async () => {
+  g = await pool("bare");
+  await g.setting("github_product_repo", "acme/product");
+  const issue = { number: 43, html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const comments: string[] = [];
+  let patches = 0;
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (r.method === "POST" && p === "/repos/acme/product/issues/43/comments") {
+      comments.push(String(json(r).body));
+      return { status: 201, body: { id: 1, html_url: `${issue.html_url}#issuecomment-1` } };
+    }
+    if (r.method === "PATCH" && p === "/repos/acme/product/issues/43") {
+      patches++;
+      return patches === 1 ? { status: 422, body: { message: "Validation Failed" } } : { drop: true };
+    }
+    if (r.method === "GET" && p === "/repos/acme/product/issues/43") return { status: 200, body: issue };
+    if (r.method === "GET" && p === "/repos/acme/product/issues/43/comments") return { status: 200, body: comments.map((body, i) => ({ id: i + 1, body, created_at: "2026-12-16T19:00:00Z" })) };
+    return { status: 404, body: {} };
+  };
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toEqual({ kind: "unknown" });
+  expect(comments).toHaveLength(1);
+  expect(patches).toBe(2);
+  const row = (await g.h.q("select id, outcome from core.writes where tool = 'github_product_issue'"))[0];
+  expect(row?.outcome).not.toHaveProperty("notAppliedFrom");
+  const id = WriteId.parse(String(row?.id));
+  await g.h.q("update core.writes set updated_at = now() - interval '16 minutes' where id = $1", [row?.id]);
+  expect(await g.h.core.writes.proveUnknown(g.h.ws, id)).toBe("unknown");
+  expect(patches).toBe(2);
+  expect(comments).toHaveLength(1);
+  expect(issue.state).toBe("closed");
 }, 90_000);
 
 test("a partial product report with an absent or ambiguous marked comment stays unknown and sends no reopen", async () => {

@@ -78,7 +78,7 @@ export type SendGate = (tx: Tx, ws: WorkspaceId, write: WriteRecord) => Promise<
 export type ResumeCheck = (tx: Tx) => Promise<string | undefined>;
 export type Executor = {
   execute(w: { ws: WorkspaceId; writeId: WriteId; connection: string; tool: string; account?: string; args: unknown; rendered?: unknown; effectKey: string }, resume?: ResumeCheck): Promise<
-    { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string; unreached?: true } | { outcome: "unknown"; why: string; sent?: number[] }
+    { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string; unreached?: true } | { outcome: "unknown"; why: string; sent?: number[]; notAppliedFrom?: number }
   >;
   // A proved delivery may carry the vendor's recorded result (a module write's receipt), so a write recovered after a
   // restart answers with it. The workspace goes with it, so an executor serving several workspaces proves only its own.

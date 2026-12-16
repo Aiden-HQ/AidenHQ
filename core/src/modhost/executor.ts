@@ -52,6 +52,8 @@ const Row = z.object({
   id: z.string(),
   task_id: z.string().nullable(),
   origin: z.object({ kind: z.string() }).loose().nullable(),
+  state: z.string(),
+  outcome: z.unknown(),
   // The attempt that claimed the send (the intent's own, a successor's, or a self-task's), and its standing.
   claimant: z.object({ agent: z.string(), task: z.string(), attempt: z.string(), fence: z.number(), authority: Authority }).nullable(),
   connection: z.string(),
@@ -184,7 +186,7 @@ export function createExecutor(d: Deps): Executor {
 
   const load = async (id: string): Promise<Row | undefined> => {
     const { rows } = await d.store.pool.query(
-      `select w.id, w.task_id, w.origin, w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.authority, w.signed,
+      `select w.id, w.task_id, w.origin, w.state, w.outcome, w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.authority, w.signed,
               t.tool is not null as offered, t.drift, t.signs,
               -- A capability call under a bound policy carries its request facts, read from the stored write (never the run's word).
               case when p.id is null or p.kind = 'background' or w.capability_version is null then null else json_build_object(
@@ -474,7 +476,7 @@ export function createExecutor(d: Deps): Executor {
       return { value: v };
     };
     // Trouble with request `i` before it left: nothing was sent when it is the first.
-    const stopped = (i: number, why: string): Outcome => (sent.length === 0 ? failed(redact(why)) : { outcome: "unknown", why: redact(`request ${i} was not sent: ${why}`), sent });
+    const stopped = (i: number, why: string): Outcome => (sent.length === 0 ? failed(redact(why)) : { outcome: "unknown", why: redact(`request ${i} was not sent: ${why}`), sent, notAppliedFrom: i });
     // A push plan's requests are all pushes (a plan is requests or a push, never both).
     const pushList = rendered.data.requests.flatMap((q) => ("webpush" in q ? [q] : []));
     if (pushList.length) return pushes(r, pushList);
@@ -528,14 +530,15 @@ export function createExecutor(d: Deps): Executor {
           d.mints?.[app.identity]?.refused?.(app.target, app.permissions, app.operation);
           return failed(`the vendor refused the write: ${res.status} ${shown} (${lacks(app)})`);
         }
-        if (i === 0 && (definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`, reach(c, { status: res.status, error: text }));
-        return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
+        const nothingChanged = definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text });
+        if (i === 0 && nothingChanged) return failed(`the vendor refused the write: ${res.status} ${shown}`, reach(c, { status: res.status, error: text }));
+        return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent, ...(nothingChanged ? { notAppliedFrom: i } : {}) };
       }
       // A refusal some vendors send with a success status: only a `no_effect` that names that status and its body's pattern.
       const refusals = (c.no_effect ?? []).filter((n) => n.status?.includes(res.status) && n.error !== undefined && new RegExp(n.error).test(text));
       if (refusals.length) {
         const shown = redact(text).slice(0, 300);
-        return i === 0 ? failed(`the vendor refused the write: ${shown}`, refusals.some((n) => n.reach === true)) : { outcome: "unknown", why: `the vendor refused request ${i} after earlier ones took effect: ${shown}`, sent };
+        return i === 0 ? failed(`the vendor refused the write: ${shown}`, refusals.some((n) => n.reach === true)) : { outcome: "unknown", why: `the vendor refused request ${i} after earlier ones took effect: ${shown}`, sent, notAppliedFrom: i };
       }
       // A success status is proof only when the body says so, for a vendor that declares how it does.
       if (c.delivered && !new RegExp(c.delivered).test(text)) return { outcome: "unknown", why: `the vendor's answer to request ${i} does not say it acted: ${redact(text).slice(0, 300)}`, sent };
@@ -594,6 +597,31 @@ export function createExecutor(d: Deps): Executor {
     z.strictObject({ state: z.literal("resume"), from: z.number().int().min(1).max(50) }),
   ]);
   const hasRef = (v: unknown): boolean => (Array.isArray(v) ? v.some(hasRef) : isMap(v) ? typeof v.$ref === "string" || Object.values(v).some(hasRef) : false);
+  // The first request index from which every remaining request is known not to have taken effect: it never left, or
+  // the vendor answered with a definite refusal. A lost answer, a 5xx or an abandoned claim may still be in flight.
+  // Outcomes recorded before the field existed are read from the kernel's own send reason.
+  const NotApplied = z.looseObject({ notAppliedFrom: z.number().int().optional() });
+  function notAppliedFromOf(outcome: unknown): number | undefined {
+    if (!isMap(outcome)) return undefined;
+    const parsed = NotApplied.safeParse(outcome);
+    if (parsed.success && parsed.data.notAppliedFrom !== undefined) return parsed.data.notAppliedFrom;
+    if (typeof outcome.why !== "string") return undefined;
+    const stopped = /^request (\d+) was not sent: /.exec(outcome.why);
+    if (stopped) return Number(stopped[1]);
+    const refused = /^the vendor refused request (\d+) after earlier ones took effect: /.exec(outcome.why);
+    if (refused) return Number(refused[1]);
+    const answered = /^the vendor answered (\d+) to request (\d+): /.exec(outcome.why);
+    return answered && definiteRefusal(Number(answered[1])) ? Number(answered[2]) : undefined;
+  }
+  // A resumed suffix refreshed the write's send facts: whatever it sent may have taken effect, so only the requests the
+  // new answer still marks not applied (if any) may be resumed again.
+  async function spendResume(r: Row, outcome: { why: string; sent: number[]; notAppliedFrom?: number }): Promise<void> {
+    const prior = isMap(r.outcome) ? Object.fromEntries(Object.entries(r.outcome).filter(([k]) => k !== "notAppliedFrom")) : {};
+    await d.store.pool.query(
+      "update core.writes set outcome = $3, updated_at = now() where workspace_id = $1 and id = $2 and state = 'unknown'",
+      [d.ws, r.id, JSON.stringify({ ...prior, why: outcome.why, sent: outcome.sent, ...(outcome.notAppliedFrom !== undefined ? { notAppliedFrom: outcome.notAppliedFrom } : {}) })],
+    );
+  }
   async function statusOfRow(r: Row, m: LoadedModule): Promise<z.infer<typeof StatusAnswer> | undefined> {
     const out = await d.workers.invoke(m.name, "hook:status", { connection: r.connection, tool: r.tool, args: r.args, rendered: r.rendered }, timeoutOf(r.connection), {
       bound: { connection: r.connection, account: r.account ?? "default" },
@@ -602,41 +630,72 @@ export function createExecutor(d: Deps): Executor {
     const a = "ok" in out ? StatusAnswer.safeParse(out.value) : undefined;
     return a?.success ? a.data : undefined;
   }
-  async function finishProof(r: Row, m: LoadedModule, a: Exclude<z.infer<typeof StatusAnswer>, { state: "resume" }>): ReturnType<NonNullable<Executor["status"]>> {
-    if (a.state !== "delivered") return a.state;
+  type Finished = { state: "failed" | "unknown" | "unsupported" } | { state: "delivered"; result: unknown };
+  async function finishProof(r: Row, m: LoadedModule, a: Exclude<z.infer<typeof StatusAnswer>, { state: "resume" }>): Promise<Finished> {
+    if (a.state !== "delivered") return { state: a.state };
     const result = capBytes(a.result ?? null, r);
     // A proven write is told to its module like a confirmed one, whichever path proved it.
     await delivered(r, m, result);
     return { state: "delivered", result };
   }
-  async function proven(effectKey: string, m: LoadedModule, resume?: ResumeCheck): ReturnType<NonNullable<Executor["status"]>> {
+  type Proven = Finished | { state: "spent"; outcome: Exclude<Outcome, { outcome: "failed" }> };
+  async function proven(effectKey: string, m: LoadedModule, resume?: ResumeCheck, fresh?: Outcome): Promise<Proven> {
     const { rows } = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, effectKey]);
     const r = rows[0] ? await load(String(rows[0].id)) : undefined;
-    if (!r || writeDigest(r) !== r.digest) return "unknown";
+    if (!r || writeDigest(r) !== r.digest) return { state: "unknown" };
     const first = await statusOfRow(r, m);
-    if (!first) return "unknown";
+    if (!first) return { state: "unknown" };
     if (first.state !== "resume") return finishProof(r, m, first);
     const o = owner(r.connection);
     const rendered = Rendered.safeParse(r.rendered);
-    if (!o || o.m.name !== m.name || o.c.transport.kind !== "http" || !rendered.success || rendered.data.requests.some((q) => "webpush" in q)) return "unknown";
+    if (!o || o.m.name !== m.name || o.c.transport.kind !== "http" || !rendered.success || rendered.data.requests.some((q) => "webpush" in q)) return { state: "unknown" };
     const requests = rendered.data.requests.flatMap((q) => ("webpush" in q ? [] : [q]));
-    if (first.from < 1 || first.from >= requests.length || requests.slice(first.from).some((q) => hasRef(q.path) || hasRef(q.body))) return "unknown";
-    if (unsound(r)) return "unknown";
+    if (first.from < 1 || first.from >= requests.length || requests.slice(first.from).some((q) => hasRef(q.path) || hasRef(q.body))) return { state: "unknown" };
+    // Only a suffix known to have had no effect may be sent: a lost answer or an abandoned claim may still be in flight.
+    const notAppliedFrom = fresh ? (fresh.outcome === "unknown" ? fresh.notAppliedFrom : undefined) : notAppliedFromOf(r.outcome);
+    if (notAppliedFrom === undefined || first.from < notAppliedFrom) return { state: "unknown" };
+    if (unsound(r)) return { state: "unknown" };
     const gone = await accountGone(r).catch(() => "the account check failed");
-    if (gone) return "unknown";
+    if (gone) return { state: "unknown" };
     if (o.c.sends[r.tool]?.recheck) {
       const no = await recheck(r, m).catch(() => "the last check before sending could not run");
-      if (no) return "unknown";
+      if (no) return { state: "unknown" };
     }
-    if (!resume) return "unknown";
+    if (!resume) return { state: "unknown" };
     const no = await d.store.tx(resume).catch(() => "the resume check failed");
-    if (no) return "unknown";
+    if (no) return { state: "unknown" };
     const observed: Parameters<typeof answered>[1][] = [];
-    const out = await http(r, o.r, observed, first.from);
-    for (const a of observed) await answered(r, a);
-    if (out.outcome !== "delivered") return "unknown";
-    const after = await statusOfRow(r, m);
-    return after?.state === "delivered" ? finishProof(r, m, after) : "unknown";
+    // A throw after the request may have left keeps whatever the send already recorded; one before it leaves nothing sent.
+    const resumeSend = async (): Promise<Outcome> => {
+      let sent: Outcome | undefined;
+      try {
+        sent = await http(r, o.r, observed, first.from);
+        for (const a of observed) await answered(r, a);
+        return sent;
+      } catch (err) {
+        if (sent) log("error", "executor", `recording the answer to the resumed request failed: ${errText(err)}`);
+        return sent ?? { outcome: "unknown", why: `the resumed request failed: ${errText(err)}` };
+      }
+    };
+    const out = await resumeSend();
+    const priorOutcome: unknown = fresh ?? r.outcome;
+    const priorSent = isMap(priorOutcome) && Array.isArray(priorOutcome.sent) ? priorOutcome.sent.filter((n): n is number => typeof n === "number") : [];
+    const outSent = out.outcome === "unknown" ? (out.sent ?? []) : [];
+    const sent = [...new Set([...priorSent, ...outSent])].sort((a, b) => a - b);
+    const record = async (next: { why: string; notAppliedFrom?: number }): Promise<Proven> => {
+      if (fresh) return { state: "spent", outcome: { outcome: "unknown", why: next.why, sent, ...(next.notAppliedFrom !== undefined ? { notAppliedFrom: next.notAppliedFrom } : {}) } };
+      await spendResume(r, { why: next.why, sent, ...(next.notAppliedFrom !== undefined ? { notAppliedFrom: next.notAppliedFrom } : {}) });
+      return { state: "unknown" };
+    };
+    if (out.outcome === "delivered") {
+      const after = await statusOfRow(r, m);
+      if (after?.state === "delivered") return finishProof(r, m, after);
+      return record({ why: "the resumed request was answered, and proof has not seen its effect yet" });
+    }
+    if (out.outcome === "failed") return { state: "unknown" };
+    // A definitively refused request had no effect; a lost answer may still be landing. Either way, only the new mark
+    // (absent when ambiguous) may be resumed from now on.
+    return record({ why: out.why, ...(out.notAppliedFrom !== undefined ? { notAppliedFrom: out.notAppliedFrom } : {}) });
   }
 
   return {
@@ -686,8 +745,9 @@ export function createExecutor(d: Deps): Executor {
           if (out.outcome === "unknown" && m) {
             // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else
             // stays unknown: a request just sent may still be landing, so "not there yet" proves nothing.
-            const proof = await proven(r.effect_key, m, resume).catch(() => "unknown" as const);
-            if (typeof proof === "object" && proof.state === "delivered") return { outcome: "delivered", result: proof.result };
+            const proof = await proven(r.effect_key, m, resume, out).catch((): Proven => ({ state: "unknown" }));
+            if (proof.state === "delivered") return { outcome: "delivered", result: proof.result };
+            if (proof.state === "spent") return proof.outcome;
           }
           if (out.outcome === "delivered" && m) await delivered(r, m, out.result);
           return out;
@@ -709,7 +769,10 @@ export function createExecutor(d: Deps): Executor {
       }
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
-      if ((o?.c.transport.kind === "http" || o?.c.transport.kind === "worker") && o.m.bundle) return proven(w.effectKey, o.m, resume);
+      if ((o?.c.transport.kind === "http" || o?.c.transport.kind === "worker") && o.m.bundle) {
+        const proof = await proven(w.effectKey, o.m, resume);
+        return proof.state === "delivered" ? proof : proof.state === "spent" ? "unknown" : proof.state;
+      }
       // A vendor MCP server cannot prove what it received, and no other transport can say more than the code above did.
       return "unsupported";
     },
