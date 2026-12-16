@@ -633,7 +633,18 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?:
       }
       // A backlog retention removed whole still moves the router to the watermark, so readers see their gap.
       if (to === undefined && peek.prunedThrough > after) to = peek.prunedThrough;
-      if (to !== undefined) await tx.query("update core.subscriptions set position = $2 where workspace_id = $1 and owner_kind = 'router'", [ws, to.toString()]);
+      if (to !== undefined && to > after)
+        await tx.query(
+          `with up as (
+             update core.subscriptions set position = $2
+             where workspace_id = $1 and owner_kind = 'router' and position = $3
+             returning position
+           )
+           insert into core.event_reach (workspace_id, after_position, through_position, reached_at)
+           select $1, $3, up.position, $4 from up
+           on conflict (workspace_id, through_position) do nothing`,
+          [ws, to.toString(), after.toString(), d.now()],
+        );
       return { skipped, routed };
     });
   const pass = async () => {

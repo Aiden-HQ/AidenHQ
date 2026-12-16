@@ -69,7 +69,8 @@
   connection row stays connected through its secret map, so the owner is never asked to connect it, and the agent's own
   credential on its module page fixes it.
 - `feed_lag` (a module subscription falling behind: `reader` is `module:<module>:<handler>`, with its `connection`,
-  `position`, `waiting`, `state` and `subscription` id): the module is not consuming its events, so its work (a PR review, a message) is
+  `position`, `waiting`, `state` and `subscription` id; `since` is when the router made the oldest waiting event
+  readable on the delivery clock): the module is not consuming its events, so its work (a PR review, a message) is
   silently stale. An `active` row has events waiting over 10 minutes: read its `degraded_modules` row and logs, restart a
   hung service with `fleet_operate` (`op: restart_service`), otherwise file a product bug naming the reader, its position
   and the wait. A row with `scan: "cut"` stopped at the detector's scan budget: its `waiting` is a lower bound and more
@@ -78,7 +79,13 @@
   a healthy subscription fell behind unnoticed. It recovers when the subscription drains or is resynced and the row leaves.
   A module's `feed_lag` and `poison` rows come with one kernel incident per module (title "<module> is falling behind on its
   events" or "<module>'s event delivery broke its contract", producer `core:consumer`): work that task instead of filing your
-  own; it names the slowest handler and closes itself once the module is caught up and quiet.
+  own; it names the slowest handler, names an event's append time beside the attributed `since` when routing or downtime
+  shifted the wait, and closes itself once the module is caught up and quiet.
+- `router_lag` (the router's own backlog: its `position` is behind the log's head with an event unrouted over 10 minutes
+  of delivery uptime, `ahead` events wait, `oldest` is the oldest unrouted append time and `age_ms` its delivery-clock
+  age): events are not yet readable by any module subscription, so this is routing throughput, not a module's handler.
+  It is a list only (no kernel incident): when it persists, file a product bug naming the router, `position`, `ahead` and
+  `oldest`; it recovers when the router reaches the head.
 - `lost_connections` (an optional extra that worked and stopped while agents hold its tools; `agents` names who is affected):
   one incident, key `connection:<name>`. The owner is never asked to connect an extra, so this is yours: tell the affected
   agents' owner-facing lead what is lost, and the fix is the agent's own credential on its module page. It recovers when the

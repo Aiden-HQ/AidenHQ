@@ -890,7 +890,8 @@ test("a module with events set aside gets one incident, closed once they are rep
 test("a module with an event waiting over ten minutes gets one incident naming its slowest handler, closed when it drains", () =>
   run(async (s) => {
     const sub = await s.sub();
-    // The log's times are the database's: ten minutes on the kernel's clock makes what is posted now look old.
+    const now = Date.now();
+    // The log's times are the database's: eleven minutes on the kernel's clock makes what is posted now look old.
     s.w.clock.offsetMs += 11 * 60_000;
     const held = Promise.withResolvers<void>();
     s.ref.handle = async (events) => {
@@ -902,6 +903,16 @@ test("a module with an event waiting over ten minutes gets one incident naming i
     await s.send({ id: "w1" });
     const draining = s.w.core.pass();
     await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    // Routed eleven minutes ago and still unread, with the delivery clock running since before then.
+    await s.w.q(
+      `update core.event_reach set reached_at = $2 where workspace_id = $1 and through_position >= (select position from events.log where workspace_id = $1 and source_id = 'w1')`,
+      [s.w.ws, new Date(now)],
+    );
+    await s.w.q(
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at) values ($1, $2, $3, 0, '[]'::jsonb, $3)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events, writers_at = excluded.writers_at`,
+      [s.w.ws, new Date(now + 11 * 60_000), new Date(now - 20 * 60_000)],
+    );
     await s.w.core.subscriptions.health();
     const [open] = await incidentOf(s, "watcher");
     expect(open?.body).toContain("on_chat has 1 event(s) waiting");
@@ -912,6 +923,78 @@ test("a module with an event waiting over ten minutes gets one incident naming i
     await s.w.core.subscriptions.health();
     expect(await incidentOf(s, "watcher")).toHaveLength(1);
     s.w.clock.offsetMs += 11 * 60_000;
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(0);
+  }));
+
+test("an event appended long before routing is not behind until ten minutes after the router caught up, and its incident keeps the append time", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const now = Date.now();
+    s.w.clock.frozenAt = now;
+    const held = Promise.withResolvers<void>();
+    s.ref.handle = async (events) => {
+      if (ids(events).includes("w1")) await held.promise;
+      return [];
+    };
+    await s.send({ id: "w0" });
+    await drained(s, sub);
+    // Appended twenty minutes ago, but the router reaches it only at `now`.
+    const appended = new Date(now - 20 * 60_000);
+    await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w1" }), at: appended }));
+    const draining = s.w.core.pass();
+    await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    // The instant the router passes it, no ten-minute wait has passed: no incident.
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(0);
+    // Eleven minutes after routing, it is genuinely held: the attributed wait starts at routing and keeps the append time.
+    s.w.clock.frozenAt = now + 11 * 60_000;
+    await s.w.core.subscriptions.health();
+    const [open] = await incidentOf(s, "watcher");
+    expect(open?.body).toContain("on_chat has 1 event(s) waiting");
+    expect(open?.body).toContain(`waiting since ${new Date(now).toISOString()} (appended ${appended.toISOString()})`);
+    held.resolve();
+    await draining;
+  }));
+
+test("an open delivery incident stays open while a newly routed event waits inside the lag bound", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const now = Date.now();
+    s.w.clock.frozenAt = now;
+    const held = Promise.withResolvers<void>();
+    s.ref.handle = async (events) => {
+      if (ids(events).includes("w1")) await held.promise;
+      return [];
+    };
+    await s.send({ id: "w0" });
+    await drained(s, sub);
+    await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w1" }), at: new Date(now - 20 * 60_000) }));
+    const draining = s.w.core.pass();
+    await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    // Eleven minutes after routing w1 unread: an incident opens.
+    s.w.clock.frozenAt = now + 11 * 60_000;
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    held.resolve();
+    await draining;
+    // w2 is a fresh event appended and routed one minute later, waiting under ten minutes; quiet reaches ten minutes since the
+    // incident opened, but w2 is still unread.
+    const held2 = Promise.withResolvers<void>();
+    s.ref.handle = async (events) => {
+      if (ids(events).includes("w2")) await held2.promise;
+      return [];
+    };
+    s.w.clock.frozenAt = now + 12 * 60_000;
+    await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w2" }), at: new Date(now + 12 * 60_000) }));
+    const draining2 = s.w.core.pass();
+    await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w2")));
+    s.w.clock.frozenAt = now + 21 * 60_000;
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    // Once w2 drains, the caught-up incident closes.
+    held2.resolve();
+    await draining2;
     await s.w.core.subscriptions.health();
     expect(await incidentOf(s, "watcher")).toHaveLength(0);
   }));
@@ -932,6 +1015,8 @@ test("a backlog queued while the kernel was down or held waits ten minutes of de
     await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w1" }), at: new Date(now - 15 * 60_000) }));
     const draining = s.w.core.pass();
     await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    // Routed before availability was recorded (no reach row): the wait falls back to the append time.
+    await s.w.q("delete from core.event_reach where workspace_id = $1", [s.w.ws]);
     // Booted 25 minutes ago but held behind the reopen gate until 5 minutes ago: only the 5 minutes since writers opened count.
     const boot = new Date(now - 25 * 60_000);
     const opened = new Date(now - 5 * 60_000);
@@ -974,6 +1059,8 @@ test("a restart does not resolve an open lag incident while its backlog only wai
     await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w1" }), at: new Date(now - 20 * 60_000) }));
     const draining = s.w.core.pass();
     await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    // Routed before availability was recorded (no reach row): the wait falls back to the append time.
+    await s.w.q("delete from core.event_reach where workspace_id = $1", [s.w.ws]);
     const heartbeat = (at: Date, boot: Date) =>
       s.w.q(
         `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at) values ($1, $2, $3, $4, '[]'::jsonb, $3)
@@ -1015,6 +1102,8 @@ test("a host suspend while an event waits does not count as delivery uptime", ()
     await s.w.tx((x) => append(x.tx, x.ws, { ...message({ id: "w1" }), at: new Date(now - 21 * 60_000) }));
     const draining = s.w.core.pass();
     await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    // Routed before availability was recorded (no reach row): the wait falls back to the append time.
+    await s.w.q("delete from core.event_reach where workspace_id = $1", [s.w.ws]);
     const sleep = { at: new Date(now).toISOString(), kind: "suspend", ms: 20 * 60_000 };
     const beat = (at: Date) =>
       s.w.q(
@@ -2543,6 +2632,25 @@ test("the router catches up at most its per-pass budget, and the rest on the nex
     expect(await h.position()).toBe(5n);
   }));
 
+test("a router pass that cannot advance its checkpoint writes no reach row", () =>
+  held(async (h) => {
+    await h.w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', 0)", [h.w.ws]);
+    await h.hostReboot("0");
+    const router = h.router();
+    const conn = await h.w.core.store.pool.connect();
+    try {
+      await conn.query("begin");
+      await conn.query("select 1 from core.subscriptions where workspace_id = $1 and owner_kind = 'router' for update", [h.w.ws]);
+      await router.pass();
+      expect(await h.w.q("select 1 from core.event_reach where workspace_id = $1", [h.w.ws])).toEqual([]);
+      await conn.query("commit");
+    } finally {
+      conn.release();
+    }
+    await router.pass();
+    expect(await h.w.q("select after_position::text as after, through_position::text as through from core.event_reach where workspace_id = $1", [h.w.ws])).toEqual([{ after: "0", through: "1" }]);
+  }));
+
 test("the router advances over a no-op burst in bulk, and a module receives the core event behind it", () =>
   held(async (h) => {
     const agent = await h.w.agent("worker");
@@ -2637,7 +2745,6 @@ test("the router pages large no-op bodies without skipping the next routed messa
     expect(reads.some((bytes) => bytes > 1_000_000)).toBe(true);
     expect(Math.max(...reads)).toBeLessThan(1_500_000);
   }));
-
 test("module lanes deliver already-routed events while the pass's route is still blocked", () =>
   held(async (h) => {
     // Subscribed before the events, so the lane has them behind its cursor once the router's checkpoint moves over them.

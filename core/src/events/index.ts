@@ -144,9 +144,11 @@ export async function prune(store: Store, ws: WorkspaceId, before: Date, batch =
          ), cut as (select coalesce((select min(position) - 1 from next where at >= $2), (select max(position) from next)) as p),
          gone as (delete from events.log where workspace_id = $1 and position > $3 and position <= (select p from cut) returning position)
          update events.heads set pruned_through = greatest(pruned_through, coalesce((select max(position) from gone), 0))
-         where workspace_id = $1 returning (select count(*) from gone)::int as n`,
+         where workspace_id = $1 returning (select count(*) from gone)::int as n, pruned_through`,
         [ws, before, head.pruned_through.toString(), batch],
       );
+      const prunedThrough = Head.shape.pruned_through.parse(rows[0]?.pruned_through ?? 0);
+      await tx.query("delete from core.event_reach where workspace_id = $1 and through_position <= $2", [ws, prunedThrough.toString()]);
       return z.number().parse(rows[0]?.n);
     });
     total += n;
