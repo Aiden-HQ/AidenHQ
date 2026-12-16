@@ -600,6 +600,43 @@ test("a routine's event block is its agent's subscription (a bare resource is a 
   expect(await x.q("select 1 from core.subscriptions where routine = 'kit.kit-events'")).toEqual([]);
 }, 60_000);
 
+test("a routine's standing task takes a changed template unless it was hand-edited", async () => {
+  const dir = root({ kit });
+  const file = join(dir, "kit", "manifest.yaml");
+  const events = `  kit-events:\n    title: Kit notes arrived\n    agent: kit-bot\n    description: Read the new notes.\n    event: { connection: kit, resource: "*", kind: note }\nprompts:\n`;
+  writeFileSync(file, readFileSync(file, "utf8").replace("prompts:\n", events));
+  h = await world({ local: dir });
+  const x = h;
+  const bot = await agentId(x, "kit-bot");
+  const seen: string[] = [];
+  x.bodies.set(bot, async (a) => {
+    seen.push(String((await x.q("select body from core.tasks where id = $1", [a.task]))[0]?.body));
+    return {};
+  });
+  const post = (id: string) => x.tx((w) => append(w.tx, w.ws, { source: "kit", sourceId: id, kind: "note", actor: { kind: "connector", connection: "kit", externalId: "u1", attestedOwner: false }, body: { id, kind: "note", resource: "r1", connection: "kit" } }));
+  await post("n1");
+  await x.core.pass();
+  const task = TaskId.parse(await until("the standing task", async () => (await x.q("select task_id from core.subscriptions where routine = 'kit.kit-events'"))[0]?.task_id ?? undefined));
+  await x.settled(task);
+  expect(seen).toEqual(["Read the new notes."]);
+  const m = mod(x, "kit");
+  const ev = m.manifest.routines?.["kit-events"] ?? fail("no kit-events");
+  const publish = async (title: string, description: string) =>
+    expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines: { ...m.manifest.routines, "kit-events": { ...ev, title, description } } } })).toEqual({ ok: true });
+  // The open task moves to the new title and body, and its next run reads them.
+  await publish("Kit notes changed", "Read the changed notes.");
+  expect((await x.q("select title, body from core.tasks where id = $1", [task]))[0]).toEqual({ title: "Kit notes changed", body: "Read the changed notes." });
+  expect(await x.q("select 1 from events.log where task_id = $1 and kind = 'task.edited'", [task])).toHaveLength(1);
+  await post("n2");
+  await x.core.pass();
+  await x.settled(task, 2);
+  expect(seen).toEqual(["Read the new notes.", "Read the changed notes."]);
+  // A hand-edited body is not overwritten by a later republish.
+  await x.q("update core.tasks set body = 'Owner edited this.' where id = $1", [task]);
+  await publish("Kit notes third", "Read the third notes.");
+  expect((await x.q("select title, body from core.tasks where id = $1", [task]))[0]).toEqual({ title: "Kit notes changed", body: "Owner edited this." });
+}, 60_000);
+
 
 test("a paused or unconnected routine files nothing", async () => {
   h = await world({ local: root({ kit }) });

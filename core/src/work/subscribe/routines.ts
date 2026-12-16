@@ -92,6 +92,32 @@ const standingFiled = (t: z.infer<typeof Template>): { title: string; body: stri
   return { title: filed.title, body: filed.body ?? "" };
 };
 
+/**
+ * A routine's open standing task carries its current title and body: a changed template moves it to the new
+ * `standingFiled` only while it still holds the previous one, so a hand-edited task is left alone.
+ */
+export async function refreshStandingTask(
+  tx: Tx,
+  ws: WorkspaceId,
+  r: { routine: string; schedule: string; prev: { title: string; body: string }; next: { title: string; body: string } },
+): Promise<void> {
+  const was = standingFiled(r.prev);
+  const now = standingFiled(r.next);
+  if (was.title === now.title && was.body === now.body) return;
+  const { rows } = await tx.query(
+    `update core.tasks t set title = $4, body = $5, updated_at = now()
+       from core.subscriptions s
+      where t.workspace_id = $1 and s.workspace_id = $1 and s.routine = $2 and s.schedule_id = $3::uuid
+        and s.task_id = t.id and t.assignee_agent_id = s.agent_id and ${OPEN_TASK("t")}
+        and t.title = $6 and t.body = $7
+      returning t.id as id`,
+    [ws, r.routine, r.schedule, now.title, now.body, was.title, was.body],
+  );
+  for (const row of rows.map((x) => z.object({ id: TaskId }).parse(x))) {
+    await emit({ tx, ws }, "task.edited", { task: row.id, body: { fields: ["title", "body"] } });
+  }
+}
+
 // An open standing task a re-registration of `sub` can carry on: one its predecessor filed for the same agent, title and
 // body (the title and body `createTask` stored, never rendered) and left unowned when a load dropped its subscription row
 // (a release or restart, a rename, a module turned off and on). The predecessor is demonstrable, never just a title: a

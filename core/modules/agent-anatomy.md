@@ -13,9 +13,9 @@ Read this before changing an agent, skill, routine or memory.
 - **Moving work between agents** changes both agents' `skills:` lists and grants. The skill text stays where it is.
 - **Routines** run on a schedule or on events (and, with `after_connect: <connection>`, once when that connection first connects): `event: <selector>` (`connection`, `resource`, `kind`, `author`, `label`,
   `contains`, `bot`, `data`; the same selector a module's `subscribes:` uses). A routine with `event` and no schedule is live
-  (a run starts as events arrive); `event` with `schedules` reads on its schedule, or also live with `wake: live`. The run reads
-  its events with `routine_events`, page by page, and acknowledges each page it finished with `ack` (the kernel's `events.ts` cuts
-  the range). A connection adds an event kind by listing it in its `events: { kinds: [...] }` (`core/modules/slack/manifest.yaml`) and
+  (a run starts as events arrive); `event` with `schedules` reads on its schedule, or also live with `wake: live`. Events
+  arrive as task inputs on the routine's standing task, and are acknowledged when the run finishes. A connection adds an event
+  kind by listing it in its `events: { kinds: [...] }` (`core/modules/slack/manifest.yaml`) and
   mapping the vendor event to a logged event in its service (slack-live `map.ts` `toSourceEvent`, which sends the owner's
   `reaction_added` and `reaction_removed` for the task emoji); a routine's `kind` then names it.
 - **Recipes** (a `recipe:` block in the manifest): a module that is one routine on an existing agent, whose description is
