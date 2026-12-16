@@ -1271,7 +1271,8 @@ test("an event routine wakes its agent with the matching events", () =>
     // The event starts a run on the standing task, which the schedule filed.
     await s.w.settled(task);
     expect(await s.w.attempts(task)).toHaveLength(1);
-    expect((await s.w.q("select created_by from core.tasks where id = $1", [task]))[0]?.created_by).toEqual({ kind: "schedule", schedule: r.sched, standing: true });
+    const created = z.object({ kind: z.string(), schedule: z.string(), standing: z.boolean(), routine: z.string(), routineTemplate: z.string() }).parse((await s.w.q("select created_by from core.tasks where id = $1", [task]))[0]?.created_by);
+    expect({ ...created, routineTemplate: created.routineTemplate.length }).toEqual({ kind: "schedule", schedule: r.sched, standing: true, routine: "billing.invoices", routineTemplate: 64 });
     // With a cron line, its input waits for the earliest slot.
     const slot = new Date(Date.now() + 3_600_000);
     const later = await routine(s, "batcher", "billing.batch", { cron: "0 * * * *", slot });
@@ -1307,7 +1308,7 @@ test("an event delivered as a routine's slot fires starts one run, not two", () 
       return {};
     });
 
-    // Hold the standing task's row: the delivery reads the slot's due time, then waits in `routineTask` to re-read the task.
+    // Hold the standing task's row: the delivery takes the routine lock, then waits for the task before locking its subscription.
     const blocker = await s.w.db.owner.pool.connect();
     let held = false;
     const release = async () => {
@@ -1325,10 +1326,10 @@ test("an event delivered as a routine's slot fires starts one run, not two", () 
       await until(
         "the delivery waits on the standing task",
         async () =>
-          ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%for share%' limit 1")).rowCount ?? 0) > 0,
+          ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%for no key update%' limit 1")).rowCount ?? 0) > 0,
         5_000,
       );
-      // The delivery has read the slot's due time: the slot can fire before it arms the standing task.
+      // The delivery holds the routine lock while it waits on the task, so the slot defers to a later pass.
       scheduler = startScheduler(s.w.core.store, { engine: s.w.core.engine, now: () => slot, attests: () => false }, { ticks: false });
       // The fixed delivery holds the routine lock, so the slot defers to a later pass; before the fix the slot files while the delivery waits.
       await scheduler.pass();
@@ -1385,6 +1386,58 @@ test("a module batch that enqueues to a routine's task and comments on it locks 
       await passing;
       expect(await s.w.q("select 1 from core.comments where task_id = $1 and body = 'the batch saw it'", [task])).toHaveLength(1);
       expect(await s.w.q("select 1 from core.inputs where task_id = $1 and body->'body'->>'look' = 'invoice'", [task])).toHaveLength(1);
+    } finally {
+      await blocker.query("rollback").catch(() => undefined);
+      blocker.release();
+    }
+  }));
+
+test("a routine delivery locks its standing task before its subscription, so a module refresh cannot deadlock it", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    const task = await standing(s, r);
+    const sub = await r.sub();
+    const blocker = await s.w.db.owner.pool.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query("select 1 from core.tasks where id = $1 for no key update", [task]);
+      await s.send({ id: "i2", text: "another invoice" });
+      const passing = s.w.core.pass();
+      await until(
+        "the delivery waits on the standing task",
+        async () =>
+          ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%for no key update%' limit 1")).rowCount ?? 0) > 0,
+        5_000,
+      );
+      // A module refresh holds the standing task first and then writes its subscription; the delivery holds no row here.
+      await blocker.query("update core.subscriptions set position = position where id = $1", [sub]);
+      await blocker.query("commit");
+      await passing;
+      expect(await routineIds(s, task)).toEqual(["i1", "i2"]);
+    } finally {
+      await blocker.query("rollback").catch(() => undefined);
+      blocker.release();
+    }
+  }));
+
+test("a delivery whose standing task is being updated defers rather than filing a second", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices", { body: "Body." });
+    const before = await standing(s, r);
+    await s.w.q("update core.subscriptions set task_id = null where routine = 'billing.invoices'");
+    const blocker = await s.w.db.owner.pool.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query("select 1 from core.tasks where id = $1 for no key update", [before]);
+      await s.send({ id: "i2", text: "another invoice" });
+      await s.w.core.pass();
+      expect(await s.w.q("select 1 from core.tasks where created_by->>'kind' = 'schedule' and created_by->>'standing' = 'true'")).toHaveLength(1);
+      await blocker.query("rollback");
+      await until("the delivery adopts the standing task", async () => {
+        await s.w.core.pass();
+        return (await r.task()) === before;
+      });
+      expect(await routineIds(s, before)).toEqual(["i1", "i2"]);
     } finally {
       await blocker.query("rollback").catch(() => undefined);
       blocker.release();
@@ -1506,6 +1559,59 @@ test("a routine with the same title but a different body does not adopt another 
     await s.w.tx((x) => retractRoutineSubscriptions(x.tx, x.ws, "billing", ["billing.other"]));
     await reregister(s, "billing.other", r.agent, other);
     expect(await taskOf(s, "billing.other")).toBeNull();
+  }));
+
+test("a placeholder-only template does not adopt another routine's standing task", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices", { body: "First body." });
+    const before = await standing(s, r);
+    await s.w.q("update core.tasks set created_by = created_by || '{\"module\": \"billing\"}'::jsonb where id = $1", [before]);
+    // The other routine's body is only a placeholder, which a body-shape match reads as any saved body; the routine
+    // identity still tells them apart.
+    const other = await respawn(s, "billing.other", r.agent, "routine biller", { body: "${settings.message}", settings: { message: "anything" } });
+    await s.w.tx(async (x) => {
+      await retractRoutineSubscriptions(x.tx, x.ws, "billing", ["billing.other"]);
+      await syncRoutineSubscription(x.tx, x.ws, { routine: "billing.other", agent: r.agent, filter, schedule: other });
+    });
+    expect(await taskOf(s, "billing.other")).toBeNull();
+  }));
+
+test("a routine sync refreshes the bound standing task's description and settings", () =>
+  run(async (s) => {
+    const settings = { greeting: "hello" };
+    const r = await routine(s, "biller", "billing.invoices", { body: "Old: ${settings.greeting}", settings });
+    await s.w.q("insert into core.settings (workspace_id, key, value) values ($1, 'greeting', $2)", [s.w.ws, JSON.stringify("Hi")]);
+    const before = await standing(s, r);
+    const stored = async () => String((await s.w.q("select body from core.tasks where id = $1", [before]))[0]?.body);
+    expect(await stored()).toBe("Old: Hi");
+    // A task filed before this change kept its raw template and the old manifest text; the next routine sync brings it
+    // up to date and stamps the routine identity for a later re-registration.
+    await s.w.q("update core.tasks set body = 'Old: ${settings.greeting}', created_by = created_by - 'routine' - 'routineTemplate' where id = $1", [before]);
+    await s.w.q("update core.schedules set task_template = $3 where workspace_id = $1 and id = $2", [s.w.ws, r.sched, JSON.stringify({ title: "routine biller", body: "New: ${settings.greeting}", settings })]);
+    await reregister(s, "billing.invoices", r.agent, r.sched);
+    expect(await r.task()).toBe(before);
+    expect(await stored()).toBe("New: Hi");
+    expect((await s.w.events("task.edited")).filter((e) => e.task_id === before)).toHaveLength(1);
+  }));
+
+test("each event refreshes its standing task's rendered settings and timestamp", () =>
+  run(async (s) => {
+    const settings = { greeting: "hello" };
+    const r = await routine(s, "biller", "billing.invoices", { body: "At {{timestamp}}: ${settings.greeting}", settings });
+    const setGreeting = (value: string) => s.w.q("insert into core.settings (workspace_id, key, value) values ($1, 'greeting', $2) on conflict (workspace_id, key) do update set value = excluded.value", [s.w.ws, JSON.stringify(value)]);
+    await setGreeting("Hi");
+    s.w.clock.frozenAt = Date.parse("2026-12-16T04:00:00Z");
+    const before = await standing(s, r);
+    const stored = async () => String((await s.w.q("select body from core.tasks where id = $1", [before]))[0]?.body);
+    expect(await stored()).toBe("At 2026-12-16T04:00:00.000Z: Hi");
+    // A setting changed and a later event both reach the open standing task before it is reused.
+    await setGreeting("Hello");
+    s.w.clock.frozenAt = Date.parse("2026-12-16T05:00:00Z");
+    await s.send({ id: "i2", text: "another invoice" });
+    await s.w.core.pass();
+    expect(await r.task()).toBe(before);
+    expect(await stored()).toBe("At 2026-12-16T05:00:00.000Z: Hello");
+    expect((await s.w.events("task.edited")).filter((e) => e.task_id === before)).toHaveLength(1);
   }));
 
 test("every event routine description renders without time placeholders and never tells the agent to close its standing task", () => {

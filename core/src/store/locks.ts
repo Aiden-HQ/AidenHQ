@@ -12,13 +12,15 @@
 //     then `lockSpendPage`;
 //   - a settings save: `lockRevisions` (a keyed retry), then `lockDeclarations` (when it touches declarations), then
 //     `lockHostRevisions`, with `lockAutonomy` (exclusive) last; a claim reads autonomy (shared) after its row locks;
-//   - a routine's event delivery: the subscription row lock, then `tryLockRoutine` (a slot or batch working the routine
-//     defers the delivery), then the filing (`lockNumbering`, then the head);
+//   - a routine's event delivery: `tryLockRoutine` (from an unlocked read of its subscription; a slot or batch working
+//     the routine defers the delivery), then its standing task row, then the subscription row, then the filing
+//     (`lockNumbering`, then the head): a task before its subscription, the order a module refresh takes them, so the
+//     two never deadlock (a task it would adopt is locked `skip locked` and the delivery defers when held);
 //   - a module effect that enqueues to a routine's standing task: the task row, then `tryLockRoutine`, then the
-//     subscription row, then the filing: a task before its subscription, the order a module refresh takes them, so the
-//     two never deadlock; one that enqueues to a plain standing subscription: its row, then the task row, the order
-//     delivery takes; a routine's slot: `tryLockRoutine` (so a delivery or batch working the routine defers the slot,
-//     not the scheduler lane), then the filing of its run (`lockNumbering`, then the head);
+//     subscription row, then the filing: a task before its subscription, the order a module refresh and a routine
+//     delivery take them, so they never deadlock; one that enqueues to a plain standing subscription: its row, then
+//     the task row, the order delivery takes; a routine's slot: `tryLockRoutine` (so a delivery or batch working the
+//     routine defers the slot, not the scheduler lane), then the filing of its run (`lockNumbering`, then the head);
 //   - an incident: `lockIncident`, then the filing of its task (`lockNumbering`).
 // The others (`lockBlockers`, `lockAppsReconcile`, `lockVolume` ...) guard one check-then-write and are held across none of the above.
 import type { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";

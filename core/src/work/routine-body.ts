@@ -1,25 +1,18 @@
+import { createHash } from "node:crypto";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { dayIn, zoneOr } from "../schedule/index.ts";
 
 const PLACEHOLDER = String.raw`\{\{(date|timestamp)\}\}|\$\{settings\.([A-Za-z0-9_.-]+)\}`;
-const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // A setting's value as a run's text: a list as its entries joined, a string as is, anything else as JSON.
 const asText = (v: unknown): string => (Array.isArray(v) ? v.map(asText).join(", ") : typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
 
-/** Whether a stored standing-task body is this template with any of its dynamic values rendered. */
-export function routineBodyMatches(template: string, saved: string): boolean {
-  if (template === saved) return true;
-  let pattern = "";
-  let last = 0;
-  for (const match of template.matchAll(new RegExp(PLACEHOLDER, "g"))) {
-    const at = match.index ?? 0;
-    pattern += `${escape(template.slice(last, at))}[\\s\\S]*?`;
-    last = at + match[0].length;
-  }
-  pattern += escape(template.slice(last));
-  return new RegExp(`^${pattern}$`).test(saved);
+/** A template's stable identity: its title, body and declared setting defaults, never the saved values or dates filling
+ * it. A standing task carries this so a re-registration can prove it is the predecessor's rather than matching a body. */
+export function routineTemplateFingerprint(t: { title: string; body: string; settings?: Record<string, unknown> | undefined }): string {
+  const settings = t.settings ? Object.fromEntries(Object.entries(t.settings).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : null;
+  return createHash("sha256").update(JSON.stringify({ title: t.title, body: t.body, settings })).digest("hex");
 }
 
 // The body a routine task reads: `{{date}}` and `{{timestamp}}` at the filing time in the schedule's zone, each
