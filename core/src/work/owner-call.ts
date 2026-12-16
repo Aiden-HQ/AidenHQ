@@ -176,7 +176,7 @@ export function spendLimitReview(store: Store, ws: WorkspaceId, limits: LimitsOf
       if (others.some((r) => r.state === "queued" && later(r, current)) || others.some((r) => r.state === "delivered" && later(r, current))) return { drop: true };
       // A peer already mid-send may still deliver, so leave it as the series' one and drop this row.
       if (others.some((r) => r.state === "queued" && (r.at > 0 || r.channel !== null))) return { drop: true };
-      const duplicates = rows.filter((r) => r.id !== current.id && r.state === "queued" && r.at === 0 && r.channel === null).map((r) => r.id);
+      const duplicates = others.filter((r) => r.state === "queued" && r.at === 0 && r.channel === null).map((r) => r.id);
       if (duplicates.length) {
         await tx.query("update core.notices set state = 'duplicate' where workspace_id = $1 and state = 'queued' and id = any($2::uuid[])", [ws, duplicates]);
       }
