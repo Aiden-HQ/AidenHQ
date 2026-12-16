@@ -69,11 +69,8 @@ async function readStash(ctx: HostApi, position: string): Promise<Effect[]> {
 export async function handleWork(ctx: HostApi, events: { position: string; kind: string }[]): Promise<Effect[]> {
   const out: Effect[] = [];
   const started = Date.now();
-  let handled = 0;
+  let fresh = 0;
   for (const e of events) {
-    if (handled > 0 && (Date.now() - started >= EVENT_BUDGET_MS || !passRoom(ctx))) {
-      throw new RetryAt(`github: the work pass's batch budget is used up at ${e.position}: the rest runs in the next call`, Date.now());
-    }
     const key = workKey(e.position);
     const readPrior = () => ctx.db.query("select effects from deliveries where position = $1", [key]);
     let prior: { rows: Record<string, unknown>[] };
@@ -86,9 +83,12 @@ export async function handleWork(ctx: HostApi, events: { position: string; kind:
     const row = prior.rows[0];
     if (row) {
       out.push(...storedEffects(row.effects));
-      handled++;
       continue;
     }
+    if (fresh > 0 && (Date.now() - started >= EVENT_BUDGET_MS || !passRoom(ctx))) {
+      throw new RetryAt(`github: the work pass's batch budget is used up at ${e.position}: the rest runs in the next call`, Date.now());
+    }
+    fresh++;
     const pass = await runWorkPass(ctx, e);
     const stashed = await readStash(ctx, e.position);
     const effects: Effect[] = [...pass.effects, ...stashed, ...(pass.more ? [{ position: e.position, kind: "emit" as const, event: DUE, body: {} }] : [])];
@@ -107,7 +107,6 @@ export async function handleWork(ctx: HostApi, events: { position: string; kind:
       throw err;
     }
     out.push(...effects);
-    handled++;
   }
   return out;
 }
