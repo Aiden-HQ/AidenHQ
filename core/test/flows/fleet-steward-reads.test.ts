@@ -599,6 +599,13 @@ test("fleet_status {agent} reads the handbook a page at a time, with the whole m
   await w.q("update core.agents set handbook = $1 where key = 'b'", [`${"a".repeat(5_999)}😀tail`]);
   expect((await read(0))?.handbook).toBe(`${"a".repeat(5_999)}\n[cut: 6 more characters, pass from=5999]`);
   expect((await read(5_999))?.handbook).toBe("😀tail");
+  // A complete short handbook that fits at the cap must stay complete, even when any cut marker would push it over.
+  await w.q("update core.agents set handbook = 'short' where key = 'b'");
+  const emptyMemory = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "" }));
+  const fill = 14_000 - JSON.stringify(emptyMemory).length;
+  const tight = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "m".repeat(fill) }));
+  expect(JSON.stringify(tight).length).toBe(14_000);
+  expect(tight?.handbook).toBe("short");
 }, 30_000);
 
 test("the Steward's restored tools are the settler's alone: no other agent is offered them", () => {

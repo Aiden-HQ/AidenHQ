@@ -304,8 +304,10 @@ function fitHandbook(out: AgentReview, handbook: string, from: number, over: () 
   const remaining = handbook.length - from;
   const available = Math.max(0, Math.min(HANDBOOK_PAGE, remaining));
   const least = remaining > 0 ? 1 : 0;
+  out.handbook = page(handbook, from, available);
+  if (!over()) return;
   let low = least;
-  let high = available;
+  let high = remaining <= HANDBOOK_PAGE ? available - 1 : available;
   let best = -1;
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
