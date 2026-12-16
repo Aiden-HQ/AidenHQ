@@ -7,7 +7,7 @@ import { CAP_REFUSAL } from "../policy/index.ts";
 import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { needSubject, signinPageKey, signinSubjects } from "../work/index.ts";
-import { reservedNameClaim } from "../modhost/index.ts";
+import { reservedNameClaim, type Signin } from "../modhost/index.ts";
 import type { OwnerNotice } from "./review.ts";
 
 // The kernel's own check after an update (owner, 2026-12-09: "if they face these issues, their Aiden creates issues on our
@@ -268,7 +268,18 @@ function issueLink(repo: string, b: Pick<ProblemBody, "fingerprint" | "title" | 
 }
 
 type DeclError = { module: string; why: string; others?: string[] };
-type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; repo(): string; now(): Date; /** Module settings the catalog left out (settings `catalogErrors`). */ declErrors?(): DeclError[] };
+type SigninCheck = Awaited<ReturnType<Signin["check"]>>;
+type ProblemDeps = {
+  store: Store;
+  ws: WorkspaceId;
+  owner: OwnerNotice;
+  repo(): string;
+  now(): Date;
+  /** Module settings the catalog left out (settings `catalogErrors`). */
+  declErrors?(): DeclError[];
+  /** A live check of a sign-in before paging it; absent without a module host, where the stored row stands. */
+  signinCheck?: Signin["check"] | undefined;
+};
 
 /** The connection fingerprints (and connection names) the previous pass saw broken, kept on core.upgrade_baseline. */
 const Pending = z.object({ release: z.string(), fingerprints: z.array(z.string()), connections: z.array(z.string()) });
@@ -355,6 +366,7 @@ export function upgradeProblems(d: ProblemDeps) {
    * last success cleared): that was their own word, not the update.
    */
   async function lostSignIns(release: string, before: string[], now: Date): Promise<void> {
+    const check = d.signinCheck;
     const rows = await q(
       `select coalesce(c.transport->'auth'->>'credential', c.name) as signin, max(c.last_ok_at) as last_ok from core.connections c
          join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
@@ -363,6 +375,20 @@ export function upgradeProblems(d: ProblemDeps) {
     );
     for (const r of rows) {
       const signin = String(r.signin);
+      // A stored row is not proof after a wake: probe the sign-in live before paging. An outage or a reconnecting adapter skips
+      // this pass; only a check that still leaves the sign-in signed out and its row `needs_connect` pages the owner.
+      if (check) {
+        let live: SigninCheck;
+        try {
+          live = await check(signin);
+        } catch (err) {
+          log("error", "upgrade check", `checking ${signin}'s sign-in failed`, err);
+          continue;
+        }
+        if (live.ok || live.outage || live.waiting) continue;
+        const current = (await q("select status from core.connections where workspace_id = $1 and name = $2", [d.ws, signin]))[0];
+        if (current?.status !== "needs_connect") continue;
+      }
       const subject = needSubject(signin);
       const since = new Date(Math.max(r.last_ok instanceof Date ? r.last_ok.getTime() : 0, now.getTime() - DAY_MS));
       // The check and the record are one transaction on the sign-in's lock, shared with an agent's access page: whichever gets
