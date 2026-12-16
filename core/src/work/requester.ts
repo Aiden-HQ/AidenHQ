@@ -49,8 +49,9 @@ async function factsOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId): Promise<Fa
 // Whoever asked for the task: the agent of an open parent that made it; the settler (the agent of the module providing
 // `fleet_ops`) when that requester is gone or nobody asked (a schedule's or the system's task); the owner when the owner or
 // a connector asked, on an agent's chat, and as the last resort. The settler's own tasks and those of the agent it reports to
-// (the one that brings the owner their calls) go to the owner, except fleet work's question that is no owner call: that one
-// is the settler's to decide, unless the Steward marked the task as the owner's decision. That manager's told words
+// (the one that brings the owner their calls) go to the owner, except a child's answer on the settler's own task (its parked
+// failure is the settler's to settle) and fleet work's question that is no owner call: that one is the settler's to decide,
+// unless the Steward marked the task as the owner's decision. That manager's told words
 // (everything but a child's answer) go to the owner. The owner is noticed of a failure, and of the rest only as the last
 // resort, never of an idle child.
 function routeOf(f: Facts, purpose: Purpose): Route {
@@ -63,7 +64,7 @@ function routeOf(f: Facts, purpose: Purpose): Route {
   if (told && manager && !settles) return owner(true);
   const parentLive = f.parent_status === "open" || f.parent_status === "waiting_owner";
   if (f.created_by.kind === "agent" && f.parent_id && parentLive && f.parent_agent && f.parent_enabled) return { kind: "agent", agent: f.parent_agent, task: f.parent_id };
-  if (f.settler && f.settler !== f.assignee && (!manager || settles)) return { kind: "settler", agent: f.settler };
+  if (f.settler && (f.settler !== f.assignee || purpose === "answer") && (!manager || settles)) return { kind: "settler", agent: f.settler };
   return owner(f.created_by.kind === "agent", settles);
 }
 

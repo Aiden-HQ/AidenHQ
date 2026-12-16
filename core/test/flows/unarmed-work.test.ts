@@ -284,6 +284,23 @@ test("a parked failure goes to the filing module as task.unarmed under the episo
   expect(await w.events(UNARMED_EVENT)).toHaveLength(1);
 });
 
+test("a settler's own task that fails and parks is settled by the settler, never paged to the owner", async () => {
+  w = await world({ attempts: 1 });
+  const steward = await w.agent("steward", true);
+  let target: TaskId | undefined;
+  w.bodies.set(steward, async (ctx) => {
+    if (ctx.task === target) throw new Error("harness 503");
+    return {};
+  });
+  const monitor = await w.tx((x) =>
+    createTask(x, { title: "Fleet Ops: check", assignee: { agent: steward }, by: as(steward), authority: "owner", inserted: (task) => (target = task) }),
+  );
+  await w.settled(monitor);
+  const input = await until("the settler is told of the failure", async () => (await w.q("select body from core.inputs where agent_id = $1 and body->>'kind' = 'child.failed'", [steward]))[0]?.body);
+  expect(await w.events("notice.owner")).toHaveLength(0);
+  expect(input).toMatchObject({ kind: "child.failed", child: monitor, why: expect.stringContaining("harness 503") });
+});
+
 test("a retried execution of an already-reported item is reported again to its filing module", async () => {
   w = await world({ attempts: 1 });
   const a = await w.agent("a");
