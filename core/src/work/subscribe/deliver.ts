@@ -527,8 +527,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // moves past it, so a subscription never stalls.
   // Each parked subscription's resume time. In memory: a restart asks the module again, and a module that still knows the reset answers at once.
   const parked = new Map<string, number>();
-  // Each subscription's backoff after its worker restarted: grows on repeated restarts, resets after a delivery commits.
-  const restartBackoff = new Map<string, number>();
+  // Each subscription whose worker restarted: its backoff and the monotonic time it may retry, reset once a delivery commits.
+  const restartParked = new Map<string, { delayMs: number; resumeAt: number }>();
   // After a failed batch, its rows are read one at a time until the cursor is past them: a batch that fails only as a whole (too
   // slow together) is worked through event by event, and one event failing alone is poisoned, instead of a full batch failing again
   // each time a single event succeeds. In memory: a restart meets the failure once more first.
@@ -582,6 +582,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const resumeAt = parked.get(s.id);
     if (resumeAt !== undefined && resumeAt > deps.now().getTime()) return false;
     parked.delete(s.id);
+    const restart = restartParked.get(s.id);
+    if (restart && restart.resumeAt > performance.now()) return false;
     const single = s.tries > 0 || (shrunk.get(s.id) ?? -1n) > s.position;
     if (!single) shrunk.delete(s.id);
     const batch = await store.tx(async (tx) => {
@@ -638,9 +640,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     if ("error" in done) {
       // A kernel-caused worker restart is not the handler's failure: the event stays owed with no try counted and no poison.
       if (done.workerRestarted) {
-        const delay = restartBackoff.get(s.id) ?? RESTART_BACKOFF_MS;
-        restartBackoff.set(s.id, Math.min(delay * 2, RESTART_BACKOFF_MAX_MS));
-        parked.set(s.id, deps.now().getTime() + delay);
+        const delayMs = restartParked.get(s.id)?.delayMs ?? RESTART_BACKOFF_MS;
+        restartParked.set(s.id, { delayMs: Math.min(delayMs * 2, RESTART_BACKOFF_MAX_MS), resumeAt: performance.now() + delayMs });
         return false;
       }
       // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the
@@ -663,7 +664,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         await advance(tx);
         return true;
       }));
-      restartBackoff.delete(s.id);
+      restartParked.delete(s.id);
       return moved && batch.full;
     } catch (err) {
       // A routine a slot is filing runs the batch again on a later pass, with no try counted.
@@ -912,7 +913,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
           if (!code.success || !/^2[23]/.test(code.data.code)) throw err;
           return refuse("effects_failed", err instanceof Error ? err.message.slice(0, 500) : code.data.code);
         }
-        restartBackoff.delete(s.id);
+        restartParked.delete(s.id);
         return undefined;
       });
     },

@@ -784,50 +784,57 @@ test("an event delivery cannot hold its cursor with a reset: it counts as a fail
     expect(await s.poison()).toHaveLength(1);
   }));
 
-test("a worker restart keeps the event owed with no try or poison, and the replacement delivers it once", () => {
+test("a worker restart keeps the event owed with no try or poison, and the replacement delivers it once", async () => {
+  const realNow = performance.now;
+  let monotonic = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => realNow() + monotonic);
   let restarting = true;
   let calls = 0;
   const invoke: WorkerInvoke = async () => {
     calls++;
     return restarting ? { error: "worker_restarted", why: "the worker restarted: no answer for two liveness intervals" } : { ok: true, value: [] };
   };
-  return run(
-    async (s) => {
-      const sub = await s.sub();
-      await s.send({ id: "w1" });
-      const at = await s.position("w1");
-      for (let i = 0; i < 3; i++) {
+  try {
+    await run(
+      async (s) => {
+        const sub = await s.sub();
+        await s.send({ id: "w1" });
+        const at = await s.position("w1");
+        for (let i = 0; i < 3; i++) {
+          await s.w.core.pass();
+          const row = await s.subRow(sub);
+          expect(Number(row?.tries)).toBe(0);
+          expect(BigInt(row?.position)).toBeLessThan(at);
+          expect(await s.poison()).toHaveLength(0);
+          // A pass inside the backoff leaves the event parked without another call.
+          await s.w.core.pass();
+          expect(calls).toBe(i + 1);
+          monotonic += 31_000;
+        }
+        expect(await incidentOf(s, "watcher")).toEqual([]);
+        // The replacement worker answers: the event is delivered once and the cursor moves past it.
+        restarting = false;
         await s.w.core.pass();
+        expect(calls).toBe(4);
         const row = await s.subRow(sub);
         expect(Number(row?.tries)).toBe(0);
-        expect(BigInt(row?.position)).toBeLessThan(at);
+        expect(BigInt(row?.position)).toBeGreaterThanOrEqual(at);
         expect(await s.poison()).toHaveLength(0);
-        // A pass inside the backoff leaves the event parked without another call.
         await s.w.core.pass();
-        expect(calls).toBe(i + 1);
-        s.w.clock.offsetMs += 31_000;
-      }
-      expect(await incidentOf(s, "watcher")).toEqual([]);
-      // The replacement worker answers: the event is delivered once and the cursor moves past it.
-      restarting = false;
-      await s.w.core.pass();
-      expect(calls).toBe(4);
-      const row = await s.subRow(sub);
-      expect(Number(row?.tries)).toBe(0);
-      expect(BigInt(row?.position)).toBeGreaterThanOrEqual(at);
-      expect(await s.poison()).toHaveLength(0);
-      await s.w.core.pass();
-      expect(calls).toBe(4);
-      // The backoff reset after that delivery: a fresh restart waits 1 s, not the grown delay.
-      await s.send({ id: "w2" });
-      restarting = true;
-      await s.w.core.pass();
-      s.w.clock.offsetMs += 1_001;
-      await s.w.core.pass();
-      expect(calls).toBe(6);
-    },
-    { invoke },
-  );
+        expect(calls).toBe(4);
+        // The backoff reset after that delivery: a fresh restart waits 1 s, not the grown delay.
+        await s.send({ id: "w2" });
+        restarting = true;
+        await s.w.core.pass();
+        monotonic += 1_001;
+        await s.w.core.pass();
+        expect(calls).toBe(6);
+      },
+      { invoke },
+    );
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test("a work pass's failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
