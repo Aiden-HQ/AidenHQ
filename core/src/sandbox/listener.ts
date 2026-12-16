@@ -15,7 +15,7 @@ import { SHA, stagedRef, type GitCache } from "./git.ts";
 import { branchName } from "./session.ts";
 import { verifySandboxToken, type CallerRefusal, type SandboxCaller } from "./token.ts";
 import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
-import { inputWakes, serveAck, serveInput, type AgentInbox } from "./agent-input.ts";
+import { inputWakes, serveAck, serveInput, serveRotated, type AgentInbox } from "./agent-input.ts";
 import { log } from "../kinds/index.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
@@ -421,6 +421,14 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // A long poll: the connection may stay silent until a comment arrives.
     { method: "GET", pattern: "/sandbox/input", stream: true, handler: input(false) },
     { method: "POST", pattern: "/sandbox/input/ack", maxBody: 4096, handler: input(true) },
+    {
+      method: "POST", pattern: "/sandbox/input/rotated", maxBody: 4096,
+      handler: box(async (who) => {
+        if (!who.spec) return status(403, "forbidden");
+        if (!d.agentInbox) return status(503, "this kernel answers no agent box");
+        return serveRotated(who.c, { inbox: d.agentInbox });
+      }),
+    },
     { method: "POST", pattern: "/sandbox/stream", maxBody: STREAM_MAX, handler: streamed },
     { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
     { method: "POST", pattern: "/sandbox/git/:owner/:repo/publish", maxBody: BOX_BODY_MAX, handler: upload },

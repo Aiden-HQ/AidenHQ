@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { PLAN_LOGIN, type ProgressFact, type SessionSpec } from "../../launcher/protocol.ts";
-import { redact, report, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+import { contextOverflow, redact, report, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 import { clip, sameOf, withArg } from "./steps.ts";
 
 // Claude Code's scheduling, worktree, messaging and remote tools stay off: the kernel owns those.
@@ -148,6 +148,9 @@ export const claude: Harness = {
     if (proc.timedOut()) return { exit: "timeout", final: "", session, steps, ...cost };
     if (outcome.r === null) return { exit: "failed", final: `claude exited (${code}) without a result`, session, steps, ...cost };
     const { final, error } = outcome.r;
-    return { exit: error ? "failed" : "done", final, session, steps, ...cost, ...(error ? { error: final.slice(0, 4000), ...(resetAt ? { resetAt } : {}) } : {}) };
+    return {
+      exit: error ? "failed" : "done", final, session, steps, ...cost,
+      ...(error ? { error: final.slice(0, 4000), ...(resetAt ? { resetAt } : {}), ...(contextOverflow(final) ? { contextOverflow: true as const } : {}) } : {}),
+    };
   },
 };

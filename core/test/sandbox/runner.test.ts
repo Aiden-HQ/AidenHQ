@@ -47,6 +47,8 @@ beforeAll(() => {
       if (req.headers.get("authorization") !== `Bearer ${TOKEN}`) return new Response("no", { status: 401 });
       // The run's tools: served at once (the agent run waits until they are).
       if (url.pathname === "/mcp") return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
+      // A resumed spec whose volume holds no session: the runner reports the fresh thread before it starts.
+      if (req.method === "POST" && url.pathname === "/input/rotated") return Response.json({ rotated: true });
       if (!/^\/git\/acme\/demo\/bundle$/.test(url.pathname)) return new Response("no", { status: 404 });
       return new Response(Bun.file(join(tmp, "served.bundle")));
     },

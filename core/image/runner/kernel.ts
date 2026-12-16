@@ -73,5 +73,10 @@ export function kernelInbox(url: string, token: string): Inbox {
       await res.body?.cancel();
       if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
     },
+    async rotated() {
+      const res = await fetch(`${url}/input/rotated`, { method: "POST", headers, signal: AbortSignal.timeout(5_000) });
+      await res.body?.cancel();
+      if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
+    },
   };
 }
