@@ -16,6 +16,12 @@ const SKILL_MAX = 20_000;
 // Existing manifest keys may exceed the cap for new routines, but stay safely below the schedules key index limit.
 const EXISTING_ROUTINE_KEY_MAX = 2_000;
 const NEW_ROUTINE_KEY_MAX = 40;
+/** The manifest key a routine_def names in `module`: an exact key in the library, an explicit `<caller>-...` key in the
+ * caller's module, else the caller's joined `<caller>-<key>`. */
+function routineKey(routines: Record<string, unknown>, callerKey: string, key: string, module: string): string {
+  if (module === LIBRARY) return Object.hasOwn(routines, key) ? key : `${callerKey}-${key}`;
+  return key.startsWith(`${callerKey}-`) && Object.hasOwn(routines, key) ? key : `${callerKey}-${key}`;
+}
 const Change = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("skill"), name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/), text: z.string().min(1).max(SKILL_MAX) }),
   z.strictObject({ kind: z.literal("skills"), agent: z.string().optional(), add: z.array(SkillId).max(50).optional(), remove: z.array(SkillId).max(50).optional() }),
@@ -103,20 +109,20 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
       else delete added[caller.key];
       lines.push(`skills for ${caller.key}`);
     } else {
-      const bare = module === LIBRARY && Object.hasOwn(routines, ch.key);
-      const full = bare ? ch.key : `${caller.key}-${ch.key}`;
+      const full = routineKey(routines, caller.key, ch.key, module);
+      const existing = Object.hasOwn(routines, full);
       const had = routines[full];
       if ((ch.delete === true) === (ch.routine !== undefined)) return refuse("bad_routine", "routine_def: a routine, or delete: true");
-      // In the library, an existing bare key is edited in place; otherwise the caller's joined `<agent>-<key>` is the target.
-      if ((bare || had !== undefined) && !(isMap(had) && had.agent === caller.key)) {
+      // An existing key is edited in place; a new one is the caller's.
+      if (existing && !(isMap(had) && had.agent === caller.key)) {
         const owner = isMap(had) && had.agent !== undefined ? String(had.agent) : "another agent";
         return refuse("bad_routine", `routine ${full} belongs to ${owner}`);
       }
       if (ch.delete) {
-        if (had === undefined) return refuse("bad_routine", `there is no routine ${full}`);
+        if (!existing) return refuse("bad_routine", `there is no routine ${full}`);
         delete routines[full];
       } else {
-        if (!bare && had === undefined && ch.key.length > NEW_ROUTINE_KEY_MAX) return refuse("bad_args", `routine_def: a new routine key is at most ${NEW_ROUTINE_KEY_MAX} characters`);
+        if (!existing && ch.key.length > NEW_ROUTINE_KEY_MAX) return refuse("bad_args", `routine_def: a new routine key is at most ${NEW_ROUTINE_KEY_MAX} characters`);
         routines[full] = { ...ch.routine, agent: caller.key };
       }
       lines.push(`routine ${full}`);
@@ -141,19 +147,34 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
   return { files, plan: `${args.why}\n\nChanges by ${caller.key}: ${lines.join(", ")}.` };
 }
 
-/** The module a `routine_def` key resolves to: the caller's own local module when its manifest already declares
- * `<caller key>-<key>` (a seeded "Improve <name>" routine lives there), else the library for a new one. A manifest that
- * is not YAML is refused rather than sent to the library, where a routine it declares would be duplicated. */
-export function routineModule(caller: { key: string; module: string | null }, key: string, callerManifest: string | undefined): string | Refusal {
+/** The module a `routine_def` key resolves to: an existing library key named exactly, an explicit `<caller key>-...` key
+ * in the caller's module, else the caller's joined `<caller key>-<key>` when its module declares it, else the library for a
+ * new one. A manifest that is not YAML is refused rather than sent to the wrong module, where a routine would be duplicated. */
+export function routineModule(caller: { key: string; module: string | null }, key: string, callerManifest: string | undefined, libraryManifest: string | undefined): string | Refusal {
   if (!caller.module || caller.module === LIBRARY) return LIBRARY;
   // No manifest, no local module: nothing declares the routine, so it is a new library routine.
-  if (callerManifest === undefined) return LIBRARY;
-  let parsed: unknown;
-  try {
-    parsed = Bun.YAML.parse(callerManifest);
-  } catch {
-    return refuse("bad_module", `modules/${caller.module}/manifest.yaml is not YAML: fix it in the instance repository first`);
+  let callerRoutines: Record<string, unknown> | undefined;
+  if (callerManifest !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = Bun.YAML.parse(callerManifest);
+    } catch {
+      return refuse("bad_module", `modules/${caller.module}/manifest.yaml is not YAML: fix it in the instance repository first`);
+    }
+    callerRoutines = isMap(parsed) && isMap(parsed.routines) ? parsed.routines : undefined;
   }
-  const routines = isMap(parsed) && isMap(parsed.routines) ? parsed.routines : undefined;
-  return routines && Object.hasOwn(routines, `${caller.key}-${key}`) ? caller.module : LIBRARY;
+  let libraryRoutines: Record<string, unknown> | undefined;
+  if (libraryManifest !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = Bun.YAML.parse(libraryManifest);
+    } catch {
+      return refuse("bad_library", `modules/${LIBRARY}/manifest.yaml is not YAML: fix it in the instance repository first`);
+    }
+    libraryRoutines = isMap(parsed) && isMap(parsed.routines) ? parsed.routines : undefined;
+  }
+  // An existing library key wins over the caller module's prefixed routine; its full key still selects the module routine.
+  if (libraryRoutines && Object.hasOwn(libraryRoutines, key)) return LIBRARY;
+  if (callerRoutines && Object.hasOwn(callerRoutines, routineKey(callerRoutines, caller.key, key, caller.module))) return caller.module;
+  return LIBRARY;
 }

@@ -152,6 +152,29 @@ test("an existing bare library routine not owned by the caller is refused withou
   expect(was).not.toContain("ui-reviewer-inbox-cleanup-2h-weekdays");
 }, 120_000);
 
+test("a bare library key wins over the caller module's prefixed routine, and the module routine stays addressable by its full key", async () => {
+  const libraryManifest = `${LIBRARY_HEAD}routines:\n  improve_note:\n    title: Improve note\n    agent: ui-reviewer\n    description: Old description\n    schedules:\n      - schedule: '0 9 * * 1'\n`;
+  const r = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN, "modules/library/manifest.yaml": libraryManifest } });
+  const update = (description: string) => ({ kind: "routine_def", key: "improve_note", routine: { title: "Improve note", description, schedules: [{ schedule: "0 9 * * 1" }] } });
+  expect((await r.change(update("Library description"))).kind).toBe("ok");
+  expect(await r.manifest()).toMatchObject({ routines: { improve_note: { agent: "ui-reviewer", description: "Library description" } } });
+  expect(await r.manifest("design")).toMatchObject({ routines: { "ui-reviewer-improve_note": { description: "d" } } });
+  expect(await r.at("modules/library/manifest.yaml")).not.toContain("ui-reviewer-improve_note");
+
+  // The full key still edits the module's prefixed routine.
+  expect((await r.change({ kind: "routine_def", key: "ui-reviewer-improve_note", delete: true })).kind).toBe("ok");
+  expect(await r.manifest("design")).not.toHaveProperty("routines.ui-reviewer-improve_note");
+  expect(await r.manifest()).toMatchObject({ routines: { improve_note: { description: "Library description" } } });
+
+  // A bare library key another agent owns is refused, never rerouted to the module's prefixed routine.
+  const foreign = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN, "modules/library/manifest.yaml": libraryManifest.replace("agent: ui-reviewer", "agent: inbox-agent") } });
+  const moduleBefore = await foreign.at("modules/design/manifest.yaml");
+  const answer = await foreign.change(update("Change it"));
+  expect(refusal(answer)).toBe("bad_routine");
+  expect(answer.why).toContain("inbox-agent");
+  expect(await foreign.at("modules/design/manifest.yaml")).toBe(moduleBefore);
+}, 120_000);
+
 const refused: { title: string; changes: unknown[]; code: string; files?: Record<string, string | Uint8Array>; exec?: string[] }[] = [
   { title: "another agent's skill list", changes: [{ kind: "skills", agent: "someone-else", add: ["library.a"] }], code: "not_yourself" },
   { title: "a skill the library does not have", changes: [{ kind: "skills", add: ["library.ghost"] }], code: "bad_skills" },

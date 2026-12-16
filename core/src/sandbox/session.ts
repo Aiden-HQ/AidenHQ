@@ -60,7 +60,7 @@ const LIBRARY_SCHEMA = {
           agent: { type: "string", description: "skills: your own key" },
           add: { type: "array", items: { type: "string" }, description: "skills: skill ids (<module>.<name>) to give yourself" },
           remove: { type: "array", items: { type: "string" }, description: "skills: skill ids to take off your list" },
-          key: { type: "string", description: "routine_def: the routine's key; an existing bare library routine you own is edited in place, while a new routine is saved as <your key>-<key>" },
+          key: { type: "string", description: "routine_def: the routine's key; an existing bare library routine, or an existing routine named by its full <your key>-<key>, is edited in place, while a new routine is saved as <your key>-<key>" },
           routine: { ...ROUTINE_SCHEMA, description: "routine_def: the routine's manifest entry; its agent is you" },
           delete: { type: "boolean", description: "routine_def: true removes your routine" },
         },
