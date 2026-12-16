@@ -15,10 +15,10 @@ const PolicyProvenance = z.enum(["claim", "filing", "note", "derived"]);
 const PolicyDepth = z.union([z.literal(0), z.literal(1)]);
 const PolicyInfo = z.object({ kind: PolicyKind, provenance: PolicyProvenance, depth: PolicyDepth });
 type PolicyInfo = z.infer<typeof PolicyInfo>;
-type EdgeContext = { tools: string[] | null; policy: string | null; ask: string | null; info: PolicyInfo | null; recorded: boolean };
+type EdgeContext = { tools: string[] | null; ask: string | null; recorded: boolean } & ({ policy: null; info: null } | { policy: string; info: PolicyInfo });
 
 function strictness(e: EdgeContext): number {
-  if (e.policy === null || e.info === null) return 0;
+  if (e.policy === null) return 0;
   if (e.info.kind === "background") return outsideBudgetExempt(e.info) ? 1 : 2;
   return 4 + e.info.depth;
 }
@@ -62,13 +62,12 @@ export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor:
   // The waiting run's context rides the edge: an unblocked wake continues that run, never the run that closes the blocker.
   const tools = await scopeOfActor(w, by.actor);
   const prov = await policyOfActor(w, by.actor);
-  const info = prov.policy ? PolicyInfo.parse((await w.tx.query("select kind, provenance, depth from core.request_policies where workspace_id = $1 and id = $2", [w.ws, prov.policy])).rows[0]) : null;
-  const existing = (await w.tx.query(
+  const existing: EdgeContext[] = (await w.tx.query(
     `select b.tools, b.policy_id, b.ask_id, b.context_recorded, p.kind, p.provenance, p.depth from core.task_blockers b
      left join core.request_policies p on p.workspace_id = b.workspace_id and p.id = b.policy_id
      where b.workspace_id = $1 and b.task_id = $2 order by b.since, b.blocker_id`,
     [w.ws, task],
-  )).rows.map((r) => {
+  )).rows.map((r): EdgeContext => {
     const e = z
       .object({
         tools: z.array(z.string()).nullable(),
@@ -80,15 +79,21 @@ export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor:
         depth: PolicyDepth.nullable(),
       })
       .parse(r);
-    return {
-      tools: e.tools,
-      policy: e.policy_id,
-      ask: e.ask_id,
-      info: e.policy_id && e.kind && e.provenance && e.depth !== null ? { kind: e.kind, provenance: e.provenance, depth: e.depth } : null,
-      recorded: e.context_recorded,
-    };
+    return e.policy_id === null
+      ? { tools: e.tools, ask: e.ask_id, policy: null, info: null, recorded: e.context_recorded }
+      : { tools: e.tools, ask: e.ask_id, policy: e.policy_id, info: PolicyInfo.parse({ kind: e.kind, provenance: e.provenance, depth: e.depth }), recorded: e.context_recorded };
   });
-  const merged = mergeContext([...existing, { tools, policy: prov.policy, ask: prov.ask, info, recorded: true }]);
+  const current: EdgeContext =
+    prov.policy === null
+      ? { tools, policy: null, ask: prov.ask, info: null, recorded: true }
+      : {
+          tools,
+          policy: prov.policy,
+          ask: prov.ask,
+          info: PolicyInfo.parse((await w.tx.query("select kind, provenance, depth from core.request_policies where workspace_id = $1 and id = $2", [w.ws, prov.policy])).rows[0]),
+          recorded: true,
+        };
+  const merged = mergeContext([...existing, current]);
   // The event head before any edge, the order a close takes them (its event, then its edges).
   await lockHead(w.tx, w.ws);
   for (const id of want)

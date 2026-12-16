@@ -1112,8 +1112,8 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
     await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, f.task]);
     const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
     // The wake carries the authority of the run that parked the task, and is keyed to this block, so a later one wakes again.
-    // A recorded edge carries the waiting run's context, never the closer's. An edge from before context was recorded keeps
-    // the closer sender fallback, so an upgrade cannot widen a wait whose context is unknown.
+    // A recorded edge carries the waiting run's context, never the closer's. An edge without recorded context falls back to
+    // the closer as sender (the pre-PR behavior), so an upgrade cannot widen a wait whose context is unknown.
     await enqueue(w, {
       agent: f.agent,
       task: f.task,
