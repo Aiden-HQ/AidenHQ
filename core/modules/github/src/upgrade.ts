@@ -10,6 +10,7 @@ import { z, type HostApi } from "@aidenhq/core-sdk";
 // The subscription reads retained history (for `deploy.settled`): a problem older than the kernel's one-day check, read again
 // when the module is turned back on, is not filed twice.
 const FRESH_MS = 86_400_000;
+const RETRY_DUE = "sent is null and retry_at <= now()";
 const Problem = z.object({
   position: z.string(),
   kind: z.literal("upgrade.problem"),
@@ -43,7 +44,7 @@ export async function problemCalls(ctx: HostApi, position: string): Promise<Call
        from (
          select position, fingerprint, args, row_number() over (partition by fingerprint order by (sent = $1) desc nulls last, position::bigint) as n
            from upgrade_problems
-          where sent is null or sent = $1
+           where sent = $1 or (${RETRY_DUE})
        ) picked
       where n = 1
       order by position::bigint
@@ -56,16 +57,30 @@ export async function problemCalls(ctx: HostApi, position: string): Promise<Call
 
 /** The tick's ask for the work pass when a problem is still unsent (the wake it was recorded with was lost). */
 export async function problemsOwed(ctx: HostApi, position: string): Promise<Wake[]> {
-  const owed = await ctx.db.query("select 1 from upgrade_problems where sent is null limit 1");
+  const owed = await ctx.db.query(`select 1 from upgrade_problems where ${RETRY_DUE} limit 1`);
   return owed.rowCount ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 
-const Outcome = z.object({ position: z.string().optional(), ref: z.string().optional(), connection: z.string().optional(), tool: z.string().optional(), outcome: z.string().optional() }).loose();
+const Outcome = z.object({
+  position: z.string().optional(), ref: z.string().optional(), connection: z.string().optional(), tool: z.string().optional(), outcome: z.string().optional(), code: z.string().optional(),
+}).loose();
 
-/** A `github_product_issue` call that ended unknown is retried by the next tick; delivered or definite refusals stay sent. */
+/** Retryable outcomes clear this pass's claim; a repeated failure backs off so the minute tick does not keep calling GitHub. */
 export async function onProblemOutcome(q: (sql: string, params?: unknown[]) => Promise<unknown>, body: unknown): Promise<void> {
   const o = Outcome.safeParse(body);
-  if (!o.success || o.data.connection !== "github" || o.data.tool !== "github_product_issue" || o.data.outcome !== "unknown" || o.data.ref === undefined || o.data.position === undefined) return;
+  if (!o.success || o.data.connection !== "github" || o.data.tool !== "github_product_issue" || o.data.ref === undefined || o.data.position === undefined) return;
+  const retryable = o.data.outcome === "unknown" || (o.data.outcome === "refused" && o.data.code === "spend_limit");
+  if (!retryable) return;
   // Only the problem this pass recorded: a late outcome never clears a later pass's claim.
-  await q("update upgrade_problems set sent = null where fingerprint = $1 and sent = $2", [o.data.ref, o.data.position]);
+  await q(
+    `update upgrade_problems
+        set sent = null,
+            tries = tries + 1,
+            retry_at = case
+              when tries = 0 then now()
+              else now() + make_interval(mins => least(60, 5 * (1 << least(greatest(tries - 1, 0), 4))))
+            end
+      where fingerprint = $1 and sent = $2`,
+    [o.data.ref, o.data.position],
+  );
 }
