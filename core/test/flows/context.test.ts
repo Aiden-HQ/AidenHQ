@@ -399,6 +399,76 @@ test("multiple blockers share the blocking run's scope on the unblocked wake", a
   expect(served).not.toContain("slack__post");
 });
 
+test("repeated blocks reconcile scope and policy across all edges", async () => {
+  await start();
+  const waiter = await w.agent("waiter");
+  const closer = await w.agent("closer");
+  await tool("slack", "read");
+  await tool("slack", "post", { access: "write" });
+  await grant(waiter, "slack", "read");
+  await grant(waiter, "slack", "post");
+  const bg = await w.tx((x) =>
+    recordPolicy(x.tx, x.ws, {
+      kind: "background",
+      provenance: "note",
+      principal: { subject: { issuer: "slack:T1", id: "U1" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null },
+      agent: waiter,
+      offer: null,
+      uses: [],
+      gate: "none",
+      context: "conversation",
+      conversation: "slack|T1|C1|",
+      budget: { sender: "slack:T1:U1", conversation: null },
+    }),
+  );
+  w.replyAs(waiter, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("first") });
+  const waiting = await w.task(waiter, { title: "waiting" });
+  await w.settled(waiting);
+  const blocker = (title: string) => w.tx((x) => createTask(x, { title, assignee: { agent: closer }, by: w.owner, authority: "owner", hold: true }));
+  const [b1, b2] = [await blocker("blocker 1"), await blocker("blocker 2")];
+  const [n1, n2] = await Promise.all([b1, b2].map(async (id) => Number((await w.q("select number from core.tasks where id = $1", [id]))[0]?.number)));
+  w.replyAs(
+    waiter,
+    { events: calls(fnCall("b1", "core__task_block", JSON.stringify({ blocked_by: [n1] }))) },
+    { events: answer("blocked once") },
+    { events: calls(fnCall("b2", "core__task_block", JSON.stringify({ blocked_by: [n2] }))) },
+    { events: answer("blocked twice") },
+    { events: calls(fnCall("r1", "slack__read", "{}")) },
+    { events: answer("resumed") },
+  );
+  // First block: a scoped run under a background policy.
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: waiter,
+      task: waiting,
+      key: "scoped",
+      tools: ["core.task_block", "slack.read"],
+      provenance: { policy: bg.id, ask: null },
+      input: { sender: { kind: "system" }, authority: "external", body: { kind: "comment", body: "scoped outsider work" } },
+    }),
+  );
+  await w.settled(waiting, 2);
+  expect(await w.q("select tools, policy_id from core.task_blockers where task_id = $1", [waiting])).toEqual([
+    { tools: ["core.task_block", "slack.read"], policy_id: bg.id },
+  ]);
+  // A wider unbound run blocks on a second task; every edge keeps the earlier restriction and policy.
+  await w.tx((x) => comment(x, waiting, { body: "also wait for the second", by: w.owner }));
+  await w.settled(waiting, 3);
+  expect(await w.q("select tools, policy_id from core.task_blockers where task_id = $1", [waiting])).toEqual([
+    { tools: ["core.task_block", "slack.read"], policy_id: bg.id },
+    { tools: ["core.task_block", "slack.read"], policy_id: bg.id },
+  ]);
+  await w.tx((x) => close(x, b1, "done", w.owner));
+  await w.tx((x) => close(x, b2, "done", w.owner));
+  await w.settled(waiting, 4);
+  expect(await w.q("select tools, policy_id, body->>'kind' as kind from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
+    { tools: ["core.task_block", "slack.read"], policy_id: bg.id, kind: "unblocked" },
+  ]);
+  const served = w.served(waiter).at(-1);
+  expect(served).toContain("slack__read");
+  expect(served).not.toContain("slack__post");
+});
+
 test("injected connector text gains nothing: it is fenced as data and its write is refused for want of the owner's authority", async () => {
   const sent: unknown[] = [];
   const executor: Executor = { execute: async (c) => (sent.push(c.args), { outcome: "delivered", result: {} }) };

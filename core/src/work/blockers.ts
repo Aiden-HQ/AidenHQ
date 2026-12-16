@@ -10,6 +10,19 @@ import { lockBlockers } from "../store/index.ts";
 
 const MAX_BLOCKERS = 10;
 
+type EdgeContext = { tools: string[] | null; policy: string | null; ask: string | null; kind: string | null };
+
+// The wait resumes with the least scope and the strongest policy across its edges: a later block never widens or drops one.
+function mergeContext(edges: EdgeContext[]): { tools: string[] | null; policy: string | null; ask: string | null } {
+  const scopes = edges.flatMap((e) => (e.tools === null ? [] : [e.tools]));
+  const tools = scopes.length ? scopes.reduce((a, b) => a.filter((t) => b.includes(t))) : null;
+  const rank = (kind: string | null) => (kind === "service" || kind === "represent" ? 2 : kind === "background" ? 1 : 0);
+  const withPolicy = edges.filter((e) => e.policy !== null).sort((a, b) => rank(b.kind) - rank(a.kind) || (a.policy ?? "").localeCompare(b.policy ?? ""));
+  const chosen = withPolicy[0];
+  const ask = chosen ? (chosen.ask ?? withPolicy.find((e) => e.policy === chosen.policy && e.ask !== null)?.ask ?? null) : (edges.find((e) => e.ask !== null)?.ask ?? null);
+  return { tools, policy: chosen?.policy ?? null, ask };
+}
+
 /** Blocks `task` on `blockers` (open tasks, none of them waiting on `task` in turn). Its agent runs again once all close. */
 export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor: Actor; authority: Authority }): Promise<{ ok: true } | Refusal> {
   const want = [...new Set(blockers)];
@@ -38,13 +51,26 @@ export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor:
   // The waiting run's context rides the edge: an unblocked wake continues that run, never the run that closes the blocker.
   const tools = await scopeOfActor(w, by.actor);
   const prov = await policyOfActor(w, by.actor);
+  const kind = prov.policy ? z.string().parse((await w.tx.query("select kind from core.request_policies where workspace_id = $1 and id = $2", [w.ws, prov.policy])).rows[0]?.kind) : null;
+  const existing = (await w.tx.query(
+    `select b.tools, b.policy_id, b.ask_id, p.kind from core.task_blockers b
+     left join core.request_policies p on p.workspace_id = b.workspace_id and p.id = b.policy_id
+     where b.workspace_id = $1 and b.task_id = $2 order by b.blocker_id`,
+    [w.ws, task],
+  )).rows.map((r) => {
+    const e = z.object({ tools: z.array(z.string()).nullable(), policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable(), kind: z.string().nullable() }).parse(r);
+    return { tools: e.tools, policy: e.policy_id, ask: e.ask_id, kind: e.kind };
+  });
+  const merged = mergeContext([...existing, { tools, policy: prov.policy, ask: prov.ask, kind }]);
   // The event head before any edge, the order a close takes them (its event, then its edges).
   await lockHead(w.tx, w.ws);
   for (const id of want)
     await w.tx.query(
-      "insert into core.task_blockers (workspace_id, task_id, blocker_id, authority, tools, policy_id, ask_id) values ($1, $2, $3, $4, $5, $6, $7) on conflict (workspace_id, task_id, blocker_id) do update set authority = case when excluded.authority = 'external' then 'external' else core.task_blockers.authority end",
-      [w.ws, task, id, by.authority, tools, prov.policy, prov.ask],
+      "insert into core.task_blockers (workspace_id, task_id, blocker_id, authority, tools, policy_id, ask_id) values ($1, $2, $3, $4, $5, $6, $7) on conflict (workspace_id, task_id, blocker_id) do update set authority = case when excluded.authority = 'external' then 'external' else core.task_blockers.authority end, tools = excluded.tools, policy_id = excluded.policy_id, ask_id = excluded.ask_id",
+      [w.ws, task, id, by.authority, merged.tools, merged.policy, merged.ask],
     );
+  // Every edge of the wait agrees on the merged context, however its blockers close.
+  await w.tx.query("update core.task_blockers set tools = $3, policy_id = $4, ask_id = $5 where workspace_id = $1 and task_id = $2", [w.ws, task, merged.tools, merged.policy, merged.ask]);
   // The whole wait resumes with the least authority any of its blocks had, whatever order its blockers close in.
   await w.tx.query(
     "update core.task_blockers set authority = 'external' where workspace_id = $1 and task_id = $2 and exists (select 1 from core.task_blockers x where x.workspace_id = $1 and x.task_id = $2 and x.authority = 'external')",
