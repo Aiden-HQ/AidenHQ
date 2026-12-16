@@ -529,10 +529,10 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     // same in its listen); one that cannot be staged is named as omitted and never fails the message. Each key remembers the
     // edit revision it was staged for: a new revision stages again, and a re-read of the same revision skips.
     const revision = isObj(m.edited) ? (str(m.edited.ts) ?? "") : "";
-    const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, { skip: (file) => stagedFiles.get(file) === revision, revision }) : undefined;
-    for (const f of staged ? [...staged.staged, ...staged.omitted] : []) rememberFile(f.key, revision);
     // A channel's size is asked once a message needs it, so a quiet poll costs no call.
     if (keep && conversationKind(type) === "channel" && route.size === undefined) route.size = (await channelSizeOf(askAs, paired, channel, now)).size;
+    const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, { skip: (file) => stagedFiles.get(file) === revision, revision }) : undefined;
+    for (const f of staged ? [...staged.staged, ...staged.omitted] : []) rememberFile(f.key, revision);
     const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread, ...(staged ? { media: staged } : {}) }), channel, ts, owner) : null;
     const facts = read?.event.addressing;
     const mapped = read && facts && ownerBefore && facts.owner_in_thread === false ? { ...read, event: { ...read.event, addressing: { ...facts, owner_in_thread: true } } } : read;
@@ -559,8 +559,8 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     return root?.reply_users !== undefined && count !== undefined && count <= users.length ? false : undefined;
   };
   // Bounded progress for a thread paused between pages: no message bodies are kept. A thread whose participation is
-  // unknown is scanned to its end first (`scan`), then read again page by page to emit its replies (`emit`).
-  type ThreadProgress = { ts: string; fromTs: string; phase: "scan" | "emit"; cursor: string; mine: boolean; ownerFirst: number | null };
+  // unknown is scanned page by page until it is known (`scan`), then read again page by page to emit its replies (`emit`).
+  type ThreadProgress = { ts: string; fromTs: string; phase: "scan" | "emit"; cursor: string; mine: boolean; ownerFirst: number | null; offset: number };
   const readThread = async (ts: string, fromTs: string, prior: ThreadProgress | undefined): Promise<{ progress: ThreadProgress; retryAfterMs?: number; yieldMs?: number } | undefined> => {
     const replies = async (cursor: string) => {
       const page = await call("conversations.replies", { channel, ts, ...(week ? {} : { oldest: fromTs }), ...(latest ? { latest } : {}), limit: "200", ...(cursor ? { cursor } : {}) });
@@ -572,13 +572,17 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
       for (const m of messages) if (owner !== undefined && m.user === owner && !m.bot_id) first = first === null || Number(m.ts) < first ? Number(m.ts) : first;
       return first;
     };
-    const emit = async (messages: Obj[], mine: boolean, ownerFirst: number | null) => {
-      let first = ownerFirst;
-      for (const m of messages) {
-        if (owner !== undefined && m.user === owner && !m.bot_id) first = first === null || Number(m.ts) < first ? Number(m.ts) : first;
-        if (m.ts !== ts) await add(m, mine, first !== null && Number(m.ts) > first);
+    const emit = async (messages: Obj[], mine: boolean, ownerFirst: number | null, from: number): Promise<{ ok: true } | { ok: false; offset: number; err: unknown }> => {
+      for (let i = from; i < messages.length; i++) {
+        const m = messages[i]!;
+        if (m.ts === ts) continue;
+        try {
+          await add(m, mine, ownerFirst !== null && Number(m.ts) > ownerFirst);
+        } catch (err) {
+          return { ok: false, offset: i, err };
+        }
       }
-      return first;
+      return { ok: true };
     };
     const stop = (progress: ThreadProgress, err: unknown): { progress: ThreadProgress; retryAfterMs?: number; yieldMs?: number } | undefined => {
       if (err instanceof RateLimited) return { progress, retryAfterMs: err.retryAfterMs };
@@ -592,26 +596,23 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
         try {
           page = await replies("");
         } catch (err) {
-          return stop({ ts, fromTs, phase: "scan", cursor: "", mine: false, ownerFirst: null }, err);
+          return stop({ ts, fromTs, phase: "scan", cursor: "", mine: false, ownerFirst: null, offset: 0 }, err);
         }
         const root = page.messages.find((m) => m.ts === ts);
         let mine = await participation(root, ts);
-        let ownerFirst = ownerFirstIn(page.messages, null);
+        const ownerFirst = ownerFirstIn(page.messages, null);
         if (mine === undefined && ownerFirst !== null) mine = true;
         if (mine === undefined && !page.next) mine = false;
         if (mine !== undefined) {
-          try {
-            ownerFirst = await emit(page.messages, mine, ownerFirst);
-          } catch (err) {
-            return stop({ ts, fromTs, phase: "emit", cursor: "", mine, ownerFirst }, err);
-          }
+          const sent = await emit(page.messages, mine, ownerFirst, 0);
+          if (!sent.ok) return stop({ ts, fromTs, phase: "emit", cursor: "", mine, ownerFirst, offset: sent.offset }, sent.err);
           if (!page.next) {
             threads.add(ts);
             return undefined;
           }
-          return { progress: { ts, fromTs, phase: "emit", cursor: page.next, mine, ownerFirst } };
+          return { progress: { ts, fromTs, phase: "emit", cursor: page.next, mine, ownerFirst, offset: 0 } };
         }
-        return { progress: { ts, fromTs, phase: "scan", cursor: page.next ?? "", mine: false, ownerFirst } };
+        return { progress: { ts, fromTs, phase: "scan", cursor: page.next ?? "", mine: false, ownerFirst, offset: 0 } };
       }
       let page: { messages: Obj[]; next: string | undefined };
       try {
@@ -621,38 +622,31 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
       }
       const ownerFirst = ownerFirstIn(page.messages, prior.ownerFirst);
       if (prior.phase === "scan") {
-        let mine = ownerFirst !== null ? true : prior.cursor === "" ? await participation(page.messages.find((m) => m.ts === ts), ts) : undefined;
+        let mine = ownerFirst !== null ? true : undefined;
+        if (mine === undefined && prior.cursor === "") mine = await participation(page.messages.find((m) => m.ts === ts), ts);
         if (mine === undefined && !page.next) mine = false;
         if (mine !== undefined && prior.cursor === "") {
           // This is the thread's first page, so it can be emitted now instead of read again.
-          let first = ownerFirst;
-          try {
-            first = await emit(page.messages, mine, ownerFirst);
-          } catch (err) {
-            return stop({ ...prior, phase: "emit", cursor: "", mine, ownerFirst }, err);
-          }
+          const sent = await emit(page.messages, mine, ownerFirst, 0);
+          if (!sent.ok) return stop({ ...prior, phase: "emit", cursor: "", mine, ownerFirst, offset: sent.offset }, sent.err);
           if (!page.next) {
             threads.add(ts);
             return undefined;
           }
-          return { progress: { ...prior, phase: "emit", cursor: page.next, mine, ownerFirst: first } };
+          return { progress: { ...prior, phase: "emit", cursor: page.next, mine, ownerFirst, offset: 0 } };
         }
-        if (mine !== undefined) return { progress: { ...prior, phase: "emit", cursor: "", mine, ownerFirst } };
-        return { progress: { ...prior, cursor: page.next ?? prior.cursor, ownerFirst } };
+        if (mine !== undefined) return { progress: { ...prior, phase: "emit", cursor: "", mine, ownerFirst, offset: 0 } };
+        return { progress: { ...prior, cursor: page.next ?? prior.cursor, ownerFirst, offset: 0 } };
       }
-      let nextOwnerFirst = ownerFirst;
-      try {
-        nextOwnerFirst = await emit(page.messages, prior.mine, ownerFirst);
-      } catch (err) {
-        return stop({ ...prior, ownerFirst }, err);
-      }
+      const sent = await emit(page.messages, prior.mine, ownerFirst, prior.offset);
+      if (!sent.ok) return stop({ ...prior, ownerFirst, offset: sent.offset }, sent.err);
       if (!page.next) {
         threads.add(ts);
         return undefined;
       }
-      return { progress: { ...prior, cursor: page.next, ownerFirst: nextOwnerFirst } };
+      return { progress: { ...prior, cursor: page.next, ownerFirst, offset: 0 } };
     } catch (err) {
-      return stop(prior ?? { ts, fromTs, phase: "scan", cursor: "", mine: false, ownerFirst: null }, err);
+      return stop(prior ?? { ts, fromTs, phase: "scan", cursor: "", mine: false, ownerFirst: null, offset: 0 }, err);
     }
   };
 
@@ -695,7 +689,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   const reply = state[key("reply")];
   const replyPhase = isObj(reply) ? str(reply.phase) : undefined;
   const priorReply: ThreadProgress | undefined = isObj(reply) && typeof reply.ts === "string" && typeof reply.fromTs === "string" && (replyPhase === "scan" || replyPhase === "emit")
-    ? { ts: reply.ts, fromTs: reply.fromTs, phase: replyPhase, cursor: str(reply.cursor) ?? "", mine: reply.mine === true, ownerFirst: typeof reply.ownerFirst === "number" ? reply.ownerFirst : null }
+    ? { ts: reply.ts, fromTs: reply.fromTs, phase: replyPhase, cursor: str(reply.cursor) ?? "", mine: reply.mine === true, ownerFirst: typeof reply.ownerFirst === "number" ? reply.ownerFirst : null, offset: typeof reply.offset === "number" ? reply.offset : 0 }
     : undefined;
   for (let i = 0; i < todo.length; i++) {
     const [ts, fromTs] = todo[i] ?? ["", oldest];
@@ -711,7 +705,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     return {
       items, done: false as const, cursor: THREADS,
       ...(stop.retryAfterMs === undefined ? {} : { retryAfterMs: stop.retryAfterMs }), ...(stop.yieldMs === undefined ? {} : { yieldMs: Math.max(1, stop.yieldMs) }),
-      state: { set: { ...out, ...progress(), [key("pending")]: todo.slice(i).map(([t, f]) => `${t}@${f}`), [key("after")]: [more ?? ""], [key("reply")]: { ts: p.ts, fromTs: p.fromTs, phase: p.phase, cursor: p.cursor, mine: p.mine, ownerFirst: p.ownerFirst } } }, newest,
+      state: { set: { ...out, ...progress(), [key("pending")]: todo.slice(i).map(([t, f]) => `${t}@${f}`), [key("after")]: [more ?? ""], [key("reply")]: { ts: p.ts, fromTs: p.fromTs, phase: p.phase, cursor: p.cursor, mine: p.mine, ownerFirst: p.ownerFirst, offset: p.offset } } }, newest,
     };
   }
 

@@ -1060,6 +1060,41 @@ test("a paced-out huge thread keeps bounded progress instead of every raw reply"
   expect(JSON.stringify(heldStep.page.state?.set ?? {}).length).toBeLessThan(10_000);
 });
 
+test("a paused thread reply page resumes at the message that paused, never re-emitting the ones before it", async () => {
+  const base = homeEnv(tapeEnv());
+  const root = { type: "message", ts: "1701000300.000100", user: "U2", text: "root", reply_count: 2, reply_users: ["U2", "U3"], reply_users_count: 2, latest_reply: "1701000340.000100" };
+  const first = { type: "message", ts: "1701000320.000100", user: "U2", text: "hi <@U2>", thread_ts: root.ts };
+  const second = { type: "message", ts: "1701000340.000100", user: "U3", text: "hi <@U3>", thread_ts: root.ts };
+  let held = true;
+  const api: Env["api"] = async (method, params = {}) => {
+    if (method === "conversations.history") return { ok: true, messages: [root], response_metadata: { next_cursor: "" } };
+    if (method === "conversations.info") return { ok: true, channel: { id: params.channel, is_channel: true, num_members: 3 } };
+    if (method === "conversations.replies") return { ok: true, messages: [root, first, second], response_metadata: { next_cursor: "" } };
+    return { ok: true, messages: [] };
+  };
+  const env = {
+    ...base,
+    api,
+    read: async (name: string, params: unknown[]) => {
+      if (name === "bots" && JSON.stringify(params).includes("U3") && held) {
+        held = false;
+        throw new PaceYield(5000);
+      }
+      return [];
+    },
+  };
+  const from = { since: ISO(NOW - 3_600_000) };
+  const firstTry = await fetchScope(env, "C9", from, { type: ["public"] });
+  if (!("page" in firstTry)) throw new Error("the page was dropped");
+  expect(firstTry.page).toMatchObject({ done: false, next: { page: "threads" }, yieldMs: 5000 });
+  expect(rowsOf(firstTry.page.items, "message").map((r) => r.ts)).toEqual([root.ts, first.ts]);
+  expect(firstTry.page.state?.set?.["live.reply"]).toMatchObject({ phase: "emit", cursor: "", offset: 2 });
+  const retry = await fetchScope(env, "C9", { ...from, page: "threads" }, firstTry.page.state?.set ?? {});
+  if (!("page" in retry)) throw new Error("the retry page was dropped");
+  expect(rowsOf(retry.page.items, "message").map((r) => r.ts)).toEqual([second.ts]);
+  expect(retry.page.done).toBe(true);
+});
+
 test("a paced-out directory orphan lookup keeps the channels read and resumes after the last orphan", async () => {
   let listCalls = 0;
   let paced = true;
