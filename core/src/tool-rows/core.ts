@@ -174,6 +174,11 @@ export const CORE_DECLS = {
     text: "Close a task as done or cancelled, with an optional note: one call, the note in it (on the task you are working on, the note is posted when your run ends without a reply; a reply is the record otherwise). `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead.",
     schema: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
   },
+  task_retry_later: {
+    access: "write", fenced: false, outcome: true,
+    text: "End this run as unfinished and retry this work item automatically later: use it when part of the input could not be processed and finishing done would acknowledge it. `note` says what remains and becomes the attempt's failure reason. The task stays open (standing tasks included) and its whole input snapshot stays unacknowledged until a later run finishes; the rerun starts after a backoff (1 min doubling to 1 h). Do not send a partial completion summary; end your turn after this call.",
+    schema: z.object({ note: z.string().min(1).max(4_000).regex(/\S/, "needs a note saying what remains") }),
+  },
   remind_at: {
     access: "write", fenced: false, arms: true,
     text: "Record that this task waits until a time, so it isn't left idle: at `at` (a UTC instant) you run again on this task with `note` as your input, and the chat stays free meanwhile. Use it when no event can wake you (a card, a person outside the fleet, a time someone named): a pull request, issue or commit closing, merging or going live is `github_wait`, other tasks finishing is `task_block`, and a judgement you can't make yourself is `ask`. A comment or a notice on the task never substitutes for an armed wait: whatever you still watch when a run ends needs one. End your turn after it.",

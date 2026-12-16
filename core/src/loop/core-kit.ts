@@ -100,7 +100,7 @@ export type ToolEnv = Ports & {
 // `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
 // `images`: data URLs the model sees after this batch of calls (the Responses `input_image` part).
 // `reply`: words that are this run's reply when it ends with no final of its own (a `report` on a task with no parent).
-export type CoreResult = { text: string; error?: true; close?: Status; note?: string; images?: string[]; reply?: string };
+export type CoreResult = { text: string; error?: true; close?: Status; note?: string; images?: string[]; reply?: string; retryLater?: string };
 
 export const error = (code: string, why: string): CoreResult => ({ text: `error: ${code}: ${why}`, error: true });
 export const ok = (text: string): CoreResult => ({ text });

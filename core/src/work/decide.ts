@@ -171,7 +171,7 @@ export type PendingState = {
   // The task is closed or no longer this agent's: nothing spawns for it (its input is retired with the close or move).
   targetGone?: boolean;
 };
-/** How an execution that did not finish ends: machinery that lost it resumes by itself; anything else parks until new input or Retry. */
+/** How an execution that did not finish ends: machinery that lost it, or an agent asking to retry later, resumes by itself; anything else parks until new input or Retry. */
 export type Recovery = { kind: "resume"; at?: Date } | { kind: "park" };
 export type PendingEvent =
   // `hold`: record the input without spawning; the caller sends `due` once its whole batch is in.
@@ -217,7 +217,7 @@ function spawnIfDue(p: PendingState, now: Date, effects: PendingEffect[]): { sta
   return { state: { ...p, seq, item, liveRun: key, failedRev: null }, effects };
 }
 
-// Machinery's backoff between resumes: 1 min doubling to 1 h, counted by the row's failures since its last finished run.
+// Backoff between resumes (machinery loss, provider resume or retry-later): 1 min doubling to 1 h, counted by the row's failures since its last finished run.
 export const backoffMs = (fails: number) => backoff(Math.max(0, fails - 1), { firstMs: 60_000, maxMs: 3_600_000 });
 
 export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingState; effects: PendingEffect[] } {

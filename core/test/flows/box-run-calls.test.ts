@@ -7,7 +7,7 @@ import { z } from "zod";
 import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { codeHostFor, gitCache, localCodeHost, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
-import { agentReview, itemOwner, startScheduler } from "../../src/work/index.ts";
+import { agentReview, createTask, enqueue, itemOwner, resumeWait, startScheduler } from "../../src/work/index.ts";
 import { sh } from "../box-world.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { stagedRef } from "../staged-ref.ts";
@@ -125,6 +125,101 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   // The latest close stands whole: a later one with no note drops the earlier note.
   await ac.call(caller(), "core__task_close", { status: "cancelled" });
   expect(await state()).toMatchObject({ close: "cancelled", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
+}, 30_000);
+
+test("task_retry_later keeps a standing event snapshot unacked and reruns the same inputs until a run finishes", async () => {
+  w = await loopWorld({ manualBoxes: true });
+  const l = w;
+  const agent = await l.agent("biller");
+  const note = "gmail_read_thread failed for invoice two";
+  const task = await l.tx((x) =>
+    createTask(x, {
+      title: "routine biller",
+      body: "Triage every delivered invoice mail.",
+      assignee: { agent },
+      by: { kind: "schedule", schedule: "00000000-0000-4000-8000-000000000001", standing: true },
+      authority: "owner",
+      tools: ["slack.read"],
+      quiet: true,
+    }),
+  );
+  await l.q("insert into core.subscriptions (workspace_id, agent_id, task_id, routine) values ($1, $2, $3, 'billing.invoices')", [l.ws, agent, task]);
+  const event = (id: string, text: string) => ({
+    sender: { kind: "connector" as const, connection: "attesting", externalId: id, attestedOwner: false },
+    authority: "external" as const,
+    body: { kind: "event", position: id === "i1" ? "1" : "2", source: "attesting", event: "message", body: { id, text } },
+  });
+  await l.tx(async (x) => {
+    await enqueue(x, { agent, task, key: "event:1", tools: ["slack.read"], hold: true, input: event("i1", "invoice one") });
+    await enqueue(x, { agent, task, key: "event:2", tools: ["slack.read"], input: event("i2", "invoice two") });
+  });
+  const Box = z.object({ id: z.string(), wait: z.string(), gen: z.number(), work_item: z.string(), spec: z.looseObject({ fullPrompt: z.string() }) });
+  const boxes = async () => (await l.q("select id, wait, gen, work_item, spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' order by created_at", [task])).map((r) => Box.parse(r));
+  const nextBox = (n: number) =>
+    until(`box ${n} waits on its run`, async () => {
+      const rows = await boxes();
+      const box = rows[n - 1];
+      if (rows.length !== n || !box) return undefined;
+      const waiting = await l.q("select 1 from core.attempts where task_id = $1 and state = 'running' and waiting->>'name' = $2", [task, box.wait]);
+      return waiting.length ? box : undefined;
+    });
+  const first = await nextBox(1);
+  expect(first.spec.fullPrompt).toContain("invoice one");
+  expect(first.spec.fullPrompt).toContain("invoice two");
+  const ac = l.core.agentCalls;
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), first.work_item));
+  if (!ac || !owner.ref) throw new Error("no attempt or no agent calls");
+  const caller = { ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(first.id), gen: first.gen, kind: "session" as const, ref: owner.ref, item: first.work_item, untrusted: false, envelope: null };
+  const names = (await ac.tools(caller))?.map((t) => t.name) ?? [];
+  expect(names).toContain("core__task_retry_later");
+  expect(names).not.toContain("core__task_get");
+  expect((await ac.call(caller, "core__task_retry_later", { note: "   " }, "retry-blank")).text).toStartWith("error: schema:");
+  const retried = await ac.call(caller, "core__task_retry_later", { note }, "retry-1");
+  expect(retried.isError).toBe(false);
+  expect(retried.text).toContain("unfinished");
+  expect(z.looseObject({ retryLater: z.string().optional(), close: z.string().optional() }).parse((await l.q("select run_state from core.sandboxes where id = $1", [first.id]))[0]?.run_state)).toMatchObject({ retryLater: note });
+  expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("open");
+
+  const finishBox = async (box: typeof first, result: Record<string, unknown>) =>
+    l.tx(async (t) => {
+      await t.tx.query("update core.sandboxes set state = 'exited', result = $2, ended_at = now() where id = $1", [box.id, JSON.stringify(result)]);
+      await resumeWait(t, box.wait, { exited: true });
+    });
+  await finishBox(first, { exit: "done", final: "NO_REPLY", harnessSession: "thread-1" });
+  await l.settled(task, 1);
+  const attempts = await l.q("select state, why, outcome->>'code' as code, work_item, handled from core.attempts where task_id = $1 order by started_at", [task]);
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0]).toMatchObject({ state: "failed", why: note, code: "retry_later", work_item: first.work_item });
+  expect(String(attempts[0]?.handled)).toBe("2");
+  const pending = await l.pending(agent, task);
+  expect(String(pending?.acked)).toBe("0");
+  expect(pending?.item).toBe(first.work_item);
+  expect(pending?.failed_rev).toBeNull();
+  expect(pending?.live_run).toBeNull();
+  const due = Number((await l.q("select extract(epoch from due_at) * 1000 as due from core.pending where agent_id = $1 and task_id = $2", [agent, task]))[0]?.due);
+  expect(due).toBeGreaterThan(Date.now() + l.clock.offsetMs);
+  const item = (await l.q("select to_rev from core.work_items where id = $1", [first.work_item]))[0];
+  expect(String(item?.to_rev)).toBe("2");
+  expect(await l.comments(task)).toEqual([]);
+  expect(await l.events("notice.owner")).toEqual([]);
+  expect(await l.events("attempt.retry")).toEqual([]);
+
+  l.clock.offsetMs += Math.max(0, due - (Date.now() + l.clock.offsetMs)) + 1_000;
+  await l.core.pass();
+  const second = await nextBox(2);
+  expect(second.work_item).toBe(first.work_item);
+  expect(second.spec.fullPrompt).toContain("invoice one");
+  expect(second.spec.fullPrompt).toContain("invoice two");
+  await finishBox(second, { exit: "done", final: "Done.", harnessSession: "thread-2" });
+  await l.settled(task, 2);
+  const doneAttempts = await l.q("select state, work_item from core.attempts where task_id = $1 order by started_at", [task]);
+  expect(doneAttempts.map((r) => r.state)).toEqual(["failed", "done"]);
+  expect(doneAttempts[1]?.work_item).toBe(first.work_item);
+  const after = await l.pending(agent, task);
+  expect(String(after?.acked)).toBe(String(item?.to_rev));
+  expect(after?.item).toBeNull();
+  expect(after?.failed_rev).toBeNull();
+  expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("open");
 }, 30_000);
 
 test("the same call answered the same way four times in a row is not run a fifth time and marks the run looped; failing calls are counted", async () => {

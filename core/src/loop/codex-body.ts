@@ -268,6 +268,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           continueWith(PAUSED_CONTINUE);
           continue;
         }
+        // The agent ended the run explicitly unfinished: keep the work item and let it retry after backoff.
+        if (end.exit === "done" && state.retryLater && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
+          return { unfinished: { why: state.retryLater, code: "retry_later", cause: "failed" } };
+        }
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {
             markup = true;

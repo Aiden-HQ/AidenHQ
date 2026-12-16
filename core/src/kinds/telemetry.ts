@@ -366,7 +366,7 @@ export const ModelOutcome = z.enum(["ok", "quota", "auth", "request", "model_una
 export const RunEndCode = z.enum([
   "done", "superseded", "refused", "spend_limit", "stale_authority", "agent_off", "untrusted_plan", "task_limit", "engine_retries", "error",
   "no_start", "provider", "text_as_call", "no_call", "tool_loop", "tools_failing", "no_progress", "fault", "timeout", "harness_failed",
-  "no_computer", "signed_out", "untrusted", "lost", "stopped", "no_reply", "failed", "listener_unreachable",
+  "no_computer", "signed_out", "untrusted", "lost", "stopped", "no_reply", "failed", "retry_later", "listener_unreachable",
 ]);
 export type RunEndCode = z.infer<typeof RunEndCode>;
 /**

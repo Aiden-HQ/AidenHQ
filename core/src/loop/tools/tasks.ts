@@ -247,6 +247,10 @@ ${fence(r.reply, "answer")}`);
     await a.close(name, t.id, p.status, p.note);
     return ok(`task #${t.number} closed as ${p.status}`);
   },
+  task_retry_later: async (_c, p) => ({
+    text: "This run will end unfinished and retry the same work item after a backoff. The task stays open and its input stays unacknowledged; end your turn now.",
+    retryLater: p.note.trim(),
+  }),
   remind_at: async ({ a, name }, p) => {
     const at = new Date(p.at).toISOString();
     return ok((await a.wake(name, { due: new Date(p.at), note: p.note })) ? `reminder set for ${at}: you run again on this task then, with the note` : `a reminder is already armed in that minute: you run again on this task then (its first note stands)`);
