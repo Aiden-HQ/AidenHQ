@@ -20,6 +20,7 @@ export function AgentGrants({ page, live }: { page: AgentPage; live: ReturnType<
 
 function ConnectionGrant({ page, c, live }: { page: AgentPage; c: Grants; live: ReturnType<typeof useLiveSave> }) {
   const held = c.tools.filter((t) => t.granted).map((t) => t.name);
+  const destructive = c.tools.some((t) => t.class === "destructive");
   const [picked, setPicked] = useState<Set<string>>(() => new Set(held));
   const dirty = picked.size !== held.length || held.some((n) => !picked.has(n));
   // What the page now holds (after a save, an Undo or a change elsewhere) replaces the picks; a save is on the revision it showed.
@@ -41,8 +42,8 @@ function ConnectionGrant({ page, c, live }: { page: AgentPage; c: Grants; live: 
       <Disclosure summary={<>{c.id} <Tag tone="accent">{held.length} of {c.tools.length} tools</Tag></>}>
         <div className="agp-grant-bulk">
           <Button size="sm" variant="quiet" onClick={() => pick(c.tools.filter((t) => t.class === "read"))}>Read all</Button>
-          <Button size="sm" variant="quiet" onClick={() => pick(c.tools.filter((t) => t.class !== "read"))}>Write all</Button>
-          <Button size="sm" variant="quiet" onClick={() => pick(c.tools)}>Read and Write all</Button>
+          <Button size="sm" variant="quiet" onClick={() => pick(c.tools.filter((t) => t.class !== "read"))}>Write all{destructive && " (includes destructive)"}</Button>
+          <Button size="sm" variant="quiet" onClick={() => pick(c.tools)}>Read and Write all{destructive && " (includes destructive)"}</Button>
           <Button size="sm" variant="quiet" onClick={() => setPicked(new Set())}>Deselect all</Button>
         </div>
         <ul className="agp-tools">

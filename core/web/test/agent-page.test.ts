@@ -274,6 +274,7 @@ describe("agent page", () => {
     const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
     await act(async () => (el.querySelector(".agp-grant summary, .agp-grant button") as HTMLElement).click());
+    expect([...el.querySelectorAll(".agp-grant-bulk button")].map((b) => b.textContent)).toEqual(["Read all", "Write all", "Read and Write all", "Deselect all"]);
     await act(async () => (el.querySelector("input[type=checkbox]:not(:checked)") as HTMLInputElement).click());
     await act(async () => button(el, "Save", 2).click());
     await settle();
@@ -317,6 +318,12 @@ describe("agent page", () => {
       await settle();
     };
 
+    expect([...el.querySelectorAll(".agp-grant-bulk button")].map((b) => b.textContent)).toEqual([
+      "Read all",
+      "Write all (includes destructive)",
+      "Read and Write all (includes destructive)",
+      "Deselect all",
+    ]);
     expect(ticked()).toEqual(["get_pr", "post_review"]);
     await bulk("Read all");
     expect(ticked()).toEqual(["get_pr"]);
@@ -324,13 +331,13 @@ describe("agent page", () => {
     await save();
     expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: ["get_pr"], base: 7 }] });
 
-    await bulk("Write all");
+    await bulk("Write all (includes destructive)");
     expect(ticked()).toEqual(["post_review", "delete_branch"]);
     expect(posts(sent, "/api/settings")).toHaveLength(1);
     await save();
     expect(posts(sent, "/api/settings")[1]!.body).toMatchObject({ changes: [{ value: ["delete_branch", "post_review"] }] });
 
-    await bulk("Read and Write all");
+    await bulk("Read and Write all (includes destructive)");
     expect(ticked()).toEqual(["get_pr", "post_review", "delete_branch"]);
     expect(posts(sent, "/api/settings")).toHaveLength(2);
     await save();
