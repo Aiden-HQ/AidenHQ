@@ -208,6 +208,17 @@ function foreignImages(foreign: Record<string, unknown>): string[] {
   });
 }
 
+/** The UTC ISO week (`2026-W51`), the `SECURITY_REFRESH` release and app builds pass (core/launcher/appbuild.ts). The updater
+ *  compiles standalone, so it keeps this copy: a week's first image build re-runs each Dockerfile's distro security upgrade. */
+function securityRefresh(at: number): string {
+  const d = new Date(at);
+  const day = d.getUTCDay() || 7;
+  const thursday = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 4 - day));
+  const year = thursday.getUTCFullYear();
+  const week = Math.ceil(((thursday.getTime() - Date.UTC(year, 0, 1)) / 86_400_000 + 1) / 7);
+  return `${year}-W${String(week).padStart(2, "0")}`;
+}
+
 /**
  * Build `sha` on this host and write its manifest. `running` is the release the host runs (its updater digests are carried). This
  * host's slot names the running binary when it has the commit's updater sources, else the updater compiled from the commit
@@ -242,6 +253,7 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest, r
     const listed = join(src, INVENTORY);
     const inventory = ReleaseImages.parse(existsSync(listed) ? JSON.parse(readFileSync(listed, "utf8")) : bundledImages);
     const built: Record<string, string> = {};
+    const refresh = securityRefresh(Date.now());
     for (const img of inventory) {
       if (!existsSync(join(src, img.file))) {
         d.say(`${img.key}: ${img.file} is not in ${sha.slice(0, 12)}, the pinned image stays`);
@@ -250,7 +262,7 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest, r
       const tag = `${img.repo}:${name}`;
       d.say(`building ${img.key} (${img.file})`);
       const revision = img.key === "aidenhq" ? ["--label", `org.opencontainers.image.revision=${sha}`, "--build-arg", `REVISION=${sha}`] : [];
-      const code = await d.stream(["docker", "build", "--file", img.file, "--provenance=false", "--sbom=false", ...revision, "--tag", tag, img.ctx], src);
+      const code = await d.stream(["docker", "build", "--file", img.file, "--provenance=false", "--sbom=false", ...revision, "--build-arg", `SECURITY_REFRESH=${refresh}`, "--tag", tag, img.ctx], src);
       if (code !== 0) throw new Error(`building ${img.key} from ${img.file} failed (exit ${code})`);
       const id = (await d.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag])).out.trim();
       const ref = `${img.repo}@${id}`;

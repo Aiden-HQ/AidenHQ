@@ -2,7 +2,7 @@
 // commit built here into a release-format manifest runs the release's own phases, a host on a dev build is held from every automatic
 // update, and the next explicit release returns it to the line. GitHub, Docker and the systemd unit are fakes; the run's Host is the
 // fake world.ts one. State goes through the real file store, so a dev manifest round-trips through state.json.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -118,6 +118,7 @@ function fakeDocker(o: Docker = {}) {
   /** Every streamed step in order: an image's tag, or `compile`. */
   const steps: string[] = [];
   const stream = async (argv: string[], cwd = "") => {
+    calls.push(argv);
     if (argv[1] === "run") {
       // The updater compiled in the pinned Bun image, into the mounted source.
       compiled.push(argv);
@@ -225,6 +226,39 @@ test("a dev build runs the release's phases, holds the host from automatic updat
   expect(await w.store.read()).toMatchObject({ phase: "good", to: { release: RELEASE.release }, from: { release: devName(DEV_B) } });
   // Back on the line: nothing about dev builds is left in the retry record.
   expect(await w.store.retries()).toEqual({});
+});
+
+test("every image build of a dev build carries the run's UTC ISO week as SECURITY_REFRESH", async () => {
+  const refreshOf = (argv: string[]) => {
+    const at = argv.findIndex((a) => a.startsWith("SECURITY_REFRESH="));
+    return at > 0 && argv[at - 1] === "--build-arg" ? argv[at] : undefined;
+  };
+  try {
+    setSystemTime(new Date("2026-12-31T12:00:00Z")); // ISO week 2026-W53, past the calendar year end
+    const w = world(ON_PREVIOUS);
+    // The week is read once for the run: every image of the build shares it even if the clock crosses into the next week mid-build.
+    let crossed = false;
+    const build = w.docker.stream;
+    w.docker.stream = async (argv, cwd) => {
+      const code = await build(argv, cwd);
+      if (!crossed && argv[1] === "build") (crossed = true), setSystemTime(new Date("2027-01-04T00:00:00Z"));
+      return code;
+    };
+    expect((await w.run("--build", DEV_A)).code).toBe(0);
+    const builds = w.docker.calls.filter((c) => c[1] === "build");
+    expect(builds.map(refreshOf)).toEqual(["SECURITY_REFRESH=2026-W53", "SECURITY_REFRESH=2026-W53"]);
+    // The aidenhq image keeps its revision label and build arg alongside the refresh.
+    expect(builds[0]).toContain(`org.opencontainers.image.revision=${DEV_A}`);
+    expect(builds[0]).toContain(`REVISION=${DEV_A}`);
+    expect(builds[1]).not.toContain(`REVISION=${DEV_A}`);
+    // The next ISO week builds with its own value.
+    setSystemTime(new Date("2027-01-04T00:00:00Z")); // ISO week 2027-W01, the new year's first week
+    const n = world(ON_PREVIOUS);
+    expect((await n.run("--build", DEV_A)).code).toBe(0);
+    expect(n.docker.calls.filter((c) => c[1] === "build").map(refreshOf)).toEqual(["SECURITY_REFRESH=2027-W01", "SECURITY_REFRESH=2027-W01"]);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("a dev build whose commit changes the updater's source compiles that updater, installs it by the self-update, and completes", async () => {
