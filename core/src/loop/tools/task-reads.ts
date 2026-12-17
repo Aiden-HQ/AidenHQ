@@ -6,7 +6,7 @@ import { cap, head, stripHidden } from "../fence.ts";
 import { error, ok, type Handlers, LIST_MAX } from "../core-kit.ts";
 import { LIST_LIMIT_MAX } from "../../tool-rows/index.ts";
 import { CLOSED_TASK, OPEN_TASK, OWNER_AUTHOR_SQL } from "../../kinds/index.ts";
-import { BUCKETS, taskBucketSql } from "../../work/index.ts";
+import { BUCKETS, PRIORITIES, taskBucketSql } from "../../work/index.ts";
 
 // Reading tasks: the team, the task list, one task with its comments and runs, a run's logs and a search. Each read is the
 // call's journaled step, so a replay sees the same answer.
@@ -14,13 +14,18 @@ import { BUCKETS, taskBucketSql } from "../../work/index.ts";
 // `task_list`: the list holds `limit` tasks (default 100, at most 200), read in pages of about 4,000 characters, whole tasks; with `all: true`, `limit` caps each page and the cursor continues to the end.
 const LIST_DEFAULT = 100;
 const LIST_PAGE_CHARS = 4_000;
+const LIST_BODY_MAX = 6_000;
 const BucketRow = z.enum(BUCKETS);
-const TaskMetaRow = z.object({ bucket: BucketRow.nullable(), assignee: z.string(), filer: z.string(), created_at: z.date() });
+const TaskMetaRow = z.object({ bucket: BucketRow.nullable(), assignee: z.string(), filer: z.string(), created_at: z.date(), priority: z.enum(PRIORITIES) });
 const taskMeta = (r: { bucket: string | null; assignee: string; filer: string; created: string }) =>
   `bucket=${r.bucket ?? "none"} assignee=${r.assignee} filer=${r.filer} created=${r.created}`;
+const descriptionLine = (body: string | null) => {
+  const one = body ? stripHidden(body).replace(/\s+/g, " ").trim() : "";
+  return one ? cap(one, LIST_BODY_MAX) : "";
+};
 const ASSIGNEE_SQL = (agent: string) => `case when t.assignee_user_id is not null then 'owner' else coalesce(${agent}.key, 'none') end`;
 const FILER_SQL = (agent: string) => `case when t.filed_by is not null then t.filed_by when ${OWNER_AUTHOR_SQL("t.created_by")} then 'owner' when t.created_by->>'kind' = 'agent' then coalesce(${agent}.key, 'agent') when t.created_by->>'kind' = 'system' then 'system' when t.created_by->>'kind' = 'schedule' then 'schedule' else coalesce(nullif(t.created_by->>'kind', ''), 'unknown') end`;
-const ListRow = TaskMetaRow.extend({ number: z.coerce.number(), title: z.string(), status: z.string(), due_at: z.date().nullable() });
+const ListRow = TaskMetaRow.extend({ number: z.coerce.number(), title: z.string(), status: z.string(), body: z.string().nullable(), due_at: z.date().nullable() });
 // `task_get`'s runs: the latest few, newest first, each one line (a run's reason cut short).
 const TASK_RUNS = 5;
 const RunRow = z.object({ id: z.string(), started_at: z.date(), ended_at: z.date().nullable(), state: z.string(), why: z.string().nullable(), key: z.string() });
@@ -77,10 +82,11 @@ export const TASK_READS = {
     if (left < 1 || left > LIST_LIMIT_MAX) return error("bad_cursor", "cursor is not one from a task_list `more` note: pass it back unchanged, or leave it out to read the list from its top");
     const zone = zoneOr(e.facts().timezone);
     const today = dayIn(zone, e.now());
+    const details = p.details === true;
     const rows = await read(async (tx) => {
       const due = p.due === true;
       const { rows } = await tx.query(
-        `select t.number, t.title, t.status, t.created_at, ${taskBucketSql("t", "$10")} as bucket, ${ASSIGNEE_SQL("aa")} as assignee, ${FILER_SQL("ca")} as filer,
+        `select t.number, t.title, t.status, t.body, t.priority, t.created_at, ${taskBucketSql("t", "$10")} as bucket, ${ASSIGNEE_SQL("aa")} as assignee, ${FILER_SQL("ca")} as filer,
            least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at
          from core.tasks t
          left join core.agents aa on aa.workspace_id = t.workspace_id and aa.id = t.assignee_agent_id
@@ -98,14 +104,17 @@ export const TASK_READS = {
       );
       return rows.map((raw) => {
         const r = ListRow.parse(raw);
-        return { number: r.number, title: r.title, status: r.status, bucket: r.bucket, assignee: r.assignee, filer: r.filer, created: dayIn(zone, r.created_at), due: r.due_at ? r.due_at.toISOString() : null };
+        return {
+          number: r.number, title: r.title, status: r.status, bucket: r.bucket, assignee: r.assignee, filer: r.filer, created: dayIn(zone, r.created_at),
+          due: r.due_at ? r.due_at.toISOString() : null, priority: r.priority, description: details ? descriptionLine(r.body) : "",
+        };
       });
     });
     const inList = rows.slice(0, left);
     const page: string[] = [];
     let size = 0;
     for (const r of inList) {
-      const line = `#${r.number} [${r.status}] ${taskMeta(r)}${r.due ? ` due ${r.due}` : ""} ${r.title}`;
+      const line = `#${r.number} [${r.status}] ${taskMeta(r)}${r.due ? ` due ${r.due}` : ""}${details ? ` priority=${r.priority}` : ""} ${r.title}${r.description ? ` — ${r.description}` : ""}`;
       size += line.length + 1;
       if (page.length && size > LIST_PAGE_CHARS) break;
       page.push(line);
@@ -130,7 +139,7 @@ export const TASK_READS = {
     const today = dayIn(zone, e.now());
     const out = await read(async (tx) => {
       const { rows } = await tx.query(
-        `select t.id, t.number, t.title, t.body, t.status, t.created_at, ${taskBucketSql("t", "$4")} as bucket, ${ASSIGNEE_SQL("aa")} as assignee, ${FILER_SQL("ca")} as filer, t.owner_decision,
+        `select t.id, t.number, t.title, t.body, t.status, t.created_at, t.priority, ${taskBucketSql("t", "$4")} as bucket, ${ASSIGNEE_SQL("aa")} as assignee, ${FILER_SQL("ca")} as filer, t.owner_decision,
            exists (select 1 from core.agents m where m.workspace_id = t.workspace_id and m.settler and m.enabled and m.reports_to = t.assignee_agent_id) as owner_decision_route,
            t.assignee_agent_id::text as assignee_id, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
            array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
@@ -147,7 +156,7 @@ export const TASK_READS = {
       );
       if (!rows[0]) return null;
       const metaRow = TaskMetaRow.parse(rows[0]);
-      const meta = taskMeta({ bucket: metaRow.bucket, assignee: metaRow.assignee, filer: metaRow.filer, created: dayIn(zone, metaRow.created_at) });
+      const meta = `${taskMeta({ bucket: metaRow.bucket, assignee: metaRow.assignee, filer: metaRow.filer, created: dayIn(zone, metaRow.created_at) })} priority=${metaRow.priority}`;
       // Newest first, as the reply budget keeps the newest; `since`/`after` read forward instead, in (at, id) order, so a page
       // boundary between comments of one instant neither skips nor repeats one.
       const forward = p.since !== undefined || p.after !== undefined;

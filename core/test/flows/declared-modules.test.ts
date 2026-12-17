@@ -137,6 +137,7 @@ test("the owner-task recipes drain every Board bucket and start unpaused", async
     expect([r, body.includes("`bucket`")]).toEqual([r, true]);
     for (const bucket of ["triage", "today", "tomorrow", "later", "backlog"]) expect([r, bucket, body.includes(`\`${bucket}\``)]).toEqual([r, bucket, true]);
     expect([r, body.includes("`all: true`")]).toEqual([r, true]);
+    expect([r, body.includes("`details: true`")]).toEqual([r, true]);
     expect([r, body.includes("`cursor`")]).toEqual([r, true]);
     expect([r, /\battention\s*:/.test(body)]).toEqual([r, false]);
   }
