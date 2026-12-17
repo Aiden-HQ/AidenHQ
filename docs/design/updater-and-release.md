@@ -42,7 +42,9 @@ The release image, the updater, how module services are placed, and what the ker
   comment). A retryable `spend_limit` refusal (including a pre-code refusal that named the cap in its text) or `unknown` delivery
   clears the pass claim: the first retry is due on the next minute tick, and repeated failures back off to an hour in
   `mod_github.upgrade_problems`. A migration clears claims a pre-code spend-limit refusal left set, unless a later delivery
-  already filed the fingerprint. A problem whose latest outcome is
+  already filed the fingerprint; it fails rather than skipping when the migrating role cannot update the module table, since
+  the same `DATABASE_URL` owner login provisions the module schema (`create schema ... authorization` needs superuser), so a
+  denied update is a misconfigured install and must not be recorded as applied. A problem whose latest outcome is
   terminal or absent after 5 minutes reaches the owner once, as an info notice holding a prefilled new-issue link on the
   repository the release came from and the actual cause from that outcome or the missing GitHub/module/repository precondition.
   Retry-pending problems stay out of that fallback and out of a held notice's rebuild while the GitHub module can still
