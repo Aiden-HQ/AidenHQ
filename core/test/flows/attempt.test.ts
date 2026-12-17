@@ -1122,6 +1122,9 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
   expect(Number((await beatRow()).uptime_ms)).toBe(5000);
   // The boot mark is the point: it is written when the process restarted (uptime dropped).
   expect(await bootsAfter(new Date(first.at))).toBeGreaterThanOrEqual(1);
+  // The gap since the last beat before the restart is recorded on the boot mark: the host may have slept through it.
+  const reboot = ((await beatRow()).events as { kind: string; at: string; ms?: number }[]).filter((e) => e.kind === "boot" && new Date(e.at) > new Date(first.at)).at(-1);
+  expect(reboot?.ms).toBe(2 * 60_000);
   expect(await count("suspend")).toBe(1);
   await sched.close();
   // A quick restart whose new process has a higher uptime than the old one: the new writers' open is what names the
@@ -1133,6 +1136,8 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
   const sched2 = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
   await sched2.pass();
   expect(await bootsAfter(new Date(first.at))).toBeGreaterThanOrEqual(2);
+  const quick = ((await beatRow()).events as { kind: string; at: string; ms?: number }[]).filter((e) => e.kind === "boot" && new Date(e.at) > new Date(first.at)).at(-1);
+  expect(quick?.ms).toBe(60_000);
   expect(await count("suspend")).toBe(1);
   await sched2.close();
   uptime.mockRestore();

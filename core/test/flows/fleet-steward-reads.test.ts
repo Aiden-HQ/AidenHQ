@@ -467,6 +467,11 @@ test("fleet_status feed_lag counts waiting on the delivery clock: writers open l
   await beat({ boot: new Date(now.getTime() + 5 * 60_000) });
   s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
   expect(s.feed_lag.items).toEqual([behindRow, oldRow(old)]);
+  // A clock set back left the heartbeat and a suspend mark after the read: the future mark must not hide the wait.
+  const ahead = new Date(now.getTime() + 5 * 60_000);
+  await beat({ at: ahead, boot: new Date(now.getTime() - 20 * 60_000), writers: new Date(now.getTime() - 20 * 60_000), suspends: [{ at: ahead, ms: 20 * 60_000 }] });
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([behindRow, oldRow(old)]);
   // Two host sleeps between arrival (15 minutes ago) and now leave 7 minutes of delivery uptime: quiet.
   const open = new Date(now.getTime() - 25 * 60_000);
   const sleeps = [{ at: new Date(now.getTime() - 12 * 60_000), ms: 3 * 60_000 }, { at: now, ms: 5 * 60_000 }];

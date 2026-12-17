@@ -11,7 +11,7 @@ import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { serialPass } from "../proc/index.ts";
-import { resumeWait } from "../work/index.ts";
+import { HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS, kernelHeartbeat, resumeWait } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { CheckSpec, KEPT_MAX } from "./check.ts";
 import type { Pause } from "./gateway.ts";
@@ -208,7 +208,6 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const begun = Date.parse(view.startedAt ?? "");
     if (!Number.isFinite(begun)) throw new Error(`the launcher gave no start time for ${r.id} generation ${r.gen}`);
     const key = `${r.id}:${r.gen}`;
-    const now = d.now().getTime();
     const had = judges.get(key) ?? { judge: stallJudge({ start: begun, windowMs: d.stallMs ?? WINDOW_MS }), after: 0 };
     judges.set(key, had);
     // The judge reads the generation's file to its end before it judges (a new judge, after a kernel restart too, from its first
@@ -220,7 +219,13 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       if (got.next === had.after) break;
       had.after = got.next;
     }
-    const why = had.judge.check(now);
+    const now = d.now().getTime();
+    const hb = await kernelHeartbeat(store.pool, r.workspace_id, new Date(now));
+    if (!hb) return;
+    // A host sleep the heartbeat has not recorded yet is not judged as idle: the scheduler's next beat writes its mark.
+    if (now - hb.at.getTime() - (process.uptime() * 1000 - hb.uptimeMs) > SUSPEND_GRACE_MS) return;
+    // A boot leaves the gap before it unobserved (a host sleep across a restart is recorded as a boot, not a suspend).
+    const why = had.judge.check(now, [...hb.suspends, ...hb.bootGaps], hb.at.getTime() - HEARTBEAT_KEEP_MS);
     if (!why) return;
     const stopped = await store.pool.query(
       `update core.sandboxes set stop_reason = 'progress', run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $3::text), updated_at = now()
