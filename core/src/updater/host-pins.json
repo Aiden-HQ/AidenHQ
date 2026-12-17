@@ -21,6 +21,7 @@
       "distro": "ubuntu",
       "apt": {
         "docker-ce": "5:29.10.2-1~ubuntu.24.04~noble",
+        "docker-ce-rootless-extras": "5:29.10.2-1~ubuntu.24.04~noble",
         "docker-ce-cli": "5:29.10.2-1~ubuntu.24.04~noble",
         "containerd.io": "2.4.3-1~ubuntu.24.04~noble",
         "docker-buildx-plugin": "0.39.1-1~ubuntu.24.04~noble",
@@ -43,6 +44,7 @@
       "distro": "ubuntu",
       "apt": {
         "docker-ce": "5:29.10.2-1~ubuntu.26.04~resolute",
+        "docker-ce-rootless-extras": "5:29.10.2-1~ubuntu.26.04~resolute",
         "docker-ce-cli": "5:29.10.2-1~ubuntu.26.04~resolute",
         "containerd.io": "2.4.3-1~ubuntu.26.04~resolute",
         "docker-buildx-plugin": "0.39.1-1~ubuntu.26.04~resolute",
@@ -65,6 +67,7 @@
       "distro": "debian",
       "apt": {
         "docker-ce": "5:29.10.2-1~debian.13~trixie",
+        "docker-ce-rootless-extras": "5:29.10.2-1~debian.13~trixie",
         "docker-ce-cli": "5:29.10.2-1~debian.13~trixie",
         "containerd.io": "2.4.3-1~debian.13~trixie",
         "docker-buildx-plugin": "0.39.1-1~debian.13~trixie",
