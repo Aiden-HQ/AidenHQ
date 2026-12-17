@@ -8,8 +8,7 @@ begin
   select workspace_id into ws from core.module_schemas where module = 'github' and schema = 'mod_github' order by workspace_id limit 1;
   if ws is null then return; end if;
   if not has_table_privilege(current_user, 'mod_github.upgrade_problems', 'update') then
-    raise notice 'skipping legacy upgrade-problem requeue: % cannot update mod_github.upgrade_problems', current_user;
-    return;
+    raise exception 'legacy upgrade-problem requeue: % cannot update mod_github.upgrade_problems', current_user;
   end if;
   execute $q$
     update mod_github.upgrade_problems g

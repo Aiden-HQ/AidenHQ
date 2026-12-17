@@ -1371,6 +1371,23 @@ test("the legacy spend-limit migration requeues only stuck claims without a late
   expect(await sent(unrelated)).toMatchObject({ sent: "pass-unrelated" });
 }, 90_000);
 
+test("the legacy spend-limit migration fails when the role cannot update the module table", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const w = g.h;
+  const sql = readFileSync(new URL("../../migrations/202612170230_requeue_legacy_upgrade_problems.sql", import.meta.url), "utf8");
+  await expect(
+    w.db.owner.tx(async (tx) => {
+      await tx.query("create role upgrade_requeue_probe nologin noinherit");
+      await tx.query("grant usage on schema core to upgrade_requeue_probe");
+      await tx.query("grant select on core.module_schemas to upgrade_requeue_probe");
+      await tx.query("grant usage on schema mod_github to upgrade_requeue_probe");
+      await tx.query("set local role upgrade_requeue_probe");
+      await tx.query(sql);
+    }),
+  ).rejects.toThrow("cannot update mod_github.upgrade_problems");
+}, 90_000);
+
 test("a held upgrade-problem notice is dropped at the digest when its problems were filed or cleared", async () => {
   let upgrade: ReturnType<typeof upgradeProblems> | undefined;
   const g = await githubWorld({
