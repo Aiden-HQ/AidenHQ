@@ -62,14 +62,22 @@ export async function problemsOwed(q: Query): Promise<boolean> {
 }
 
 const Outcome = z.object({
-  position: z.string().optional(), ref: z.string().optional(), connection: z.string().optional(), tool: z.string().optional(), outcome: z.string().optional(), code: z.string().optional(),
+  position: z.string().optional(), ref: z.string().optional(), connection: z.string().optional(), tool: z.string().optional(), outcome: z.string().optional(),
+  code: z.unknown().optional(), why: z.unknown().optional(),
 }).loose();
+
+// Before outcomes carried a code, a spend-limit refusal named the cap only in its text.
+const SPEND_LIMIT_WHY = "the install's spend limit is reached";
+const textOf = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 
 /** Retryable outcomes clear this pass's claim; a repeated failure backs off so the minute tick does not keep calling GitHub. */
 export async function onProblemOutcome(q: (sql: string, params?: unknown[]) => Promise<unknown>, body: unknown): Promise<void> {
   const o = Outcome.safeParse(body);
   if (!o.success || o.data.connection !== "github" || o.data.tool !== "github_product_issue" || o.data.ref === undefined || o.data.position === undefined) return;
-  const retryable = o.data.outcome === "unknown" || (o.data.outcome === "refused" && o.data.code === "spend_limit");
+  const code = textOf(o.data.code);
+  const retryable = o.data.outcome === "unknown" ||
+    (o.data.outcome === "refused" &&
+      (code === "spend_limit" || (code === undefined && textOf(o.data.why) === SPEND_LIMIT_WHY)));
   if (!retryable) return;
   // Only the problem this pass recorded: a late outcome never clears a later pass's claim.
   await q(

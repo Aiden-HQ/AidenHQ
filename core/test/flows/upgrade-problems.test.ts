@@ -1286,6 +1286,108 @@ const nextMorning = (w: HostWorld) => {
 };
 const upgradeNotices = (w: HostWorld) => w.q("select state, text from core.notices where workspace_id = $1 and source like 'core:notice:upgrade-problems:%' order by created_at", [w.ws]);
 
+test("a delivered outcome outranks a later legacy spend-limit refusal, and a legacy refusal alone stays retry-pending", async () => {
+  let upgrade: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({
+    upgradeReview: (x) => {
+      upgrade = upgradeProblems({ store: x.store, ws: x.ws, owner: ownerNotice(x.store, x.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: x.now });
+      return upgrade.revalidateNotice;
+    },
+  });
+  close = g.close;
+  const w = g.h;
+  const check = upgrade!;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  const next = "core-2026.12.10.1";
+  const fingerprint = "product-bug:upgrade-module-kit-legacy";
+  await opened(owner);
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [next]);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit-legacy', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws]);
+  await check.run(RELEASE, PRODUCT);
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(RELEASE, PRODUCT);
+  await holdToday(w);
+  await w.core.notices!.pass();
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["digest"]);
+  const noticeEvents = () => w.q("select body from events.log where kind = 'notice.owner' and body->>'subject' like 'upgrade-problems:%' order by position");
+  expect(await noticeEvents()).toHaveLength(1);
+  const outcome = (id: string, body: Record<string, unknown>) =>
+    w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: `outcome:${id}`, kind: "call.outcome", actor: { kind: "system" }, body: { position: "9999", ref: fingerprint, connection: "github", tool: "github_product_issue", ...body } }));
+  // The first row's delivered outcome predates the retry refusal; the later release's same-fingerprint row is recorded after it,
+  // so its only matching outcome is the pre-code spend-limit refusal.
+  await outcome("delivered", { outcome: "delivered" });
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(next, PRODUCT);
+  await outcome("legacy-limit", { outcome: "refused", why: "the install's spend limit is reached" });
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(next, PRODUCT);
+  expect(await noticeEvents()).toHaveLength(1);
+  const filedIn = async (scope: string) => (await owner("select filed from core.upgrade_problems where workspace_id = $1 and scope = $2 and fingerprint = $3", [w.ws, scope, fingerprint]))[0]?.filed;
+  expect(await filedIn(RELEASE)).toBe(false);
+  expect(await filedIn(next)).toBe(false);
+  nextMorning(w);
+  await w.core.notices!.pass();
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["duplicate"]);
+  expect(await w.q("select 1 from core.notices where workspace_id = $1 and kind = 'report'", [w.ws])).toHaveLength(0);
+  expect(await filedIn(RELEASE)).toBe(true);
+  expect(await filedIn(next)).toBe(false);
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(next, PRODUCT);
+  expect(await noticeEvents()).toHaveLength(1);
+}, 90_000);
+
+test("the legacy spend-limit migration requeues only stuck claims without a later delivery", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const w = g.h;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  const problem = async (fingerprint: string, sent: string) => {
+    const e = await w.core.store.tx((tx) => append(tx, w.ws, { source: "core", sourceId: `migration:${fingerprint}`, kind: "upgrade.problem", actor: { kind: "system" }, body: { fingerprint, module: "kit", title: "Upgrade: kit", text: "after updating", reproduction: "r", log: "l", product: PRODUCT } }));
+    if ("duplicate" in e) throw new Error("duplicate upgrade.problem");
+    await owner('insert into "mod_github".upgrade_problems (position, fingerprint, args, sent) values ($1, $2, $3, $4)', [String(e.position), fingerprint, "{}", sent]);
+  };
+  const outcome = (id: string, pass: string, ref: string, body: Record<string, unknown>) =>
+    w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: `migration-outcome:${id}`, kind: "call.outcome", actor: { kind: "system" }, body: { position: pass, ref, connection: "github", tool: "github_product_issue", ...body } }));
+  const stuck = "product-bug:upgrade-migration-stuck";
+  const delivered = "product-bug:upgrade-migration-delivered";
+  const coded = "product-bug:upgrade-migration-coded";
+  const unrelated = "product-bug:upgrade-migration-unrelated";
+  await problem(stuck, "pass-stuck");
+  await problem(delivered, "pass-delivered");
+  await problem(coded, "pass-coded");
+  await problem(unrelated, "pass-unrelated");
+  await outcome("stuck", "pass-stuck", stuck, { outcome: "refused", why: "the install's spend limit is reached" });
+  await outcome("delivered-legacy", "pass-delivered", delivered, { outcome: "refused", why: "the install's spend limit is reached" });
+  await outcome("delivered-ok", "other-pass", delivered, { outcome: "delivered" });
+  await outcome("coded", "pass-coded", coded, { outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached" });
+  await outcome("unrelated", "pass-unrelated", unrelated, { outcome: "refused", why: "nope" });
+  const sql = readFileSync(new URL("../../migrations/202612170230_requeue_legacy_upgrade_problems.sql", import.meta.url), "utf8");
+  await w.db.owner.pool.query(sql);
+  await w.db.owner.pool.query(sql);
+  const sent = async (fingerprint: string) => (await owner('select sent, retry_at <= now() as due from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint]))[0];
+  expect(await sent(stuck)).toEqual({ sent: null, due: true });
+  expect(await sent(delivered)).toMatchObject({ sent: "pass-delivered" });
+  expect(await sent(coded)).toMatchObject({ sent: "pass-coded" });
+  expect(await sent(unrelated)).toMatchObject({ sent: "pass-unrelated" });
+}, 90_000);
+
+test("the legacy spend-limit migration fails when the role cannot update the module table", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const w = g.h;
+  const sql = readFileSync(new URL("../../migrations/202612170230_requeue_legacy_upgrade_problems.sql", import.meta.url), "utf8");
+  await expect(
+    w.db.owner.tx(async (tx) => {
+      await tx.query("create role upgrade_requeue_probe nologin noinherit");
+      await tx.query("grant usage on schema core to upgrade_requeue_probe");
+      await tx.query("grant select on core.module_schemas to upgrade_requeue_probe");
+      await tx.query("grant usage on schema mod_github to upgrade_requeue_probe");
+      await tx.query("set local role upgrade_requeue_probe");
+      await tx.query(sql);
+    }),
+  ).rejects.toThrow("cannot update mod_github.upgrade_problems");
+}, 90_000);
+
 test("a held upgrade-problem notice is dropped at the digest when its problems were filed or cleared", async () => {
   let upgrade: ReturnType<typeof upgradeProblems> | undefined;
   const g = await githubWorld({

@@ -428,6 +428,20 @@ test("a spend-limit refusal retries on the next tick, then backs off until due",
   expect(await tick("9108")).toContainEqual({ position: "9108", kind: "emit", event: "github.due", body: {} });
 }, 60_000);
 
+test("a legacy spend-limit refusal without a code also clears the claim", async () => {
+  g = await pool("bare");
+  const w = g;
+  const fingerprint = "product-bug:upgrade-spend-legacy";
+  const row = async () => (await w.h.db.owner.pool.query('select sent, tries, retry_at <= now() as due from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows[0];
+  const outcome = (position: string, pass: string, body: Record<string, unknown>) =>
+    deliver(w, [{ position, kind: "call.outcome", body: { position: pass, ref: fingerprint, connection: "github", tool: "github_product_issue", ...body } }]);
+  await w.h.db.owner.pool.query('insert into "mod_github".upgrade_problems (position, fingerprint, args, sent) values ($1, $2, $3, $4)', ["9001", fingerprint, "{}", "9002"]);
+  await outcome("9100", "9002", { outcome: "refused", why: "nope" });
+  expect(await row()).toMatchObject({ sent: "9002", tries: 0 });
+  await outcome("9101", "9002", { outcome: "refused", why: "the install's spend limit is reached" });
+  expect(await row()).toMatchObject({ sent: null, tries: 1, due: true });
+}, 60_000);
+
 test("two problems with the same fingerprint are claimed one pass at a time", async () => {
   g = await pool("bare");
   const w = g;

@@ -39,8 +39,12 @@ The release image, the updater, how module services are placed, and what the ker
   code, so the owner is told (one info notice naming it and its Modules page, where its loader text stays), never filed. A
   local or third-party agent or routine is counted, never named. The github module files it on the repository the release came from
   (`github_product_issue` with `upstream`, whatever `github_product_repo` names) as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
-  comment). A retryable `spend_limit` refusal or `unknown` delivery clears the pass claim: the first retry is due on the next
-  minute tick, and repeated failures back off to an hour in `mod_github.upgrade_problems`. A problem whose latest outcome is
+  comment). A retryable `spend_limit` refusal (including a pre-code refusal that named the cap in its text) or `unknown` delivery
+  clears the pass claim: the first retry is due on the next minute tick, and repeated failures back off to an hour in
+  `mod_github.upgrade_problems`. A migration clears claims a pre-code spend-limit refusal left set, unless a later delivery
+  already filed the fingerprint; it fails rather than skipping when the migrating role cannot update the module table, since
+  the same `DATABASE_URL` owner login provisions the module schema (`create schema ... authorization` needs superuser), so a
+  denied update is a misconfigured install and must not be recorded as applied. A problem whose latest outcome is
   terminal or absent after 5 minutes reaches the owner once, as an info notice holding a prefilled new-issue link on the
   repository the release came from and the actual cause from that outcome or the missing GitHub/module/repository precondition.
   Retry-pending problems stay out of that fallback and out of a held notice's rebuild while the GitHub module can still
