@@ -143,7 +143,8 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
  * Writes one verdict over `ids` in the caller's transaction. The lock is its own statement, so the update sees a scan that
  * committed before it took the lock; an `evidence` version read by the caller is checked under that same lock, so a scan
  * that changed a row first refuses the whole call. `zerowire` is the highest briefing version the caller read for each
- * finding: a matching briefing ingested after that finding's read is new evidence, so the same lock refuses the whole call
+ * finding: a supplied nonzero version must be the seq of a briefing matching that finding, and a matching briefing
+ * ingested in the 30-day window after that finding's read is new evidence, so the same lock refuses the whole call
  * rather than recording a verdict that never saw it. `verdict_at` is the transaction's start (`now()`), the moment the caller began the verdict; a scan that
  * committed after that start left a later `changed_at`, and `greatest` keeps it rather than dating the change back to the
  * verdict, so the row stays in the sweep and a later verdict judges it. Rows whose verdict, judged snapshot and evidence
@@ -202,14 +203,28 @@ export async function writeVerdict(query: HostApi["db"]["query"], ids: string[],
     writing = ids.filter((id) => !stale.has(id));
   }
   if (zerowire && writing.length) {
+    // Validate only rows being written: a satisfied stale row's briefing version may already have been replaced.
+    const mismatched = (await query(
+      `select v.finding_id, v.seen from unnest($1::text[], $2::text[]) as v(finding_id, seen)
+         left join findings f on f.finding_id = v.finding_id
+       where v.seen::bigint <> 0 and not exists (
+         select 1 from zerowire z where z.seq = v.seen::bigint
+           and (f.vuln_id = any(z.cves) or f.aliases && z.cves))
+       order by v.finding_id`,
+      [writing, writing.map((id) => zerowire.get(id) ?? "0")],
+    )).rows;
+    if (mismatched.length) {
+      const bad = mismatched.map((r) => `${String(r.finding_id)} (zerowire_seq ${String(r.seen)})`).join(", ");
+      throw new Refused(`the supplied zerowire_seq for ${bad} does not match a Zero Wire briefing for that finding; nothing was written: re-read src_security.zerowire and record the verdict again`);
+    }
     const briefings = (await query(
-      `select distinct v.finding_id, z.guid from unnest($1::text[], $2::text[]) as v(finding_id, seen)
+      `select distinct v.finding_id, v.seen, z.guid from unnest($1::text[], $2::text[]) as v(finding_id, seen)
          join findings f on f.finding_id = v.finding_id
          join zerowire z on (f.vuln_id = any(z.cves) or f.aliases && z.cves)
        where z.seq > v.seen::bigint and z.ingested_at >= now() - interval '30 days'`,
       [writing, writing.map((id) => zerowire.get(id) ?? "0")],
     )).rows;
-    if (briefings.length) throw new Refused(`a Zero Wire briefing ${briefings.map((r) => `${String(r.guid)} for ${String(r.finding_id)}`).join(", ")} was ingested since it was read; nothing was written: re-read src_security.zerowire and record the verdict again`);
+    if (briefings.length) throw new Refused(`a Zero Wire briefing ${briefings.map((r) => `${String(r.guid)} for ${String(r.finding_id)} (zerowire_seq ${String(r.seen)})`).join(", ")} is newer than the supplied zerowire_seq; nothing was written: re-read src_security.zerowire and record the verdict again`);
   }
   if (!writing.length) return;
   await query(
