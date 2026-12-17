@@ -229,7 +229,7 @@ function kernelStart(now: Date): Date {
 /**
  * Writes the kernel's heartbeat row: one per workspace at most a minute apart (`unconditional` writes at kernel start
  * regardless), with `boot` and `uptime_ms` for suspend/restart evidence, `writers_at` for the delivery uptime clock's
- * start, and a day of `events` for gaps and waits read late.
+ * start, and a day of `events` (suspends and the unobserved gap before a boot) for gaps and waits read late.
  */
 async function writeKernelHeartbeat(store: Store, now: Date, boot: Date, writersAt: Date, o: { unconditional?: boolean } = {}): Promise<void> {
   const uptime = Math.round(process.uptime() * 1000);
@@ -240,7 +240,10 @@ async function writeKernelHeartbeat(store: Store, now: Date, boot: Date, writers
      on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, writers_at = excluded.writers_at,
        events = (
          with kept as (select e from jsonb_array_elements(core.kernel_heartbeat.events) e where (e->>'at')::timestamptz > excluded.at - make_interval(secs => ${HEARTBEAT_KEEP_MS / 1000})),
-              added as (select jsonb_build_object('at', excluded.at, 'kind', 'boot') as e
+              added as (select jsonb_build_object('at', excluded.at, 'kind', 'boot',
+                           -- The gap since the previous beat is unobserved: a host sleep across a restart is recorded as
+                           -- a boot, not a suspend, so the watchdog must not count it as idle.
+                           'ms', greatest(0::bigint, round(extract(epoch from (excluded.at - core.kernel_heartbeat.at)) * 1000)::bigint)) as e
                         -- A restart is the one thing that sends the monotonic clock back down or starts a new writers
                         -- session: process.uptime() is CLOCK_MONOTONIC and does not move while the host sleeps.
                         where excluded.uptime_ms < core.kernel_heartbeat.uptime_ms

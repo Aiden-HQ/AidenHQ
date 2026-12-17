@@ -224,7 +224,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     if (!hb) return;
     // A host sleep the heartbeat has not recorded yet is not judged as idle: the scheduler's next beat writes its mark.
     if (now - hb.at.getTime() - (process.uptime() * 1000 - hb.uptimeMs) > SUSPEND_GRACE_MS) return;
-    const why = had.judge.check(now, hb.suspends, hb.at.getTime() - HEARTBEAT_KEEP_MS);
+    // A boot leaves the gap before it unobserved (a host sleep across a restart is recorded as a boot, not a suspend).
+    const why = had.judge.check(now, [...hb.suspends, ...hb.bootGaps], hb.at.getTime() - HEARTBEAT_KEEP_MS);
     if (!why) return;
     const stopped = await store.pool.query(
       `update core.sandboxes set stop_reason = 'progress', run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $3::text), updated_at = now()

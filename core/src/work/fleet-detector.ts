@@ -4,7 +4,7 @@ import { WorkspaceId, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
 import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
 import { Selector } from "@aidenhq/core-sdk";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
-import { kernelHeartbeat, suspendedMs, type Suspend } from "./heartbeat.ts";
+import { gapMs, kernelHeartbeat, type Gap } from "./heartbeat.ts";
 
 // The Fleet Steward detector's rules that no core mechanism owns, read from
 // the core's own rows at each `fleet_status`. Each list holds at most LIMIT rows (`more` when cut)
@@ -231,7 +231,7 @@ type KernelClock = {
   /** When the delivery clock started: the writers' opening time, else the boot an older kernel recorded. */
   start: Date;
   /** Host sleeps detected by the heartbeat, each ending at the beat that saw it. */
-  suspends: Suspend[];
+  suspends: Gap[];
 };
 
 /** The kernel's delivery clock from its heartbeat, or null when there is none or it starts after `now` (no time to measure). */
@@ -240,7 +240,8 @@ async function deliveryClock(tx: Tx, ws: string, now: Date): Promise<KernelClock
   if (!hb) return null;
   const start = hb.writersAt ?? hb.boot;
   if (start > now) return null;
-  return { start, suspends: hb.suspends };
+  // A clock set back can leave suspend marks after `now`; they are not evidence for delivery and would hide its lag.
+  return { start, suspends: hb.suspends.filter((s) => s.at.getTime() <= now.getTime()) };
 }
 
 /**
@@ -249,7 +250,7 @@ async function deliveryClock(tx: Tx, ws: string, now: Date): Promise<KernelClock
  */
 function deliveryWait(clock: KernelClock, since: Date, now: Date): { elapsed: number; since: Date } {
   const from = Math.max(since.getTime(), clock.start.getTime());
-  const elapsed = Math.max(0, now.getTime() - from - suspendedMs(clock.suspends, from, now.getTime()));
+  const elapsed = Math.max(0, now.getTime() - from - gapMs(clock.suspends, from, now.getTime()));
   return { elapsed, since: new Date(now.getTime() - elapsed) };
 }
 

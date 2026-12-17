@@ -365,7 +365,7 @@ type Running = Awaited<ReturnType<typeof runningBox>>;
 // The watchdog over (progress signal, elapsed): a box whose generation began `ageMin` ago, the progress lines it wrote
 // (ms ago, text, kind), a host sleep the heartbeat recorded (ending `agoMs` ago, default now), and how it ends: stopped
 // for no progress with `stalled`, or never stopped.
-const watched: { title: string; ageMin: number; stallMs?: number; suspend?: { ms: number; agoMs?: number }; unrecordedMs?: number; noHeartbeat?: true; futureBeatMs?: number; stoppedBefore?: number; facts?: [number, string, Kind?][]; ownerStop?: true; stop: "progress" | "stopped" | null; stalled?: string; then?: (r: Running) => Promise<void> }[] = [
+const watched: { title: string; ageMin: number; stallMs?: number; suspend?: { ms: number; agoMs?: number }; boot?: { agoMs: number; gapMs: number }; unrecordedMs?: number; noHeartbeat?: true; futureBeatMs?: number; stoppedBefore?: number; facts?: [number, string, Kind?][]; ownerStop?: true; stop: "progress" | "stopped" | null; stalled?: string; then?: (r: Running) => Promise<void> }[] = [
   {
     // The generation began 3 min ago: the last finished work 2 min ago, then only the runner's own words and a command that
     // started and never finished. The item's box before this one was stopped for no progress too: a second stop in a row parks,
@@ -426,6 +426,23 @@ const watched: { title: string; ageMin: number; stallMs?: number; suspend?: { ms
     stalled: "no progress for 35 min; last activity: none",
   },
   {
+    // The kernel restarted after a host sleep: the 40 min gap is recorded as a boot, not a suspend, and is not idle.
+    title: "a kernel restart across a host sleep leaves the unobserved gap out of the no-progress window",
+    ageMin: 45,
+    stallMs: 35 * 60_000,
+    boot: { agoMs: 60_000, gapMs: 40 * 60_000 },
+    stop: null,
+  },
+  {
+    // 90 min of wall idle with a 40 min boot gap leaves 50 active minutes past the 35 min window.
+    title: "genuine active idle across a kernel restart still stops the box once past the window",
+    ageMin: 90,
+    stallMs: 35 * 60_000,
+    boot: { agoMs: 60_000, gapMs: 40 * 60_000 },
+    stop: "progress",
+    stalled: "no progress for 35 min; last activity: none",
+  },
+  {
     // The sleep ended a minute before the last progress: it cannot extend a window that started after it.
     title: "a host suspend before the last progress does not extend the no-progress window",
     ageMin: 90,
@@ -479,6 +496,15 @@ for (const row of watched) {
          values ($1, now(), now() - interval '1 hour', 0, jsonb_build_array(jsonb_build_object('at', $2::timestamptz, 'kind', 'suspend', 'ms', $3::bigint)), now() - interval '1 hour')
          on conflict (workspace_id) do update set events = core.kernel_heartbeat.events || excluded.events`,
         [r.l.ws, at, row.suspend.ms],
+      );
+    }
+    if (row.boot) {
+      const at = new Date(Date.now() - row.boot.agoMs);
+      await r.l.q(
+        `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at)
+         values ($1, now(), $2, 0, jsonb_build_array(jsonb_build_object('at', $2::timestamptz, 'kind', 'boot', 'ms', $3::bigint)), $2)
+         on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events, writers_at = excluded.writers_at`,
+        [r.l.ws, at, row.boot.gapMs],
       );
     }
     if (row.unrecordedMs) {
