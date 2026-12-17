@@ -1,7 +1,7 @@
 # Build the React app with the locked dev tooling on the node base, then run only server.mjs, the modules it imports, the
 # migrations and dist/ on Debian sid, with the production dependencies alone (pg, for src/server/db.ts). Node and npm reach that stage
 # from the node base's /usr/local, as in services/computer/image.
-FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
+FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
@@ -9,8 +9,8 @@ RUN bun install --frozen-lockfile --ignore-scripts
 COPY . .
 RUN bun run build && rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts --production
 
-FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS node
-# Node 24.23.0 ships npm 11.21.3, whose bundled undici 6.29.1 and brace-expansion 5.0.12
+FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node
+# Node 24.24.0 ships npm 11.21.3, whose bundled undici 6.29.1 and brace-expansion 5.0.12
 # carry the fixes for those advisories at the paths the scanner reads. The app's
 # one-off commands run as `npm run <script>` in this image, so npm stays. It never installs here, so its bundled tar 7.5.22
 # (19 advisories, fixed only in tar 8, which npm 11 cannot load) is deleted; `npm run` does not load it.
