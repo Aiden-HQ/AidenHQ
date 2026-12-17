@@ -76,6 +76,8 @@ const IMAGE = AppSpec.shape.image;
 const Listed = z.object({
   title: z.string().optional(),
   description: z.string().optional(),
+  repo: z.string().optional(),
+  own_repo: z.string().optional(),
   sources: z.array(z.string()).optional(),
   calls: z.record(z.string(), z.array(z.string())).optional(),
   actions: z.array(z.object({ name: z.string(), does: z.string(), inputs: z.array(z.string()).optional() })).optional(),
@@ -303,6 +305,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const apps = shown.map((r) => {
       const decl = Listed.safeParse(r.decl);
       const x = decl.success ? decl.data : {};
+      const repo = x.own_repo ?? x.repo;
       const url = urls?.get(String(r.name));
       const may = mayAct(call, who, { name: String(r.name), owner: String(r.owner) });
       return {
@@ -311,6 +314,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
         ...(may ? { owner: String(r.owner) } : {}),
         title: x.title ?? String(r.name),
         description: x.description ?? "",
+        ...(repo ? { repo } : {}),
         ...(may && x.sources?.length ? { sources: x.sources } : {}),
         ...(may && x.calls && Object.keys(x.calls).length ? { calls: x.calls } : {}),
         ...(may && x.actions?.length ? { actions: x.actions } : {}),

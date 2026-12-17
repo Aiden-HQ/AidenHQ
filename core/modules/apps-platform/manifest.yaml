@@ -120,7 +120,7 @@ agents:
       # The plan page and its review comments (skill `new-app`, step 2), when Primer is connected.
       primer?: [primer_whoami, primer_resolve_url, primer_get_document, primer_get_version_content, primer_list_versions, primer_get_comments, primer_get_document_comments, primer_list_documents, primer_find_document, primer_get_doc, primer_create_document, primer_add_version, primer_reply_to_thread]
       # The module's own pull request preview notes are made as this agent: the feed's events (the github source's read) and the note.
-      github?: [github_issue_read, pr_note_put, github_wait]
+      github?: [github_issue_read, github_search_issues, pr_note_put, github_wait]
     teammate:
       job: App builder
       sample: Hiring pipeline board, fed by recruiter emails.
