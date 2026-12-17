@@ -170,13 +170,17 @@ export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
   // With its CPU and memory now.
   const raw = await ctx.host("apps.status", { name, stats: true });
   const now = statusOf(raw);
+  // Its repository comes from the declaration, not the running generation, so it answers while the app is pending.
+  const list = await ctx.host("apps.list", {});
+  const row = isMap(list) && Array.isArray(list.apps) ? list.apps.find((a) => isMap(a) && a.name === name) : undefined;
+  const repo = isMap(row) && typeof row.repo === "string" ? row.repo : undefined;
   if (now && isMap(raw) && isMap(raw.stats)) Object.assign(now, { stats: { cpu_pct: num(raw.stats.cpu_pct), mem_bytes: num(raw.stats.mem_bytes), mem_limit_bytes: num(raw.stats.mem_limit_bytes) } });
   // A multi-service app's services one by one.
   if (now && isMap(raw) && Array.isArray(raw.services)) Object.assign(now, { services: raw.services });
   const live = await ctx.host("apps.previews", {});
   const previews = (isMap(live) && Array.isArray(live.previews) ? live.previews : []).flatMap((p) => (isMap(p) && p.app === name ? [{ pr: p.pr, sha: p.sha, state: p.state, ...(p.url ? { url: p.url } : {}), ...(p.reason ? { reason: p.reason } : {}) }] : []));
   const deploys = await history(ctx, name);
-  return { name, status: now, deploys, ...(deploys.length === 0 ? { pending_first_deploy: true } : {}), ...(previews.length ? { previews } : {}) };
+  return { name, ...(repo ? { repo } : {}), status: now, deploys, ...(deploys.length === 0 ? { pending_first_deploy: true } : {}), ...(previews.length ? { previews } : {}) };
 }
 
 // One service's newest lines, or every service's (`service`, `tail` 1-1000).

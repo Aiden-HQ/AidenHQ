@@ -67,6 +67,39 @@ test("an app declared by a local module deploys with the spec the kernel assembl
   expect(await a.host.apps.caller(undefined, before ?? "")).toBeUndefined();
 }, 60_000);
 
+test("app_list and app_status expose each app's declared repository, before and after it has a generation", async () => {
+  const a = await runWorld();
+  // dash declares own_repo, which wins over a repo it also declares; pad declares repo only and has no generation yet.
+  await a.q(`update core.apps set decl = decl || '{"repo": "example-org/dash-repo"}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  await a.q(`update core.apps set decl = decl || '{"repo": "example-org/pad"}'::jsonb where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  const listed = await a.read("app_list", {});
+  if (!Array.isArray(listed)) throw new Error("no list");
+  expect(listed).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "dash", repo: "example-org/dash", status: null }),
+    expect.objectContaining({ name: "pad", repo: "example-org/pad", status: null }),
+  ]));
+  expect(await a.read("app_status", { name: "dash" })).toMatchObject({ name: "dash", repo: "example-org/dash", status: null, pending_first_deploy: true });
+  expect(await a.read("app_status", { name: "pad" })).toMatchObject({ name: "pad", repo: "example-org/pad", status: null, pending_first_deploy: true });
+  // Once deployed, the status keeps its shape beside the repo.
+  await a.write("app_deploy", { name: "dash" });
+  expect(await a.read("app_status", { name: "dash" })).toMatchObject({
+    name: "dash",
+    repo: "example-org/dash",
+    status: { gen: 1, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false },
+  });
+  // An app with no declared repository has no repo.
+  await a.q(`update core.apps set decl = decl - 'repo' where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  expect(await a.read("app_status", { name: "pad" })).not.toHaveProperty("repo");
+  const without = await a.read("app_list", {});
+  if (!Array.isArray(without)) throw new Error("no list");
+  const pad = without.find((r: { name?: string }) => r.name === "pad");
+  if (!pad) throw new Error("pad is not listed");
+  expect(pad).not.toHaveProperty("repo");
+  // A declaration whose health url apps.facts rejects (https) still answers app_status with its repo and status.
+  await a.q(`update core.apps set decl = decl || '{"health": {"url": "https://app:8080/health"}}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  expect(await a.read("app_status", { name: "dash" })).toMatchObject({ name: "dash", repo: "example-org/dash", status: { gen: 1 } });
+}, 60_000);
+
 test("a deploy whose image is still building deploys by itself once built, a newer ask wins, and a failed build raises an incident", async () => {
   const SHA = "c".repeat(40), LOCAL = `sha256:${"d".repeat(64)}`;
   let phase: "building" | "ready" | "failed" = "building";

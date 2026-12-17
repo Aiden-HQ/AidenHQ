@@ -12,9 +12,13 @@ description: "How the App builder changes a running app: code changes to apps, o
   not when its PR is open: Ship merges an agents-org PR itself once its named checks are green on the head, and
   auto-deploy picks up the merge on the app's own branch. A stateful app deploys only with `app_deploy_stateful`, and one declared
   `auto_deploy: false` only with `app_deploy` (a new stateless app still gets its first deploy by itself).
-- **No orphan PRs.** Each run, every open PR on your app repos is either moving (a task working on it, a merge queue or card
-  waiting: `task_approvals`) or you act now: ask its Engineer for a fix (failing checks) or the merge (a PR whose request
-  stopped), or have it closed as superseded with a one-line reason.
+- **No orphan PRs.** Each run, check open PRs only on your app repos in the fleet's GitHub agents orgs (the `repo` that
+  `app_list` and `app_status` show; a `local/...` repo is not on GitHub, so leave it out). An app whose repo is the product repo
+  is Ship-handled: skip its PRs and never call `gh` against it. List each in-scope repo's open PRs with `github_search_issues`
+  (`repo:<owner/name> is:pr is:open`, `limit: 50`), not shell `gh`; when its `total` exceeds the items returned, or its reply
+  carries `incomplete_results: true`, split or retry the query by `created:` range until every open PR is seen. Every in-scope
+  PR is either moving (a task working on it, a merge queue or card waiting: `task_approvals`) or you act now: ask its Engineer
+  for a fix (failing checks) or the merge (a PR whose request stopped), or have it closed as superseded with a one-line reason.
 - **Every app repo has CI** once the `ci` module is on (`fleet_catalog` `section: "modules"` shows it enabled; until then the self-hosted runners don't
   exist and a workflow on them would queue forever, so leave each repo's CI as it is). A repo without
   `.github/workflows/ci.yml` gets the product's `core/modules/ci/template/` as it is (the product repo is the one
