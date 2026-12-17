@@ -1336,6 +1336,41 @@ test("a delivered outcome outranks a later legacy spend-limit refusal, and a leg
   expect(await noticeEvents()).toHaveLength(1);
 }, 90_000);
 
+test("the legacy spend-limit migration requeues only stuck claims without a later delivery", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const w = g.h;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  const problem = async (fingerprint: string, sent: string) => {
+    const e = await w.core.store.tx((tx) => append(tx, w.ws, { source: "core", sourceId: `migration:${fingerprint}`, kind: "upgrade.problem", actor: { kind: "system" }, body: { fingerprint, module: "kit", title: "Upgrade: kit", text: "after updating", reproduction: "r", log: "l", product: PRODUCT } }));
+    if ("duplicate" in e) throw new Error("duplicate upgrade.problem");
+    await owner('insert into "mod_github".upgrade_problems (position, fingerprint, args, sent) values ($1, $2, $3, $4)', [String(e.position), fingerprint, "{}", sent]);
+  };
+  const outcome = (id: string, pass: string, ref: string, body: Record<string, unknown>) =>
+    w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: `migration-outcome:${id}`, kind: "call.outcome", actor: { kind: "system" }, body: { position: pass, ref, connection: "github", tool: "github_product_issue", ...body } }));
+  const stuck = "product-bug:upgrade-migration-stuck";
+  const delivered = "product-bug:upgrade-migration-delivered";
+  const coded = "product-bug:upgrade-migration-coded";
+  const unrelated = "product-bug:upgrade-migration-unrelated";
+  await problem(stuck, "pass-stuck");
+  await problem(delivered, "pass-delivered");
+  await problem(coded, "pass-coded");
+  await problem(unrelated, "pass-unrelated");
+  await outcome("stuck", "pass-stuck", stuck, { outcome: "refused", why: "the install's spend limit is reached" });
+  await outcome("delivered-legacy", "pass-delivered", delivered, { outcome: "refused", why: "the install's spend limit is reached" });
+  await outcome("delivered-ok", "other-pass", delivered, { outcome: "delivered" });
+  await outcome("coded", "pass-coded", coded, { outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached" });
+  await outcome("unrelated", "pass-unrelated", unrelated, { outcome: "refused", why: "nope" });
+  const sql = readFileSync(new URL("../../migrations/202612170230_requeue_legacy_upgrade_problems.sql", import.meta.url), "utf8");
+  await w.db.owner.pool.query(sql);
+  await w.db.owner.pool.query(sql);
+  const sent = async (fingerprint: string) => (await owner('select sent, retry_at <= now() as due from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint]))[0];
+  expect(await sent(stuck)).toEqual({ sent: null, due: true });
+  expect(await sent(delivered)).toMatchObject({ sent: "pass-delivered" });
+  expect(await sent(coded)).toMatchObject({ sent: "pass-coded" });
+  expect(await sent(unrelated)).toMatchObject({ sent: "pass-unrelated" });
+}, 90_000);
+
 test("a held upgrade-problem notice is dropped at the digest when its problems were filed or cleared", async () => {
   let upgrade: ReturnType<typeof upgradeProblems> | undefined;
   const g = await githubWorld({
