@@ -92,10 +92,10 @@ RUN cd /opt/gitleaks \
  && ! gitleaks dir /tmp/gl/leak --no-banner --redact --exit-code 1 >/dev/null 2>&1 && gitleaks dir /tmp/gl/clean --no-banner --redact --exit-code 1 && rm -rf /tmp/gl
 # ---- Global npm installs (in /usr/local, readable by all) ----
 RUN npm i -g --allow-scripts=agent-browser agent-browser@0.45.0 && npm cache clean --force
-# pnpm 12.27.0 (its vendored tar is 8.1.0) and typescript 7.1.0-beta (its tsc embeds go1.27.2): the assertions fail the build on anything else.
-RUN npm i -g --allow-scripts=pnpm pnpm@12.27.0 typescript@7.1.0-beta \
+# pnpm 12.27.0 (its vendored tar is 8.1.0) and typescript 7.2.0-dev.20261209.1 (its tsc embeds go1.27.5): the assertions fail the build on anything else.
+RUN npm i -g --allow-scripts=pnpm pnpm@12.27.0 typescript@7.2.0-dev.20261209.1 \
  && pnpm --version | grep -qx 12.27.0 && jq -r .version "$(npm root -g)/pnpm/dist/node_modules/tar/package.json" | grep -qx 8.1.0 \
- && tsc --version | grep -qx 'Version 7.1.0-beta' && npm cache clean --force
+ && tsc --version | grep -qx 'Version 7.2.0-dev.20261209.1' && npm cache clean --force
 # Codex 0.174.0: `codex app-server` is an experimental protocol that changes between releases; a bump regenerates its schema
 # (`codex app-server generate-json-schema`) and checks core/image/runner/harness-codex.ts against it. `apply_patch` is the same
 # binary by arg0: Codex takes `apply_patch <<EOF` as its patch tool only when it is the whole command.
