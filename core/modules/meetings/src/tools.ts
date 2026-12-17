@@ -104,7 +104,8 @@ const occurrenceOf = (start: string, end: string, e?: CalendarEvent): Occurrence
  * Whether a source revision's own date/time evidence still fits an occurrence, using the rules `editOccurrences` applies:
  * a transcript is fixed to the occurrence its title date and start name; a running document with a stale title follows
  * its edit time; a first write saved within the lag keeps its titled occurrence even unattached, and a first-ever late
- * attachment keeps a non-recurring occurrence its title and start name.
+ * attachment keeps a non-recurring occurrence its title and start name. A stored match made by the recurring-series
+ * notes rescue keeps its attached occurrence beyond the lag; its later-series evidence is not on the row.
  */
 function occurrenceDateFit(s: Source, e: OccurrenceFit, cfg: MatchConfig): { valid: boolean; title: boolean; start: boolean; startMs: number; endMs: number } {
   const startMs = Date.parse(e.start);
@@ -128,7 +129,7 @@ const occurrenceTitleFits = (s: Source, e: OccurrenceFit, cfg: MatchConfig): boo
   return f.valid && f.title && f.start;
 };
 
-function occurrenceFitsSource(s: Source, e: OccurrenceFit, cfg: MatchConfig): boolean {
+function occurrenceFitsSource(s: Source, e: OccurrenceFit, cfg: MatchConfig, fromStored = false): boolean {
   const f = occurrenceDateFit(s, e, cfg);
   if (!f.valid) return false;
   const tz = cfg.timezone;
@@ -148,8 +149,8 @@ function occurrenceFitsSource(s: Source, e: OccurrenceFit, cfg: MatchConfig): bo
     // A carried occurrence has only its meeting row's times, so its attachment is unknown rather than absent.
     if (e.attachments === undefined) return withinLag;
     // A first write saved within the lag keeps its titled occurrence even unattached; beyond the lag only a first-ever
-    // attachment of a non-recurring occurrence does.
-    return withinLag || (attached && e.series_id === undefined);
+    // attachment of a non-recurring occurrence does, or a stored recurring-series notes rescue keeps its own.
+    return withinLag || (attached && (e.series_id === undefined || (fromStored && meetDocKind(s.title) === "series")));
   }
   return f.title && f.start && (editFits || editMs - f.endMs <= FIRST_WRITE_MAX_LAG_MS);
 }
@@ -167,10 +168,10 @@ function storedOccurrence(d: Decision, m: Meeting | undefined): OccurrenceFit | 
 /** Whether a stored decision's occurrence still fits this revision's own evidence and, when offered, the calendar event. */
 function decisionFits(s: Source, d: Decision, cfg: MatchConfig, o: { stored?: OccurrenceFit | undefined; offered?: CalendarEvent[] } = {}): boolean {
   if (d.event_id === undefined || d.event_id.startsWith(UNSCHEDULED)) return true;
-  if (o.stored && !occurrenceFitsSource(s, o.stored, cfg)) return false;
+  if (o.stored && !occurrenceFitsSource(s, o.stored, cfg, true)) return false;
   if (o.offered) {
     const e = o.offered.find((x) => x.id === d.event_id);
-    return e !== undefined && eventFitsSource(s, e, cfg);
+    return e !== undefined && occurrenceFitsSource(s, occurrenceOf(e.start, e.end, e), cfg, o.stored !== undefined);
   }
   return true;
 }
@@ -603,9 +604,16 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   const explicit = candidates.filter((c) => c.explicit_link);
   const sole = explicit.length === 1 ? explicit[0] : undefined;
   const explicitTitled = explicit.filter((c) => titled.has(c.event_id));
-  // A document this occurrence's note was already published from is not proof of ownership for a
-  // later edit: a reused file's stale attachment must not overwrite a note that is already out.
-  const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
+  // A document this occurrence's note was already published from is not proof of ownership for a later edit: a reused
+  // file's stale attachment must not overwrite a note that is already out. A later revision may still revalidate its own
+  // occurrence when every earlier match was to that occurrence.
+  const { rows: matchedRows } = await q(
+    "select d.event_id from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched'",
+    [s.file_id, s.id],
+  );
+  const matchedIds = matchedRows.map((r) => (r.event_id === null || r.event_id === undefined ? undefined : String(r.event_id)));
+  const everMatched = matchedIds.length > 0;
+  const sameEventOnly = (eventId: string | undefined) => eventId !== undefined && matchedIds.length > 0 && matchedIds.every((id) => id === eventId);
   // The scored title drops stopwords, so a title made of them ("Weekly Sync") scores zero while still
   // naming the later meeting. Match every title hint raw, requiring at least half its words shared and at
   // least two shared words unless one title contains the other whole, so a single shared word cannot veto.
@@ -651,19 +659,20 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
     const start = e ? Date.parse(e.start) : 0;
     if (e && lagFits(e) && !laterThan(sole.event_id, start, 10, inLagNamed) && !everMatched && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
   }
-  // A first-ever dated Gemini notes document saved far past the lag is one occurrence's own notes, not a running series
-  // document, when it is attached to the occurrence its title names and every later offered instance of the series
-  // already carries its own distinct document while no offer fits the edit.
+  // A dated Gemini notes document saved far past the lag is one occurrence's own notes, not a running series document,
+  // when it is attached to the occurrence its title names, every later offered instance of the series carries its own
+  // distinct notes document, and no offer fits the edit.
   const lateSeriesNotes = async (c: ScoredCandidate, e: CalendarEvent | undefined): Promise<boolean> => {
     if (!e || meetDocKind(s.title) !== "series" || ev.dateHint === undefined || !sole || c.event_id !== sole.event_id) return false;
-    if (!titled.has(c.event_id) || !namedStrongly(docTitles, c) || everMatched || lagFits(e)) return false;
+    if (!titled.has(c.event_id) || !namedStrongly(docTitles, c) || (everMatched && !sameEventOnly(c.event_id)) || lagFits(e)) return false;
     const eStart = Date.parse(e.start);
     const later = candidates.filter((x) => Date.parse(x.start) > eStart);
     const laterSeries = e.series_id === undefined ? [] : later.filter((x) => events.get(x.event_id)?.series_id === e.series_id);
     if (laterSeries.length === 0) return false;
-    const ownIds = (x: ScoredCandidate): Set<string> => {
+    const noteIds = (x: ScoredCandidate): Set<string> => {
       const ids = new Set<string>();
       for (const a of events.get(x.event_id)?.attachments ?? []) {
+        if (meetDocKind(a.title ?? "") !== "series") continue;
         const direct = a.file_id?.trim();
         const url = a.url;
         const fromUrl = url && /^https?:\/\/(?:docs|drive)\.google\.com\//i.test(url)
@@ -674,12 +683,10 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       }
       return ids;
     };
-    const seen = new Set<string>();
-    for (const x of laterSeries) {
-      const ids = ownIds(x);
-      if (ids.size === 0 || [...ids].some((id) => seen.has(id))) return false;
-      for (const id of ids) seen.add(id);
-    }
+    const laterNotes = laterSeries.map(noteIds);
+    const counts = new Map<string, number>();
+    for (const ids of laterNotes) for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+    if (laterNotes.some((ids) => ![...ids].some((id) => counts.get(id) === 1))) return false;
     const editDate = localParts(editMs, cfg.timezone).date;
     for (const x of later) {
       const xe = events.get(x.event_id);
@@ -693,14 +700,16 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
     }
     return !(await otherSource(c.event_id));
   };
-  // A first write saved well past the lag keeps its own attached occurrence: no revision of the file was ever matched,
-  // its title fits the occurrence, no other file holds the occurrence, and no later offered occurrence names the
-  // document. A recurring-series occurrence is kept only when lateSeriesNotes shows the document is its own notes.
+  // A first write saved well past the lag keeps its own attached occurrence: no revision of the file was ever matched
+  // (or only this occurrence was), its title fits the occurrence, no other file holds the occurrence, and no later
+  // offered occurrence names the document. A recurring-series occurrence is kept only when lateSeriesNotes shows the
+  // document is its own notes.
   const firstEverLate = async (): Promise<ScoredCandidate | undefined> => {
-    if (!firstEverSole || everMatched || !titled.has(firstEverSole.event_id) || !named(firstEverSole)) return undefined;
+    if (!firstEverSole || !titled.has(firstEverSole.event_id) || !named(firstEverSole)) return undefined;
     const e = events.get(firstEverSole.event_id);
     if (!e) return undefined;
     const seriesNotes = await lateSeriesNotes(firstEverSole, e);
+    if (everMatched && !seriesNotes) return undefined;
     if ((!seriesNotes && e.series_id !== undefined && !occurrence) || lagFits(e) || (!seriesNotes && laterThan(firstEverSole.event_id, Date.parse(e.start), 0, laterNames))) return undefined;
     return (await otherSource(firstEverSole.event_id)) ? undefined : firstEverSole;
   };
@@ -717,12 +726,13 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       if (late && !scored.some((c) => c.event_id === late.event_id)) return [...scored, late].sort((a, b) => b.score - a.score || a.start.localeCompare(b.start));
       return scored;
     }
-    if (everMatched) return [];
+    if (everMatched && !sameEventOnly(firstEverSole?.event_id)) return [];
     const out: ScoredCandidate[] = [];
     for (const c of candidates) {
       const e = events.get(c.event_id);
       const isFirstSole = c.event_id === firstEverSole?.event_id;
       const seriesNotes = isFirstSole && (await lateSeriesNotes(c, e));
+      if (everMatched && !seriesNotes) continue;
       // A first write saved well past the lag keeps its own attached occurrence (see firstEverLate).
       const firstWrite =
         isFirstSole &&

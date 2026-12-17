@@ -124,7 +124,9 @@ export const HAND_ROWS: { name: string; lines: string[]; extraction?: Dict; refu
 
 // Matching a registered document to the calendar. Each row is one document, the calendar events it is checked against and
 // the verdict written by hand; `after` first matches (and, with `publish`, publishes) an earlier revision of the document.
-export const attachedTo = (file: string) => [{ title: "Notes by Gemini", file_id: file, url: `https://docs.example.test/${file}` }];
+export const attachment = (file: string, title = `${file} - Notes by Gemini`) => ({ file_id: file, title, url: `https://docs.example.test/${file}` });
+
+export const attachedTo = (file: string) => [attachment(file)];
 
 export const dana = { name: "Dana Example", email: "dana@example.test" };
 
@@ -134,13 +136,13 @@ const LGROUP = "L-Group Staff Meeting (bi-weekly)";
 
 const LGROUP_SERIES = "pm6cps9i4lppnqppdh3tc0573g";
 
-export type Ev = { id: string; title: string; start: string; end: string; series_id?: string; attendees?: unknown[]; attached?: string };
+export type Ev = { id: string; title: string; start: string; end: string; series_id?: string; attendees?: unknown[]; attached?: string; attachments?: { file_id?: string; title?: string; url?: string }[] };
 
-export const cal = (e: Ev) => ({ ...EVENT, id: e.id, title: e.title, start: e.start, end: e.end, ...(e.series_id ? { series_id: e.series_id } : {}), attendees: e.attendees ?? EVENT.attendees, attachments: e.attached ? attachedTo(e.attached) : [] });
+export const cal = (e: Ev) => ({ ...EVENT, id: e.id, title: e.title, start: e.start, end: e.end, ...(e.series_id ? { series_id: e.series_id } : {}), attendees: e.attendees ?? EVENT.attendees, attachments: e.attachments ?? (e.attached ? attachedTo(e.attached) : []) });
 
 export const lg = (day: string, attached?: string): Ev => ({ id: `${LGROUP_SERIES}_${day.replaceAll("-", "")}T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: `${day}T17:00:00Z`, end: `${day}T18:00:00Z`, ...(attached ? { attached } : {}) });
 
-const weekly = (day: string, attached?: string, extra: Partial<Ev> = {}): Ev => ({
+export const weekly = (day: string, attached?: string, extra: Partial<Ev> = {}): Ev => ({
   id: `evt-weekly-${day.replaceAll("-", "")}`,
   series_id: "series-weekly",
   title: "Weekly sync",
@@ -274,6 +276,32 @@ export const MATCH_ROWS: MatchRow[] = [
     events: [weekly("2026-01-06", "doc-recurring-notes-late"), weekly("2026-01-06", "doc-weekly-samedate", { id: "evt-weekly-20260106-b", start: "2026-01-06T19:00:00Z", end: "2026-01-06T19:30:00Z" }), weekly("2026-01-13", "doc-weekly-0113"), weekly("2026-01-20", "doc-weekly-0120")], status: "unmatched" },
   { name: "a first-ever late recurring-series notes doc stays unmatched with an unrelated edit-time meeting when a later same-date occurrence shares its title", file: "doc-recurring-notes-late",
     events: [weekly("2026-01-06", "doc-recurring-notes-late"), weekly("2026-01-06", "doc-weekly-samedate", { id: "evt-weekly-20260106-b", start: "2026-01-06T19:00:00Z", end: "2026-01-06T19:30:00Z" }), weekly("2026-01-13", "doc-weekly-0113"), weekly("2026-01-20", "doc-weekly-0120"), AT_EDIT], status: "unmatched" },
+  // Shared non-note attachments (or a shared notes document) alongside each later occurrence's own notes do not veto the rescue.
+  { name: "a shared agenda attachment beside each later occurrence's own notes does not block the late recurring-series notes rescue", file: "doc-recurring-notes-late",
+    events: [weekly("2026-01-06", "doc-recurring-notes-late"),
+      weekly("2026-01-13", undefined, { attachments: [attachment("doc-agenda", "Weekly sync agenda"), attachment("doc-weekly-0113")] }),
+      weekly("2026-01-20", undefined, { attachments: [attachment("doc-agenda", "Weekly sync agenda"), attachment("doc-weekly-0120")] })], matches: "evt-weekly-20260106" },
+  { name: "a shared agenda attachment beside each later occurrence's own notes does not block the rescue through the edit-time path", file: "doc-recurring-notes-late",
+    events: [weekly("2026-01-06", "doc-recurring-notes-late"),
+      weekly("2026-01-13", undefined, { attachments: [attachment("doc-agenda", "Weekly sync agenda"), attachment("doc-weekly-0113")] }),
+      weekly("2026-01-20", undefined, { attachments: [attachment("doc-agenda", "Weekly sync agenda"), attachment("doc-weekly-0120")] }), AT_EDIT], matches: "evt-weekly-20260106" },
+  { name: "a shared Gemini notes document beside each later occurrence's own notes does not block the rescue", file: "doc-recurring-notes-late",
+    events: [weekly("2026-01-06", "doc-recurring-notes-late"),
+      weekly("2026-01-13", undefined, { attachments: [attachment("doc-weekly-shared"), attachment("doc-weekly-0113")] }),
+      weekly("2026-01-20", undefined, { attachments: [attachment("doc-weekly-shared"), attachment("doc-weekly-0120")] })], matches: "evt-weekly-20260106" },
+  // Later attachments that are not Gemini notes (agendas, slides, or untitled files) do not prove the document is occurrence-specific.
+  { name: "a first-ever late recurring-series notes doc is not claimed when later occurrences carry only distinct agendas", file: "doc-recurring-notes-late",
+    events: [weekly("2026-01-06", "doc-recurring-notes-late"),
+      weekly("2026-01-13", undefined, { attachments: [attachment("doc-agenda-0113", "Weekly sync agenda")] }),
+      weekly("2026-01-20", undefined, { attachments: [attachment("doc-agenda-0120", "Weekly sync slides")] })], status: "unmatched" },
+  { name: "a first-ever late recurring-series notes doc stays unmatched through the edit-time path when later occurrences carry only distinct agendas", file: "doc-recurring-notes-late",
+    events: [weekly("2026-01-06", "doc-recurring-notes-late"),
+      weekly("2026-01-13", undefined, { attachments: [attachment("doc-agenda-0113", "Weekly sync agenda")] }),
+      weekly("2026-01-20", undefined, { attachments: [attachment("doc-agenda-0120", "Weekly sync slides")] }), AT_EDIT], status: "unmatched" },
+  { name: "a first-ever late recurring-series notes doc is not claimed when later attachments have no Gemini notes title", file: "doc-recurring-notes-late",
+    events: [weekly("2026-01-06", "doc-recurring-notes-late"),
+      weekly("2026-01-13", undefined, { attachments: [{ file_id: "doc-weekly-0113", url: "https://docs.example.test/doc-weekly-0113" }] }),
+      weekly("2026-01-20", undefined, { attachments: [{ file_id: "doc-weekly-0120", url: "https://docs.example.test/doc-weekly-0120" }] })], status: "unmatched" },
 ];
 
 // Who files what: one meeting published, its filing driven to the end, and the labels (with the other person's title) it filed.

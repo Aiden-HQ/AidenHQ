@@ -5,7 +5,7 @@ import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { saveSetting } from "../../../test/module-world.ts";
 import { meetingsWorld } from "./world.ts";
-import { type Dict, EVENT, EXTRACTION, run, store, published, attachedTo, dana, type Ev, cal, lg, type MatchRow, MATCH_ROWS, WORKLIST, sha256, worklistShape, ledger, worklist, shipped, release, LEDGER_ROWS } from "./meetings-kit.ts";
+import { type Dict, EVENT, EXTRACTION, run, store, published, attachedTo, attachment, dana, type Ev, cal, lg, weekly, type MatchRow, MATCH_ROWS, WORKLIST, sha256, worklistShape, ledger, worklist, shipped, release, LEDGER_ROWS } from "./meetings-kit.ts";
 
 // One world for the journeys that only call tools, emptied before each; they use their own ids and read only theirs. A journey that runs
 // the source's passes moves the world's clock and the source's jobs, which a restore does not rewind: each boots a world of its own (listed first).
@@ -430,6 +430,73 @@ test("a next-day correction of a late-attached document carries its occurrence f
   expect(m3).toMatchObject({ status: "matched", event_id: "evt-cascade" });
   expect(m4).toMatchObject({ status: "matched", event_id: "evt-cascade" });
 }, 60_000);
+
+test("a rescued late recurring-series notes match keeps publishing and survives re-matching without the calendar", async () => {
+  h = await fresh();
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring-notes-late" } }]);
+  const id = String(d?.source_id);
+  const events = [weekly("2026-01-06", "doc-recurring-notes-late"), weekly("2026-01-13", "doc-weekly-0113"), weekly("2026-01-20", "doc-weekly-0120")].map(cal);
+  const [matched] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events } }]);
+  expect(matched).toMatchObject({ status: "matched", event_id: "evt-weekly-20260106" });
+  const [scan, again, noCalendar, pub] = await run(h, [
+    { tool: "meetings_scan", args: {} },
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events } },
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "unavailable", events: [] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  expect(((scan?.work ?? []) as Dict[]).find((w) => w.source_id === id)?.next_step).toMatch(/meeting_publish/);
+  expect(again).toMatchObject({ status: "matched", event_id: "evt-weekly-20260106" });
+  expect(noCalendar).toMatchObject({ status: "matched", event_id: "evt-weekly-20260106" });
+  expect(pub).toMatchObject({ meeting_id: "evt-weekly-20260106", state: "published" });
+}, 90_000);
+
+test("a correction to a rescued late recurring-series notes document keeps its occurrence", async () => {
+  h = await fresh();
+  const events = [weekly("2026-01-06", "doc-recurring-notes-fix"), weekly("2026-01-13", "doc-weekly-0113"), weekly("2026-01-20", "doc-weekly-0120")].map(cal);
+  const [v1] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring-notes-fix" } }]);
+  const first = String(v1?.source_id);
+  const [m1] = await run(h, [{ tool: "meeting_match", args: { source_id: first, calendar_status: "ok", events } }]);
+  expect(m1).toMatchObject({ status: "matched", event_id: "evt-weekly-20260106" });
+  await run(h, [{ tool: "meeting_publish", args: { source_id: first, extraction: EXTRACTION } }]);
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring-notes-fix" } }]);
+  const second = String(v2?.source_id);
+  expect(second).not.toBe(first);
+  const [m2, scan] = await run(h, [
+    { tool: "meeting_match", args: { source_id: second, calendar_status: "ok", events } },
+    { tool: "meetings_scan", args: {} },
+  ]);
+  expect(m2).toMatchObject({ status: "matched", event_id: "evt-weekly-20260106" });
+  expect(((scan?.work ?? []) as Dict[]).find((w) => w.source_id === second)?.next_step).toMatch(/meeting_publish/);
+}, 90_000);
+
+test("a correction to a rescued late recurring-series notes document keeps its occurrence while an unrelated meeting fits the edit", async () => {
+  h = await fresh();
+  const atEdit = cal({ id: "evt-payroll", title: "Payroll", start: "2026-02-03T09:45:00Z", end: "2026-02-03T10:30:00Z", attendees: [] });
+  const events = [weekly("2026-01-06", "doc-recurring-notes-fix-edit"), weekly("2026-01-13", "doc-weekly-0113"), weekly("2026-01-20", "doc-weekly-0120"), atEdit].map(cal);
+  const [v1] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring-notes-fix-edit" } }]);
+  const first = String(v1?.source_id);
+  const [m1] = await run(h, [{ tool: "meeting_match", args: { source_id: first, calendar_status: "ok", events } }]);
+  expect(m1).toMatchObject({ status: "matched", event_id: "evt-weekly-20260106" });
+  await run(h, [{ tool: "meeting_publish", args: { source_id: first, extraction: EXTRACTION } }]);
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring-notes-fix-edit" } }]);
+  const second = String(v2?.source_id);
+  expect(second).not.toBe(first);
+  const [m2] = await run(h, [{ tool: "meeting_match", args: { source_id: second, calendar_status: "ok", events } }]);
+  expect(m2).toMatchObject({ status: "matched", event_id: "evt-weekly-20260106" });
+}, 90_000);
+
+test("a reused rescued notes document edited during a later occurrence does not reclaim its first occurrence", async () => {
+  h = await fresh();
+  const events = [weekly("2026-01-06", "doc-recurring-notes-reuse"), weekly("2026-01-13", "doc-weekly-0113"), weekly("2026-01-20", "doc-weekly-0120"), weekly("2026-02-10", "doc-weekly-0210")].map(cal);
+  const [v1] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring-notes-reuse" } }]);
+  const first = String(v1?.source_id);
+  const [m1] = await run(h, [{ tool: "meeting_match", args: { source_id: first, calendar_status: "ok", events } }]);
+  expect(m1).toMatchObject({ status: "matched", event_id: "evt-weekly-20260106" });
+  await run(h, [{ tool: "meeting_publish", args: { source_id: first, extraction: EXTRACTION } }]);
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring-notes-reuse" } }]);
+  const [m2] = await run(h, [{ tool: "meeting_match", args: { source_id: String(v2?.source_id), calendar_status: "ok", events } }]);
+  expect(m2?.event_id).not.toBe("evt-weekly-20260106");
+}, 90_000);
 
 test("an undated document's late-attached candidate can be resolved", async () => {
   h = await fresh();

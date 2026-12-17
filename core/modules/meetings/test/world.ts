@@ -19,6 +19,9 @@ let revReads = 0;
 let reusedReads = 0;
 let samedayReads = 0;
 let lgFixReads = 0;
+let recurringNotesFixReads = 0;
+let recurringNotesReuseReads = 0;
+let recurringNotesFixEditReads = 0;
 let undatedRevReads = 0;
 let attachedRevReads = 0;
 let runningFixReads = 0;
@@ -103,6 +106,34 @@ export default { tools: { google_workspace: {
     if (a.id === "doc-lg-next") return { file: { ...file("doc-lg-next", "L-Group Staff Meeting (daily) - 2025/02/10 11:56 EST - Transcript"), modifiedTime: "2025-02-11T17:30:00.000Z" }, revision: "r1", text: "L-Group staff meeting transcript. Dana Example: the staffing plan is agreed.", truncated: false };
     // A Meet meeting that runs past midnight, its transcript titled with the next day's recording time.
     if (a.id === "doc-midnight") return { file: { ...file("doc-midnight", "Late review - 2026/12/02 00:05 UTC - Transcript"), modifiedTime: "2026-12-16T09:00:00Z" }, revision: "r1", text: "Late review transcript. Dana Example: the handover is agreed.", truncated: false };
+    // A late recurring-series notes document matched to its occurrence, then corrected weeks after it.
+    if (a.id === "doc-recurring-notes-fix") {
+      recurringNotesFixReads++;
+      return {
+        file: { ...file("doc-recurring-notes-fix", "Weekly sync - 2026-01-06 09:55 PST - Notes by Gemini"), modifiedTime: recurringNotesFixReads === 1 ? "2026-02-03T12:00:00Z" : "2026-02-10T09:00:00Z" },
+        revision: "r" + recurringNotesFixReads,
+        text: recurringNotesFixReads === 1 ? "Weekly sync notes: the rollout plan is agreed." : "Weekly sync notes, corrected: the rollout plan is approved.",
+        truncated: false,
+      };
+    }
+    if (a.id === "doc-recurring-notes-fix-edit") {
+      recurringNotesFixEditReads++;
+      return {
+        file: { ...file("doc-recurring-notes-fix-edit", "Weekly sync - 2026-01-06 09:55 PST - Notes by Gemini"), modifiedTime: "2026-02-03T12:00:00Z" },
+        revision: "r" + recurringNotesFixEditReads,
+        text: recurringNotesFixEditReads === 1 ? "Weekly sync notes: the rollout plan is agreed." : "Weekly sync notes, corrected: the rollout plan is approved.",
+        truncated: false,
+      };
+    }
+    if (a.id === "doc-recurring-notes-reuse") {
+      recurringNotesReuseReads++;
+      return {
+        file: { ...file("doc-recurring-notes-reuse", "Weekly sync - 2026-01-06 09:55 PST - Notes by Gemini"), modifiedTime: recurringNotesReuseReads === 1 ? "2026-02-03T12:00:00Z" : "2026-02-10T18:30:00Z" },
+        revision: "r" + recurringNotesReuseReads,
+        text: recurringNotesReuseReads === 1 ? "Weekly sync notes: the rollout plan is agreed." : "Weekly sync notes, now for a later meeting: the rollout plan is approved.",
+        truncated: false,
+      };
+    }
     // A late transcript first matched to its occurrence, then corrected weeks after that occurrence.
     if (a.id === "doc-lg-fix") {
       lgFixReads++;
