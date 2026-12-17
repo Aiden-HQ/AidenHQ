@@ -1,8 +1,9 @@
 // How a conversation is found, read and chased: each connection module contributes an `open-loops.chase?` entry (prefix, the
-// conversation key's template, a read tool with templated arguments, and a draft tool); Open Loops keeps no list of its own.
+// conversation key's template, a read tool with templated arguments, a draft tool, and optionally its delete tool); Open Loops
+// keeps no list of its own.
 import { isMap, type HostApi } from "@aidenhq/core-sdk";
 
-export type Chase = { connection: string; prefix: string; conv: string; read: { tool: string; args: Record<string, string> }; draft: string };
+export type Chase = { connection: string; prefix: string; conv: string; read: { tool: string; args: Record<string, string> }; draft: string; delete?: string };
 type Part = { resource?: string; thread?: string; account?: string };
 
 const s = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
@@ -14,8 +15,9 @@ export async function chaseEntries(host: HostApi["host"]): Promise<Chase[]> {
     const x = isMap(e) && isMap(e.entry) ? e.entry : undefined;
     const read = x && isMap(x.read) ? x.read : undefined;
     const args = read && isMap(read.args) ? Object.fromEntries(Object.entries(read.args).flatMap(([k, v]) => (typeof v === "string" ? [[k, v]] : []))) : undefined;
+    const del = x && s(x.delete);
     if (!x || !read || !args || !s(x.connection) || !s(x.prefix) || !s(x.conv) || !s(read.tool) || !s(x.draft)) continue;
-    out.push({ connection: String(x.connection), prefix: String(x.prefix), conv: String(x.conv), read: { tool: String(read.tool), args }, draft: String(x.draft) });
+    out.push({ connection: String(x.connection), prefix: String(x.prefix), conv: String(x.conv), read: { tool: String(read.tool), args }, draft: String(x.draft), ...(del ? { delete: del } : {}) });
   }
   return out;
 }

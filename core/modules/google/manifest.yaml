@@ -692,6 +692,7 @@ contributes:
       conv: "{thread}"
       read: { tool: gmail_read_thread, args: { thread_id: "{thread}", account: "{account}" } }
       draft: gmail_draft
+      delete: gmail_draft_delete
   intake.sources?:
     - connection: google_workspace
       prefix: gmail

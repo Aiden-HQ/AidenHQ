@@ -84,6 +84,7 @@ async function due(input: unknown, ctx: HostApi): Promise<Dict> {
       [r.task_id, why ?? null, failed, READ_FAILED_BACKOFF, claim, r.rev],
     );
     const since = iso(r.judged_at);
+    const draft = str(r.draft);
     const item: Dict = {
       key: r.key,
       task: r.number,
@@ -92,10 +93,12 @@ async function due(input: unknown, ctx: HostApi): Promise<Dict> {
       asked_at: iso(r.asked_at),
       due_at: iso(r.due_at),
       chased_at: iso(r.chased_at),
-      origin: { connection: r.conn, conversation: r.conv, url: r.url },
+      draft: draft ?? null,
+      origin: { connection: r.conn, account: r.account, conversation: r.conv, url: r.url },
       // What arrived since the last judgment; the agent judges whether it settles the ask.
       new_evidence: (Array.isArray(r.evidence) ? r.evidence : []).filter((x) => isMap(x) && (since === null || String(x.at) > since)),
       ...(why ? { cannot_chase: why } : { chase_with: entry?.draft }),
+      ...(entry?.delete && draft ? { chase_delete_with: entry.delete } : {}),
       ...(read && "text" in read ? { thread: { notice: UNTRUSTED, content: fence(read.text, `${String(r.conn)}:${String(r.conv)}`) } } : {}),
       ...(failed ? { read_failed: failed, note: "the conversation could not be read: do not decide this loop, it is handed to you again" } : {}),
     };
@@ -132,7 +135,7 @@ async function decide(input: unknown, ctx: HostApi): Promise<Dict> {
       if (r.unaddressable) throw new Refused(`cannot chase: ${String(r.unaddressable)}; decide waiting instead`);
       if (r.read_failed) throw new Refused("the conversation could not be read, so no chase: leave it, it is handed to you again");
       if (!a.draft) throw new Refused("name the draft you filed in `draft` (its id or a short description)");
-      await q("update obligations set chased_at = now(), judged_at = now(), next_at = $2, fails = 0, claim = null, claim_until = null where task_id = $1", [r.task_id, next]);
+      await q("update obligations set chased_at = now(), draft = $3, judged_at = now(), next_at = $2, fails = 0, claim = null, claim_until = null where task_id = $1", [r.task_id, next, a.draft]);
       return { settled: true, next_check: next };
     }
     if (a.outcome !== "waiting") throw new Refused("outcome is delivered, waiting or chased");

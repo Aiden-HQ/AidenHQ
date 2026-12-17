@@ -22,6 +22,7 @@ afterEach(async () => {
 
 type Dict = Record<string, unknown>;
 const ORIGIN = { connection: "slack", account: "", conversation: "slack:C1:1700000000.000100", thread: "1700000000.000100", at: "2026-12-01T09:00:00Z" };
+const GMAIL_ORIGIN = { connection: "google_workspace", account: "owner@example.test", conversation: "gmail:t-1", thread: "t-1", at: "2026-12-01T09:00:00Z" };
 const filing = (n: string, evidence: Dict = { origin: ORIGIN, counterparty: { name: "Sam", address: "u-sam" } }) => ({ key: `test:${n}`, filer: "test", evidence });
 const waitingOn = (x: HostWorld, n: string, evidence?: Dict) =>
   x.tx((w) => createTask(w, { title: `Sam: quote ${n}`, assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", labels: ["waiting-on"], file: filing(n, evidence) }));
@@ -87,6 +88,66 @@ test("a waiting-on task is a loop; its due check hands the agent the claim, the 
   const after = await obligation(x, "test:a");
   expect(after.claim).toBeNull();
   expect(new Date(after.next_at).getTime()).toBeGreaterThan(Date.now());
+}, 180_000);
+
+test("a chased loop keeps its draft reference through new evidence, exposes delete only where contributed, and a newer chase replaces it", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "draft-gmail", { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await waitingOn(x, "draft-slack");
+  await settled(x, "both loop rows exist", async () => Boolean(await obligation(x, "test:draft-gmail")) && Boolean(await obligation(x, "test:draft-slack")));
+  // Keep both off the dispatcher until each is handed over on its own.
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key in ('test:draft-gmail', 'test:draft-slack')");
+  expect(await rows(x, "select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.workspace_id = $1 and a.key = 'open-loops' and g.connection = 'google_workspace' and g.tool = 'gmail_draft_delete'", [x.ws])).toHaveLength(1);
+
+  // Gmail contributes a delete tool, so the loop names both its draft and delete tools.
+  const gmailClaim = await handOff(x, "test:draft-gmail", "draft-g1");
+  const [gmailDue] = await asAgent(x, [{ tool: "loops_due", args: { claim: gmailClaim } }]);
+  const gmailLoop = (gmailDue?.loops as Dict[])[0] as Dict;
+  expect(gmailLoop).toMatchObject({ key: "test:draft-gmail", chase_with: "gmail_draft", draft: null });
+  expect(gmailLoop.chase_delete_with).toBeUndefined();
+  const [gmailChased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: gmailClaim, rev: gmailLoop.rev, key: "test:draft-gmail", outcome: "chased", draft: "d-gmail-1" } }]);
+  expect(gmailChased?.settled).toBe(true);
+  expect((await obligation(x, "test:draft-gmail")).draft).toBe("d-gmail-1");
+
+  const later = new Date(Date.now() + 60_000).toISOString();
+  await deliveredItem(x, { source: "google_workspace", connection: "google_workspace", kind: "message", at: later, body: { thread: "t-1", id: "m-2", author: "sam@example.test", text: "Sent it this morning." } });
+  const gmailAfter = await obligation(x, "test:draft-gmail");
+  expect(Number(gmailAfter.rev)).toBe(Number(gmailLoop.rev) + 1);
+  expect(gmailAfter.claim).toBeTruthy();
+  const [gmailAgain] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(gmailAfter.claim) } }]);
+  const reread = (gmailAgain?.loops as Dict[])[0] as Dict;
+  expect(reread).toMatchObject({
+    key: "test:draft-gmail",
+    origin: { account: "owner@example.test" },
+    draft: "d-gmail-1",
+    chase_delete_with: "gmail_draft_delete",
+    new_evidence: [expect.objectContaining({ kind: "reply", item: "m-2" })],
+  });
+  const [rechased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(gmailAfter.claim), rev: reread.rev, key: "test:draft-gmail", outcome: "chased", draft: "d-gmail-2" } }]);
+  expect(rechased?.settled).toBe(true);
+  expect((await obligation(x, "test:draft-gmail")).draft).toBe("d-gmail-2");
+
+  // Slack contributes no delete tool; the stored draft still comes back with new evidence, and waiting stays unchanged.
+  const slackClaim = await handOff(x, "test:draft-slack", "draft-s1");
+  const [slackDue] = await asAgent(x, [{ tool: "loops_due", args: { claim: slackClaim } }]);
+  const slackLoop = (slackDue?.loops as Dict[])[0] as Dict;
+  expect(slackLoop).toMatchObject({ key: "test:draft-slack", chase_with: "slack_send_message_draft", draft: null });
+  expect(slackLoop.chase_delete_with).toBeUndefined();
+  const [slackChased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: slackClaim, rev: slackLoop.rev, key: "test:draft-slack", outcome: "chased", draft: "d-slack-1" } }]);
+  expect(slackChased?.settled).toBe(true);
+  await deliveredItem(x, { source: "slack", connection: "slack", kind: "message", at: later, body: { resource: "C1", id: "C1:1700000000.000900", thread: "1700000000.000100", author: "u-sam", text: "Sending it now." } });
+  const slackAfter = await obligation(x, "test:draft-slack");
+  expect(slackAfter.claim).toBeTruthy();
+  const [slackAgain] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(slackAfter.claim) } }]);
+  const slackReread = (slackAgain?.loops as Dict[])[0] as Dict;
+  expect(slackReread).toMatchObject({ key: "test:draft-slack", draft: "d-slack-1", new_evidence: [expect.objectContaining({ kind: "reply" })] });
+  expect(slackReread.chase_delete_with).toBeUndefined();
+  const [waited] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(slackAfter.claim), rev: slackReread.rev, key: "test:draft-slack", outcome: "waiting" } }]);
+  expect(waited?.settled).toBe(true);
+  const slackWaiting = await obligation(x, "test:draft-slack");
+  expect(slackWaiting.claim).toBeNull();
+  expect(Date.parse(String(slackWaiting.next_at))).toBeGreaterThan(Date.now());
 }, 180_000);
 
 test("a Slack DM loop is read with message_ts: the thread comes back and the judgment is accepted", async () => {
