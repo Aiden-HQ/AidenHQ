@@ -68,6 +68,8 @@ export default { tools: { google_workspace: {
     // Notes saved the day after their meeting, attached to it, a file reused the next day, and an all-stopword title.
     if (a.id === "doc-attached") return { file: { ...file("doc-attached", "Cascade session (2026-12-06 14:57 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T07:26:00Z" }, revision: "r1", text: "Cascade session notes: the rollout plan is agreed.", truncated: false };
     if (a.id === "doc-recurring") return { file: { ...file("doc-recurring", "Global BD Priority (2026-12-06 14:57 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T07:26:00Z" }, revision: "r1", text: "Global BD Priority notes: the pipeline review is agreed.", truncated: false };
+    // A first-ever per-occurrence Gemini notes document of a recurring series, edited four weeks after its occurrence.
+    if (a.id === "doc-recurring-notes-late") return { file: { ...file("doc-recurring-notes-late", "Weekly sync - 2026-01-06 09:55 PST - Notes by Gemini"), modifiedTime: "2026-02-03T12:00:00Z" }, revision: "r1", text: "Weekly sync notes: the rollout plan is agreed.", truncated: false };
     if (a.id === "doc-reused") {
       reusedReads++;
       return reusedReads === 1
