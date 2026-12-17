@@ -4,7 +4,7 @@
 #   docker buildx build --file core/modules/whatsapp/adapter/Dockerfile core
 # `wa`, the whatsmeow child (wa/, Go, JSON lines over stdio): one static binary built here and copied into the Node runtime below.
 # Bun builds one JavaScript file (the SDK's TypeScript source is inlined); Node 24 runs it, as `node:sqlite` needs.
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS wa
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS wa
 WORKDIR /src
 COPY modules/whatsapp/adapter/wa/go.mod modules/whatsapp/adapter/wa/go.sum ./
 RUN go mod download
