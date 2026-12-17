@@ -1286,6 +1286,56 @@ const nextMorning = (w: HostWorld) => {
 };
 const upgradeNotices = (w: HostWorld) => w.q("select state, text from core.notices where workspace_id = $1 and source like 'core:notice:upgrade-problems:%' order by created_at", [w.ws]);
 
+test("a delivered outcome outranks a later legacy spend-limit refusal, and a legacy refusal alone stays retry-pending", async () => {
+  let upgrade: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({
+    upgradeReview: (x) => {
+      upgrade = upgradeProblems({ store: x.store, ws: x.ws, owner: ownerNotice(x.store, x.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: x.now });
+      return upgrade.revalidateNotice;
+    },
+  });
+  close = g.close;
+  const w = g.h;
+  const check = upgrade!;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  const next = "core-2026.12.10.1";
+  const fingerprint = "product-bug:upgrade-module-kit-legacy";
+  await opened(owner);
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [next]);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit-legacy', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws]);
+  await check.run(RELEASE, PRODUCT);
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(RELEASE, PRODUCT);
+  await holdToday(w);
+  await w.core.notices!.pass();
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["digest"]);
+  const noticeEvents = () => w.q("select body from events.log where kind = 'notice.owner' and body->>'subject' like 'upgrade-problems:%' order by position");
+  expect(await noticeEvents()).toHaveLength(1);
+  const outcome = (id: string, body: Record<string, unknown>) =>
+    w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: `outcome:${id}`, kind: "call.outcome", actor: { kind: "system" }, body: { position: "9999", ref: fingerprint, connection: "github", tool: "github_product_issue", ...body } }));
+  // The first row's delivered outcome predates the retry refusal; the later release's same-fingerprint row is recorded after it,
+  // so its only matching outcome is the pre-code spend-limit refusal.
+  await outcome("delivered", { outcome: "delivered" });
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(next, PRODUCT);
+  await outcome("legacy-limit", { outcome: "refused", why: "the install's spend limit is reached" });
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(next, PRODUCT);
+  expect(await noticeEvents()).toHaveLength(1);
+  const filedIn = async (scope: string) => (await owner("select filed from core.upgrade_problems where workspace_id = $1 and scope = $2 and fingerprint = $3", [w.ws, scope, fingerprint]))[0]?.filed;
+  expect(await filedIn(RELEASE)).toBe(false);
+  expect(await filedIn(next)).toBe(false);
+  nextMorning(w);
+  await w.core.notices!.pass();
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["duplicate"]);
+  expect(await w.q("select 1 from core.notices where workspace_id = $1 and kind = 'report'", [w.ws])).toHaveLength(0);
+  expect(await filedIn(RELEASE)).toBe(true);
+  expect(await filedIn(next)).toBe(false);
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(next, PRODUCT);
+  expect(await noticeEvents()).toHaveLength(1);
+}, 90_000);
+
 test("a held upgrade-problem notice is dropped at the digest when its problems were filed or cleared", async () => {
   let upgrade: ReturnType<typeof upgradeProblems> | undefined;
   const g = await githubWorld({

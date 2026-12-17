@@ -95,9 +95,12 @@ const parsedOutcome = (raw: unknown): CallOutcome | undefined => {
 const textOf = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 const outcomeCode = (outcome: CallOutcome | undefined) => textOf(outcome?.code);
 const outcomeWhy = (outcome: CallOutcome | undefined) => textOf(outcome?.why) ?? textOf(outcome?.error);
-const filedOutcome = (outcome: CallOutcome | undefined) => outcome?.outcome === "delivered";
+// Before outcomes carried a code, a spend-limit refusal named the cap only in its text.
+const SPEND_LIMIT_WHY = "the install's spend limit is reached";
 const retryPendingOutcome = (outcome: CallOutcome | undefined) =>
-  outcome?.outcome === "unknown" || (outcome?.outcome === "refused" && outcomeCode(outcome) === "spend_limit");
+  outcome?.outcome === "unknown" ||
+  (outcome?.outcome === "refused" &&
+    (outcomeCode(outcome) === "spend_limit" || (outcomeCode(outcome) === undefined && textOf(outcome?.why) === SPEND_LIMIT_WHY)));
 const retryFresh = (at: unknown, now: Date) => {
   const parsed = at instanceof Date ? at : new Date(String(at ?? ""));
   return Number.isFinite(parsed.getTime()) && now.getTime() - parsed.getTime() < RETRY_WINDOW_MS;
@@ -527,7 +530,7 @@ export function upgradeProblems(d: ProblemDeps) {
     }
     const outcomes = refs.length
       ? await q(
-          `select p.position as problem_position, lo.outcome_position, lo.outcome,
+          `select p.position as problem_position, lo.outcome_position, lo.outcome, lo.any_delivered,
                   (select min(e.at)
                      from events.log e
                     where e.workspace_id = $1 and e.kind = 'github.due'
@@ -536,7 +539,8 @@ export function upgradeProblems(d: ProblemDeps) {
              from unnest($2::text[], $3::text[], $4::text[]) as p(position, fingerprint, digest)
              join lateral (
                select (array_agg(e.position order by e.position desc))[1] as outcome_position,
-                      (array_agg(e.body order by e.position desc))[1] as outcome
+                      (array_agg(e.body order by e.position desc))[1] as outcome,
+                      coalesce(bool_or(e.body->>'outcome' = 'delivered'), false) as any_delivered
                  from events.log e
                 where e.workspace_id = $1 and e.kind = 'call.outcome'
                   and e.position > p.position::bigint
@@ -548,11 +552,18 @@ export function upgradeProblems(d: ProblemDeps) {
           [d.ws, refs.map((r) => r.position), refs.map((r) => r.fingerprint), refs.map((r) => r.digest)],
         )
       : [];
-    const found = new Map(outcomes.map((row) => [String(row.problem_position), { position: String(row.outcome_position), body: row.outcome, queuedAt: row.queued_at }]));
+    const found = new Map(outcomes.map((row) => [String(row.problem_position), { position: String(row.outcome_position), body: row.outcome, queuedAt: row.queued_at, anyDelivered: row.any_delivered === true }]));
     const result = await classify(rows.map((row) => {
       const outcome = found.get(String(row.position));
-      return { ...row, outcome_position: outcome?.position ?? null, outcome: outcome?.body ?? null, queued_at: outcome?.queuedAt ?? null };
+      return { ...row, outcome_position: outcome?.position ?? null, outcome: outcome?.body ?? null, queued_at: outcome?.queuedAt ?? null, any_delivered: outcome?.anyDelivered ?? false };
     }), now);
+    const filed = result.evaluated.filter((row) => row.delivered && row.filed !== true);
+    if (filed.length) {
+      await d.store.pool.query(
+        "update core.upgrade_problems set filed = true where workspace_id = $1 and (scope, fingerprint) in (select * from unnest($2::text[], $3::text[]))",
+        [d.ws, filed.map((row) => String(row.scope)), filed.map((row) => String(row.fingerprint))],
+      );
+    }
     const retry = result.evaluated.filter((row) => row.retry && row.retry_seen !== true);
     if (retry.length) {
       await d.store.pool.query(
@@ -565,8 +576,8 @@ export function upgradeProblems(d: ProblemDeps) {
   async function classify<T extends Record<string, unknown>>(rows: T[], now: Date) {
     const evaluated = rows.map((row) => {
       const outcome = parsedOutcome(row.outcome);
-      const retry = retryPendingOutcome(outcome);
-      const delivered = row.filed === true || filedOutcome(outcome);
+      const delivered = row.filed === true || row.any_delivered === true;
+      const retry = !delivered && retryPendingOutcome(outcome);
       // The module records the problem when it emits `github.due`; that event starts the module's seven-day queue window.
       return { ...row, outcome, retry, delivered, fresh: retry && retryFresh(row.queued_at ?? row.at, now) };
     });
