@@ -127,6 +127,22 @@ test("every recipe loads and its run is held to its uses", async () => {
   expect((await h.q("select paused from core.schedules where key = 'inbox-zero.inbox-zero'"))[0]?.paused).toBe(false);
 }, 60_000);
 
+test("the owner-task recipes drain every Board bucket and start unpaused", async () => {
+  for (const r of ["overdue-tasks-nudge", "end-of-day-wrap"]) {
+    const [schedule] = await h.q("select paused, task_template from core.schedules where key = $1", [`${r}.${r}`]);
+    expect([r, schedule?.paused]).toEqual([r, false]);
+    const template = isObj(schedule?.task_template) ? schedule.task_template : {};
+    const body = typeof template.body === "string" ? template.body : "";
+    expect([r, body.includes("task_list")]).toEqual([r, true]);
+    expect([r, body.includes("`bucket`")]).toEqual([r, true]);
+    for (const bucket of ["triage", "today", "tomorrow", "later", "backlog"]) expect([r, bucket, body.includes(`\`${bucket}\``)]).toEqual([r, bucket, true]);
+    expect([r, body.includes("`all: true`")]).toEqual([r, true]);
+    expect([r, body.includes("`details: true`")]).toEqual([r, true]);
+    expect([r, body.includes("`cursor`")]).toEqual([r, true]);
+    expect([r, /\battention\s*:/.test(body)]).toEqual([r, false]);
+  }
+});
+
 test("a recipe's run reads its saved settings, its defaults and the date", async () => {
   await h.q("insert into core.settings (workspace_id, key, value) values ($1, 'calendar_guard_days_ahead', '7') on conflict (workspace_id, key) do update set value = excluded.value", [h.ws]);
   h.clock.offsetMs = await pastSlot("calendar-guard.calendar-guard");

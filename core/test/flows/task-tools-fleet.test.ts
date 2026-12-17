@@ -345,25 +345,36 @@ test("task_list filters the owner's Board buckets, shows queue metadata and page
   const agentWork = await agentTask(l, other, { title: "Agent work" });
   await l.q("update core.tasks set labels = array['agent-check'] where id = $1", [agentWork]);
 
+  // Draining all five buckets with `all: true` covers every owner task once: no omissions, no duplicates, no agent tasks.
   const lines: string[] = [];
-  const seen = new Set<number>();
-  let cursor: string | undefined;
-  for (let page = 0; page < 30; page++) {
-    const r = await run(l, rhea, () => agentTask(l, rhea), ["task_list", cursor ? { bucket: "triage", cursor } : { bucket: "triage", all: true, limit: 200 }]);
-    const text = r.out[0] ?? "";
-    for (const line of text.split("\n")) {
-      const match = /^#(\d+) \[/.exec(line);
-      if (!match) continue;
-      seen.add(Number(match[1]));
-      lines.push(line);
+  const seen = new Map<number, number>();
+  for (const bucket of BUCKETS) {
+    let cursor: string | undefined;
+    const cursors = new Set<string>();
+    let pages = 0;
+    for (let page = 0; page < 30; page++) {
+      const r = await run(l, rhea, () => agentTask(l, rhea), ["task_list", { bucket, all: true, limit: 200, ...(cursor ? { cursor } : {}) }]);
+      const text = r.out[0] ?? "";
+      pages++;
+      for (const line of text.split("\n")) {
+        const match = /^#(\d+) \[/.exec(line);
+        if (!match) continue;
+        const n = Number(match[1]);
+        seen.set(n, (seen.get(n) ?? 0) + 1);
+        if (bucket === "triage") lines.push(line);
+      }
+      cursor = /More: call again with cursor (\d+\.\d+\.all)/.exec(text)?.[1];
+      if (!cursor) break;
+      expect([bucket, cursors.has(cursor)]).toEqual([bucket, false]);
+      cursors.add(cursor);
     }
-    cursor = /More: call again with cursor (\d+\.\d+\.all)/.exec(text)?.[1];
-    if (!cursor) break;
+    expect([bucket, cursor]).toEqual([bucket, undefined]);
+    expect([bucket, pages > 1]).toEqual([bucket, bucket === "triage"]);
   }
-  expect(cursor).toBeUndefined();
-  expect(seen.size).toBe(triage.length);
-  for (const id of triage) expect(seen.has(await numberOf(l, id))).toBe(true);
-  for (const id of [todayByPlan, todayColumn, tomorrow, later, backlog, agentWork]) expect(seen.has(await numberOf(l, id))).toBe(false);
+  const owners = [...triage, todayByPlan, todayColumn, tomorrow, later, backlog];
+  expect(seen.size).toBe(owners.length);
+  for (const id of owners) expect([id, seen.get(await numberOf(l, id))]).toEqual([id, 1]);
+  expect(seen.has(await numberOf(l, agentWork))).toBe(false);
   for (const line of lines) expect(line).toMatch(/bucket=triage assignee=owner filer=\S+ created=\d{4}-\d{2}-\d{2}/);
   const line = (needle: string) => lines.find((l) => l.includes(needle)) ?? "";
   expect(line("New from Intake")).toContain("bucket=triage assignee=owner filer=intake created=2026-12-15");
@@ -397,3 +408,45 @@ test("task_list filters the owner's Board buckets, shows queue metadata and page
   expect(buckets.out[5]).toContain("Tomorrow column");
   expect(buckets.out[5]).not.toContain("cursor");
 }, 120_000);
+
+test("task_list shows priority and a one-line description with details, and task_get shows priority", async () => {
+  const l = (w = await fresh());
+  const rhea = await l.agent("rhea");
+  const make = (title: string, body: string, priority: "high" | "low") => l.tx((x) => createTask(x, { title, body, priority, assignee: { user: l.ownerId }, by: l.owner, authority: "owner" }));
+  const short = await make("Call the vendor", "Ask about pricing.\n<!-- hidden note -->By Friday at the latest.", "high");
+  const long = await make("Read the contract", `Start here. ${"x".repeat(6_300)}`, "low");
+
+  const r = await run(
+    l,
+    rhea,
+    () => agentTask(l, rhea),
+    ["task_list", { bucket: "triage" }],
+    ["task_get", { task: await numberOf(l, short) }],
+  );
+  // Without `details`, the line is unchanged: no priority, no description.
+  expect(r.out[0]).toContain("Call the vendor");
+  expect(r.out[0]).not.toContain("priority=");
+  expect(r.out[0]).not.toContain("Ask about pricing");
+  expect(r.out[1]).toContain("priority=high");
+  expect(r.out[1]).toContain("Call the vendor");
+  // Paging keeps the cursor and the small-reply budget with details on.
+  const pages: string[] = [];
+  let cursor: string | undefined;
+  for (let n = 0; n < 10; n++) {
+    const page = await run(l, rhea, () => agentTask(l, rhea), ["task_list", { bucket: "triage", details: true, all: true, limit: 200, ...(cursor ? { cursor } : {}) }]);
+    pages.push(page.out[0] ?? "");
+    cursor = /More: call again with cursor (\d+\.\d+\.all)/.exec(page.out[0] ?? "")?.[1];
+    if (!cursor) break;
+  }
+  expect(cursor).toBeUndefined();
+  expect(pages.length).toBeGreaterThan(1);
+  const detailed = pages.join("\n");
+  // With `details`, the priority and the description ride on the same line: hidden comments removed, newlines collapsed.
+  const shortLine = detailed.split("\n").find((x) => x.includes("Call the vendor")) ?? "";
+  expect(shortLine).toContain("priority=high");
+  expect(shortLine).toContain("— Ask about pricing. By Friday at the latest.");
+  expect(shortLine).not.toContain("hidden note");
+  const longLine = detailed.split("\n").find((x) => x.includes("Read the contract")) ?? "";
+  expect(longLine).toContain("priority=low");
+  expect(longLine).toMatch(/— Start here\. x+…\(cut \d+ chars\)$/);
+}, 60_000);

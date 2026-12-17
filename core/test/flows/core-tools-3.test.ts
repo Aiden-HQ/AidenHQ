@@ -368,7 +368,7 @@ test("task_get shows bucket, assignee, filer and created date in the head", asyn
   const { agent, chat } = await chatAgent(w, "reader");
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_get')", [w.ws, agent]);
   const filed = await w.tx((x) => createTask(x, { title: "Intake item", assignee: { user: w!.ownerId }, by: { kind: "system" }, authority: "external", filedBy: "intake" }));
-  await w.q("update core.tasks set created_at = '2026-12-14T22:30:00Z'::timestamptz where id = $1", [filed]);
+  await w.q("update core.tasks set created_at = '2026-12-14T22:30:00Z'::timestamptz, priority = 'high' where id = $1", [filed]);
   const [filedRow] = await w.q("select number from core.tasks where id = $1", [filed]);
   const [chatRow] = await w.q("select number from core.tasks where id = $1", [chat]);
   w.replyAs(
@@ -385,7 +385,7 @@ test("task_get shows bucket, assignee, filer and created date in the head", asyn
   await say(w, chat, "read both tasks");
   await w.settled(chat, 2);
   const [ownerView = "", agentView = ""] = outputs(w, agent, before);
-  expect(ownerView).toContain("bucket=triage assignee=owner filer=intake created=2026-12-15 Intake item");
+  expect(ownerView).toContain("bucket=triage assignee=owner filer=intake created=2026-12-15 priority=high Intake item");
   expect(agentView).toContain("bucket=none assignee=reader filer=owner");
   expect(agentView).toContain("chat");
 });
