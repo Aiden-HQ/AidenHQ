@@ -6,7 +6,7 @@
 # product runs. Bump it here; the Primer source enforces its own dependency age (14 days) and frozen lockfile.
 ARG PRIMER_SHA=9d1f369f3f668e7ac57e344d3b6f0366af123506
 
-FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
+FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
 ARG PRIMER_SHA
 ADD --keep-git-dir=false https://github.com/maxsam4/primer.git#${PRIMER_SHA} /src
 WORKDIR /src
@@ -27,7 +27,7 @@ RUN pnpm --filter @primer/api deploy --prod --legacy /out/api \
 
 # The runtime this image carries (Debian sid with the glibc and openssl fixes, Node without npm), inlined: the release
 # builds this Dockerfile alone, and that base is no image any registry serves.
-FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS node
+FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node
 # No npm at run time (a service runs node alone): drop the bundled npm, npx and corepack. Node's npm carries advisories in
 # undici, brace-expansion and tar 7.x (fixed only in tar 8, which npm 11 cannot load), and no npm release fixes them.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
