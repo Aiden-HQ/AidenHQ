@@ -363,8 +363,9 @@ type Kind = "step" | "busy" | "words";
 type Running = Awaited<ReturnType<typeof runningBox>>;
 
 // The watchdog over (progress signal, elapsed): a box whose generation began `ageMin` ago, the progress lines it wrote
-// (ms ago, text, kind), and how it ends: stopped for no progress with `stalled`, or never stopped.
-const watched: { title: string; ageMin: number; stoppedBefore?: number; facts?: [number, string, Kind?][]; ownerStop?: true; stop: "progress" | "stopped" | null; stalled?: string; then?: (r: Running) => Promise<void> }[] = [
+// (ms ago, text, kind), a host sleep the heartbeat recorded (ending `agoMs` ago, default now), and how it ends: stopped
+// for no progress with `stalled`, or never stopped.
+const watched: { title: string; ageMin: number; stallMs?: number; suspend?: { ms: number; agoMs?: number }; unrecordedMs?: number; noHeartbeat?: true; futureBeatMs?: number; stoppedBefore?: number; facts?: [number, string, Kind?][]; ownerStop?: true; stop: "progress" | "stopped" | null; stalled?: string; then?: (r: Running) => Promise<void> }[] = [
   {
     // The generation began 3 min ago: the last finished work 2 min ago, then only the runner's own words and a command that
     // started and never finished. The item's box before this one was stopped for no progress too: a second stop in a row parks,
@@ -407,11 +408,97 @@ const watched: { title: string; ageMin: number; stoppedBefore?: number; facts?: 
     },
   },
   { title: "an owner's Stop that came first stands: the watchdog stops nothing already stopping", ageMin: 5, ownerStop: true, stop: "stopped" },
+  {
+    // 45 min of wall time with a 40 min host sleep: only 5 active minutes passed, so the 35 min window never closes.
+    title: "a host suspend does not count toward the no-progress window: a box idle five active minutes across a 40 min sleep is never stopped",
+    ageMin: 45,
+    stallMs: 35 * 60_000,
+    suspend: { ms: 40 * 60_000 },
+    stop: null,
+  },
+  {
+    // 5 min of a 45 min wall-clock idle was a host sleep: 40 active minutes still close the 35 min window.
+    title: "genuine active idle past 35 minutes still stops the box, even with a host suspend counted out",
+    ageMin: 45,
+    stallMs: 35 * 60_000,
+    suspend: { ms: 5 * 60_000 },
+    stop: "progress",
+    stalled: "no progress for 35 min; last activity: none",
+  },
+  {
+    // The sleep ended a minute before the last progress: it cannot extend a window that started after it.
+    title: "a host suspend before the last progress does not extend the no-progress window",
+    ageMin: 90,
+    stallMs: 35 * 60_000,
+    suspend: { agoMs: 40 * 60_000, ms: 40 * 60_000 },
+    facts: [[39 * 60_000, "Editing src/a.ts"]],
+    stop: "progress",
+    stalled: "no progress for 35 min; last activity: Editing src/a.ts",
+  },
+  {
+    // Wall time outran the monotonic clock since the last beat: the sleep is not recorded yet, so the pass waits for the beat.
+    title: "a host sleep the heartbeat has not recorded yet is not judged as idle",
+    ageMin: 45,
+    stallMs: 35 * 60_000,
+    unrecordedMs: 40 * 60_000,
+    stop: null,
+  },
+  {
+    // The idle span reaches past the heartbeat's retained history; the retained day-long sleep leaves no provably idle tail.
+    title: "a host sleep older than the heartbeat's retained history does not count as idle",
+    ageMin: 25 * 60,
+    stallMs: 35 * 60_000,
+    suspend: { ms: 24 * 60 * 60_000 },
+    stop: null,
+  },
+  {
+    // No heartbeat row yet: a sleep could have happened unnoticed, so the box is not judged until the row exists.
+    title: "a box is not judged before its workspace has a heartbeat",
+    ageMin: 45,
+    stallMs: 35 * 60_000,
+    noHeartbeat: true,
+    stop: null,
+  },
+  {
+    // A clock set back leaves the heartbeat ahead of now; it must not age a freshly started box.
+    title: "a heartbeat ahead of the clock does not age a new box",
+    ageMin: 1,
+    stallMs: 35 * 60_000,
+    futureBeatMs: 40 * 60_000,
+    stop: null,
+  },
 ];
 for (const row of watched) {
   test(row.title, async () => {
-    const r = await runningBox(row.ageMin * 60_000);
+    const r = await runningBox(row.ageMin * 60_000, row.stallMs ?? 60_000);
     if (row.stoppedBefore) await stoppedBefore(r.l, r.b, row.stoppedBefore);
+    if (row.suspend) {
+      const at = new Date(Date.now() - (row.suspend.agoMs ?? 0));
+      await r.l.q(
+        `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at)
+         values ($1, now(), now() - interval '1 hour', 0, jsonb_build_array(jsonb_build_object('at', $2::timestamptz, 'kind', 'suspend', 'ms', $3::bigint)), now() - interval '1 hour')
+         on conflict (workspace_id) do update set events = core.kernel_heartbeat.events || excluded.events`,
+        [r.l.ws, at, row.suspend.ms],
+      );
+    }
+    if (row.unrecordedMs) {
+      // The last beat is `unrecordedMs` old on the wall clock, while its monotonic stamp is now's: a sleep awaits its mark.
+      await r.l.q(
+        `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at)
+         values ($1, now() - make_interval(secs => $2), now() - interval '1 hour', $3, '[]'::jsonb, now() - interval '1 hour')
+         on conflict (workspace_id) do update set at = excluded.at, uptime_ms = excluded.uptime_ms, events = excluded.events`,
+        [r.l.ws, row.unrecordedMs / 1000, Math.round(process.uptime() * 1000)],
+      );
+    }
+    if (row.futureBeatMs) {
+      await r.l.q(
+        `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at)
+         values ($1, now() + make_interval(secs => $2), now(), 0, '[]'::jsonb, now())
+         on conflict (workspace_id) do update set at = excluded.at, events = excluded.events`,
+        [r.l.ws, row.futureBeatMs / 1000],
+      );
+    }
+    if (row.noHeartbeat) await r.l.q("delete from core.kernel_heartbeat where workspace_id = $1", [r.l.ws]);
     for (const [ago, text, kind] of row.facts ?? []) r.fact(ago, text, kind);
     if (row.ownerStop) {
       await r.l.q("update core.sandboxes set stop_reason = 'stopped' where id = $1", [r.b.id]);

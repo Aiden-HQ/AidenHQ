@@ -4,6 +4,7 @@ import { WorkspaceId, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
 import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
 import { Selector } from "@aidenhq/core-sdk";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
+import { kernelHeartbeat, suspendedMs, type Suspend } from "./heartbeat.ts";
 
 // The Fleet Steward detector's rules that no core mechanism owns, read from
 // the core's own rows at each `fleet_status`. Each list holds at most LIMIT rows (`more` when cut)
@@ -230,40 +231,16 @@ type KernelClock = {
   /** When the delivery clock started: the writers' opening time, else the boot an older kernel recorded. */
   start: Date;
   /** Host sleeps detected by the heartbeat, each ending at the beat that saw it. */
-  suspends: { at: Date; ms: number }[];
+  suspends: Suspend[];
 };
 
 /** The kernel's delivery clock from its heartbeat, or null when there is none or it starts after `now` (no time to measure). */
 async function deliveryClock(tx: Tx, ws: string, now: Date): Promise<KernelClock | null> {
-  const row = z
-    .object({ boot: z.coerce.date(), writers_at: z.coerce.date().nullable(), suspends: z.array(z.object({ at: z.coerce.date(), ms: z.coerce.number() })) })
-    .safeParse(
-      (
-        await tx.query(
-          `select boot, writers_at,
-             coalesce((select jsonb_agg(jsonb_build_object('at', e->>'at', 'ms', coalesce((e->>'ms')::bigint, 0)) order by (e->>'at')::timestamptz)
-                       from jsonb_array_elements(events) e
-                       where e->>'kind' = 'suspend' and (e->>'at')::timestamptz <= $2), '[]'::jsonb) as suspends
-           from core.kernel_heartbeat where workspace_id = $1`,
-          [ws, now],
-        )
-      ).rows[0],
-    );
-  if (!row.success) return null;
-  const start = row.data.writers_at ?? row.data.boot;
+  const hb = await kernelHeartbeat(tx, ws, now);
+  if (!hb) return null;
+  const start = hb.writersAt ?? hb.boot;
   if (start > now) return null;
-  return { start, suspends: row.data.suspends };
-}
-
-/** Host sleep time inside [from, to] from the heartbeat's suspend marks (`[at - ms, at]` is the sleep each beat saw). */
-function suspendedMs(suspends: KernelClock["suspends"], from: number, to: number): number {
-  let ms = 0;
-  for (const s of suspends) {
-    const end = Math.min(s.at.getTime(), to);
-    const start = Math.max(s.at.getTime() - s.ms, from);
-    if (end > start) ms += end - start;
-  }
-  return ms;
+  return { start, suspends: hb.suspends };
 }
 
 /**
