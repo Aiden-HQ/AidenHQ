@@ -384,6 +384,16 @@ test("fleet_status.queued dates a failed item's due prefix from the blocking rev
       input: { sender: w!.owner, authority: "owner", body: { kind: "comment", body: "new" } },
     }),
   );
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: a,
+      task,
+      key: "later",
+      due: new Date("2026-12-18T12:45Z"),
+      hold: true,
+      input: { sender: w!.owner, authority: "owner", body: { kind: "comment", body: "later" } },
+    }),
+  );
   const queued = async (at: string) => (await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date(at)))).queued.items;
   expect(await queued("2026-12-18T12:30Z")).toEqual([]);
   expect(await queued("2026-12-18T13:01Z")).toEqual([
