@@ -28,6 +28,7 @@ function bindChecks(h: HostWorld, script: Script): void {
     defaultBranch: async () => "main",
     token: async () => ({ token: "", expiresAt: new Date(8.64e15) }),
     remote: (repo) => `https://example.test/${repo}.git`,
+    isPublic: async () => false,
     openPulls: async () => [],
   };
   const checks: Checks = {

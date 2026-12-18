@@ -48,7 +48,7 @@ missing (no App, not installed on that repository, a permission not accepted, an
 connection (`app` or `app:<repo>`) through `reportNeed`, cleared by a later mint for that repository or by the setup's Test.
 The Connections door raises that `app` line as soon as the github row reads connected with no id or key in the vault, so the tile
 names the missing App before a box has to fail for it. A box's token ask refused for a repository outside the agents' listing raises
-`repos:<repo>` naming the list setting on the same connection, cleared by a later ask for that repository that works.
+`repos:<repo>` naming the list setting on the same connection, cleared by a later ask for that repository that works. A repository GitHub reports public (an unauthenticated lookup) raises no line; a private, missing or unresolved one still raises it.
 
 ### The checker App
 

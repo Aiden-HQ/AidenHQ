@@ -55,6 +55,7 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
     defaultBranch: async () => "main",
     token: async (_r, access) => (tokens.push(access), { token: "", expiresAt: new Date(8.64e15) }),
     remote: (r) => join(remotes, `${r.split("/")[1]}.git`),
+    isPublic: async () => false,
     openPulls: async (r, branch) => opened.filter((p) => p.repo === r && p.branch === branch && !p.closed).map((p) => ({ number: p.number, repo: r })),
   };
   const opened: { repo: string; branch: string; number: number; title: string; closed?: boolean }[] = [];

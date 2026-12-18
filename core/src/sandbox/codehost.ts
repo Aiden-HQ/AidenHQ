@@ -21,6 +21,8 @@ export type CodeHost = {
   as(repo: string, access: Access, o?: { owner?: boolean }): Promise<{ token: string; as: "app" | "owner" | "anonymous" }>;
   /** Whether the install can reach `repo` as itself: the App is installed, or the owner's sign-in sees it (with `write`, may push to it). */
   reachable(repo: string, o?: { fresh?: boolean; write?: boolean }): Promise<boolean>;
+  /** Whether `repo` is publicly readable (unauthenticated on GitHub); false when private, missing or the lookup fails. */
+  isPublic(repo: string): Promise<boolean>;
   /**
    * One commit GitHub makes and signs on `branch` as the owner's own sign-in, never the App (`createCommitOnBranch`, which takes
    * no author: the token's account is it): `files` written and `deletions` removed on `expected`, the branch's tip. `create`: the
@@ -154,10 +156,11 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new AppGap("broken", `the ${names.label}'s id or key in the vault is not usable`);
     return { id, key: wholePem(key) };
   };
+  const headers = (auth?: string, body?: unknown) => ({ ...(auth ? { authorization: `Bearer ${auth}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) });
   const call = async (method: string, path: string, auth: string | undefined, body?: unknown) => {
     const res = await fetchImpl(`${api}${path}`, {
       method,
-      headers: { ...(auth ? { authorization: `Bearer ${auth}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) },
+      headers: headers(auth, body),
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(20_000),
     });
@@ -331,6 +334,16 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       }
       return push !== null && (!o.write || push);
     },
+    async isPublic(repo) {
+      try {
+        const [owner, name] = repoParts(repo);
+        // Unauthenticated: a private repository answers 404 as a missing one does.
+        const r = await fetchImpl(`${api}/repos/${owner}/${name}`, { headers: headers(), signal: AbortSignal.timeout(5_000) });
+        return r.status === 200;
+      } catch {
+        return false;
+      }
+    },
     as,
     token,
     async ownerCommit(repo, c) {
@@ -418,6 +431,7 @@ export function localCodeHost(dir: string): CodeHost {
         return false;
       }
     },
+    isPublic: async () => false,
     remote: path,
     // Change requests on this server are 3b's codehost-local; until it binds publish facts, none is open.
     openPulls: async () => [],
@@ -436,6 +450,7 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
     token: (repo, access) => pick(repo).token(repo, access),
     as: (repo, access, ao) => pick(repo).as(repo, access, ao),
     reachable: async (repo, ro) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reachable(repo, ro) : false),
+    isPublic: async (repo) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).isPublic(repo) : false),
     remote: (repo) => pick(repo).remote(repo),
     openPulls: (repo, branch) => pick(repo).openPulls(repo, branch),
     ownerCommit: async (repo, c) => {

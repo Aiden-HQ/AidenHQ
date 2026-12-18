@@ -20,7 +20,7 @@ import { cleanup, closeAll, LAUNCHER_KEY, makeRepo, MODEL, world, type World } f
 afterEach(closeAll);
 
 // A code host whose App reaches every repo, served from the bare repos under `dir`.
-const appHost = (dir: string): CodeHost => ({ reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] });
+const appHost = (dir: string): CodeHost => ({ reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), isPublic: async () => false, openPulls: async () => [] });
 
 // The launcher's box listener in front of the kernel, as the computer reaches it; returns its address.
 async function boxListener(w: World) {
@@ -121,7 +121,7 @@ test("scope and provenance hold at use", async () => {
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   await makeRepo(join(dir, "acme", "app.git"), 1);
   await makeRepo(join(dir, "other", "lib.git"), 1);
-  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), isPublic: async () => false, openPulls: async () => [] };
   const codeHost = codeHostFor({ local: localCodeHost(dir), github: fake });
   const listed = (repo: string) => repo.startsWith("acme/");
   // The App covers it, but it is outside the run's scope.
@@ -143,6 +143,7 @@ test("a box's git token is a read token on one reachable repo, for a trusted ses
     defaultBranch: async () => "main",
     token: async (repo, access) => (asked.push([repo, access]), repo === "acme/broken" ? Promise.reject(new Error("the GitHub App is not installed")) : { token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
     remote: (r) => r,
+    isPublic: async () => false,
     openPulls: async () => [],
   };
   const codeHost = codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake });
@@ -185,6 +186,7 @@ test("a box's gh without the App it needs says what the owner does, and the owne
       return { token: "ghs_ok", expiresAt: new Date("2030-01-01T00:00:00Z") };
     },
     remote: (r) => r,
+    isPublic: async () => false,
     openPulls: async () => [],
   };
   const needs: [string, AppGapKind | null][] = [];
@@ -216,6 +218,11 @@ test("a box's token ask for a repository outside the list is a line on the githu
     reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main",
     token: async (repo) => ({ token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
     remote: (r) => r,
+    isPublic: async (repo) => {
+      if (repo === "public/upstream") return true;
+      if (repo === "other/down") throw new Error("GitHub could not be asked");
+      return false;
+    },
     openPulls: async () => [],
   };
   const w = await world({ codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (repo) => scope.includes(repo), instanceRepo: "acme/instance", scopeNeed: true, agent: { repos: ["other/lib"] } });
@@ -229,10 +236,19 @@ test("a box's token ask for a repository outside the list is a line on the githu
     const r = await w.post("/git-token", { repo }, w.headers());
     return { status: r.status, text: await r.text() };
   };
+  const needNotices = async (key: string) =>
+    Number((await w.db.store.pool.query("select count(*)::int as n from events.log where source = 'connections' and source_id like $1", [`need:github:${key}:%`])).rows[0]?.n ?? 0);
   const refused = await ask("other/lib");
   expect(refused.status).toBe(403);
   expect(refused.text).toContain("other/lib is not one of the repositories agents work on: the owner adds it in the GitHub module's settings");
   expect(await lines()).toEqual([{ key: "repos:other/lib", value: "other/lib is not one of the repositories agents work on: add it in the GitHub module's settings", hint: "#/agents/modules/github" }]);
+  expect(await needNotices("repos:other/lib")).toBe(1);
+  // A public repository is an upstream lookup, not a work repository to add: the same refusal, no line and no owner notice.
+  const publicRefused = await ask("public/upstream");
+  expect(publicRefused.status).toBe(403);
+  expect(publicRefused.text).toContain("public/upstream is not one of the repositories agents work on: the owner adds it in the GitHub module's settings");
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
+  expect(await needNotices("repos:public/upstream")).toBe(0);
   // The instance repository can never be added to the list: its refusal raises no line naming that setting.
   expect((await ask("acme/instance")).status).toBe(403);
   expect(await lines()).toHaveLength(1);
@@ -255,6 +271,10 @@ test("a box's token ask for a repository outside the list is a line on the githu
   scope = ["acme/app", "other/lib"];
   expect((await ask("other/lib")).status).toBe(200);
   expect(await lines()).toEqual([]);
+  // A lookup that fails is not proof of a public repository: the need is recorded as before.
+  expect((await ask("other/down")).status).toBe(403);
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/down"]);
+  expect(await needNotices("repos:other/down")).toBe(1);
 });
 
 test("a repo that leaves the scope while its token is minting releases no credential", async () => {
@@ -272,6 +292,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
       return { token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") };
     },
     remote: (r) => r,
+    isPublic: async () => false,
     openPulls: async () => [],
   };
   const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: (repo) => scope.includes(repo), agent: { repos: ["acme/other"] } });
@@ -282,7 +303,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
 });
 
 test("a run's GitHub token is refused as legacy refused it: autonomy off, a third-party module's agent, a recipe-scoped run", async () => {
-  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, openPulls: async () => [] };
+  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, isPublic: async () => false, openPulls: async () => [] };
   const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: () => true, agent: { repos: ["acme/app"] } });
   const ask = async () => (await w.post("/git-token", { repo: "acme/app" }, w.headers())).status;
   expect(await ask()).toBe(200);
@@ -317,6 +338,8 @@ test("the App's token is narrowed to one repo and cached", async () => {
     if (url.pathname === "/repos/acme/app/installation") return Response.json({ id: 7, permissions: { contents: "read", pull_requests: "read", metadata: "read" } });
     if (url.pathname === "/repos/acme/none/installation") return Response.json({}, { status: 404 });
     if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: `ghs_${calls.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    if (url.pathname === "/repos/acme/public") return Response.json({});
+    if (url.pathname === "/repos/acme/down") throw new Error("network down");
     if (url.pathname === "/graphql") {
       const ref = (JSON.parse(String(init?.body)) as { variables: { ref: string } }).variables.ref;
       if (ref === "refs/heads/broken") return Response.json({ data: null, errors: [{ message: "x" }] });
@@ -328,6 +351,11 @@ test("the App's token is narrowed to one repo and cached", async () => {
   const gh = githubCodeHost((n) => (n === "github-app/app_id" ? "123" : n === "github-app/key.pem" ? pem : undefined), { fetchImpl: Object.assign(fetchImpl, { preconnect: () => {} }), api: "https://api.test" });
   expect(await gh.reachable("acme/app")).toBe(true);
   expect(await gh.reachable("acme/none")).toBe(false);
+  // A public check asks GitHub unauthenticated: only a 200 is public; anything else or a failure is not.
+  expect(await gh.isPublic("acme/public")).toBe(true);
+  expect(await gh.isPublic("acme/none")).toBe(false);
+  expect(await gh.isPublic("acme/down")).toBe(false);
+  expect(calls.find((c) => c.path === "/repos/acme/public")?.auth).toBe("");
   const t1 = await gh.token("acme/app", "read");
   const t2 = await gh.token("acme/app", "read");
   expect(t2.token).toBe(t1.token);
