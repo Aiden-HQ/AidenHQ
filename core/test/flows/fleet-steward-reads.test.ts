@@ -6,7 +6,8 @@ import { startRouter } from "../../src/conversation/index.ts";
 import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
-import { linkedSaid, readLinked, unstampRecheck, agentReview, coachDue, createTask, fleetDue, fleetStatus, isAgentReviewCursor, linkedAsks, ownerCards, ownerRecheck, recheckRows, recordReview, reviewHistory, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
+import { NEVER_RUNS } from "../../src/schedule/index.ts";
+import { enqueue, linkedSaid, readLinked, unstampRecheck, agentReview, coachDue, createTask, fleetDue, fleetStatus, isAgentReviewCursor, linkedAsks, ownerCards, ownerRecheck, recheckRows, recordReview, reviewHistory, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk/official";
 import { world, type World } from "../fixture.ts";
 
@@ -304,6 +305,101 @@ test("fleet_status's dead_events caps at the 20 groups with the newest occurrenc
   expect(subjects).not.toContain("subscription:g21");
   expect(s.dead_events.items[0]).toEqual({ subject: "subscription:revived", reader: null, outcome: "poison", count: 2, why: "new", since: at(50 * 24 * HOUR_MS) });
 }, 60_000);
+
+test("fleet_status.queued waits for the scheduler's due prefix instead of reporting p.due_at", async () => {
+  w = await held();
+  const a = await w.agent("a");
+  const task = await w.tx((x) => createTask(x, { title: "Batched routine", assignee: { agent: a }, by: w!.owner, authority: "owner", quiet: true }));
+  const n = await num(w, task);
+  w.clock.frozenAt = Date.parse("2026-12-18T13:07Z");
+  const add = (key: string, due: string) =>
+    w!.tx((x) =>
+      enqueue(x, {
+        agent: a,
+        task,
+        key,
+        due: new Date(due),
+        input: { sender: w!.owner, authority: "owner", body: { kind: "comment", body: key } },
+      }),
+    );
+  await add("batched", "2026-12-18T15:00Z");
+  await add("due-now", "2026-12-18T13:07Z");
+  const p = await w.pending(a, task);
+  expect([String(p?.revision), String(p?.acked), p?.live_run, new Date(String(p?.due_at)).toISOString()]).toEqual(["2", "0", null, "2026-12-18T13:07:00.000Z"]);
+  const queued = async (at: string) => (await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date(at)))).queued.items;
+  expect(await queued("2026-12-18T14:07:01Z")).toEqual([]);
+  expect(await queued("2026-12-18T16:01Z")).toEqual([
+    { number: n, title: "Batched routine", agent: "a", agent_enabled: true, since: new Date("2026-12-18T15:00Z") },
+  ]);
+});
+
+test("fleet_status.queued ignores a held NEVER_RUNS input in both the due prefix and since", async () => {
+  w = await held();
+  const a = await w.agent("a");
+  const task = await w.tx((x) => createTask(x, { title: "Held then due", assignee: { agent: a }, by: w!.owner, authority: "owner", quiet: true }));
+  const n = await num(w, task);
+  w.clock.frozenAt = Date.parse("2026-12-18T12:00Z");
+  const add = (key: string, due: Date) =>
+    w!.tx((x) =>
+      enqueue(x, {
+        agent: a,
+        task,
+        key,
+        due,
+        input: { sender: w!.owner, authority: "owner", body: { kind: "comment", body: key } },
+      }),
+    );
+  await add("held", NEVER_RUNS);
+  await add("later", new Date("2026-12-18T13:00Z"));
+  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date("2026-12-18T14:01Z")))).queued.items).toEqual([
+    { number: n, title: "Held then due", agent: "a", agent_enabled: true, since: new Date("2026-12-18T13:00Z") },
+  ]);
+});
+
+test("fleet_status.queued dates a failed item's due prefix from the blocking revisions inside the item", async () => {
+  w = await held();
+  const a = await w.agent("a");
+  const task = await w.tx((x) => createTask(x, { title: "Failed then due", assignee: { agent: a }, by: w!.owner, authority: "owner", quiet: true }));
+  const n = await num(w, task);
+  const item = `work:${a}:${task}:1`;
+  w.clock.frozenAt = Date.parse("2026-12-18T12:00Z");
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 2, $2)", [w.ws, item, a, task]);
+  await w.q("insert into core.pending (workspace_id, agent_id, task_id, revision, acked, failed_rev, item, due_at) values ($1, $2, $3, 2, 0, 2, $4, '2026-12-18T12:00Z')", [w.ws, a, task, item]);
+  for (const revision of [1, 2]) {
+    await w.q(
+      `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, due_at)
+       values ($1, $2, $3, $4, $5, $6, 'owner', $7, '2026-12-18T12:00Z')`,
+      [w.ws, a, task, revision, `in-item-${revision}`, JSON.stringify(w.owner), JSON.stringify({ kind: "comment", body: `in item ${revision}` })],
+    );
+  }
+  // The clock moved back after the failure, so the item's inputs are also in the future when a new input arrives due now.
+  w.clock.frozenAt = Date.parse("2026-12-18T11:00Z");
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: a,
+      task,
+      key: "new",
+      due: new Date("2026-12-18T11:00Z"),
+      hold: true,
+      input: { sender: w!.owner, authority: "owner", body: { kind: "comment", body: "new" } },
+    }),
+  );
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: a,
+      task,
+      key: "later",
+      due: new Date("2026-12-18T12:45Z"),
+      hold: true,
+      input: { sender: w!.owner, authority: "owner", body: { kind: "comment", body: "later" } },
+    }),
+  );
+  const queued = async (at: string) => (await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date(at)))).queued.items;
+  expect(await queued("2026-12-18T12:30Z")).toEqual([]);
+  expect(await queued("2026-12-18T13:01Z")).toEqual([
+    { number: n, title: "Failed then due", agent: "a", agent_enabled: true, since: new Date("2026-12-18T12:00Z") },
+  ]);
+});
 test("fleet_status feed_lag: a module subscription whose events have waited over 10 minutes and one retention overtook are listed; a current one is quiet", async () => {
   w = await held();
   // Three subscriptions on one connection, each a different resource, so one event cannot age two.

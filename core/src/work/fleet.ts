@@ -2,6 +2,7 @@ import { clip, parseJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { sourceFleetLists } from "../sources/index.ts";
 import { list, setBySql, type List, type Tx } from "../store/index.ts";
+import { NEVER_RUNS } from "../schedule/index.ts";
 import { detectorLists, HOUR, TITLE, type DetectorLists } from "./fleet-detector.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
@@ -123,16 +124,38 @@ export async function fleetStatus(
       `select number, title, agent, since, "to" from (${unarmedRows()}) x ${unarmedWhere} order by number`,
       unarmedParams,
     ),
-    // What the scheduler could start (not a failed item waiting for a retry or new input): owed this long and not started.
+    // What the scheduler could start (not a failed item waiting for a retry or new input): its contiguous due prefix has been
+    // runnable this long and not started. Held input (NEVER_RUNS) does not block a later due input.
     queued: await list(
       tx,
       Queued,
-      `select t.number, ${TITLE_SQL}, a.key as agent, a.enabled as agent_enabled, p.due_at as since from core.pending p
+      `select t.number, ${TITLE_SQL}, a.key as agent, a.enabled as agent_enabled, s.since from core.pending p
        join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents a on a.workspace_id = p.workspace_id and a.id = p.agent_id
-       where p.workspace_id = $1 and p.live_run is null and ${OWED("p")}
-         and p.due_at < $2 and ${OPEN_TASK("t")}
-       order by p.due_at`,
-      [ws, before(QUEUED_MS)],
+       left join core.work_items wi on wi.workspace_id = p.workspace_id and wi.id = p.item
+       cross join lateral (
+         select greatest(
+           coalesce((select min(i.revision) - 1 from core.inputs i
+             where i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id
+               and i.revision > p.acked and i.revision <= p.revision and i.due_at > $2 and i.due_at <> $4), p.revision),
+           coalesce(wi.to_rev, p.acked)
+         ) as due_rev
+       ) d
+       cross join lateral (
+         select case
+           when coalesce(wi.to_rev, p.acked) > greatest(p.acked, coalesce(p.failed_rev, p.acked)) then p.due_at
+           else greatest(p.due_at, coalesce((
+             select max(i.due_at) from core.inputs i
+               where i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id
+                 and i.revision > p.acked and i.revision <= greatest(p.acked, coalesce(p.failed_rev, p.acked)) + 1
+                 and i.due_at <> $4
+           ), p.due_at))
+         end as since
+       ) s
+       where p.workspace_id = $1 and p.live_run is null and ${OWED("p")} and p.due_at < $3 and ${OPEN_TASK("t")}
+         and d.due_rev > p.acked and (p.failed_rev is null or d.due_rev > p.failed_rev)
+         and s.since < $3
+       order by s.since`,
+      [ws, now, before(QUEUED_MS), NEVER_RUNS],
     ),
     asked: await list(
       tx,
