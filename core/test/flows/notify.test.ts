@@ -54,6 +54,7 @@ beforeEach(async () => {
   await x.db.owner.pool.query("delete from core.spend_days where workspace_id = $1", [x.ws]);
   await x.db.owner.pool.query('delete from "mod_slack".owner_dm');
   await setChannels(x, DEFAULT_CHANNELS);
+  await setSetting(x, "notify_fyi", "send");
 });
 
 const MODULES = new URL("../../modules/", import.meta.url).pathname;
@@ -128,11 +129,12 @@ async function world(o: { modules?: string[] } = {}) {
   return shared;
 }
 
-async function setChannels(x: HostWorld, modules: string[]) {
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2) on conflict (workspace_id, key) do update set value = excluded.value", [x.ws, JSON.stringify(modules)]);
+async function setSetting(x: HostWorld, key: string, value: unknown) {
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [x.ws, key, JSON.stringify(value)]);
   await x.db.owner.pool.query("select pg_notify('core_settings', $1)", [x.ws]);
-  await until("the channels setting", async () => JSON.stringify(x.core.view.get(x.ws, "channels")) === JSON.stringify(modules));
+  await until(`the ${key} setting`, async () => JSON.stringify(x.core.view.get(x.ws, key)) === JSON.stringify(value));
 }
+const setChannels = (x: HostWorld, modules: string[]) => setSetting(x, "channels", modules);
 
 // Today's digest has gone (the owner's zone is UTC): routine notices now wait for tomorrow's.
 const digestSent = async (x: HostWorld) => {
@@ -505,6 +507,31 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   expect(rows.map((r) => r.state)).toEqual(["digested", "digested", "delivered", "delivered"]);
   expect(String(rows[3]?.text)).toBe("Digest: 2 updates\n\n- Report filed.\n- A new release is out.");
   expect(paths()).toEqual(["/ch-b", "/ch-b"]);
+});
+
+test("with FYI muted, an info notice is muted and a done notice still goes in the 9:00 digest", async () => {
+  const { x } = await world();
+  await setSetting(x, "notify_fyi", "mute");
+  await digestSent(x);
+  await notice(x, { kind: "info", text: "A new release is out." });
+  await notice(x, { kind: "done", text: "Report filed." });
+  await pass(x);
+  expect((await notices(x)).map((r) => [r.kind, r.state])).toEqual([
+    ["info", "muted"],
+    ["done", "digest"],
+  ]);
+  expect(paths()).toEqual([]);
+  // The next owner-local day's 9:00 has come: only the done notice is in the digest.
+  nextMorning(x);
+  await pass(x);
+  const rows = await notices(x);
+  expect(rows.map((r) => [r.kind, r.state])).toEqual([
+    ["info", "muted"],
+    ["done", "digested"],
+    ["report", "delivered"],
+  ]);
+  expect(String(rows[2]?.text)).toBe("Digest: 1 update\n\n- Report filed.");
+  expect(paths()).toEqual(["/ch-a"]);
 });
 
 // A wait on the owner: their task that agent work is blocked on. It pages once, when it first blocks, and the daily digest says what

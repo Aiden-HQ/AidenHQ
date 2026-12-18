@@ -24,6 +24,6 @@ On the "Prepare daily brief" run:
      Render every time in the owner's timezone, converting any calendar source in another timezone; compare the first and last entries with the day's calendar before publishing.
    One line per item, no copied descriptions or transcript text.
 4. **Publish:** first `task_search` the marker `brief:<date>`: if today's brief exists, `task_comment` the update on it. Otherwise `task_create` titled `Daily Brief — <date>`, assignee `owner`, `markers: ["brief:<date>"]`. Close every other open brief, however many days back (the open `Daily Brief — …` tasks `task_list` shows): `task_close` with its `task`, status `done`, note "Superseded by #<n>".
-5. `notify` (`kind: info`) with a two-line summary and the brief's number, then close your run task with `task_close` (status `done`) and one line ("Brief #31: 3 priorities, 4 meetings, 2 waiting-on").
+5. `notify` (`kind: done`) with a two-line summary and the brief's number, then close your run task with `task_close` (status `done`) and one line ("Brief #31: 3 priorities, 4 meetings, 2 waiting-on").
 
 Done when today's brief exists with every part checked, older briefs are closed and the owner has the summary.

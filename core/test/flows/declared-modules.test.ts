@@ -59,7 +59,10 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
   const aiden = agents.find((a) => a.key === "chief-of-staff");
   expect(String(aiden?.handbook)).toContain(readFileSync(join(MODULES, "chief-of-staff/agents/chief-of-staff/AGENTS.md"), "utf8").trim().slice(0, 200));
   expect(aiden?.skills).toContain("chief-of-staff.daily-brief");
-  expect(h.host.skills().get("chief-of-staff.daily-brief")?.summary).toContain("daily brief");
+  const dailyBrief = h.host.skills().get("chief-of-staff.daily-brief");
+  expect(dailyBrief?.summary).toContain("daily brief");
+  if (!dailyBrief) throw new Error("daily-brief skill did not load");
+  expect(readFileSync(dailyBrief.file, "utf8")).toContain("`notify` (`kind: done`)");
   // The built-in connections are core tools now: no grant names them.
   const aidenGrants = await grantsOf("chief-of-staff");
   expect(aidenGrants).toContain("google_workspace.calendar_list_events");
