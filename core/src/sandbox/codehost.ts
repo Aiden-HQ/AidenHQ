@@ -144,6 +144,9 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   const tokensPending = new Map<string, Promise<{ token: string; expiresAt: Date } | undefined>>();
   // What the owner's sign-in sees of a repository (`null`: not at all; else whether it may push), by sign-in and repository.
   const seen = new Map<string, { push: boolean | null; at: number }>();
+  // Whether a repository is public, by repository: an unauthenticated lookup, kept so repeated asks for one upstream repo
+  // don't spend GitHub's shared rate limit.
+  const publics = new Map<string, { public: boolean; at: number }>();
   // Writes GitHub refused for a permission the token lacked, by App, repository, operation and permissions: told once, not retried until REFUSAL_MS passes.
   const refusals = new Map<string, number>();
   const refusalKey = (repo: string, permissions: Record<string, string>, operation: string) =>
@@ -335,11 +338,16 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       return push !== null && (!o.write || push);
     },
     async isPublic(repo) {
+      const k = repo.toLowerCase();
+      const hit = publics.get(k);
+      if (hit && now() - hit.at < (hit.public ? LOOKUP_MS : MISS_MS)) return hit.public;
       try {
         const [owner, name] = repoParts(repo);
         // Unauthenticated: a private repository answers 404 as a missing one does.
         const r = await fetchImpl(`${api}/repos/${owner}/${name}`, { headers: headers(), signal: AbortSignal.timeout(5_000) });
-        return r.status === 200;
+        const open = r.status === 200;
+        publics.set(k, { public: open, at: now() });
+        return open;
       } catch {
         return false;
       }

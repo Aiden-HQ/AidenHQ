@@ -214,13 +214,17 @@ test("a box's token ask for a repository outside the list is a line on the githu
   const dir = mkdtempSync(join(tmpdir(), "p6b-scope-line-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let scope = ["acme/app"];
+  let downPublic = false;
   const fake: CodeHost = {
     reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main",
     token: async (repo) => ({ token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
     remote: (r) => r,
     isPublic: async (repo) => {
       if (repo === "public/upstream") return true;
-      if (repo === "other/down") throw new Error("GitHub could not be asked");
+      if (repo === "other/down") {
+        if (downPublic) return true;
+        throw new Error("GitHub could not be asked");
+      }
       return false;
     },
     openPulls: async () => [],
@@ -274,6 +278,11 @@ test("a box's token ask for a repository outside the list is a line on the githu
   // A lookup that fails is not proof of a public repository: the need is recorded as before.
   expect((await ask("other/down")).status).toBe(403);
   expect((await lines()).map((l) => l.key)).toEqual(["repos:other/down"]);
+  expect(await needNotices("repos:other/down")).toBe(1);
+  // A later public answer clears that need, and the once-a-day notice stays at one.
+  downPublic = true;
+  expect((await ask("other/down")).status).toBe(403);
+  expect(await lines()).toEqual([]);
   expect(await needNotices("repos:other/down")).toBe(1);
 });
 
@@ -352,8 +361,10 @@ test("the App's token is narrowed to one repo and cached", async () => {
   const gh = githubCodeHost((n) => (n === "github-app/app_id" ? "123" : n === "github-app/key.pem" ? pem : undefined), { fetchImpl: Object.assign(fetchImpl, { preconnect: () => {} }), api: "https://api.test" });
   expect(await gh.reachable("acme/app")).toBe(true);
   expect(await gh.reachable("acme/none")).toBe(false);
-  // A public check asks GitHub unauthenticated: only a 200 is public; anything else or a failure is not.
+  // A public check asks GitHub unauthenticated, kept once known public: only a 200 is public; anything else or a failure is not.
   expect(await gh.isPublic("acme/public")).toBe(true);
+  expect(await gh.isPublic("acme/public")).toBe(true);
+  expect(calls.filter((c) => c.path === "/repos/acme/public")).toHaveLength(1);
   expect(await gh.isPublic("acme/private")).toBe(false);
   expect(await gh.isPublic("acme/none")).toBe(false);
   expect(await gh.isPublic("acme/down")).toBe(false);
