@@ -1,12 +1,12 @@
-// One grype call over one SBOM: retried once within its budget, and a failure says what grype said. Node's
-// execFile rejection carries stderr, the exit code and the signal; the message is built from them and the SBOM's size, facts
-// first, so scan.ts's 300-character slice keeps them and trims only the stderr tail.
+// One grype call (an SBOM scan or the database update), retried once within its budget; a failure carries stderr, the exit
+// code, the signal and the call's subject, facts first, so scan.ts's 300-character slice keeps them and trims stderr.
 import { statSync } from "node:fs";
 
-type GrypeExec = (file: string, timeoutMs: number) => Promise<string>;
-
-const CAP = 300;
+// A check's receipt keeps 300 characters of `scan-repo failed (exit N): <message>`, the longest check prefix and a
+// three-digit exit code taking 29; leaving that room keeps the whole message, stderr tail included, in the receipt.
+const CAP = 271;
 const MIN_RETRY_MS = 1_000;
+const DB_UPDATE_MS = 20 * 60_000;
 
 const field = (err: unknown, key: string): unknown => (typeof err === "object" && err !== null ? Reflect.get(err, key) : undefined);
 
@@ -30,12 +30,18 @@ function size(file: string): string {
   }
 }
 
-/** `attempt N/2 · exit code X · SBOM <size>[ · note][ · stderr: <tail>]`, at most 300 characters. */
-export function failureMessage(err: unknown, file: string, attempt: number, note = ""): string {
+// execFile's timeout kills the child and reports its default SIGTERM; the kill flag names the timeout as the cause.
+function status(err: unknown): string {
   const code = field(err, "code");
+  if (typeof code === "number") return `exit code ${code}`;
+  if ((code === null || code === undefined) && field(err, "killed") === true) return "timed out";
   const signal = field(err, "signal");
-  const status = typeof code === "number" ? `exit code ${code}` : typeof signal === "string" && signal ? `signal ${signal}` : "exit status unknown";
-  const facts = `attempt ${attempt}/2 · ${status} · SBOM ${size(file)}${note ? ` · ${note}` : ""}`;
+  return typeof signal === "string" && signal ? `signal ${signal}` : "exit status unknown";
+}
+
+/** `attempt N/2 · exit code X · <subject>[ · note][ · stderr: <tail>]`, at most 271 characters. */
+export function failureMessage(err: unknown, subject: string, attempt: number, note = ""): string {
+  const facts = `attempt ${attempt}/2 · ${status(err)} · ${subject}${note ? ` · ${note}` : ""}`;
   const raw = (k: string) => (typeof field(err, k) === "string" ? String(field(err, k)).replace(/\s+/g, " ").trim() : "");
   const stderr = raw("stderr");
   const message = raw("message");
@@ -47,20 +53,28 @@ export function failureMessage(err: unknown, file: string, attempt: number, note
   return facts + label + (detail.length > room ? `…${detail.slice(-(room - 1))}` : detail);
 }
 
-/** grype's JSON report for `file`; one failure is retried with what is left of the budget, and a retry that can't fit is said. */
-export async function grypeScan(file: string, budgetMs: number, exec: GrypeExec, now: () => number = Date.now): Promise<unknown> {
+/** Runs `call` within `budgetMs`; one failure is retried with what is left of the budget, and a retry that can't fit is said. */
+async function retryOnce<T>(subject: string, budgetMs: number, call: (timeoutMs: number) => Promise<T>, now: () => number): Promise<T> {
   const started = now();
-  let stdout: string;
   try {
-    stdout = await exec(file, budgetMs);
+    return await call(budgetMs);
   } catch (first) {
     const left = budgetMs - (now() - started);
-    if (left < MIN_RETRY_MS) throw new Error(failureMessage(first, file, 1, `retry skipped: ${Math.max(0, Math.round(left))} ms of the call budget left`));
+    if (left < MIN_RETRY_MS) throw new Error(failureMessage(first, subject, 1, `retry skipped: ${Math.max(0, Math.round(left))} ms of the call budget left`));
     try {
-      stdout = await exec(file, left);
+      return await call(left);
     } catch (second) {
-      throw new Error(failureMessage(second, file, 2));
+      throw new Error(failureMessage(second, subject, 2));
     }
   }
-  return JSON.parse(stdout);
+}
+
+/** `grype db update` inside its budget: one transient failure is retried, and a final failure keeps the cause in its message. */
+export async function updateDb(exec: (timeoutMs: number) => Promise<unknown>, budgetMs = DB_UPDATE_MS, now: () => number = Date.now): Promise<void> {
+  await retryOnce("grype db update", budgetMs, exec, now);
+}
+
+/** grype's JSON report for `file`; one failure is retried with what is left of the budget, and a retry that can't fit is said. */
+export async function grypeScan(file: string, budgetMs: number, exec: (file: string, timeoutMs: number) => Promise<string>, now: () => number = Date.now): Promise<unknown> {
+  return JSON.parse(await retryOnce(`SBOM ${size(file)}`, budgetMs, (timeoutMs) => exec(file, timeoutMs), now));
 }
