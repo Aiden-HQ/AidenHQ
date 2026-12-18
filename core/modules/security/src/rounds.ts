@@ -6,7 +6,8 @@
 // its receipt verified before it counts (as code review's runs are): nothing a worker says becomes a scan.
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
-import { isMap, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, isPassCut, passRead, passRoom, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { reportHealth } from "./health.ts";
 import { record, writePass } from "./record.ts";
 import { findingId, kindOf, MAX_FINDINGS, parseResult } from "./result.ts";
 
@@ -156,14 +157,29 @@ export async function onCheck(input: unknown, ctx: HostApi): Promise<DueEffect[]
 
 /** The work pass (`security.tick` or `security.due`): starts a round when one is due, and moves the open one on. */
 export async function advance(ctx: HostApi, position: string): Promise<CallEffect[]> {
-  await maybeStart(ctx);
-  const open = (await ctx.db.query("select id from rounds where recorded_at is null order by id limit 1")).rows[0];
-  const owed = open ? await step(ctx, Number(open.id), position) : [];
-  // A recorded round whose completion event was lost still owes it: retry through the same call, which appends once by its stable id.
-  const retries: CallEffect[] = (await ctx.db.query("select id from rounds where scan_done_pending order by id")).rows.map((r) => ({
-    position, kind: "call", connection: "security", tool: "security_record_scan", ref: `scan-done:${Number(r.id)}`, args: { round: Number(r.id) },
-  }));
-  return [...owed, ...retries];
+  try {
+    await maybeStart(ctx);
+    const open = (await ctx.db.query("select id from rounds where recorded_at is null order by id limit 1")).rows[0];
+    const owed = open ? await step(ctx, Number(open.id), position) : [];
+    // A recorded round whose completion event was lost still owes it: retry through the same call, which appends once by its stable id.
+    const retries: CallEffect[] = (await ctx.db.query("select id from rounds where scan_done_pending order by id")).rows.map((r) => ({
+      position, kind: "call", connection: "security", tool: "security_record_scan", ref: `scan-done:${Number(r.id)}`, args: { round: Number(r.id) },
+    }));
+    return [...owed, ...retries];
+  } finally {
+    await reportHealthWithinPass(ctx);
+  }
+}
+
+/** Reports the pass's health within the call's own room: a slow health report is cut so it never makes the scan pass
+ *  miss its deadline, and the next pass tells the state again. */
+async function reportHealthWithinPass(ctx: HostApi): Promise<void> {
+  if (!passRoom(ctx)) return;
+  try {
+    await passRead(ctx, "reporting security's health", () => reportHealth(ctx));
+  } catch (err) {
+    if (!isPassCut(err)) console.error(`security: its health could not be reported: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 type Part = Record<string, unknown>;
@@ -231,7 +247,17 @@ async function publishScanDone(ctx: HostApi, round: number): Promise<void> {
 }
 
 /** Records a round once: every check's pass verified and merged, settled against what is held, one `passes` row, one `security.scan_done`. */
-export async function recordRound(ctx: HostApi, round: number): Promise<{ round: number; written: number; failure: string | null; notes: number } | { round: number; already: true }> {
+export async function recordRound(ctx: HostApi, round: number): Promise<RoundRecord> {
+  try {
+    return await recordRoundOnce(ctx, round);
+  } finally {
+    await reportHealthWithinPass(ctx);
+  }
+}
+
+type RoundRecord = { round: number; written: number; failure: string | null; notes: number } | { round: number; already: true };
+
+async function recordRoundOnce(ctx: HostApi, round: number): Promise<RoundRecord> {
   const rows = (await ctx.db.query("select s.*, r.recorded_at from scans s join rounds r on r.id = s.round where s.round = $1 order by s.id", [round])).rows;
   if (!rows.length || rows[0]?.recorded_at) {
     await publishScanDone(ctx, round);

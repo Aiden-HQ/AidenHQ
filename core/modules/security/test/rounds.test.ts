@@ -51,12 +51,16 @@ const FRESH = new Date().toISOString();
 /** What a scan check kept for one target, packed as the recipe packs it. */
 const kept = (targets: unknown[], over: Row = {}) => packResult({ finishedAt: FRESH, imagesComplete: true, targets, zerowire: [], ...over } as never);
 
-type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string>; appendFails?: number };
+type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string>; appendFails?: number; health?: Row[] };
 function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] } = {}): HostApi {
   const checks = new Map<string, { target: string; check: string }>();
   const seen = new Set<string>();
   const host = async (fn: string, args: unknown): Promise<unknown> => {
     const a = args as Row;
+    if (fn === "module.health") {
+      (script.health ??= []).push(a);
+      return null;
+    }
     if (fn === "settings.read") return { instance_repo: { value: "fleet/inst" }, github_product_repo: { value: "fleet/prod" } };
     if (fn === "checks.app_repos") return over.apps ?? [{ app: "notes", repo: "fleet/notes" }];
     if (fn === "checks.heads") return (a.repos as { repo: string }[]).map((r) => ({ repo: r.repo, sha: createHash("sha1").update(r.repo).digest("hex") }));
@@ -94,7 +98,7 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
     script.events.push(e);
     return { position: String(script.events.length) };
   };
-  return { db: x.db, host, events: { append } } as unknown as HostApi;
+  return { call: { deadline: () => Date.now() + 30_000 }, db: x.db, host, events: { append } } as unknown as HostApi;
 }
 
 test("one check per target runs and the round is one pass", async () => {
@@ -414,8 +418,10 @@ test("a 20,000-finding pass settles in bounded statements and preserves every fi
     return { position: String(appended.size) };
   };
   const ctx = {
+    call: { deadline: () => Date.now() + 30_000 },
     db,
     host: async (fn: string) => {
+      if (fn === "module.health") return null;
       if (fn === "checks.result") return { state: "exited", result: { result: JSON.stringify(packed.result) }, receipt: { verdict: "pass", summary: "scripted" } };
       if (fn === "checks.verify") return { ok: true };
       if (fn === "checks.kept") return { kept: packed.keep };
