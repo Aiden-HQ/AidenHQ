@@ -339,6 +339,7 @@ test("the App's token is narrowed to one repo and cached", async () => {
     if (url.pathname === "/repos/acme/none/installation") return Response.json({}, { status: 404 });
     if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: `ghs_${calls.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
     if (url.pathname === "/repos/acme/public") return Response.json({});
+    if (url.pathname === "/repos/acme/private") return Response.json({ message: "Not Found" }, { status: 404 });
     if (url.pathname === "/repos/acme/down") throw new Error("network down");
     if (url.pathname === "/graphql") {
       const ref = (JSON.parse(String(init?.body)) as { variables: { ref: string } }).variables.ref;
@@ -353,6 +354,7 @@ test("the App's token is narrowed to one repo and cached", async () => {
   expect(await gh.reachable("acme/none")).toBe(false);
   // A public check asks GitHub unauthenticated: only a 200 is public; anything else or a failure is not.
   expect(await gh.isPublic("acme/public")).toBe(true);
+  expect(await gh.isPublic("acme/private")).toBe(false);
   expect(await gh.isPublic("acme/none")).toBe(false);
   expect(await gh.isPublic("acme/down")).toBe(false);
   expect(calls.find((c) => c.path === "/repos/acme/public")?.auth).toBe("");
