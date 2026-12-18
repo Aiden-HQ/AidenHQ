@@ -143,13 +143,12 @@ export async function fleetStatus(
        cross join lateral (
          select case
            when coalesce(wi.to_rev, p.acked) > greatest(p.acked, coalesce(p.failed_rev, p.acked)) then p.due_at
-           else greatest(p.due_at, coalesce(nullif((
-             select i.due_at from core.inputs i
+           else greatest(p.due_at, coalesce((
+             select max(i.due_at) from core.inputs i
                where i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id
-                 and i.revision > greatest(p.acked, coalesce(p.failed_rev, p.acked))
-                 and i.revision <= d.due_rev
-               order by i.revision limit 1
-           ), $4), p.due_at))
+                 and i.revision > p.acked and i.revision <= greatest(p.acked, coalesce(p.failed_rev, p.acked)) + 1
+                 and i.due_at <> $4
+           ), p.due_at))
          end as since
        ) s
        where p.workspace_id = $1 and p.live_run is null and ${OWED("p")} and p.due_at < $3 and ${OPEN_TASK("t")}

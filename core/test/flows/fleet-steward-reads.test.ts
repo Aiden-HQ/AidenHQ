@@ -355,6 +355,41 @@ test("fleet_status.queued ignores a held NEVER_RUNS input in both the due prefix
     { number: n, title: "Held then due", agent: "a", agent_enabled: true, since: new Date("2026-12-18T13:00Z") },
   ]);
 });
+
+test("fleet_status.queued dates a failed item's due prefix from the blocking revisions inside the item", async () => {
+  w = await held();
+  const a = await w.agent("a");
+  const task = await w.tx((x) => createTask(x, { title: "Failed then due", assignee: { agent: a }, by: w!.owner, authority: "owner", quiet: true }));
+  const n = await num(w, task);
+  const item = `work:${a}:${task}:1`;
+  w.clock.frozenAt = Date.parse("2026-12-18T12:00Z");
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 2, $2)", [w.ws, item, a, task]);
+  await w.q("insert into core.pending (workspace_id, agent_id, task_id, revision, acked, failed_rev, item, due_at) values ($1, $2, $3, 2, 0, 2, $4, '2026-12-18T12:00Z')", [w.ws, a, task, item]);
+  for (const revision of [1, 2]) {
+    await w.q(
+      `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, due_at)
+       values ($1, $2, $3, $4, $5, $6, 'owner', $7, '2026-12-18T12:00Z')`,
+      [w.ws, a, task, revision, `in-item-${revision}`, JSON.stringify(w.owner), JSON.stringify({ kind: "comment", body: `in item ${revision}` })],
+    );
+  }
+  // The clock moved back after the failure, so the item's inputs are also in the future when a new input arrives due now.
+  w.clock.frozenAt = Date.parse("2026-12-18T11:00Z");
+  await w.tx((x) =>
+    enqueue(x, {
+      agent: a,
+      task,
+      key: "new",
+      due: new Date("2026-12-18T11:00Z"),
+      hold: true,
+      input: { sender: w!.owner, authority: "owner", body: { kind: "comment", body: "new" } },
+    }),
+  );
+  const queued = async (at: string) => (await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date(at)))).queued.items;
+  expect(await queued("2026-12-18T12:30Z")).toEqual([]);
+  expect(await queued("2026-12-18T13:01Z")).toEqual([
+    { number: n, title: "Failed then due", agent: "a", agent_enabled: true, since: new Date("2026-12-18T12:00Z") },
+  ]);
+});
 test("fleet_status feed_lag: a module subscription whose events have waited over 10 minutes and one retention overtook are listed; a current one is quiet", async () => {
   w = await held();
   // Three subscriptions on one connection, each a different resource, so one event cannot age two.
