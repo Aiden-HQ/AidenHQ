@@ -215,6 +215,7 @@ test("a box's token ask for a repository outside the list is a line on the githu
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let scope = ["acme/app"];
   let downPublic = false;
+  let mid: (() => Promise<void>) | undefined;
   const fake: CodeHost = {
     reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main",
     token: async (repo) => ({ token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
@@ -227,6 +228,11 @@ test("a box's token ask for a repository outside the list is a line on the githu
       }
       if (repo === "other/racing") {
         scope.push(repo);
+        return false;
+      }
+      // The GitHub gate closes while the lookup is in flight: no need may be recorded after it answers.
+      if (repo.startsWith("other/midway-")) {
+        await mid?.();
         return false;
       }
       return false;
@@ -291,6 +297,28 @@ test("a box's token ask for a repository outside the list is a line on the githu
   expect((await ask("other/down")).status).toBe(403);
   expect(await lines()).toEqual([]);
   expect(await needNotices("repos:other/down")).toBe(1);
+  // The GitHub gate closes while the public lookup is in flight: autonomy off, a recipe-scoped run or an untrusted
+  // run records no need once the answer comes back.
+  mid = async () => {
+    await w.db.owner.tx((tx) => tx.query("insert into core.settings (workspace_id, key, value) values ($1, 'autonomy', '\"off\"'::jsonb) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws]));
+  };
+  expect((await ask("other/midway-autonomy")).status).toBe(403);
+  expect(await lines()).toEqual([]);
+  expect(await needNotices("repos:other/midway-autonomy")).toBe(0);
+  await w.db.owner.tx((tx) => tx.query("update core.settings set value = '\"tier0\"'::jsonb where workspace_id = $1 and key = 'autonomy'", [w.ws]));
+  mid = async () => {
+    await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = array['gh.pr_read'] where workspace_id = $1 and id = $2", [w.ws, w.task]));
+  };
+  expect((await ask("other/midway-recipe")).status).toBe(403);
+  expect(await lines()).toEqual([]);
+  expect(await needNotices("repos:other/midway-recipe")).toBe(0);
+  await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = null where workspace_id = $1 and id = $2", [w.ws, w.task]));
+  mid = async () => {
+    await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  };
+  expect((await ask("other/midway-untrusted")).status).toBe(403);
+  expect(await lines()).toEqual([]);
+  expect(await needNotices("repos:other/midway-untrusted")).toBe(0);
 });
 
 test("a repo that leaves the scope while its token is minting releases no credential", async () => {
