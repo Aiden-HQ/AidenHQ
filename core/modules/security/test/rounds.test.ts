@@ -98,7 +98,7 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
     script.events.push(e);
     return { position: String(script.events.length) };
   };
-  return { db: x.db, host, events: { append } } as unknown as HostApi;
+  return { call: { deadline: () => Date.now() + 30_000 }, db: x.db, host, events: { append } } as unknown as HostApi;
 }
 
 test("one check per target runs and the round is one pass", async () => {
@@ -418,6 +418,7 @@ test("a 20,000-finding pass settles in bounded statements and preserves every fi
     return { position: String(appended.size) };
   };
   const ctx = {
+    call: { deadline: () => Date.now() + 30_000 },
     db,
     host: async (fn: string) => {
       if (fn === "module.health") return null;

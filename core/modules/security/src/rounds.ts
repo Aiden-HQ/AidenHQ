@@ -6,7 +6,7 @@
 // its receipt verified before it counts (as code review's runs are): nothing a worker says becomes a scan.
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
-import { isMap, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, isPassCut, passRead, passRoom, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { reportHealth } from "./health.ts";
 import { record, writePass } from "./record.ts";
 import { findingId, kindOf, MAX_FINDINGS, parseResult } from "./result.ts";
@@ -167,7 +167,18 @@ export async function advance(ctx: HostApi, position: string): Promise<CallEffec
     }));
     return [...owed, ...retries];
   } finally {
-    await reportHealth(ctx);
+    await reportHealthWithinPass(ctx);
+  }
+}
+
+/** Reports the pass's health within the call's own room: a slow health report is cut so it never makes the scan pass
+ *  miss its deadline, and the next pass tells the state again. */
+async function reportHealthWithinPass(ctx: HostApi): Promise<void> {
+  if (!passRoom(ctx)) return;
+  try {
+    await passRead(ctx, "reporting security's health", () => reportHealth(ctx));
+  } catch (err) {
+    if (!isPassCut(err)) console.error(`security: its health could not be reported: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -240,7 +251,7 @@ export async function recordRound(ctx: HostApi, round: number): Promise<RoundRec
   try {
     return await recordRoundOnce(ctx, round);
   } finally {
-    await reportHealth(ctx);
+    await reportHealthWithinPass(ctx);
   }
 }
 
