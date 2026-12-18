@@ -267,7 +267,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
         !(await d.tokenRefusal(who.c))
       ) {
         const isPublic = await d.codeHost.isPublic(repo).catch(() => false);
-        await d.scopeNeed(repo, !isPublic).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
+        // The lookup awaited GitHub: the owner may have added the repository while it was in flight.
+        if (!d.listed(repo)) await d.scopeNeed(repo, !isPublic).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
       }
       return status(out.code === "unavailable" ? 503 : 403, out.why);
     }

@@ -225,6 +225,10 @@ test("a box's token ask for a repository outside the list is a line on the githu
         if (downPublic) return true;
         throw new Error("GitHub could not be asked");
       }
+      if (repo === "other/racing") {
+        scope.push(repo);
+        return false;
+      }
       return false;
     },
     openPulls: async () => [],
@@ -253,6 +257,9 @@ test("a box's token ask for a repository outside the list is a line on the githu
   expect(publicRefused.text).toContain("public/upstream is not one of the repositories agents work on: the owner adds it in the GitHub module's settings");
   expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
   expect(await needNotices("repos:public/upstream")).toBe(0);
+  // The owner adds a repository while its public check is in flight: the stale refusal stands, but no need is recorded.
+  expect((await ask("other/racing")).status).toBe(403);
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
   // The instance repository can never be added to the list: its refusal raises no line naming that setting.
   expect((await ask("acme/instance")).status).toBe(403);
   expect(await lines()).toHaveLength(1);
@@ -348,6 +355,7 @@ test("the App's token is narrowed to one repo and cached", async () => {
     if (url.pathname === "/repos/acme/none/installation") return Response.json({}, { status: 404 });
     if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: `ghs_${calls.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
     if (url.pathname === "/repos/acme/public") return Response.json({});
+    if (url.pathname === "/repos/acme/coalesce") return Response.json({});
     if (url.pathname === "/repos/acme/private") return Response.json({ message: "Not Found" }, { status: 404 });
     if (url.pathname === "/repos/acme/down") throw new Error("network down");
     if (url.pathname === "/graphql") {
@@ -365,6 +373,8 @@ test("the App's token is narrowed to one repo and cached", async () => {
   expect(await gh.isPublic("acme/public")).toBe(true);
   expect(await gh.isPublic("acme/public")).toBe(true);
   expect(calls.filter((c) => c.path === "/repos/acme/public")).toHaveLength(1);
+  expect(await Promise.all([gh.isPublic("acme/coalesce"), gh.isPublic("acme/coalesce")])).toEqual([true, true]);
+  expect(calls.filter((c) => c.path === "/repos/acme/coalesce")).toHaveLength(1);
   expect(await gh.isPublic("acme/private")).toBe(false);
   expect(await gh.isPublic("acme/none")).toBe(false);
   expect(await gh.isPublic("acme/down")).toBe(false);
