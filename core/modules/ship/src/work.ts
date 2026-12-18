@@ -349,6 +349,9 @@ async function upsertAsk(q: Query, repo: string, n: number, head: string, kind: 
 /** The waits where a person's approval is all that is left: Ship asks GitHub for a relevant reviewer's review there, once at a head. */
 const APPROVAL_WAITS = new Set<WaitCode>(["approval", "app_cannot_approve", "reapprove"]);
 
+/** A review request refusal that re-asking at the same head cannot change: no eligible reviewer, or an App that cannot send it. */
+const FINAL_REVIEW_REFUSAL = /nobody fits on |App is not installed on [^,]+, or has not accepted what this write needs|App is not set up, so nothing was filed/;
+
 /**
  * The end of every round: what the PR waits on and when it is next due, stored for the pass, the page and the Fleet Steward. The
  * people of a wait that holds it for a person are told once at a head (a fleet PR's own task hears it unless quiet: its agent's push
@@ -360,9 +363,10 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   const out: Effect[] = [];
   let decided = d;
   if (d.kind === "wait" && APPROVAL_WAITS.has(d.code) && !f.reviewRequested && f.state === "open") {
-    // A review asked at this head is not asked again once GitHub took it; one it refused, or that did not land, is asked again later.
+    // A review asked at this head is not asked again once GitHub took it or refused it finally; a transient failure is asked again later.
     const ago = book?.asked.review;
-    const left = ago === undefined ? 0 : book?.landed.review ? Infinity : backoff(book?.tries.review ?? 1) - ago;
+    const final = book?.refusedAsk.review !== undefined && FINAL_REVIEW_REFUSAL.test(book.refusedAsk.review);
+    const left = ago === undefined ? 0 : book?.landed.review || final ? Infinity : backoff(book?.tries.review ?? 1) - ago;
     if (left <= 0) {
       const tries = await upsertAsk(q, repo, n, f.head, "review");
       out.push(call(e.position, REQUEST_REVIEW, { repo: e.repo, number: n, head: f.head }, askRef("review", e.repo, n, f.head, tries)));
@@ -534,8 +538,8 @@ export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
       await due(q, repo, n);
       return [];
     }
-    // Ship's request for a person's review: its refusal (no eligible reviewer, a missing App permission) is said on the wait and asked
-    // again later. A dismissal that did not land is asked again later too.
+    // Ship's request for a person's review: its refusal is said on the wait, and only a transient one is asked again later. A dismissal
+    // that did not land is asked again later too.
     if (kind === "review" || kind === "dismiss") {
       if (outcome !== "failed" && outcome !== "refused") return [];
       await q(`update asks set refused = $6 where ${mine}`, [...at, said.replace(refused, "").slice(0, 300) || "no reason given"]);

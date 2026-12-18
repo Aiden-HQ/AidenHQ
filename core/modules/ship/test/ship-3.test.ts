@@ -92,6 +92,64 @@ test("a PR only a person can approve gets one review request at its head and not
   expect(without(await feed(h, event("status", { head: "h1", prs: [41] })), "pr_note")).toEqual([]);
 });
 
+test("a review request nobody fits is final at its head, said on the wait, and asked once again at a new head", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "standard" });
+  const first = await feed(h, event("pull_request.labeled", { number: 56, label: "ship", actor: "maya" }));
+  expect(calls(first, "pr_request_review")).toEqual([{ repo: REPO, number: 56, head: "h1" }]);
+  const why = "github.pr_request_review has no plan that renders its request: nobody fits on acme/api: no suggested or recent reviewer with write access other than its author";
+  await said(h, `review:${REPO.toLowerCase()}#56@h1`, "pr_request_review", "refused", why);
+  // Past the ten-minute backoff the same head asks nothing again, and the wait carries the reason.
+  await rows(h, "update mod_ship.asks set at = now() - interval '11 minutes' where number = 56 and kind = 'review' returning 1");
+  const after = await feed(h, event("status", { head: "h1", prs: [56] }));
+  expect(calls(after, "pr_request_review")).toEqual([]);
+  expect(await waitRow(h, 56)).toMatchObject({ state: "active", wait_code: "approval", wait_why: expect.stringContaining("nobody fits on acme/api") });
+  // A new head is a fresh ask, once.
+  await h.facts({ needsApproval: true, tier: "standard", head: "h2" });
+  const moved = await feed(h, event("check_run.completed", { head: "h2", prs: [56] }));
+  expect(calls(moved, "pr_request_review")).toEqual([{ repo: REPO, number: 56, head: "h2" }]);
+});
+
+test("a review request the GitHub App cannot send is final at its head", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "standard" });
+  expect(calls(await feed(h, event("pull_request.labeled", { number: 57, label: "ship", actor: "maya" })), "pr_request_review")).toHaveLength(1);
+  await said(h, `review:${REPO.toLowerCase()}#57@h1`, "pr_request_review", "refused", "the install App is not installed on acme/api, or has not accepted what this write needs, so nothing was filed");
+  await rows(h, "update mod_ship.asks set at = now() - interval '11 minutes' where number = 57 and kind = 'review' returning 1");
+  const notInstalled = await feed(h, event("status", { head: "h1", prs: [57] }));
+  expect(calls(notInstalled, "pr_request_review")).toEqual([]);
+  expect(await waitRow(h, 57)).toMatchObject({ state: "active", wait_code: "approval", wait_why: expect.stringContaining("nothing was filed") });
+  // An App-only connection whose App is not set up reads the same: no further ask at this head.
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "standard" });
+  expect(calls(await feed(h, event("pull_request.labeled", { number: 58, label: "ship", actor: "maya" })), "pr_request_review")).toHaveLength(1);
+  await said(h, `review:${REPO.toLowerCase()}#58@h1`, "pr_request_review", "refused", "github's install App is not set up, so nothing was filed");
+  await rows(h, "update mod_ship.asks set at = now() - interval '11 minutes' where number = 58 and kind = 'review' returning 1");
+  const noApp = await feed(h, event("status", { head: "h1", prs: [58] }));
+  expect(calls(noApp, "pr_request_review")).toEqual([]);
+  expect(await waitRow(h, 58)).toMatchObject({ state: "active", wait_code: "approval", wait_why: expect.stringContaining("nothing was filed") });
+});
+
+test("a review request that failed transiently is asked again at the same head after the backoff", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "standard" });
+  expect(calls(await feed(h, event("pull_request.labeled", { number: 59, label: "ship", actor: "maya" })), "pr_request_review")).toEqual([{ repo: REPO, number: 59, head: "h1" }]);
+  await said(h, `review:${REPO.toLowerCase()}#59@h1`, "pr_request_review", "failed", "the vendor refused the write: 502");
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [59] })), "pr_request_review")).toEqual([]);
+  await rows(h, "update mod_ship.asks set at = now() - interval '11 minutes' where number = 59 and kind = 'review' returning 1");
+  const again = await feed(h, event("status", { head: "h1", prs: [59] }));
+  expect(calls(again, "pr_request_review")).toEqual([{ repo: REPO, number: 59, head: "h1" }]);
+  expect(again).toContainEqual(expect.objectContaining({ tool: "pr_request_review", ref: `review:${REPO}#59@h1~2` }));
+  // A refusal for any other reason is not final either: it retries once its doubled backoff passes.
+  await said(h, `review:${REPO}#59@h1~2`, "pr_request_review", "refused", "github.pr_request_review has no plan that renders its request: the request could not be planned for another reason");
+  await rows(h, "update mod_ship.asks set at = now() - interval '21 minutes' where number = 59 and kind = 'review' returning 1");
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [59] })), "pr_request_review")).toEqual([{ repo: REPO, number: 59, head: "h1" }]);
+});
+
 test("an approval is asked again with a wait that doubles, never held; the App that can't approve leaves it to a person at once, said once", async () => {
   h = await fresh();
   await h.setting("ship", ship);
