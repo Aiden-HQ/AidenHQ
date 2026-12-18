@@ -13,7 +13,19 @@ export const STUBS: Record<string, Stub> = {
     sends: { app_api: { none: "a stand-in that sends nothing" }, source_ack: { none: "a stand-in that sends nothing" } }
 worker: { entry: src/main.ts }`,
   },
-  github: { manifest: `settings:\n  github_fleet_org:\n    title: Fleet org\n    default: ""\n    read_by: [security]\n    writers: [owner]` },
+  github: {
+    manifest: `settings:
+  github_fleet_org:
+    title: Fleet org
+    default: ""
+    read_by: [security]
+    writers: [owner]
+  github_product_repo:
+    title: Product repo for bug reports
+    pattern: ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$
+    read_by: [security]
+    writers: [owner]`,
+  },
   maintainer: { manifest: `connections:\n  maintainer:\n    transport: { kind: worker }\n    tools: { read: [maintainer_config] }\nworker: { entry: src/main.ts }` },
 };
 
