@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { gmailReads } from "../src/gmail.ts";
 
-test("the declared chase read validates against gmail_read_thread's schema, and its draft is a tool of this connection", () => {
-  const m = Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { contributes: Record<string, { connection: string; read: { tool: string; args: Record<string, string> }; draft: string }[]> };
+test("the declared chase read validates against gmail_read_thread's schema, and its draft and delete tools belong to this connection", () => {
+  const m = Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { contributes: Record<string, { connection: string; read: { tool: string; args: Record<string, string> }; draft: string; delete?: string }[]> };
   const [entry] = m.contributes["open-loops.chase?"] ?? [];
   expect(entry).toBeDefined();
   const schema = gmailReads[entry!.read.tool]?.input;
@@ -16,4 +16,6 @@ test("the declared chase read validates against gmail_read_thread's schema, and 
   expect(schema!.safeParse(sample).success).toBe(true);
   const tools = (Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { connections: Record<string, { tools: Record<string, string[]> }> }).connections[entry!.connection]?.tools ?? {};
   expect(Object.values(tools).flat()).toContain(entry!.draft);
+  expect(entry!.delete).toBe("gmail_draft_delete");
+  expect(Object.values(tools).flat()).toContain("gmail_draft_delete");
 });

@@ -96,6 +96,7 @@ agents:
         - gmail_search
         - gmail_read_thread
         - gmail_draft
+        - gmail_draft_delete
       microsoft_365?:
         - outlook_search
         - outlook_read_thread
