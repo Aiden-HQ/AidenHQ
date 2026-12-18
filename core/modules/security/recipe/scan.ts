@@ -12,7 +12,7 @@ import { gzipSync } from "node:zlib";
 import { promisify } from "node:util";
 import { readSbomBatch, type Batch } from "./batch.ts";
 import { mergeRow, parseGrype, type Finding } from "./grype.ts";
-import { grypeScan } from "./grype-run.ts";
+import { grypeScan, updateDb } from "./grype-run.ts";
 import { fetchFeed, parseFeed, type Briefing } from "./zerowire.ts";
 
 const run = promisify(execFile);
@@ -84,7 +84,7 @@ export async function scanBatch(batch: Batch, d: Deps, o: { briefings?: Briefing
 async function main(): Promise<void> {
   const startedAt = Date.now();
   const env = { ...process.env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_FOR_APP_UPDATE: "false" };
-  await run("grype", ["db", "update"], { env, timeout: 20 * 60_000, maxBuffer: 16 * 1024 * 1024 });
+  await updateDb((timeoutMs) => run("grype", ["db", "update"], { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }));
   const spec: unknown = JSON.parse(readFileSync(process.env.AIDENHQ_SPEC ?? "/aidenhq-out/spec.json", "utf8"));
   const target = typeof spec === "object" && spec !== null && "target" in spec ? spec.target : undefined;
   if (typeof target !== "string" || !target) throw new Error("the scan's spec names no target");
@@ -106,4 +106,12 @@ async function main(): Promise<void> {
   }
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (err) {
+    // Bun prints source context before an uncaught message; the receipt keeps only the log's tail, so print the message alone.
+    console.error(message(err));
+    process.exitCode = 1;
+  }
+}
