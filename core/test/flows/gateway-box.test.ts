@@ -20,7 +20,7 @@ import { cleanup, closeAll, LAUNCHER_KEY, makeRepo, MODEL, world, type World } f
 afterEach(closeAll);
 
 // A code host whose App reaches every repo, served from the bare repos under `dir`.
-const appHost = (dir: string): CodeHost => ({ reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] });
+const appHost = (dir: string): CodeHost => ({ reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), isPublic: async () => false, openPulls: async () => [] });
 
 // The launcher's box listener in front of the kernel, as the computer reaches it; returns its address.
 async function boxListener(w: World) {
@@ -121,7 +121,7 @@ test("scope and provenance hold at use", async () => {
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   await makeRepo(join(dir, "acme", "app.git"), 1);
   await makeRepo(join(dir, "other", "lib.git"), 1);
-  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), isPublic: async () => false, openPulls: async () => [] };
   const codeHost = codeHostFor({ local: localCodeHost(dir), github: fake });
   const listed = (repo: string) => repo.startsWith("acme/");
   // The App covers it, but it is outside the run's scope.
@@ -143,6 +143,7 @@ test("a box's git token is a read token on one reachable repo, for a trusted ses
     defaultBranch: async () => "main",
     token: async (repo, access) => (asked.push([repo, access]), repo === "acme/broken" ? Promise.reject(new Error("the GitHub App is not installed")) : { token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
     remote: (r) => r,
+    isPublic: async () => false,
     openPulls: async () => [],
   };
   const codeHost = codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake });
@@ -185,6 +186,7 @@ test("a box's gh without the App it needs says what the owner does, and the owne
       return { token: "ghs_ok", expiresAt: new Date("2030-01-01T00:00:00Z") };
     },
     remote: (r) => r,
+    isPublic: async () => false,
     openPulls: async () => [],
   };
   const needs: [string, AppGapKind | null][] = [];
@@ -212,10 +214,29 @@ test("a box's token ask for a repository outside the list is a line on the githu
   const dir = mkdtempSync(join(tmpdir(), "p6b-scope-line-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let scope = ["acme/app"];
+  let downPublic = false;
+  let mid: (() => Promise<void>) | undefined;
   const fake: CodeHost = {
     reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main",
     token: async (repo) => ({ token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
     remote: (r) => r,
+    isPublic: async (repo) => {
+      if (repo === "public/upstream") return true;
+      if (repo === "other/down") {
+        if (downPublic) return true;
+        throw new Error("GitHub could not be asked");
+      }
+      if (repo === "other/racing") {
+        scope.push(repo);
+        return false;
+      }
+      // The GitHub gate closes while the lookup is in flight: no need may be recorded after it answers.
+      if (repo.startsWith("other/midway-")) {
+        await mid?.();
+        return false;
+      }
+      return false;
+    },
     openPulls: async () => [],
   };
   const w = await world({ codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (repo) => scope.includes(repo), instanceRepo: "acme/instance", scopeNeed: true, agent: { repos: ["other/lib"] } });
@@ -229,10 +250,22 @@ test("a box's token ask for a repository outside the list is a line on the githu
     const r = await w.post("/git-token", { repo }, w.headers());
     return { status: r.status, text: await r.text() };
   };
+  const needNotices = async (key: string) =>
+    Number((await w.db.store.pool.query("select count(*)::int as n from events.log where source = 'connections' and source_id like $1", [`need:github:${key}:%`])).rows[0]?.n ?? 0);
   const refused = await ask("other/lib");
   expect(refused.status).toBe(403);
   expect(refused.text).toContain("other/lib is not one of the repositories agents work on: the owner adds it in the GitHub module's settings");
   expect(await lines()).toEqual([{ key: "repos:other/lib", value: "other/lib is not one of the repositories agents work on: add it in the GitHub module's settings", hint: "#/agents/modules/github" }]);
+  expect(await needNotices("repos:other/lib")).toBe(1);
+  // A public repository is an upstream lookup, not a work repository to add: the same refusal, no line and no owner notice.
+  const publicRefused = await ask("public/upstream");
+  expect(publicRefused.status).toBe(403);
+  expect(publicRefused.text).toContain("public/upstream is not one of the repositories agents work on: the owner adds it in the GitHub module's settings");
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
+  expect(await needNotices("repos:public/upstream")).toBe(0);
+  // The owner adds a repository while its public check is in flight: the stale refusal stands, but no need is recorded.
+  expect((await ask("other/racing")).status).toBe(403);
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
   // The instance repository can never be added to the list: its refusal raises no line naming that setting.
   expect((await ask("acme/instance")).status).toBe(403);
   expect(await lines()).toHaveLength(1);
@@ -255,6 +288,37 @@ test("a box's token ask for a repository outside the list is a line on the githu
   scope = ["acme/app", "other/lib"];
   expect((await ask("other/lib")).status).toBe(200);
   expect(await lines()).toEqual([]);
+  // A lookup that fails is not proof of a public repository: the need is recorded as before.
+  expect((await ask("other/down")).status).toBe(403);
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/down"]);
+  expect(await needNotices("repos:other/down")).toBe(1);
+  // A later public answer clears that need, and the once-a-day notice stays at one.
+  downPublic = true;
+  expect((await ask("other/down")).status).toBe(403);
+  expect(await lines()).toEqual([]);
+  expect(await needNotices("repos:other/down")).toBe(1);
+  // The GitHub gate closes while the public lookup is in flight: autonomy off, a recipe-scoped run or an untrusted
+  // run records no need once the answer comes back.
+  mid = async () => {
+    await w.db.owner.tx((tx) => tx.query("insert into core.settings (workspace_id, key, value) values ($1, 'autonomy', '\"off\"'::jsonb) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws]));
+  };
+  expect((await ask("other/midway-autonomy")).status).toBe(403);
+  expect(await lines()).toEqual([]);
+  expect(await needNotices("repos:other/midway-autonomy")).toBe(0);
+  await w.db.owner.tx((tx) => tx.query("update core.settings set value = '\"tier0\"'::jsonb where workspace_id = $1 and key = 'autonomy'", [w.ws]));
+  mid = async () => {
+    await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = array['gh.pr_read'] where workspace_id = $1 and id = $2", [w.ws, w.task]));
+  };
+  expect((await ask("other/midway-recipe")).status).toBe(403);
+  expect(await lines()).toEqual([]);
+  expect(await needNotices("repos:other/midway-recipe")).toBe(0);
+  await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = null where workspace_id = $1 and id = $2", [w.ws, w.task]));
+  mid = async () => {
+    await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  };
+  expect((await ask("other/midway-untrusted")).status).toBe(403);
+  expect(await lines()).toEqual([]);
+  expect(await needNotices("repos:other/midway-untrusted")).toBe(0);
 });
 
 test("a repo that leaves the scope while its token is minting releases no credential", async () => {
@@ -272,6 +336,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
       return { token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") };
     },
     remote: (r) => r,
+    isPublic: async () => false,
     openPulls: async () => [],
   };
   const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: (repo) => scope.includes(repo), agent: { repos: ["acme/other"] } });
@@ -282,7 +347,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
 });
 
 test("a run's GitHub token is refused as legacy refused it: autonomy off, a third-party module's agent, a recipe-scoped run", async () => {
-  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, openPulls: async () => [] };
+  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, isPublic: async () => false, openPulls: async () => [] };
   const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: () => true, agent: { repos: ["acme/app"] } });
   const ask = async () => (await w.post("/git-token", { repo: "acme/app" }, w.headers())).status;
   expect(await ask()).toBe(200);
@@ -317,6 +382,10 @@ test("the App's token is narrowed to one repo and cached", async () => {
     if (url.pathname === "/repos/acme/app/installation") return Response.json({ id: 7, permissions: { contents: "read", pull_requests: "read", metadata: "read" } });
     if (url.pathname === "/repos/acme/none/installation") return Response.json({}, { status: 404 });
     if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: `ghs_${calls.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    if (url.pathname === "/repos/acme/public") return Response.json({});
+    if (url.pathname === "/repos/acme/coalesce") return Response.json({});
+    if (url.pathname === "/repos/acme/private") return Response.json({ message: "Not Found" }, { status: 404 });
+    if (url.pathname === "/repos/acme/down") throw new Error("network down");
     if (url.pathname === "/graphql") {
       const ref = (JSON.parse(String(init?.body)) as { variables: { ref: string } }).variables.ref;
       if (ref === "refs/heads/broken") return Response.json({ data: null, errors: [{ message: "x" }] });
@@ -328,6 +397,16 @@ test("the App's token is narrowed to one repo and cached", async () => {
   const gh = githubCodeHost((n) => (n === "github-app/app_id" ? "123" : n === "github-app/key.pem" ? pem : undefined), { fetchImpl: Object.assign(fetchImpl, { preconnect: () => {} }), api: "https://api.test" });
   expect(await gh.reachable("acme/app")).toBe(true);
   expect(await gh.reachable("acme/none")).toBe(false);
+  // A public check asks GitHub unauthenticated, kept once known public: only a 200 is public; anything else or a failure is not.
+  expect(await gh.isPublic("acme/public")).toBe(true);
+  expect(await gh.isPublic("acme/public")).toBe(true);
+  expect(calls.filter((c) => c.path === "/repos/acme/public")).toHaveLength(1);
+  expect(await Promise.all([gh.isPublic("acme/coalesce"), gh.isPublic("acme/coalesce")])).toEqual([true, true]);
+  expect(calls.filter((c) => c.path === "/repos/acme/coalesce")).toHaveLength(1);
+  expect(await gh.isPublic("acme/private")).toBe(false);
+  expect(await gh.isPublic("acme/none")).toBe(false);
+  expect(await gh.isPublic("acme/down")).toBe(false);
+  expect(calls.find((c) => c.path === "/repos/acme/public")?.auth).toBe("");
   const t1 = await gh.token("acme/app", "read");
   const t2 = await gh.token("acme/app", "read");
   expect(t2.token).toBe(t1.token);

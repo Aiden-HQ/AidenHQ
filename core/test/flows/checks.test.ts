@@ -71,6 +71,7 @@ describe("the checks.* host functions", () => {
       },
       token: async () => ({ token: "", expiresAt: new Date(8.64e15) }),
       remote: (r) => `https://example.test/${r}.git`,
+      isPublic: async () => false,
       openPulls: async () => [],
     };
     const git = {

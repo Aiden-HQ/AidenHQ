@@ -258,9 +258,21 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       const instance = d.instanceRepo?.();
       // Only a caller the GitHub gate lets read records the need: while autonomy is off, and for a third-party module's or
       // recipe-scoped run, it can name any repository and each name would otherwise leave a line and an owner notice. The
-      // refusal it gets is unchanged.
-      if (out.code === "out_of_scope" && !(instance && instance.toLowerCase() === repo.toLowerCase()) && !(await d.tokenRefusal(who.c)))
-        await d.scopeNeed?.(repo, true).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
+      // refusal it gets is unchanged. A public repository is an upstream lookup, not a work repo to add: no need is
+      // recorded for it, and one an earlier private or failed lookup left is cleared.
+      if (
+        d.scopeNeed &&
+        out.code === "out_of_scope" &&
+        !(instance && instance.toLowerCase() === repo.toLowerCase()) &&
+        !(await d.tokenRefusal(who.c))
+      ) {
+        const isPublic = await d.codeHost.isPublic(repo).catch(() => false);
+        // The lookup awaited GitHub: the repository may have been added meanwhile, and the GitHub gate may have closed
+        // (autonomy off, a recipe-scoped run, or the run becoming untrusted), so read both again before touching the need.
+        const again = await caller(req);
+        if (again && !again.c.untrusted && !d.listed(repo) && !(await d.tokenRefusal(again.c)))
+          await d.scopeNeed(repo, !isPublic).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
+      }
       return status(out.code === "unavailable" ? 503 : 403, out.why);
     }
     const refused = await d.tokenRefusal(who.c);
