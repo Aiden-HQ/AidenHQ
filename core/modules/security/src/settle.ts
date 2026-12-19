@@ -37,6 +37,9 @@ export function settle(result: ScanResult, present: readonly string[], nowMs: nu
   const plan: Plan = { sync: [], retire: [], unverified: [], skipped: [], stale: null, failure: null };
   const fresh = result.finishedAt !== null && nowMs - Date.parse(result.finishedAt) < STALE_MS;
   if (!fresh) plan.stale = result.finishedAt ? `the inventory is from ${result.finishedAt}: is the SBOM step running?` : "no inventory yet";
+  const anchorFailure = result.anchorError?.slice(0, 300);
+  const anchorPrefix = anchorFailure ? `the anchor scan check failed: ${anchorFailure}` : null;
+  const anchorWhy = anchorPrefix ? `${anchorPrefix}; findings unverified` : null;
   const clean = new Map<string, Finding[]>();
   const listed = new Set(result.targets.map((t) => t.target));
 
@@ -61,12 +64,12 @@ export function settle(result: ScanResult, present: readonly string[], nowMs: nu
     for (const target of presentTargets) {
       if (listed.has(target)) continue;
       const repo = imageRepository(target);
-      const unverified = () => plan.unverified.push({ target, why: ABSENT });
+      const unverified = (why = ABSENT) => plan.unverified.push({ target, why });
       if (target.startsWith("image:")) {
         // Every image retirement needs a batch that proved it listed every image: a short one cannot be trusted to have listed the replacement.
         // An image the batch attempted but did not scan clean may be this one under another name: keep the row until a pass inventories every image it listed.
-        if (!result.imagesComplete || failedImage) {
-          unverified();
+        if (anchorFailure || !result.imagesComplete || failedImage) {
+          unverified(anchorWhy ?? ABSENT);
           continue;
         }
         const scoped = result.targets.find((t) => t.outOfScope && imageRepository(t.target) !== null && imageRepository(t.target) === repo)?.outOfScope;
@@ -81,11 +84,15 @@ export function settle(result: ScanResult, present: readonly string[], nowMs: nu
         plan.retire.push({ target, replacement: null, reason: APP_NO_LONGER_ENABLED, carried: [] });
       } else {
         // host and repo:* stay present and unverified: a pass may simply not have scanned them.
-        unverified();
+        unverified(target === "host" && anchorWhy ? anchorWhy : ABSENT);
       }
     }
   }
-  if (fresh && clean.size === 0 && plan.skipped.length > 0) plan.failure = `failed: no target scanned (${plan.skipped.length} targets: ${[...new Set(plan.skipped.map((s) => causeOf(s.why)))].slice(0, 5).join(", ")})`;
+  if (anchorPrefix) {
+    plan.failure = `failed: ${anchorPrefix}; host and image findings are unverified`;
+  } else if (fresh && clean.size === 0 && plan.skipped.length > 0) {
+    plan.failure = `failed: no target scanned (${plan.skipped.length} targets: ${[...new Set(plan.skipped.map((s) => causeOf(s.why)))].slice(0, 5).join(", ")})`;
+  }
   return plan;
 }
 

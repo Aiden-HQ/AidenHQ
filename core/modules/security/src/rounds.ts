@@ -212,7 +212,7 @@ function renameTarget(entry: Record<string, unknown>, name: string): Record<stri
   return { ...entry, target: name, ...(findings ? { findings } : {}) };
 }
 
-/** The round's parts as one inventory: the anchor's host, images and time (else the newest other's), every target once, a check that failed a target with its error. */
+/** The round's parts as one inventory: the anchor's host, images and time (else the newest other's), any anchor failure, every target once, a check that failed a target with its error. */
 export function merge(parts: { scan: Pick<Scan, "target" | "anchor"> & { also?: string[] }; part?: Part; error?: string }[]): unknown {
   const stamp = (p?: Part) => (typeof p?.finishedAt === "string" ? p.finishedAt : null);
   const anchor = parts.find((p) => p.scan.anchor);
@@ -224,7 +224,8 @@ export function merge(parts: { scan: Pick<Scan, "target" | "anchor"> & { also?: 
   });
   const wires = new Map<string, unknown>();
   for (const p of parts) for (const b of Array.isArray(p.part?.zerowire) ? p.part.zerowire : []) if (isMap(b) && typeof b.guid === "string") wires.set(b.guid, b);
-  return { finishedAt: stamp(anchor?.part) ?? newest, imagesComplete: anchor?.part?.imagesComplete === true, targets, zerowire: [...wires.values()] };
+  const anchorError = anchor && !anchor.part ? anchor.error?.trim() || "no result" : undefined;
+  return { finishedAt: stamp(anchor?.part) ?? newest, imagesComplete: anchor?.part?.imagesComplete === true, targets, zerowire: [...wires.values()], ...(anchorError ? { anchorError } : {}) };
 }
 
 async function failRound(ctx: HostApi, round: number, failure: string, notes: string[]): Promise<{ round: number; written: number; failure: string; notes: number }> {
