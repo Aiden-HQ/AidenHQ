@@ -8,7 +8,7 @@ import { checkInputKey } from "../../../src/kinds/index.ts";
 import { resultHash, signReceipt } from "../../../src/sandbox/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { deliverPr, deliverState, drain, finishCheck, newRuns, postOutcome, setLive, settle, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, deliverState, drain, finishCheck, newRuns, postOutcome, setLive, settle, bootReviewWorld, resetReviewWorld, holdCheckStarts, releaseCheckStarts, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -335,11 +335,10 @@ test("a starter whose check is refused after its run was re-queued fails only th
     const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
     expect("code" in saved).toBe(false);
   };
-  const hold = await h.core.store.pool.connect();
   try {
     // The day limit refuses this check's envelope, and the starter waits where it would take it.
     await spend(0.005);
-    await hold.query("select pg_advisory_lock(hashtext('core.spend.limits'))");
+    holdCheckStarts(h);
     const delivery = deliver(h, event("pull_request.opened", pr(7, A)));
     await until("the run to be claimed", async () => {
       const r = (await rows(h, `select status, check_id from ${T}.runs where number = 7`))[0];
@@ -347,24 +346,22 @@ test("a starter whose check is refused after its run was re-queued fails only th
     });
     // A tier change skipped that attempt and a later one re-queued it, and another starter already has the newer attempt and its check.
     await h.db.owner.pool.query(`update ${T}.runs set status = 'running', check_id = 'chk_newer', check_hash = 'newer', created_at = now(), started_at = now() where number = 7`);
-    await hold.query("select pg_advisory_unlock(hashtext('core.spend.limits'))");
+    releaseCheckStarts(h);
     await delivery;
     // The refused start touched nothing: the newer attempt is still the one running.
     expect(await rows(h, `select status, check_id from ${T}.runs where number = 7`)).toEqual([{ status: "running", check_id: "chk_newer" }]);
   } finally {
-    await hold.query("select pg_advisory_unlock(hashtext('core.spend.limits'))").catch(() => undefined);
-    hold.release();
+    releaseCheckStarts(h);
     await spend(50);
   }
 });
 
 test("a starter whose link was refused never settles the run from that stale check", async () => {
   h = await fresh({ code_review: WATCHED }, FILES);
-  const spend = await h.core.store.pool.connect();
   const row = await h.db.owner.pool.connect();
   try {
     // The starter is held where it would lay its box, so the run can be claimed by a newer attempt first.
-    await spend.query("select pg_advisory_lock(hashtext('core.spend.limits'))");
+    holdCheckStarts(h);
     const delivery = deliver(h, event("pull_request.opened", pr(7, A)));
     await until("the run to be claimed", async () => {
       const r = (await rows(h, `select status, check_id from ${T}.runs where number = 7`))[0];
@@ -373,7 +370,7 @@ test("a starter whose link was refused never settles the run from that stale che
     // The newer attempt's claim holds the row while the older starter lays and links its check.
     await row.query("begin");
     await row.query(`select 1 from ${T}.runs where number = 7 for update`);
-    await spend.query("select pg_advisory_unlock(hashtext('core.spend.limits'))");
+    releaseCheckStarts(h);
     await until("the older attempt's check to be laid", async () => (await rows(h, "select count(*)::int as n from core.sandboxes where kind = 'check'"))[0].n === 1 || undefined);
     const stale = (await rows(h, "select id, spec from core.sandboxes where kind = 'check'"))[0];
     // It finishes clean before the link is tried: the newer attempt's row is the one stored, at a newer claim.
@@ -392,9 +389,8 @@ test("a starter whose link was refused never settles the run from that stale che
     expect(await rows(h, `select count(*)::int as n from ${T}.run_findings`)).toEqual([{ n: 0 }]);
     expect(await rows(h, `select posted from ${T}.runs where number = 7`)).toEqual([{ posted: null }]);
   } finally {
-    await spend.query("select pg_advisory_unlock(hashtext('core.spend.limits'))").catch(() => undefined);
+    releaseCheckStarts(h);
     await row.query("rollback").catch(() => undefined);
-    spend.release();
     row.release();
   }
 });
