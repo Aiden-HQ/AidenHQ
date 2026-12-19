@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { LaunchSpec, RunView } from "../../launcher/protocol.ts";
-import { launchInputs, PKG_CACHE, PKG_CACHE_VOLUME, runArgs } from "../../launcher/kinds.ts";
+import { CHECK_CACHE_VOLUME, launchInputs, PKG_CACHE, PKG_CACHE_VOLUME, runArgs } from "../../launcher/kinds.ts";
 import { codePart } from "../../src/code/index.ts";
 import { SandboxId, TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { recordPolicy } from "../../src/policy/index.ts";
@@ -22,6 +22,13 @@ afterEach(async () => {
   await w?.close();
   w = undefined;
   for (const f of cleanup.splice(0).reverse()) await f();
+});
+
+test("a check gets the shared cache volume only when its recipe opts in", () => {
+  const ctx = { state: "/tmp/state", runtime: "runc", network: "n", boxUrl: "http://box", user: "1000:1000", now: 0 };
+  const check = (cache: boolean) => LaunchSpec.parse({ kind: "check", image: "aidenhq-computer:test", command: ["true"], timeoutMs: 60_000, readOnly: true, ...(cache ? { cache: true } : {}) });
+  expect(launchInputs("chk_plain", 1, check(false), ctx).volumes).toEqual([]);
+  expect(launchInputs("chk_cached", 1, check(true), ctx).volumes).toEqual([{ name: CHECK_CACHE_VOLUME, target: "/aidenhq-cache", readOnly: false }]);
 });
 
 const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);

@@ -4150,6 +4150,10 @@
           "images": {
             "type": "boolean",
             "const": true
+          },
+          "cache": {
+            "type": "boolean",
+            "const": true
           }
         },
         "required": [
@@ -4449,5 +4453,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.8.0)"
+  "title": "AidenHQ module manifest (module API 3.9.0)"
 }

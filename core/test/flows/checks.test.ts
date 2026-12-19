@@ -21,14 +21,14 @@ let h: HostWorld;
 const files = new Map<string, Uint8Array>();
 let keptRead: (id: string) => Promise<Uint8Array | undefined> = async (id) => files.get(id);
 
-function stub(root: string, name: string) {
+function stub(root: string, name: string, cache = false) {
   const dir = join(root, name);
   mkdirSync(join(dir, "src"), { recursive: true });
   mkdirSync(join(dir, "recipe"), { recursive: true });
   writeFileSync(join(dir, "recipe", "run.sh"), "true\n");
   writeFileSync(
     join(dir, "manifest.yaml"),
-    `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A module written by a test.\nworker: { entry: src/main.ts }\nconnections:\n  ${name}:\n    transport: { kind: worker }\n    tools: { read: [heads, apps, stop, kept, upload, start] }\nchecks:\n  keeps: { recipe: recipe, argv: ["true"], timeout_min: 1, title: keeps, keep: true, result: true }\n  plain: { recipe: recipe, argv: ["true"], timeout_min: 1, title: plain, result: true }\n  judge: { recipe: recipe, argv: ["true"], timeout_min: 1, title: judge, spec: { context: input }, result: true }\n`,
+    `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A module written by a test.\nworker: { entry: src/main.ts }\nconnections:\n  ${name}:\n    transport: { kind: worker }\n    tools: { read: [heads, apps, stop, kept, upload, start] }\nchecks:\n  keeps: { recipe: recipe, argv: ["true"], timeout_min: 1, title: keeps, keep: true, result: true${cache ? ", cache: true" : ""} }\n  plain: { recipe: recipe, argv: ["true"], timeout_min: 1, title: plain, result: true }\n  judge: { recipe: recipe, argv: ["true"], timeout_min: 1, title: judge, spec: { context: input }, result: true }\n`,
   );
   const fn = (tool: string, host: string) => `${tool}: (input, ctx) => ctx.host("${host}", input)`;
   writeFileSync(
@@ -56,7 +56,7 @@ describe("the checks.* host functions", () => {
   beforeAll(async () => {
     const official = mkdtempSync(join(tmpdir(), "ahq-checks-"));
     const local = mkdtempSync(join(tmpdir(), "ahq-checks-local-"));
-    stub(official, "keeper");
+    stub(official, "keeper", true);
     stub(official, "outsider");
     stub(local, "localscan");
     h = await hostWorld({ dirs: { official, local }, livenessMs: 10_000 });
@@ -212,6 +212,13 @@ describe("the checks.* host functions", () => {
     await call("keeper", "upload", { content });
     expect(await h.q("select count(*)::int as n from core.staged_files")).toEqual([{ n: 1 }]);
   }, 30_000);
+
+  test("a check's manifest opts into the shared cache, recorded on its recipe", async () => {
+    const cached = (await call("keeper", "start", { check: "keeps", repo: "acme/api", sha: HEAD })) as { id: string };
+    const plain = (await call("keeper", "start", { check: "plain", repo: "acme/api", sha: HEAD })) as { id: string };
+    expect(await h.q("select spec->'recipe'->'cache' as cache from core.sandboxes where id = $1", [cached.id])).toEqual([{ cache: true }]);
+    expect(await h.q("select spec->'recipe'->'cache' as cache from core.sandboxes where id = $1", [plain.id])).toEqual([{ cache: null }]);
+  });
 
   test("an input sha no module uploaded, or one another module uploaded, refuses the run", async () => {
     const { sha256: sha } = (await call("keeper", "upload", { content: "hello" })) as { sha256: string };

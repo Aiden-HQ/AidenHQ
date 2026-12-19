@@ -55,6 +55,8 @@ const Recipe = z
     // The recipe and its files: the receipt binds it.
     hash: z.string().min(1),
     images: z.literal(true).optional(),
+    // The shared check cache volume at /aidenhq-cache, for a check whose manifest opts in (`cache: true`).
+    cache: z.literal(true).optional(),
     // A model credential for this check alone, billed to the check's own envelope.
     model: z.literal(true).optional(),
     // Each spec field's kind, as the recipe declares it; the box reads the values at $AIDENHQ_SPEC.

@@ -41,8 +41,9 @@ trusted) with `--memory`/`--memory-swap`, `--cpus` and `--pids-limit` set, `--sh
   listener port. Boxes keep the public Internet.
 - **Mounts.** A session gets its task workspace volume, an out folder per generation, a read-only in folder and, when it
   runs on the owner's Claude plan, the plan login folder. A check gets its snapshot at `/workspace` (read-only when the recipe
-  says so) and its out folder. Sessions share one package-cache volume (`aidenhq-pkg-cache`), except one marked `ownCache`
-  (the owner's login, or untrusted code), which neither reads nor writes it.
+  says so) and its out folder, plus the shared check cache (`aidenhq-check-cache`) at `/aidenhq-cache` only when its manifest
+  declares `cache: true`. Sessions share one package-cache volume (`aidenhq-pkg-cache`) at `/aidenhq-cache`, except one marked
+  `ownCache` (the owner's login, or untrusted code), which neither reads nor writes it.
 - **Installs.** A box installs what it needs under its HOME, no root. npm, pnpm and bun take only versions published 7 or more
   days ago, through defaults the image copies into HOME (`core/image/home`); uv and pip through `core/image/uv.toml` and
   `core/image/pip.conf`.

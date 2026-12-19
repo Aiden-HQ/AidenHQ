@@ -236,6 +236,7 @@ describe("manifest", () => {
       app_seed: ["app_seed", { app_seed: "starter" }],
       adapter_env: ["adapter_env", { adapter_env: { X: "${settings.x}" }, settings: { x: { title: "X", type: "string" } } }],
       "checks.<name>.images: true": ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
+      "checks.<name>.cache: true": ["checks.scan.cache: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", cache: true } } }],
       "prompts that reach other modules' agents": ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       "default_grants that reach other modules' agents": ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     };
@@ -557,10 +558,11 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.8.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.8.0");
+  test("MODULE_API is 3.9.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.9.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.9.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.10.0" })).join()).toContain("core:");
   });
 });
