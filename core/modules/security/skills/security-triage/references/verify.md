@@ -16,7 +16,7 @@
      together: one `finding_verdict` call names the group (the same package, version and vuln_id under several image
      targets is one verdict naming the targets), with reason = the evidence, with links. Pass each row's `finding_seq` as
      `seq` (the view always carries it) — one value when every row was read at the same version, or a map from `finding_id` to `seq` when they differ — and, for each row, the highest `zerowire_seq` among the briefings matching that row you read, as a map from `finding_id` to `zerowire_seq` (0 when you read none; one value only when the call names one finding), so
-     the verdict is bound to the evidence you reviewed, Zero Wire briefings included. `src_security.findings` and
+     the verdict is bound to the evidence you reviewed, Zero Wire briefings included. For multi-finding verdicts, prefer batches of 25–50 findings per call when practical: this is guidance only, calls with up to 200 findings remain supported, and smaller batches make it easier to keep the same `finding_id` values in `finding_ids` and keys in the `seq` and `zerowire_seq` maps. `src_security.findings` and
      `src_security.zerowire` mirror the store on a ~5-minute refresh, so right after another run records a verdict or a
      briefing is ingested the view can still show the old `finding_seq`, `verdict` and `zerowire_seq`. If a scan changed any
      of those rows or a matching briefing was ingested first, the call refuses the whole group, writes nothing, and says to
