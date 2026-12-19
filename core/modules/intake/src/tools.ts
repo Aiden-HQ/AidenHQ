@@ -78,20 +78,17 @@ const MEETING_ACTIONS_MAX = 10;
 const gmailMessage = (ev: Ev) => ev.connection === "google_workspace" && ev.kind === "message";
 
 type MeetingAction = { task: string; number: number; title: string; meeting_at: string };
+type MeetingLookup = { tasks?: Promise<Found[]> };
 
 /** Open Meetings `meeting-action` tasks near this Gmail message, nearest first, from one label lookup per batch. */
-async function meetingActions(host: HostApi["host"], ev: Ev, cache: Map<string, Promise<Found[]>>): Promise<MeetingAction[]> {
-  if (!gmailMessage(ev)) return [];
+async function meetingActions(host: HostApi["host"], ev: Ev, cache: MeetingLookup): Promise<MeetingAction[] | undefined> {
+  if (!gmailMessage(ev)) return undefined;
   const emailAt = ev.at ? Date.parse(ev.at) : NaN;
   if (!Number.isFinite(emailAt)) return [];
-  let tasks = cache.get(MEETING_LABEL);
-  if (!tasks) {
-    tasks = find(host, { label: MEETING_LABEL });
-    cache.set(MEETING_LABEL, tasks);
-  }
+  const tasks = (cache.tasks ??= find(host, { label: MEETING_LABEL }));
   const out: (MeetingAction & { distance: number })[] = [];
   for (const t of await tasks) {
-    if (!isOpen(t) || !t.labels.includes(MEETING_LABEL)) continue;
+    if (!isOpen(t)) continue;
     let best: { meeting_at: string; distance: number } | undefined;
     for (const f of t.filings) {
       if (f.filer !== "meetings" || !isMap(f.evidence) || !isMap(f.evidence.origin)) continue;
@@ -126,7 +123,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     let chars = 0;
     let next: string | undefined;
     const channels = new Map<string, Promise<Found[]>>();
-    const meetings = new Map<string, Promise<Found[]>>();
+    const meetings: MeetingLookup = {};
     const sources = { sources: await sourceDecls(ctx.host) };
     for (const r of rows) {
       const ev = asEv(r.ev);
@@ -144,7 +141,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       // Another thread's open task in the same channel for the same people (a duplicate ask, a sign-off on the same subject): advisory.
       const related = await relatedTask(ctx.host, ev, sources, { cache: channels });
       // The open Meetings action tasks near a Gmail message: advisory only, the agent compares the actions.
-      const meeting_actions = gmailMessage(ev) ? (await meetingActions(ctx.host, ev, meetings)).map((m) => ({ number: String(m.number), title: m.title, meeting_at: m.meeting_at })) : undefined;
+      const meeting_actions = (await meetingActions(ctx.host, ev, meetings))?.map((m) => ({ number: String(m.number), title: m.title, meeting_at: m.meeting_at }));
       const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(meeting_actions ? { meeting_actions } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}) };
       const n = JSON.stringify(item).length;
       if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
@@ -243,7 +240,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
   // Host reads happen before the item lock: rules, the team directory and the core's tasks are read outside any row lock.
   const c = await base(ctx, ctx.db.query);
   const gap = ds.some((d) => d.outcome === "agent") ? await teammateGap(ctx.host) : () => undefined;
-  const meetings = new Map<string, Promise<Found[]>>();
+  const meetings: MeetingLookup = {};
   const pre = new Map((await ctx.db.query("select id, conv, ev, state, position, hint, reader, reader_fence from items where id = any($1)", [ds.map((d) => d.item)])).rows.map((r) => [String(r.id), r]));
   const plans: DecisionPlan[] = [];
   for (const d of ds) {
@@ -284,7 +281,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const related = own ? undefined : await relatedTask(ctx.host, ev, c);
       let target: { task: string; number: number } | undefined = own ?? (related && String(related.number) === d.task ? related : undefined);
       if (!target) {
-        const meeting = (await meetingActions(ctx.host, ev, meetings)).find((m) => String(m.number) === d.task);
+        const meeting = (await meetingActions(ctx.host, ev, meetings))?.find((m) => String(m.number) === d.task);
         if (meeting) target = { task: meeting.task, number: meeting.number };
       }
       if (!target) {
