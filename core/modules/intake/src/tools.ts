@@ -70,6 +70,46 @@ async function waitingOn(host: HostApi["host"], ev: Ev): Promise<{ key: string; 
 // Each open obligation's key with the party who owes it: `same` names one, and the same party.
 const waitingOnKeys = async (host: HostApi["host"], ev: Ev) => new Map((await waitingOn(host, ev)).map((w) => [w.key, w.party]));
 
+// Open Meetings action tasks for a Gmail item: the meeting is within 14 days before the email, with a small skew after it allowed.
+const MEETING_LABEL = "meeting-action";
+const MEETING_WINDOW_MS = 14 * 86_400_000;
+const MEETING_SKEW_MS = 5 * 60_000;
+const MEETING_ACTIONS_MAX = 10;
+const gmailMessage = (ev: Ev) => ev.connection === "google_workspace" && ev.kind === "message";
+
+type MeetingAction = { task: string; number: number; title: string; meeting_at: string };
+
+/** Open Meetings `meeting-action` tasks near this Gmail message, nearest first, from one label lookup per batch. */
+async function meetingActions(host: HostApi["host"], ev: Ev, cache: Map<string, Promise<Found[]>>): Promise<MeetingAction[]> {
+  if (!gmailMessage(ev)) return [];
+  const emailAt = ev.at ? Date.parse(ev.at) : NaN;
+  if (!Number.isFinite(emailAt)) return [];
+  let tasks = cache.get(MEETING_LABEL);
+  if (!tasks) {
+    tasks = find(host, { label: MEETING_LABEL });
+    cache.set(MEETING_LABEL, tasks);
+  }
+  const out: (MeetingAction & { distance: number })[] = [];
+  for (const t of await tasks) {
+    if (!isOpen(t) || !t.labels.includes(MEETING_LABEL)) continue;
+    let best: { meeting_at: string; distance: number } | undefined;
+    for (const f of t.filings) {
+      if (f.filer !== "meetings" || !isMap(f.evidence) || !isMap(f.evidence.origin)) continue;
+      const origin = f.evidence.origin;
+      if (origin.connection !== "meetings" || typeof origin.at !== "string") continue;
+      const at = Date.parse(origin.at);
+      if (!Number.isFinite(at) || at < emailAt - MEETING_WINDOW_MS || at > emailAt + MEETING_SKEW_MS) continue;
+      const distance = Math.abs(emailAt - at);
+      if (!best || distance < best.distance) best = { meeting_at: origin.at, distance };
+    }
+    if (best) out.push({ task: t.task, number: t.number, title: t.title, meeting_at: best.meeting_at, distance: best.distance });
+  }
+  return out
+    .sort((a, b) => a.distance - b.distance || b.number - a.number)
+    .slice(0, MEETING_ACTIONS_MAX)
+    .map(({ task, number, title, meeting_at }) => ({ task, number, title, meeting_at }));
+}
+
 async function items(a: Record<string, unknown>, ctx: HostApi) {
   const after = typeof a.after === "string" && /^\d+$/.test(a.after) ? a.after : "0";
   const run = runOf(ctx);
@@ -86,6 +126,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     let chars = 0;
     let next: string | undefined;
     const channels = new Map<string, Promise<Found[]>>();
+    const meetings = new Map<string, Promise<Found[]>>();
     const sources = { sources: await sourceDecls(ctx.host) };
     for (const r of rows) {
       const ev = asEv(r.ev);
@@ -102,7 +143,9 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       const open_waiting = await waitingOn(ctx.host, ev);
       // Another thread's open task in the same channel for the same people (a duplicate ask, a sign-off on the same subject): advisory.
       const related = await relatedTask(ctx.host, ev, sources, { cache: channels });
-      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}) };
+      // The open Meetings action tasks near a Gmail message: advisory only, the agent compares the actions.
+      const meeting_actions = gmailMessage(ev) ? (await meetingActions(ctx.host, ev, meetings)).map((m) => ({ number: String(m.number), title: m.title, meeting_at: m.meeting_at })) : undefined;
+      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(meeting_actions ? { meeting_actions } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}) };
       const n = JSON.stringify(item).length;
       if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
       out.push(item);
@@ -200,6 +243,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
   // Host reads happen before the item lock: rules, the team directory and the core's tasks are read outside any row lock.
   const c = await base(ctx, ctx.db.query);
   const gap = ds.some((d) => d.outcome === "agent") ? await teammateGap(ctx.host) : () => undefined;
+  const meetings = new Map<string, Promise<Found[]>>();
   const pre = new Map((await ctx.db.query("select id, conv, ev, state, position, hint, reader, reader_fence from items where id = any($1)", [ds.map((d) => d.item)])).rows.map((r) => [String(r.id), r]));
   const plans: DecisionPlan[] = [];
   for (const d of ds) {
@@ -235,12 +279,16 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       ops.push({ op: "create", key: itemKey(d.item), position, ...(d.outcome === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(kind ? { labels: [kind] } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv), ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) });
     }
     if (d.outcome === "note" && d.task && d.text) {
-      // The conversation's open task, or the one `related_task` offered for it (same eligibility): never another task of the channel.
+      // The conversation's open task, the one `related_task` offered, or a Meetings action offered for this Gmail item: never another.
       const own = (await find(ctx.host, { markers: findingMarkers(ev, [cv], c) })).find((t) => String(t.number) === d.task && isOpen(t));
       const related = own ? undefined : await relatedTask(ctx.host, ev, c);
-      const target = own ?? (related && String(related.number) === d.task ? related : undefined);
+      let target: { task: string; number: number } | undefined = own ?? (related && String(related.number) === d.task ? related : undefined);
       if (!target) {
-        plans.push({ d, problem: `task #${d.task} is not an open task of this conversation or its channel: decide the item again (owner, to file a new task, or nothing)` });
+        const meeting = (await meetingActions(ctx.host, ev, meetings)).find((m) => String(m.number) === d.task);
+        if (meeting) target = { task: meeting.task, number: meeting.number };
+      }
+      if (!target) {
+        plans.push({ d, problem: `task #${d.task} is not an open task of this conversation, its channel, or this item's meeting_actions: decide the item again (owner, to file a new task, or nothing)` });
         continue;
       }
       const att = eventFiles(ev);

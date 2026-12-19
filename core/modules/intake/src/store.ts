@@ -91,14 +91,14 @@ async function signalLabels(host: HostApi["host"]): Promise<string[]> {
 }
 
 /** A core task as `tasks.find` tells it: its filings carry the producer's key and (for Intake's own) evidence. */
-export type Found = { task: string; number: number; title: string; created_at: string | null; status: string; assignee: string | null; filings: { key: string; filer: string; role: string; evidence?: Record<string, unknown> | null }[] };
+export type Found = { task: string; number: number; title: string; created_at: string | null; status: string; assignee: string | null; labels: string[]; filings: { key: string; filer: string; role: string; evidence?: Record<string, unknown> | null }[] };
 const asFound = (v: unknown): Found[] =>
   isMap(v) && Array.isArray(v.tasks)
-    ? v.tasks.flatMap((t) => (isMap(t) && typeof t.task === "string" && typeof t.status === "string" ? [{ task: t.task, number: Number(t.number), title: s(t.title) ?? "", created_at: s(t.created_at) ?? null, status: t.status, assignee: s(t.assignee) ?? null, filings: Array.isArray(t.filings) ? t.filings.filter(isMap).map((f) => ({ key: String(f.key), filer: String(f.filer), role: String(f.role), evidence: isMap(f.evidence) ? f.evidence : null })) : [] }] : []))
+    ? v.tasks.flatMap((t) => (isMap(t) && typeof t.task === "string" && typeof t.status === "string" ? [{ task: t.task, number: Number(t.number), title: s(t.title) ?? "", created_at: s(t.created_at) ?? null, status: t.status, assignee: s(t.assignee) ?? null, labels: strs(t.labels) ?? [], filings: Array.isArray(t.filings) ? t.filings.filter(isMap).map((f) => ({ key: String(f.key), filer: String(f.filer), role: String(f.role), evidence: isMap(f.evidence) ? f.evidence : null })) : [] }] : []))
     : [];
 
 /** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, or the one task `task`, newest first. */
-export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }, o: { since?: number } = {}): Promise<Found[]> {
+export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { label: string } | { counterparty: string }, o: { since?: number } = {}): Promise<Found[]> {
   if ("markers" in by && !by.markers.length) return [];
   if ("keys" in by && !by.keys.length) return [];
   const out: Found[] = [];
