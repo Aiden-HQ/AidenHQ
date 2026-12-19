@@ -8,6 +8,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
 import { advance, onCheck, recordRound } from "../src/rounds.ts";
 import { writePass } from "../src/record.ts";
+import { stateOf } from "../src/health.ts";
 import { onSecurity } from "../src/subscriber.ts";
 import { moduleRetention } from "../../../src/modhost/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
@@ -51,10 +52,20 @@ const FRESH = new Date().toISOString();
 /** What a scan check kept for one target, packed as the recipe packs it. */
 const kept = (targets: unknown[], over: Row = {}) => packResult({ finishedAt: FRESH, imagesComplete: true, targets, zerowire: [], ...over } as never);
 
-type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string>; hold?: boolean; appendFails?: number; health?: Row[] };
+type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string>; hold?: boolean; appendFails?: number; health?: Row[]; images?: string[]; clean?: string[] };
 function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] } = {}): HostApi {
   const checks = new Map<string, { target: string; check: string }>();
   const seen = new Set<string>();
+  const partOf = (t: { target: string; check: string }) => {
+    const clean = (target: string): boolean => script.clean?.includes(target) === true;
+    if (t.target.startsWith("app:")) return kept([{ target: t.target, findings: clean(t.target) ? [] : [finding(t.target)] }]);
+    const targets: unknown[] = [{ target: t.target, findings: clean(t.target) ? [] : [finding(t.target)] }];
+    if (t.check === "scan") {
+      targets.push({ target: "host", findings: clean("host") ? [] : [finding("host", { finding_id: "host-f1", package: "glibc" })] });
+      for (const image of script.images ?? []) targets.push({ target: image, findings: clean(image) ? [] : [finding(image, { finding_id: `${image}-f1`, target_kind: "image" })] });
+    }
+    return kept(targets);
+  };
   const host = async (fn: string, args: unknown): Promise<unknown> => {
     const a = args as Row;
     if (fn === "module.health") {
@@ -75,7 +86,7 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
       if (script.hold) return { state: "running" };
       const t = checks.get(String(a.id));
       if (!t) throw new Error("no check");
-      const part = t.target.startsWith("app:") ? kept([{ target: t.target, findings: [finding(t.target)] }]) : kept([{ target: t.target, findings: [finding(t.target)] }, ...(t.check === "scan" ? [{ target: "host", findings: [finding("host", { finding_id: "host-f1", package: "glibc" })] }] : [])]);
+      const part = partOf(t);
       return { state: "exited", result: { result: JSON.stringify(part.result) }, receipt: { verdict: script.failing.has(t.target) ? "fail" : "pass", summary: "scripted" }, _kept: part.keep };
     }
     if (fn === "checks.verify") return { ok: true };
@@ -83,7 +94,7 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
       const t = checks.get(String(a.id));
       void c;
       if (!t) throw new Error("no check");
-      const part = t.target.startsWith("app:") ? kept([{ target: t.target, findings: [finding(t.target)] }]) : kept([{ target: t.target, findings: [finding(t.target)] }, ...(t.check === "scan" ? [{ target: "host", findings: [finding("host", { finding_id: "host-f1", package: "glibc" })] }] : [])]);
+      const part = partOf(t);
       return { kept: part.keep };
     }
     throw new Error(`unscripted ${fn}`);
@@ -293,6 +304,59 @@ for (const c of FAILED_CHECKS) {
     s.release();
   });
 }
+
+test("an anchor check failure fails the pass and names the anchor for host and image, and a later clean pass clears it", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const image = "image:acme/app:1";
+  // The anchor alone inventories host and images: earlier findings stay present and unverified while it fails.
+  await s.query(
+    `insert into findings (finding_id, target, package, version, vuln_id, target_kind, severity, fixed_version, fix_state, present)
+     values ('host-f1', 'host', 'glibc', '3.0.1', 'CVE-2026-0001', 'host', 'high', '3.0.2', 'fixed', true),
+            ('img-f1', $1, 'openssl', '3.0.1', 'CVE-2026-0001', 'image', 'high', '3.0.2', 'fixed', true)`,
+    [image],
+  );
+  const script: Script = { started: [], events: [], failing: new Set(["repo:product"]), images: [image], clean: ["host", image] };
+  const ctx = hostFor(s, script);
+  await advance(ctx, "10");
+  const first = await recordRound(ctx, 1);
+  if ("already" in first) throw new Error("expected the first round to record");
+  expect(first.failure).toBe("failed: the anchor scan check failed: the check failed: scripted; host and image findings are unverified");
+  const passRow = async () => (await s.query("select id, recorded_at, finished_at, written, failure, notes from passes order by id desc limit 1")).rows[0];
+  const stateOfPass = (row: Row) => stateOf({
+    id: Number(row.id),
+    recordedAt: new Date(String(row.recorded_at)),
+    finishedAt: row.finished_at ? new Date(String(row.finished_at)) : null,
+    written: Number(row.written),
+    failure: typeof row.failure === "string" ? row.failure : null,
+  });
+  const failedPass = await passRow();
+  if (!failedPass) throw new Error("expected the failed pass");
+  const notes = Array.isArray(failedPass.notes) ? failedPass.notes.map(String) : [];
+  expect(notes.join("\n")).not.toContain("absent from this pass's SBOM inventory");
+  expect(notes).toContainEqual(expect.stringContaining("host: the anchor scan check failed: the check failed: scripted"));
+  expect(notes).toContainEqual(expect.stringContaining(`${image}: the anchor scan check failed: the check failed: scripted`));
+  expect(stateOfPass(failedPass)).toMatchObject({ state: "degraded", detail: expect.stringContaining("anchor scan check failed") });
+  expect((await s.query("select target, present from findings where target = any($1::text[]) order by target", [["host", image]])).rows).toEqual([
+    { target: "host", present: true },
+    { target: image, present: true },
+  ]);
+  // 20 hours on the anchor scans them clean: the failure clears, health returns to ok, and the now-scanned findings resolve.
+  await s.query("update rounds set started_at = now() - interval '21 hours' where id = 1");
+  script.failing = new Set();
+  expect(await advance(ctx, "11")).toMatchObject([{ args: { round: 2 } }]);
+  const second = await recordRound(ctx, 2);
+  if ("already" in second) throw new Error("expected the second round to record");
+  expect(second.failure).toBeNull();
+  const cleanPass = await passRow();
+  if (!cleanPass) throw new Error("expected the clean pass");
+  expect(stateOfPass(cleanPass)).toMatchObject({ state: "ok" });
+  expect((await s.query("select target, present from findings where target = any($1::text[]) order by target", [["host", image]])).rows).toEqual([
+    { target: "host", present: false },
+    { target: image, present: false },
+  ]);
+  s.release();
+});
 
 test("a remediation's fix task is asked for once per batch however many targets and vulnerabilities carry it, and no day cap files fewer", async () => {
   h = await fresh();
