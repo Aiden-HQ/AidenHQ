@@ -7,8 +7,9 @@
 // base64 as the check's kept file (/aidenhq-out/keep), and the result file (which the receipt signs) holds its digest.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { dlopen, FFIType } from "bun:ffi";
 import { gzipSync } from "node:zlib";
 import { promisify } from "node:util";
 import { readSbomBatch, type Batch } from "./batch.ts";
@@ -18,8 +19,10 @@ import { fetchFeed, parseFeed, type Briefing } from "./zerowire.ts";
 
 const run = promisify(execFile);
 const GRYPE_MS = 45 * 60_000;
-// grype's db.cache-dir root (`<root>/6/vulnerability.db`), on a named volume every check box mounts.
-const DB_CACHE = "/aidenhq-cache/grype/db";
+// The named volume every cached check mounts.
+const CACHE_ROOT = "/aidenhq-cache";
+// grype's db.cache-dir root (`<root>/6/vulnerability.db`).
+const DB_CACHE = `${CACHE_ROOT}/grype/db`;
 // Grype reads `.grype.yaml` and `.grype/config.yaml` from its working directory: run it in the module's own recipe folder,
 // never the scanned repo.
 const GRYPE_CWD = "/aidenhq-judge";
@@ -44,7 +47,35 @@ export function grypeOptions(env: NodeJS.ProcessEnv, timeoutMs: number, maxBuffe
   return { env: grypeEnv(env), cwd: GRYPE_CWD, timeout: timeoutMs, maxBuffer };
 }
 
-/** Removes temp dirs a killed update left; only the security checks mount this cache and they run one at a time. */
+// One box at a time cleans leftovers and updates the DB: an update activates by replacing the active DB dir, so two at
+// once would race. The lock is a file the boxes hold with flock(2), released when the holder closes it or dies.
+const CACHE_LOCK_FILE = "grype-update.lock";
+const CACHE_LOCK_POLL_MS = 1_000;
+const CACHE_LOCK_WAIT_MS = 45 * 60_000;
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const openLibc = () => dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+let libc: ReturnType<typeof openLibc> | null = null;
+
+/** Runs `fn` holding an exclusive flock on the shared cache's lock file, so cleanup and database updates from different boxes never overlap. */
+export async function withCacheLock<T>(dir: string, fn: () => Promise<T>, o: { waitMs?: number; pollMs?: number } = {}): Promise<T> {
+  mkdirSync(dir, { recursive: true });
+  const fd = openSync(join(dir, CACHE_LOCK_FILE), "a", 0o600);
+  try {
+    libc ??= openLibc();
+    const waitMs = o.waitMs ?? CACHE_LOCK_WAIT_MS;
+    const end = Date.now() + waitMs;
+    while (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
+      if (Date.now() >= end) throw new Error(`the shared scan cache is busy: another check held its lock for ${Math.round(waitMs / 60_000)} min`);
+      await new Promise((resolve) => setTimeout(resolve, o.pollMs ?? CACHE_LOCK_POLL_MS));
+    }
+    return await fn();
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Removes temp dirs a killed update left; call under the cache lock, so no other box's update is running. */
 export function cleanLeftoverDownloads(dir = DB_CACHE): void {
   let names: string[];
   try {
@@ -117,8 +148,10 @@ export async function scanBatch(batch: Batch, d: Deps, o: { briefings?: Briefing
 
 async function main(): Promise<void> {
   const startedAt = Date.now();
-  cleanLeftoverDownloads();
-  await updateDb((timeoutMs) => run("grype", ["db", "update"], grypeOptions(process.env, timeoutMs, 16 * 1024 * 1024)));
+  await withCacheLock(CACHE_ROOT, async () => {
+    cleanLeftoverDownloads();
+    await updateDb((timeoutMs) => run("grype", ["db", "update"], grypeOptions(process.env, timeoutMs, 16 * 1024 * 1024)));
+  });
   const spec: unknown = JSON.parse(readFileSync(process.env.AIDENHQ_SPEC ?? "/aidenhq-out/spec.json", "utf8"));
   const target = typeof spec === "object" && spec !== null && "target" in spec ? spec.target : undefined;
   if (typeof target !== "string" || !target) throw new Error("the scan's spec names no target");

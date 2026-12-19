@@ -6,7 +6,7 @@ import { parseTargets, readSbomBatch } from "../recipe/batch.ts";
 import { findingId, kindOf, parseGrype } from "../recipe/grype.ts";
 import * as moduleSide from "../src/result.ts";
 import { failureMessage, grypeScan, updateDb } from "../recipe/grype-run.ts";
-import { cleanLeftoverDownloads, grypeEnv, grypeOptions, scanBatch, type Deps } from "../recipe/scan.ts";
+import { cleanLeftoverDownloads, grypeEnv, grypeOptions, scanBatch, withCacheLock, type Deps } from "../recipe/scan.ts";
 import { parseFeed } from "../recipe/zerowire.ts";
 import { parseResult } from "../src/result.ts";
 import { settle } from "../src/settle.ts";
@@ -235,6 +235,21 @@ test("the recipe runs grype in the shared DB cache, gives a cold DB update 45 mi
   cleanLeftoverDownloads(dir);
   expect(readdirSync(dir)).toEqual(["6"]);
   cleanLeftoverDownloads(join(dir, "missing"));
+});
+
+test("the shared cache lock serializes check boxes, and holding it ends with the holder's return or failure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "grype-lock-"));
+  // A second check cannot take the lock while the first holds it.
+  let held = false;
+  await withCacheLock(dir, async () => {
+    held = true;
+    await expect(withCacheLock(dir, async () => "never", { waitMs: 0 })).rejects.toThrow("shared scan cache is busy");
+  });
+  expect(held).toBe(true);
+  // Released by a normal return and by a failure, so the next check takes it.
+  expect(await withCacheLock(dir, async () => "taken")).toBe("taken");
+  await expect(withCacheLock(dir, async () => { throw new Error("scan failed"); })).rejects.toThrow("scan failed");
+  expect(await withCacheLock(dir, async () => "released")).toBe("released");
 });
 
 test("a pass names its repo target from the spec and is packed as a digest-checked kept file", async () => {

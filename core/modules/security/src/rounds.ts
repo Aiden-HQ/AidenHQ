@@ -92,12 +92,16 @@ const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex
 /** Moves the open round on: running checks that ended are settled, one queued check starts when none runs, and a round with every check ended is owed its record. */
 async function step(ctx: HostApi, round: number, position: string): Promise<CallEffect[]> {
   for (;;) {
+    // Reading whether a check runs and claiming the next queued scan are one transaction under the round's lock: a second
+    // pass that overlaps this one (a replayed tick beside a handler that outlived its delivery) then sees the claim.
     const state = await ctx.db.tx(async ({ query }) => {
       await query("select 1 from rounds where id = $1 for update", [round]);
       // A claim whose check never started (the worker stopped between the two) is queued again.
       await query(`update scans set status = 'queued' where round = $1 and status = 'running' and check_id is null and started_at < now() - interval '${STRANDED}'`, [round]);
       const running = (await query("select * from scans where round = $1 and status = 'running'", [round])).rows.map(scanOf);
-      return { running };
+      if (running.length) return { running, next: undefined };
+      const claimed = (await query("update scans set status = 'running', started_at = now() where id = (select id from scans where round = $1 and status = 'queued' order by anchor desc, id limit 1 for update skip locked) returning *", [round])).rows[0];
+      return { running, next: claimed ? scanOf(claimed) : undefined };
     });
     const running = state.running.find((s) => s.check_id);
     if (running) {
@@ -116,9 +120,8 @@ async function step(ctx: HostApi, round: number, position: string): Promise<Call
       continue;
     }
     if (state.running.length) return [];
-    const next = await ctx.db.tx(async ({ query }) => (await query("update scans set status = 'running', started_at = now() where id = (select id from scans where round = $1 and status = 'queued' order by anchor desc, id limit 1 for update skip locked) returning *", [round])).rows[0]);
-    if (!next) break;
-    const s = scanOf(next);
+    if (!state.next) break;
+    const s = state.next;
     try {
       const started = await ctx.host("checks.run", { check: s.anchor ? ANCHOR : OTHER, repo: s.repo, sha: s.sha, spec: { target: s.target }, key: `scan:${s.id}` });
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");

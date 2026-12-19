@@ -51,7 +51,7 @@ const FRESH = new Date().toISOString();
 /** What a scan check kept for one target, packed as the recipe packs it. */
 const kept = (targets: unknown[], over: Row = {}) => packResult({ finishedAt: FRESH, imagesComplete: true, targets, zerowire: [], ...over } as never);
 
-type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string>; appendFails?: number; health?: Row[] };
+type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string>; hold?: boolean; appendFails?: number; health?: Row[] };
 function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] } = {}): HostApi {
   const checks = new Map<string, { target: string; check: string }>();
   const seen = new Set<string>();
@@ -72,6 +72,7 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
     }
     const c = checks.get(String(a.id ?? (a.binding as Row | undefined)?.hash ?? ""));
     if (fn === "checks.result") {
+      if (script.hold) return { state: "running" };
       const t = checks.get(String(a.id));
       if (!t) throw new Error("no check");
       const part = t.target.startsWith("app:") ? kept([{ target: t.target, findings: [finding(t.target)] }]) : kept([{ target: t.target, findings: [finding(t.target)] }, ...(t.check === "scan" ? [{ target: "host", findings: [finding("host", { finding_id: "host-f1", package: "glibc" })] }] : [])]);
@@ -120,6 +121,39 @@ test("one check per target runs and the round is one pass", async () => {
   expect(passes.rows).toEqual([{ written: 4, failure: null }]);
   expect((await s.query("select target from findings order by target")).rows.map((r) => r.target)).toEqual(["app:notes", "host", "repo:instance", "repo:product"]);
   s.release();
+});
+
+test("two passes over one round claim one check at a time", async () => {
+  h = await fresh();
+  const a = await store(h), b = await store(h);
+  const script: Script = { started: [], events: [], failing: new Set(), hold: true };
+  // Both passes finish the transaction that reads the round's running scan before either goes on: the claim is made in
+  // that transaction, so the pass that loses the lock sees the winner's claim and starts no second check.
+  let arrived = 0;
+  let release!: () => void;
+  const both = new Promise<void>((resolve) => (release = resolve));
+  const barrier = async () => {
+    if (++arrived === 2) release();
+    await both;
+  };
+  const gated = (x: { db: HostApi["db"] }): HostApi["db"] => ({
+    ...x.db,
+    tx: async (fn) => {
+      let checked = false;
+      const out = await x.db.tx((q) => fn({ query: (sql, params) => { if (/select \* from scans where round = \$1 and status = 'running'/.test(sql)) checked = true; return q.query(sql, params); } }));
+      if (checked) await barrier();
+      return out;
+    },
+  });
+  const ctxA = hostFor({ db: gated(a) }, script);
+  const ctxB = hostFor({ db: gated(b) }, script);
+  try {
+    await Promise.all([advance(ctxA, "1"), advance(ctxB, "2")]);
+    expect(script.started.map((c) => c.spec.target)).toEqual(["repo:product"]);
+  } finally {
+    a.release();
+    b.release();
+  }
 });
 
 test("the settle effect's tool is in the module's calls and held by its calls.as identity", async () => {
