@@ -58,15 +58,15 @@ RUN case "$(dpkg --print-architecture)" in \
  && echo "$sum  /tmp/uv.tgz" | sha256sum -c - \
  && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz \
  && chmod 755 /usr/local/bin/uv /usr/local/bin/uvx && uv --version | grep -q '^uv 0\.13\.13'
-# gh 2.106.1 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
+# gh 2.108.0 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) sum=a59bff59fb9652db1047e4574d0cdfb8be907fbc46921edea60555b3a43abcf8 ;; \
-      arm64) sum=082b4873a77da76115128a6e5ee1682bfdf18514068ab9023fd45cd1452e839a ;; \
+      amd64) sum=76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f ;; \
+      arm64) sum=dc79baf37de1cd59e48ea51176ab2e2f86822da14fc1f7aec7a9c5f6792843ac ;; \
     esac \
- && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_$(dpkg --print-architecture).deb" \
+ && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_$(dpkg --print-architecture).deb" \
  && echo "$sum  /tmp/gh.deb" | sha256sum -c - \
  && apt-get update --error-on=any && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
- && /usr/bin/gh --version | grep -q 2.106.1
+ && /usr/bin/gh --version | grep -q 2.108.0
 # rustup-init 1.29.3 (checksummed) installs the toolchain into /opt/rust, always the latest stable minus one (1.99.0 while 1.100 is stable: a crate's newest MSRV is rarely the newest release); CARGO_HOME stays under the user's HOME.
 ENV RUSTUP_HOME=/opt/rust/rustup
 RUN case "$(dpkg --print-architecture)" in \
