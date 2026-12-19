@@ -21,7 +21,12 @@ export const loginDir = (state: string) => join(state, "claude-login");
 // One package-manager cache for the trusted sessions (bun and npm), a named volume Docker makes on first use: a workspace volume holds no
 // download cache of its own (bun's was ~350 MB per task). A different filesystem from the workspace, so installs copy out of it.
 export const PKG_CACHE_VOLUME = "aidenhq-pkg-cache";
-export const PKG_CACHE = "/aidenhq-cache";
+// Checks whose manifest opts in (`cache: true`) share one persistent cache (the security module's grype DB) across a round and
+// across rounds; sessions, jobs, apps and other checks never mount it. Not PKG_CACHE_VOLUME, which the launcher caps and trims.
+export const CHECK_CACHE_VOLUME = "aidenhq-check-cache";
+// The image's 1777 cache dir, inherited by a fresh named volume: PKG_CACHE_VOLUME for sessions, CHECK_CACHE_VOLUME for checks.
+const CACHE_DIR = "/aidenhq-cache";
+export const PKG_CACHE = CACHE_DIR;
 
 // An app's secrets, one folder per generation, kept while it runs (its restart policy restarts it with them). The run's
 // `app` folder is 0700, so only the launcher and the box see them.
@@ -108,6 +113,7 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
       workdir: spec.cwd ? `/workspace/${spec.cwd}` : "/workspace",
       binds: [resolv, bind(join(inn, "ws"), "/workspace", spec.readOnly), bind(out, "/aidenhq-out"), ...(spec.judge ? [bind(join(inn, spec.judge), "/aidenhq-judge", true)] : []),
         ...(spec.images ? [bind(imagesDir(c.state, id), "/aidenhq-images", true)] : [])],
+      volumes: spec.cache ? [named(CHECK_CACHE_VOLUME, CACHE_DIR)] : [],
       entrypoint: [cmd ?? ""], command: rest,
     };
   }

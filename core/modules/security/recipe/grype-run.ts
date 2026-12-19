@@ -6,7 +6,8 @@ import { statSync } from "node:fs";
 // three-digit exit code taking 29; leaving that room keeps the whole message, stderr tail included, in the receipt.
 const CAP = 271;
 const MIN_RETRY_MS = 1_000;
-const DB_UPDATE_MS = 20 * 60_000;
+// The ~4 GB DB takes ~21 min to unpack on 4 CPUs; 45 minutes covers a 2-CPU check box and still leaves over 100 min of the scan check's 180.
+const DB_UPDATE_MS = 45 * 60_000;
 
 const field = (err: unknown, key: string): unknown => (typeof err === "object" && err !== null ? Reflect.get(err, key) : undefined);
 

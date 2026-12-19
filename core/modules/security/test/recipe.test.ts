@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTargets, readSbomBatch } from "../recipe/batch.ts";
 import { findingId, kindOf, parseGrype } from "../recipe/grype.ts";
 import * as moduleSide from "../src/result.ts";
 import { failureMessage, grypeScan, updateDb } from "../recipe/grype-run.ts";
-import { scanBatch, type Deps } from "../recipe/scan.ts";
+import { cleanLeftoverDownloads, grypeEnv, grypeOptions, scanBatch, withCacheLock, type Deps } from "../recipe/scan.ts";
 import { parseFeed } from "../recipe/zerowire.ts";
 import { parseResult } from "../src/result.ts";
 import { settle } from "../src/settle.ts";
@@ -212,6 +212,44 @@ test("a failed grype db update is retried once within its budget and the pass go
     throw failed({ code: 1, stderr: "too slow" });
   };
   await expect(updateDb(over, 20 * 60_000, () => t)).rejects.toThrow("attempt 1/2 · exit code 1 · grype db update · retry skipped: 0 ms of the call budget left · stderr: too slow");
+});
+
+test("the recipe runs grype in the shared DB cache, gives a cold DB update 45 minutes, and clears a killed update's temp dir", async () => {
+  const env = { PATH: "/bin", GRYPE_DB_CACHE_DIR: "/elsewhere" };
+  const wantEnv = {
+    PATH: "/bin",
+    GRYPE_DB_AUTO_UPDATE: "false",
+    GRYPE_CHECK_FOR_APP_UPDATE: "false",
+    GRYPE_DB_CACHE_DIR: "/aidenhq-cache/grype/db",
+  };
+  expect(grypeEnv(env)).toEqual(wantEnv);
+  // grype runs in the module's own folder, never the scanned repo's (a repo `.grype.yaml` must not take effect).
+  expect(grypeOptions(env, 1_000, 2_048)).toEqual({ env: wantEnv, cwd: "/aidenhq-judge", timeout: 1_000, maxBuffer: 2_048 });
+  const budgets: number[] = [];
+  await updateDb(async (timeoutMs) => void budgets.push(timeoutMs));
+  expect(budgets).toEqual([45 * 60_000]);
+
+  const dir = mkdtempSync(join(tmpdir(), "grype-cache-"));
+  mkdirSync(join(dir, "6"));
+  mkdirSync(join(dir, "grype-db-download-leftover"));
+  cleanLeftoverDownloads(dir);
+  expect(readdirSync(dir)).toEqual(["6"]);
+  cleanLeftoverDownloads(join(dir, "missing"));
+});
+
+test("the shared cache lock serializes check boxes, and holding it ends with the holder's return or failure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "grype-lock-"));
+  // A second check cannot take the lock while the first holds it.
+  let held = false;
+  await withCacheLock(dir, async () => {
+    held = true;
+    await expect(withCacheLock(dir, async () => "never", { waitMs: 0 })).rejects.toThrow("shared scan cache is busy");
+  });
+  expect(held).toBe(true);
+  // Released by a normal return and by a failure, so the next check takes it.
+  expect(await withCacheLock(dir, async () => "taken")).toBe("taken");
+  await expect(withCacheLock(dir, async () => { throw new Error("scan failed"); })).rejects.toThrow("scan failed");
+  expect(await withCacheLock(dir, async () => "released")).toBe("released");
 });
 
 test("a pass names its repo target from the spec and is packed as a digest-checked kept file", async () => {

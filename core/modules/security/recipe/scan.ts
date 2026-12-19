@@ -7,7 +7,9 @@
 // base64 as the check's kept file (/aidenhq-out/keep), and the result file (which the receipt signs) holds its digest.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { dlopen, FFIType } from "bun:ffi";
 import { gzipSync } from "node:zlib";
 import { promisify } from "node:util";
 import { readSbomBatch, type Batch } from "./batch.ts";
@@ -17,6 +19,13 @@ import { fetchFeed, parseFeed, type Briefing } from "./zerowire.ts";
 
 const run = promisify(execFile);
 const GRYPE_MS = 45 * 60_000;
+// The named volume every cached check mounts.
+const CACHE_ROOT = "/aidenhq-cache";
+// grype's db.cache-dir root (`<root>/6/vulnerability.db`).
+const DB_CACHE = `${CACHE_ROOT}/grype/db`;
+// Grype reads `.grype.yaml` and `.grype/config.yaml` from its working directory: run it in the module's own recipe folder,
+// never the scanned repo.
+const GRYPE_CWD = "/aidenhq-judge";
 // The check's own deadline is 180 minutes, counted from the process start (the database update and the feed count too): stop
 // starting targets after 150, and name the rest so they stay unverified. The last 10 minutes are for writing the result.
 const CUTOFF_MS = 150 * 60_000;
@@ -27,6 +36,62 @@ export type Result = { finishedAt: string | null; imagesComplete: boolean; targe
 export type Deps = { grype(file: string, timeoutMs: number): Promise<unknown>; now(): number };
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+
+/** The environment both `grype db update` and its scans run with: no implicit updates, and the shared DB cache. */
+export function grypeEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_FOR_APP_UPDATE: "false", GRYPE_DB_CACHE_DIR: DB_CACHE };
+}
+
+/** Run options for one grype call: the trusted environment and working directory, and its time and output bounds. */
+export function grypeOptions(env: NodeJS.ProcessEnv, timeoutMs: number, maxBuffer: number): { env: NodeJS.ProcessEnv; cwd: string; timeout: number; maxBuffer: number } {
+  return { env: grypeEnv(env), cwd: GRYPE_CWD, timeout: timeoutMs, maxBuffer };
+}
+
+// One box at a time cleans leftovers and updates the DB: an update activates by replacing the active DB dir, so two at
+// once would race. The lock is a file the boxes hold with flock(2), released when the holder closes it or dies.
+const CACHE_LOCK_FILE = "grype-update.lock";
+const CACHE_LOCK_POLL_MS = 1_000;
+const CACHE_LOCK_WAIT_MS = 45 * 60_000;
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const openLibc = () => dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+let libc: ReturnType<typeof openLibc> | null = null;
+
+/** Runs `fn` holding an exclusive flock on the shared cache's lock file, so cleanup and database updates from different boxes never overlap. */
+export async function withCacheLock<T>(dir: string, fn: () => Promise<T>, o: { waitMs?: number; pollMs?: number } = {}): Promise<T> {
+  mkdirSync(dir, { recursive: true });
+  const fd = openSync(join(dir, CACHE_LOCK_FILE), "a", 0o600);
+  try {
+    libc ??= openLibc();
+    const waitMs = o.waitMs ?? CACHE_LOCK_WAIT_MS;
+    const end = Date.now() + waitMs;
+    while (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
+      if (Date.now() >= end) throw new Error(`the shared scan cache is busy: another check held its lock for ${Math.round(waitMs / 60_000)} min`);
+      await new Promise((resolve) => setTimeout(resolve, o.pollMs ?? CACHE_LOCK_POLL_MS));
+    }
+    return await fn();
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Removes temp dirs a killed update left; call under the cache lock, so no other box's update is running. */
+export function cleanLeftoverDownloads(dir = DB_CACHE): void {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith("grype-db-download")) continue;
+    try {
+      rmSync(join(dir, name), { recursive: true, force: true });
+    } catch {
+      // Best effort: a leftover dir must never fail the scan.
+    }
+  }
+}
 
 /** One target's members (a target can list several SBOMs) reconciled as one inventory: a failed member leaves the target unverified. */
 async function scanTarget(members: Batch["targets"], d: Deps, left: () => number): Promise<TargetResult> {
@@ -83,8 +148,10 @@ export async function scanBatch(batch: Batch, d: Deps, o: { briefings?: Briefing
 
 async function main(): Promise<void> {
   const startedAt = Date.now();
-  const env = { ...process.env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_FOR_APP_UPDATE: "false" };
-  await updateDb((timeoutMs) => run("grype", ["db", "update"], { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }));
+  await withCacheLock(CACHE_ROOT, async () => {
+    cleanLeftoverDownloads();
+    await updateDb((timeoutMs) => run("grype", ["db", "update"], grypeOptions(process.env, timeoutMs, 16 * 1024 * 1024)));
+  });
   const spec: unknown = JSON.parse(readFileSync(process.env.AIDENHQ_SPEC ?? "/aidenhq-out/spec.json", "utf8"));
   const target = typeof spec === "object" && spec !== null && "target" in spec ? spec.target : undefined;
   if (typeof target !== "string" || !target) throw new Error("the scan's spec names no target");
@@ -96,7 +163,7 @@ async function main(): Promise<void> {
       return [];
     });
     // No -q: grype logs its own errors to stderr only while logging is on, and a failure is told from them; the report is stdout.
-    const exec = async (file: string, timeoutMs: number): Promise<string> => (await run("grype", [`sbom:${file}`, "-o", "json"], { env, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 })).stdout;
+    const exec = async (file: string, timeoutMs: number): Promise<string> => (await run("grype", [`sbom:${file}`, "-o", "json"], grypeOptions(process.env, timeoutMs, 512 * 1024 * 1024))).stdout;
     const grype = (file: string, timeoutMs: number): Promise<unknown> => grypeScan(file, timeoutMs, exec);
     const packed = packResult(await scanBatch(batch, { grype, now: Date.now }, { briefings, startedAt }));
     writeFileSync("/aidenhq-out/keep", packed.keep);

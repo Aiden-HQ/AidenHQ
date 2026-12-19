@@ -84,7 +84,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       }
       const recipe = {
         command: decl.argv, timeoutMs: decl.timeout_min * 60_000, readOnly: false, hash,
-        ...(decl.images ? { images: true as const } : {}), ...(decl.model ? { model: true as const } : {}),
+        ...(decl.images ? { images: true as const } : {}), ...(decl.model ? { model: true as const } : {}), ...(decl.cache ? { cache: true as const } : {}),
         kinds: decl.spec ?? {}, ...(decl.cwd_from ? { cwdFrom: decl.cwd_from } : {}),
       };
       // The spec is checked before anything is recorded: a malformed one is the caller's error, not a failed check.

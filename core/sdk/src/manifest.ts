@@ -24,7 +24,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.8.0";
+export const MODULE_API = "3.9.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -1058,8 +1058,9 @@ export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
 // `recipe` is the module's folder laid read-only at /aidenhq-judge, `argv` the command, `spec` the typed inputs the box reads at
 // $AIDENHQ_SPEC (every field always given, beside the run's own `repo` and `head`). `model`: a model credential for this check alone, billed to its own envelope;
 // `result`: the recipe writes one JSON object to $AIDENHQ_RESULT, whose sha256 the receipt binds; `cwd_from`: the `dir` field
-// naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `keep`: one file
-// the recipe leaves at /aidenhq-out/keep, served once the run finished to its own module only (`checks.kept`).
+// naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `cache` (product-only):
+// the box mounts the shared check cache at /aidenhq-cache; `keep`: one file the recipe leaves at /aidenhq-out/keep, served once
+// the run finished to its own module only (`checks.kept`).
 export const CheckRecipe = z.strictObject({
   recipe: z.string().regex(/^[\w.-]+(\/[\w.-]+)*$/, "a folder inside the module").refine((d) => !d.split("/").includes(".."), "a folder inside the module"),
   argv: z.array(text).min(1),
@@ -1071,6 +1072,7 @@ export const CheckRecipe = z.strictObject({
   keep: z.literal(true).optional(),
   cwd_from: z.string().optional(),
   images: z.literal(true).optional(),
+  cache: z.literal(true).optional(),
 });
 export type CheckRecipe = z.infer<typeof CheckRecipe>;
 const Checks = z.record(name, CheckRecipe).superRefine((cs, ctx) => {
@@ -1367,6 +1369,7 @@ export const PRODUCT_ONLY = [
   "app_seed",
   "adapter_env",
   "checks.<name>.images: true",
+  "checks.<name>.cache: true",
   "prompts that reach other modules' agents",
   "default_grants that reach other modules' agents",
 ] as const;
@@ -1388,6 +1391,7 @@ const productOnlyUses: Record<(typeof PRODUCT_ONLY)[number], (m: Manifest) => st
   app_seed: declared("app_seed"),
   adapter_env: declared("adapter_env"),
   "checks.<name>.images: true": (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.images ? [`checks.${id}.images: true`] : [])),
+  "checks.<name>.cache: true": (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.cache ? [`checks.${id}.cache: true`] : [])),
   "prompts that reach other modules' agents": reaching("prompts"),
   "default_grants that reach other modules' agents": reaching("default_grants"),
 };
