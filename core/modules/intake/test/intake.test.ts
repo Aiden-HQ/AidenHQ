@@ -65,6 +65,28 @@ async function coreTask(x: HostWorld, o: { markers: string[]; key?: string; evid
   const [r] = await x.q("select number from core.tasks where id = $1", [id]);
   return { id, number: Number(r?.number) };
 }
+/** A task Meetings files for one meeting action: label `meeting-action`, filer `meetings`, and the meeting origin in its evidence. */
+async function meetingTask(
+  x: HostWorld,
+  o: { key?: string; at?: string | null; title?: string; labels?: string[]; filer?: string; origin?: Record<string, unknown> | null; closed?: boolean } = {},
+): Promise<{ id: string; number: number }> {
+  const key = o.key ?? `meeting:m1:${randomUUID()}`;
+  const origin = o.origin === null ? null : { connection: "meetings", account: "", conversation: "m1", ...(o.at === null ? {} : { at: o.at ?? "2026-12-06T09:00:00Z" }), ...o.origin };
+  const id = await x.tx((w) =>
+    createTask(w, {
+      title: o.title ?? "Dig into the SQL outreach report with Manu",
+      assignee: { user: x.ownerId },
+      by: { kind: "system" },
+      authority: "external",
+      markers: [`source:meetings:${key}`],
+      labels: o.labels ?? ["meeting-action"],
+      file: { key, filer: o.filer ?? "meetings", ...(origin ? { evidence: { origin } } : {}) },
+    }),
+  );
+  if (o.closed) await x.tx((w) => close(w, id, "done", { kind: "system" }));
+  const [r] = await x.q("select number from core.tasks where id = $1", [id]);
+  return { id, number: Number(r?.number) };
+}
 const ops = async (x: HostWorld, id: string) => (await sql(x, "select filings from intake.items where id = $1", [id]))[0]?.filings;
 /** An item the dispatcher claimed and the default run read: its outcome is that run's to record. */
 const seedItem = (x: HostWorld, id: string, ev: Record<string, unknown>, conv = "gmail:t1") =>
@@ -259,6 +281,97 @@ test("an open task of another thread in the channel, for the same people in the 
   expect(await ops(h, "slack:C12:1796305163.000200")).toEqual([{ op: "note", task: dana.id, body: "Dana asked again." }]);
   // Only the explicit note filed anything.
   expect(await sql(h, "select count(*)::int as n from intake.items where filings <> '[]'::jsonb")).toEqual([{ n: 1 }]);
+}, 60_000);
+
+test("a Gmail meeting-notes item is offered its Meetings action tasks: note reaches the covering task and nothing files no duplicate", async () => {
+  h = await fresh();
+  const meetingAt = "2026-12-06T09:00:00Z";
+  const report = await meetingTask(h, { key: "meeting:m1:report", at: meetingAt, title: "Dig into the SQL outreach report with Manu" });
+  const deck = await meetingTask(h, { key: "meeting:m1:deck", at: meetingAt, title: "Send the Q4 deck to the team" });
+  const notes = (id: string) => mail(id, { thread: `g-${id}`, author: "gemini-notes@google.com", author_name: "Gemini", text: "Meeting notes and action items attached." });
+  await batch(h, [notes("g1"), notes("g2"), notes("g3")]);
+  await claimQueued(h);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  const byItem = new Map(read.items.map((i) => [String(i.item), i]));
+  expect(byItem.get("google_workspace:owner@example.com:g1")?.meeting_tasks).toEqual([
+    { number: String(deck.number), title: "Send the Q4 deck to the team", meeting_at: meetingAt },
+    { number: String(report.number), title: "Dig into the SQL outreach report with Manu", meeting_at: meetingAt },
+  ]);
+  expect(byItem.get("google_workspace:owner@example.com:g1")?.meeting_tasks_truncated).toBeUndefined();
+  // The covering task can be noted; a nothing outcome files no Intake task.
+  expect(
+    (
+      await tool(h, "intake_decide", {
+        decisions: [
+          { item: "google_workspace:owner@example.com:g1", outcome: "note", task: report.number, text: "Gemini notes link: https://docs.example.com/notes" },
+          { item: "google_workspace:owner@example.com:g2", outcome: "nothing" },
+        ],
+      })
+    ).ok,
+  ).toMatchObject({ decided: 2 });
+  expect(await ops(h, "google_workspace:owner@example.com:g1")).toEqual([{ op: "note", task: report.id, body: "Gemini notes link: https://docs.example.com/notes" }]);
+  expect(await ops(h, "google_workspace:owner@example.com:g2")).toEqual([]);
+  expect(await sql(h, "select count(*)::int as n from core.task_markers where filer = 'intake' and role = 'owner'")).toEqual([{ n: 0 }]);
+  // A distinct action from the same meeting is not auto-suppressed: it can still be filed as the owner's task.
+  expect(
+    (
+      await tool(h, "intake_decide", {
+        decisions: [{ item: "google_workspace:owner@example.com:g3", outcome: "owner", title: "Ask Manu for the Q4 forecast", body: "The Gemini notes raise a new action the meeting did not file." }],
+      })
+    ).ok,
+  ).toMatchObject({ decided: 1 });
+  expect(await ops(h, "google_workspace:owner@example.com:g3")).toEqual([expect.objectContaining({ op: "create", owner: true, title: "Ask Manu for the Q4 forecast" })]);
+}, 60_000);
+
+test("only open Meetings meeting-action tasks near the email are offered, and noting an unoffered task is refused", async () => {
+  h = await fresh();
+  const near = await meetingTask(h, { key: "meeting:m1:near", at: "2026-12-06T09:00:00Z", title: "Near meeting action" });
+  const farther = await meetingTask(h, { key: "meeting:m2:farther", at: "2026-12-05T09:00:00Z", title: "A day earlier action" });
+  const edge = await meetingTask(h, { key: "meeting:m3:edge", at: "2026-12-06T10:05:00Z", title: "Five minutes after the email" });
+  const overSkew = await meetingTask(h, { key: "meeting:m4:overskew", at: "2026-12-06T10:06:00Z", title: "Six minutes after the email" });
+  const stale = await meetingTask(h, { key: "meeting:m5:stale", at: "2026-11-21T09:00:00Z", title: "Stale meeting action" });
+  const closed = await meetingTask(h, { key: "meeting:m6:closed", at: "2026-12-06T09:30:00Z", title: "Closed meeting action", closed: true });
+  const foreign = await meetingTask(h, { key: "meeting:m7:foreign", at: "2026-12-06T09:30:00Z", title: "Not filed by Meetings", filer: "intake" });
+  const wrongOrigin = await meetingTask(h, { key: "meeting:m8:wrong-origin", at: "2026-12-06T09:30:00Z", title: "Wrong origin connection", origin: { connection: "google_workspace" } });
+  const badDate = await meetingTask(h, { key: "meeting:m9:bad-date", title: "Unparseable meeting date", origin: { at: "not-a-date" } });
+  const noDate = await meetingTask(h, { key: "meeting:m10:no-date", at: null, title: "No meeting date" });
+  const noEvidence = await meetingTask(h, { key: "meeting:m11:no-evidence", origin: null, title: "No evidence" });
+  await batch(h, [mail("g4", { thread: "g4", author: "gemini-notes@google.com", author_name: "Gemini", text: "Notes" })]);
+  await claimQueued(h);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  const item = read.items.find((i) => i.item === "google_workspace:owner@example.com:g4");
+  expect(item?.meeting_tasks).toEqual([
+    { number: String(edge.number), title: "Five minutes after the email", meeting_at: "2026-12-06T10:05:00Z" },
+    { number: String(near.number), title: "Near meeting action", meeting_at: "2026-12-06T09:00:00Z" },
+    { number: String(farther.number), title: "A day earlier action", meeting_at: "2026-12-05T09:00:00Z" },
+  ]);
+  for (const t of [overSkew, stale, closed, foreign, wrongOrigin, badDate, noDate, noEvidence]) {
+    expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:owner@example.com:g4", outcome: "note", task: t.number, text: "x" }] })).ok).toMatchObject({ decided: 0, refused: [expect.objectContaining({ item: "google_workspace:owner@example.com:g4" })] });
+  }
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:owner@example.com:g4", outcome: "note", task: near.number, text: "Gemini notes add the link." }] })).ok).toMatchObject({ decided: 1 });
+  expect(await ops(h, "google_workspace:owner@example.com:g4")).toEqual([{ op: "note", task: near.id, body: "Gemini notes add the link." }]);
+}, 60_000);
+
+test("meeting_tasks offers at most the 10 nearest open Meetings tasks, flags truncation, and still allows noting the rest", async () => {
+  h = await fresh();
+  const emailAt = Date.parse(T0);
+  const tasks: { id: string; number: number }[] = [];
+  for (let i = 1; i <= 12; i++) tasks.push(await meetingTask(h, { key: `meeting:cap:${i}`, at: new Date(emailAt - i * 3_600_000).toISOString(), title: `Action ${i}` }));
+  const old = await meetingTask(h, { key: "meeting:cap:old", at: new Date(emailAt - 15 * 86_400_000).toISOString(), title: "Too old" });
+  await batch(h, [mail("g5")]);
+  await claimQueued(h);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  const item = read.items.find((i) => i.item === "google_workspace:owner@example.com:g5");
+  const actions = item?.meeting_tasks as { number: string; title: string; meeting_at: string }[];
+  expect(actions).toHaveLength(10);
+  expect(actions.map((a) => a.title)).toEqual(Array.from({ length: 10 }, (_, i) => `Action ${i + 1}`));
+  expect(actions.map((a) => a.number)).toEqual(tasks.slice(0, 10).map((t) => String(t.number)));
+  expect(actions.some((a) => a.number === String(old.number))).toBe(false);
+  expect(item?.meeting_tasks_truncated).toBe(true);
+  // A task beyond the displayed 10 is still a Meetings action near the email: it can be noted, while an old one is refused.
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:owner@example.com:g5", outcome: "note", task: old.number, text: "x" }] })).ok).toMatchObject({ decided: 0, refused: [expect.objectContaining({ item: "google_workspace:owner@example.com:g5" })] });
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:owner@example.com:g5", outcome: "note", task: tasks[10]!.number, text: "Gemini notes add the link." }] })).ok).toMatchObject({ decided: 1 });
+  expect(await ops(h, "google_workspace:owner@example.com:g5")).toEqual([{ op: "note", task: tasks[10]!.id, body: "Gemini notes add the link." }]);
 }, 60_000);
 
 test("a route rule does not file a duplicate when the later DM message already has the DM's open task", async () => {

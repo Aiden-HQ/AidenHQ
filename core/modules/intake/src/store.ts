@@ -97,8 +97,8 @@ const asFound = (v: unknown): Found[] =>
     ? v.tasks.flatMap((t) => (isMap(t) && typeof t.task === "string" && typeof t.status === "string" ? [{ task: t.task, number: Number(t.number), title: s(t.title) ?? "", created_at: s(t.created_at) ?? null, status: t.status, assignee: s(t.assignee) ?? null, filings: Array.isArray(t.filings) ? t.filings.filter(isMap).map((f) => ({ key: String(f.key), filer: String(f.filer), role: String(f.role), evidence: isMap(f.evidence) ? f.evidence : null })) : [] }] : []))
     : [];
 
-/** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, or the one task `task`, newest first. */
-export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }, o: { since?: number } = {}): Promise<Found[]> {
+/** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, carrying an open `label`, or the one task `task`, newest first. */
+export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { label: string } | { counterparty: string }, o: { since?: number } = {}): Promise<Found[]> {
   if ("markers" in by && !by.markers.length) return [];
   if ("keys" in by && !by.keys.length) return [];
   const out: Found[] = [];
