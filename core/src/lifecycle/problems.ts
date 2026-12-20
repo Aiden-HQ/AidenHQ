@@ -194,7 +194,11 @@ async function brokenConnections(q: Q, ws: WorkspaceId, before: string[], check?
         unsettled.add(key);
         continue;
       }
-      if (live.ok) continue;
+      if (live.ok) {
+        const current = (await q("select status from core.connections where workspace_id = $1 and name = $2", [ws, name]))[0];
+        if (current?.status === "problem" || current?.status === "needs_connect") unsettled.add(key);
+        continue;
+      }
       if (live.outage || live.waiting) {
         unsettled.add(key);
         continue;

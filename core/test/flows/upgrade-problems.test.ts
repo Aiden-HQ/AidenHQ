@@ -991,11 +991,12 @@ test("an indeterminate live check keeps a recorded connection problem standing d
   await opened(owner);
   await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
   await owner("insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, 'chat', 'chat', '{}', 'problem', 'the vendor check failed')", [w.ws]);
-  let mode: "stored" | "outage" | "waiting" | "throw" | "ok" = "stored";
+  let mode: "stored" | "outage" | "waiting" | "throw" | "ok-race" | "ok" = "stored";
   const live = async (): Promise<{ ok: true } | { ok: false; problem: string; fix: string; outage?: true; waiting?: true }> => {
     if (mode === "throw") throw new Error("vendor check failed");
     if (mode === "outage") return { ok: false, problem: "vendor down", fix: "retry", outage: true };
     if (mode === "waiting") return { ok: false, problem: "adapter reconnecting", fix: "wait", waiting: true };
+    if (mode === "ok") await owner("update core.connections set status = 'connected', problem = null where workspace_id = $1 and name = 'chat'", [w.ws]);
     return { ok: true };
   };
   let now = new Date();
@@ -1017,7 +1018,7 @@ test("an indeterminate live check keeps a recorded connection problem standing d
   const notice = (await w.q("select body->>'subject' as subject, body->>'text' as text from events.log where kind = 'notice.owner' and body->>'subject' like 'upgrade-problems:%' order by position desc limit 1"))[0];
   if (!notice) throw new Error("the fallback notice was not recorded");
   const held = { subject: String(notice.subject), source: "core:notice:upgrade-problems", text: String(notice.text) };
-  for (const next of ["outage", "waiting", "throw"] as const) {
+  for (const next of ["outage", "waiting", "throw", "ok-race"] as const) {
     mode = next;
     const result = await check.revalidateNotice(held);
     if (!result || "drop" in result) throw new Error(`the held notice was dropped on ${next}`);
