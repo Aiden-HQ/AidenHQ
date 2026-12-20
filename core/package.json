@@ -5,7 +5,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "overrides": {
-    "@better-auth/utils": "0.5.2"
+    "@better-auth/utils": "0.5.3"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -27,11 +27,11 @@
   },
   "dependencies": {
     "@aidenhq/core-sdk": "workspace:*",
-    "@better-auth/cimd": "1.7.29",
-    "@better-auth/oauth-provider": "1.7.29",
+    "@better-auth/cimd": "1.7.30",
+    "@better-auth/oauth-provider": "1.7.30",
     "@modelcontextprotocol/sdk": "1.32.2",
     "absurd-sdk": "0.5.1",
-    "better-auth": "1.7.29",
+    "better-auth": "1.7.30",
     "croner": "11.1.0",
     "eventsource-parser": "4.1.3",
     "graphql": "17.1.0",
@@ -39,17 +39,17 @@
     "pg": "8.23.1",
     "postal-mime": "4.2.1",
     "web-push": "4.0.0",
-    "ws": "8.23.1",
+    "ws": "8.23.2",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@better-auth/utils": "0.5.2",
+    "@better-auth/utils": "0.5.3",
     "@types/bun": "1.4.5",
     "@types/pg": "8.23.1",
     "@types/web-push": "3.6.4",
     "@types/ws": "8.18.2",
-    "playwright-core": "1.65.2",
+    "playwright-core": "1.66.0",
     "typescript": "7.0.2"
   },
   "workspaces": [

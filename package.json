@@ -10,9 +10,9 @@
   },
   "devDependencies": {
     "@swc/core": "1.16.30",
-    "dependency-cruiser": "18.9.0",
+    "dependency-cruiser": "18.9.1",
     "jscpd": "5.4.3",
-    "oxlint": "1.96.0",
+    "oxlint": "1.97.0",
     "zod": "4.6.7"
   }
 }
