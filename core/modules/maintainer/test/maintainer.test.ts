@@ -76,6 +76,45 @@ test("a brief files one Engineer task; a fix already in flight (an open task or 
   expect(await brief(7)).toMatchObject({ filed: true });
 });
 
+test("an issue marker on an Engineer team member's task is a fix in flight for a brief, a quiet verdict and a release recheck", async () => {
+  h = await fresh();
+  const priya = await h.agent("priya", false, "engineering");
+  await h.q("update core.agents set template = 'engineer' where id = $1", [priya]);
+  await task(h, "issue:acme/api#7", { agent: "priya" });
+  await task(h, "issue:acme/api#9", { agent: "engineer" });
+  await task(h, "issue:acme/api#40", { agent: "priya" });
+  const brief = async (number: number) => {
+    const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number, brief: "The cache key drops the tenant at src/cache.ts:40; key it by tenant and id." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+    if (!("ok" in r)) throw new Error(r.why);
+    return r.value as { filed: boolean };
+  };
+  expect(await brief(7)).toMatchObject({ filed: false });
+  expect(await brief(9)).toMatchObject({ filed: false });
+  // A brief already queued still files nothing in the work pass.
+  await invoke(h, "on_own", [own("maintainer.brief", { data: { repo: "acme/api", number: 7, brief: "The cache key drops the tenant at src/cache.ts:40; key it by tenant and id." } })]);
+  expect(tasks(await work(h))).toEqual([]);
+  // A quiet issue held by the team member's task proposes no verdict.
+  const swept = await invoke(h, "on_own", [own("maintainer.tick", { name: "daily", slot: String(pos) })]);
+  expect(swept.filter((e) => e.kind === "call" && e.args?.number === 40)).toEqual([]);
+  // A release rechecks the other fleet-filed issue but not the one the team member holds.
+  const settled = { position: String(pos++), source: "core", kind: "deploy.settled", actor: { kind: "system" }, body: { release: "core-1.2.0", product: "a".repeat(40), previous: null, at: new Date().toISOString(), repo: "acme/product" } };
+  await invoke(h, "on_core", [settled]);
+  expect(tasks(await work(h)).map((t) => t.key)).toEqual(["maintainer-recheck:acme/api#21@core-1.2.0"]);
+});
+
+test("an issue marker on a Maintainer task is not an Engineer fix in flight: the brief still files", async () => {
+  h = await fresh();
+  await task(h, "issue:acme/api#7", { agent: "maintainer" });
+  const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number: 7, brief: "The cache key drops the tenant at src/cache.ts:40; key it by tenant and id." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+  if (!("ok" in r)) throw new Error(r.why);
+  expect(r.value).toMatchObject({ filed: true });
+  const queued = await h.q("select position::text, body from events.log where kind = 'maintainer.brief'");
+  expect(queued).toHaveLength(1);
+  const event = { position: String(queued[0].position), source: "maintainer", kind: "maintainer.brief", actor: { kind: "connector", connection: "maintainer" }, body: queued[0].body };
+  expect(await invoke(h, "on_own", [event])).toEqual([expect.objectContaining({ kind: "emit", event: "maintainer.due" })]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ agent: "engineer", key: "maintainer-fix:acme/api#7", of: [event.position] })]);
+});
+
 test("a bundle's brief asks for Refs, and an agent-build that no longer holds is refused at the tool and again as the pass files it", async () => {
   h = await fresh();
   const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number: 11, refs: true, brief: "The bug part only: the retry loop at src/retry.ts:12 never backs off." }, 20_000, { bound: { connection: "maintainer", account: "default" } });

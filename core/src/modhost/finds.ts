@@ -19,7 +19,7 @@ const PAGE = 100;
 const Directory = HostFns["agents.directory"].args;
 const Find = HostFns["tasks.find"].args;
 const FilingsOut = z.array(z.object({ key: z.string(), filer: z.string(), role: z.enum(["owner", "evidence"]), evidence: z.record(z.string(), z.unknown()).nullable().optional() }));
-type FoundTask = { task: string; number: number; title: string; status: string; assignee: string | null; labels: string[]; filings: z.infer<typeof FilingsOut>; created_at: string };
+type FoundTask = { task: string; number: number; title: string; status: string; assignee: string | null; assignee_module: string | null; assignee_template: string | null; labels: string[]; filings: z.infer<typeof FilingsOut>; created_at: string };
 
 export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Registry, "modules"> }): Record<string, HostFn> {
   const declared = (m: { manifest: { connections?: Record<string, unknown> | undefined } }) => Object.keys(m.manifest.connections ?? {}).length > 0;
@@ -119,7 +119,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
     },
     // Tasks by their markers and filings (C4), newest first, a page at a time: by filing `keys`, by plain `markers` (a
     // conversation), by `task` id, by `number`, by `label` (open only), or by an obligation's `counterparty` address (open only). Each comes with
-    // its status, assignee (an agent's key, or "owner"), labels and filings; a filing's evidence (origin, counterparty, due) is
+    // its status, assignee (an agent's key, or "owner") with the assignee's module and template, labels and filings; a filing's evidence (origin, counterparty, due) is
     // told only to an official or local module, and a third-party module finds only tasks it filed.
     "tasks.find": {
       db: true,
@@ -134,7 +134,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
         const only = evidence ? null : call.module.name;
         const after = a.after === undefined ? null : a.after;
         const { rows } = await d.store.pool.query(
-          `select t.id, t.number, t.title, t.status, t.labels, t.created_at, g.key as agent, t.assignee_user_id is not null as owner,
+          `select t.id, t.number, t.title, t.status, t.labels, t.created_at, g.key as agent, g.module as assignee_module, g.template as assignee_template, t.assignee_user_id is not null as owner,
              coalesce((select jsonb_agg(jsonb_build_object('key', m.marker, 'filer', m.filer, 'role', m.role, 'evidence', case when $8 then m.evidence end) order by m.marker)
                from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and ($9::text is null or m.filer = $9)), '[]'::jsonb) as filings
            from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
@@ -157,6 +157,8 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
           title: String(r.title),
           status: String(r.status),
           assignee: typeof r.agent === "string" ? r.agent : r.owner === true ? "owner" : null,
+          assignee_module: typeof r.assignee_module === "string" ? r.assignee_module : null,
+          assignee_template: typeof r.assignee_template === "string" ? r.assignee_template : null,
           labels: Array.isArray(r.labels) ? r.labels.map(String) : [],
           filings: FilingsOut.parse(r.filings),
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),

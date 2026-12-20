@@ -16,7 +16,8 @@ const DAY_MS = 86_400_000;
 
 const LabelEvents = z.object({ state: z.string(), events: z.array(z.object({ label: z.string(), action: z.string(), trusted: z.boolean(), created_at: z.string(), actor: z.string().nullable().optional(), app_id: z.number().nullable().optional() })), unreadable: z.string().optional(), pull_request: z.boolean().default(false) });
 const Decision = z.object({ trusted: z.boolean() });
-const Found = z.object({ tasks: z.array(z.object({ number: z.number(), status: z.string(), assignee: z.string().nullable() })) });
+const Found = z.object({ tasks: z.array(z.object({ number: z.number(), status: z.string(), assignee: z.string().nullable(), assignee_module: z.string().nullish(), assignee_template: z.string().nullish() })) });
+type FoundTask = z.infer<typeof Found>["tasks"][number];
 const IssueFixes = z.object({ state: z.string(), author: z.string().default(""), member: z.boolean().default(false), labels: z.array(z.string()), updated_at: z.string(), last: z.object({ ours: z.boolean(), marker: z.string().nullable(), at: z.string() }).nullable(), ours_last: z.object({ marker: z.string().nullable(), at: z.string() }).nullable().default(null), open_prs: z.array(z.number()).optional() });
 const PrFixes = z.object({ state: z.string(), closing: z.array(z.number()).default([]), merged: z.boolean(), merge_sha: z.string().nullable(), into_default: z.boolean(), fixes: z.array(z.object({ number: z.number(), state: z.string(), refs: z.boolean().default(false) })) });
 const Inventory = z.object({ issues: z.array(z.object({ number: z.number(), author: z.string(), member: z.boolean(), labels: z.array(z.string()), updated_at: z.string(), fleet_filed: z.boolean().default(false) })), next_page: z.number().optional() });
@@ -25,16 +26,19 @@ type Item = z.infer<typeof Item>;
 
 const open = (status: string) => status === "open" || status === "waiting_owner";
 
-/** Whether an open task carries any of these markers (a key, or a plain marker an older task carries), optionally only one assigned to `agent`. */
-async function openTask(ctx: HostApi, markers: string[], agent?: string): Promise<boolean> {
+/** Whether an open task carries any of these markers (a key, or a plain marker an older task carries), optionally only one accepted by `accept`. */
+async function openTask(ctx: HostApi, markers: string[], accept?: (t: FoundTask) => boolean): Promise<boolean> {
   const found = Found.parse(await ctx.host("tasks.find", { markers }));
-  return found.tasks.some((t) => open(t.status) && (agent === undefined || t.assignee === agent));
+  return found.tasks.some((t) => open(t.status) && (accept === undefined || accept(t)));
 }
+
+/** An Engineer's task: the template agent itself or a member copied from its template. */
+const isEngineerTask = (t: FoundTask) => t.assignee === ENGINEER || (t.assignee_module === "engineering" && t.assignee_template === "engineer");
 
 /** The fix in flight on an issue, if any: an open Engineer task the Maintainer filed (or an older one naming the issue), or an open PR from the repo saying it closes the issue. `closed`: the issue itself is closed now. */
 export async function fixInFlight(ctx: HostApi, repo: string, number: number): Promise<{ closed: boolean; task: boolean; prs: number[] }> {
   const ref = `${repo}#${number}`;
-  const task = (await openTask(ctx, [`maintainer-fix:${ref}`])) || (await openTask(ctx, [`issue:${ref.toLowerCase()}`], ENGINEER));
+  const task = (await openTask(ctx, [`maintainer-fix:${ref}`])) || (await openTask(ctx, [`issue:${ref.toLowerCase()}`], isEngineerTask));
   const fixes = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo, number, prs: true }));
   return { closed: fixes.state !== "open", task, prs: fixes.open_prs ?? [] };
 }
@@ -230,7 +234,7 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
  */
 async function quiet(q: Query, ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
   const verdict = it.data.verdict === "no_reply" ? "no_reply" : "quiet";
-  if ((await openTask(ctx, [`maintainer-fix:${r.repo}#${it.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${it.number}`], ENGINEER))) return [];
+  if ((await openTask(ctx, [`maintainer-fix:${r.repo}#${it.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${it.number}`], isEngineerTask))) return [];
   // Any labeled or unlabeled needs-decision event ever, and an unreadable timeline, mirror the verdict's own check (sweepStep).
   const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION_LABEL }));
   if (events.unreadable || events.events.length > 0) return [];
@@ -316,7 +320,7 @@ async function recheckIssue(ctx: HostApi, r: Repo, it: Item, position: string): 
   const release = String(it.data.release ?? "");
   const ref = `${r.repo}#${it.number}`;
   const held = ["maintainer-issue", "maintainer-triage", "maintainer-build", "maintainer-review", "maintainer-fix"].map((m) => `${m}:${ref}`);
-  if ((await openTask(ctx, held)) || (await openTask(ctx, [`issue:${ref.toLowerCase()}`], ENGINEER))) return [];
+  if ((await openTask(ctx, held)) || (await openTask(ctx, [`issue:${ref.toLowerCase()}`], isEngineerTask))) return [];
   return [issueTask(position, "maintainer-recheck", `${ref}@${release}`, `Maintainer: recheck ${ref} on ${release}`, `${ref} is a product-bug report this install's fleet filed, and release ${release} now runs healthy. Follow "A fleet-filed issue after an update".`, [it.position])];
 }
 
