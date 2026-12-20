@@ -12,8 +12,104 @@ const TRANSCRIPT = [
   "Sam Owner: Agreed, we ship the beta on Monday.",
 ].join("\n");
 const DOC_TITLE = "Launch review (2026-12-07 10:00 GMT+04:00) - Transcript";
+const ALL_HANDS = "All Hands - 2026/12/14 08:28 MST - Notes by Gemini";
+const WEEKLY = "Weekly sync - 2026-01-06 09:55 PST - Notes by Gemini";
+const lateDoc = (title: string, modifiedTime: string, text: string) => ({ title, modifiedTime, text });
+// Dated recurring-series Notes-by-Gemini documents whose revisions are read in order (unique file ids keep each test's read count).
+const LATE_DOCS: Record<string, ReturnType<typeof lateDoc>[]> = {
+  "doc-all-hands-late": [
+    lateDoc(ALL_HANDS, "2026-12-14T17:10:00.000Z", "All Hands notes: the team agreed the launch plan."),
+    lateDoc(ALL_HANDS, "2026-12-18T10:00:00.000Z", "All Hands notes: the team agreed the launch plan. Sam Owner will finalize the Q1 roadmap by Friday."),
+  ],
+  "doc-late-rematch": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, updated: the rollout plan is agreed."),
+  ],
+  "doc-late-distinct": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, revised: the rollout plan is approved."),
+  ],
+  "doc-late-reuse": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, reused: the rollout plan is approved."),
+  ],
+  "doc-late-future": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-03T12:00:00.000Z", "Weekly sync notes, updated: the rollout plan is approved."),
+  ],
+  "doc-late-fit": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T10:00:00.000Z", "Weekly sync notes, refitted: the rollout plan is approved."),
+  ],
+  "doc-late-ignore": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T10:00:00.000Z", "Weekly sync notes, ignored events: the rollout plan is approved."),
+  ],
+  "doc-late-unavailable": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, pending: the rollout plan is approved."),
+  ],
+  "doc-late-title": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc("Weekly sync - 2026-01-07 09:55 PST - Notes by Gemini", "2026-02-10T09:00:00.000Z", "Weekly sync notes, new title date: the rollout plan is approved."),
+  ],
+  "doc-late-time": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc("Weekly sync - 2026-01-06 14:00 PST - Notes by Gemini", "2026-02-10T09:00:00.000Z", "Weekly sync notes, new title time: the rollout plan is approved."),
+  ],
+  "doc-late-reschedule": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, rescheduled: the rollout plan is approved."),
+  ],
+  "doc-late-no-series": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, no series: the rollout plan is approved."),
+  ],
+  "doc-late-cancelled": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, cancelled occurrence: the rollout plan is approved."),
+  ],
+  "doc-late-tz": [
+    lateDoc(ALL_HANDS, "2026-12-14T22:40:00.000Z", "All Hands notes: the team agreed the launch plan."),
+    lateDoc(ALL_HANDS, "2026-12-18T10:00:00.000Z", "All Hands notes, later: the team agreed the launch plan."),
+  ],
+  "doc-late-diff": [
+    lateDoc(ALL_HANDS, "2026-12-14T17:10:00.000Z", "All Hands notes: the team agreed the launch plan."),
+    lateDoc("All Hands - 2026/12/21 08:28 MST - Notes by Gemini", "2026-12-21T17:10:00.000Z", "All Hands notes, next week: the team agreed the launch plan."),
+    lateDoc("All Hands - 2026/12/21 08:28 MST - Notes by Gemini", "2026-12-28T10:00:00.000Z", "All Hands notes, third revision: the team agreed the launch plan."),
+  ],
+  "doc-late-invalidate": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, invalidated later: the rollout plan is approved."),
+  ],
+  "doc-late-inherited": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-03T12:00:00.000Z", "Weekly sync notes, inherited series attachment: the rollout plan is approved."),
+  ],
+  "doc-late-outside-series": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-03T12:00:00.000Z", "Weekly sync notes, outside series: the rollout plan is approved."),
+  ],
+  "doc-late-direct": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-03T12:00:00.000Z", "Weekly sync notes, attached later only: the rollout plan is approved."),
+  ],
+  "doc-late-series-title": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, another series names it too: the rollout plan is approved."),
+  ],
+  "doc-late-incomplete": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, incomplete calendar: the rollout plan is approved."),
+  ],
+  "doc-late-refresh": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-03T12:00:00.000Z", "Weekly sync notes, refreshed occurrence: the rollout plan is approved."),
+  ],
+};
 
 const GOOGLE_MAIN = `const T = ${JSON.stringify(TRANSCRIPT)};
+const LATE = ${JSON.stringify(LATE_DOCS)};
 const half = Math.floor(T.length / 2);
 let revReads = 0;
 let reusedReads = 0;
@@ -25,6 +121,7 @@ let recurringNotesFixEditReads = 0;
 let undatedRevReads = 0;
 let attachedRevReads = 0;
 let runningFixReads = 0;
+const lateReads = {};
 const file = (id, name) => ({ id, name, modifiedTime: "2026-12-07T06:50:00Z", webViewLink: "https://docs.example.test/" + id });
 const read = () => ({ events: [] });
 export default { tools: { google_workspace: {
@@ -34,6 +131,11 @@ export default { tools: { google_workspace: {
   drive_list_meeting_documents: () => ({ files: ["doc-1", "doc-notes", "doc-gone"].map((id) => ({ id, name: id, mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-12-07T06:50:00Z", version: "3" })) }),
   drive_read_file: (a) => {
     if (a.account === "lost@example.test") throw new Error("Google API 403: the caller does not have permission");
+    if (LATE[a.id]) {
+      lateReads[a.id] = (lateReads[a.id] ?? 0) + 1;
+      const d = LATE[a.id][Math.min(lateReads[a.id] - 1, LATE[a.id].length - 1)];
+      return { file: { ...file(a.id, d.title), modifiedTime: d.modifiedTime }, revision: "r" + lateReads[a.id], text: d.text, truncated: false };
+    }
     if (a.id === "doc-1") return a.offset === 0
       ? { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(0, half), truncated: true, next_offset: half }
       : { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(half), truncated: false };
