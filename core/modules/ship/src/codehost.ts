@@ -27,8 +27,8 @@ export const ASSIGN = githubTool("pr_assign");
 export const REQUEST_REVIEW = githubTool("pr_request_review");
 const PR_CHANGES = githubTool("pr_changes");
 
-/** A PR's own change as a conflict merge must keep it: the files it adds and deletes, with its merge-base and head when read. */
-export const IntentSchema = z.object({ v: z.literal(2), base: z.string(), head: z.string(), files: z.record(z.string(), z.enum(["added", "removed"])) });
+/** A PR's own change as a conflict merge must keep it: the files it adds and deletes, with its merge-base, head and whether the file list was cut when read. */
+export const IntentSchema = z.object({ v: z.literal(2), base: z.string(), head: z.string(), cut: z.boolean(), files: z.record(z.string(), z.enum(["added", "removed"])) });
 type Intent = z.infer<typeof IntentSchema>;
 const Changes = z.object({
   base: z.string(),
@@ -37,36 +37,47 @@ const Changes = z.object({
   cut: z.boolean(),
   files: z.array(z.object({ path: z.string(), status: z.string(), previous_filename: z.string().optional() })),
   base_changed: z.array(z.string()).optional(),
+  base_removed: z.array(z.string()).optional(),
   base_cut: z.boolean().optional(),
+  base_unverified: z.boolean().optional(),
   head_renamed: z.array(z.object({ from: z.string(), to: z.string() })).nullable().optional(),
 });
 
 export async function intentOf(ctx: HostApi, repo: string, number: number): Promise<Intent> {
   const c = Changes.parse(await read(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number }));
-  return { v: 2, base: c.merge_base, head: c.head, files: Object.fromEntries(c.files.flatMap((f) => (f.status === "added" || f.status === "removed" ? [[f.path, f.status]] : []))) };
+  return { v: 2, base: c.merge_base, head: c.head, cut: c.cut, files: Object.fromEntries(c.files.flatMap((f) => (f.status === "added" || f.status === "removed" ? [[f.path, f.status]] : []))) };
 }
 
 /** What a merge of the base undid of the PR's own change: a file it deletes brought back, or a file it adds dropped. A path the
- *  base itself changed since the merge-base is the base's (it may have deleted or added the same file); a PR-added path the
- *  merge renamed (a migration renumbered because the base took the number) is kept. An incomplete comparison leaves the paths
- *  it cannot judge unverified, for a person, never as kept or dropped. */
+ *  base itself added or changed since the merge-base is the base's for an addition; a deletion the base itself made is kept too,
+ *  but merely modifying the file does not excuse restoring the PR's deletion. A PR-added path the merge renamed (a migration
+ *  renumbered because the base took the number) is kept. A cut capture or an incomplete comparison leaves the paths it cannot
+ *  judge unverified, for a person, never as kept or dropped. */
 export async function intentBroken(ctx: HostApi, repo: string, number: number, was: Intent): Promise<{ broken: string[]; unverified: string | null }> {
+  if (was.cut) return { broken: [], unverified: "the pull request's file list was incomplete when its intent was captured (more than 3,000 files)" };
   const c = Changes.parse(await read(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number, since_base: was.base, since_head: was.head }));
   if (c.cut) return { broken: [], unverified: "the pull request's file list was incomplete (more than 3,000 files)" };
   const now = new Map(c.files.map((f) => [f.path, f.status]));
   const theirs = new Set(c.base_changed ?? []);
+  const removedByBase = new Set(c.base_removed ?? []);
   const renamed = c.head_renamed === null ? null : new Set((c.head_renamed ?? []).map((r) => r.from));
   const broken: string[] = [];
   const unverified: string[] = [];
   for (const [path, status] of Object.entries(was.files)) {
-    if (now.get(path) === status || theirs.has(path)) continue;
+    if (now.get(path) === status) continue;
+    if (status === "added" && theirs.has(path)) continue;
+    if (status === "removed" && removedByBase.has(path)) continue;
     if (status === "added" && renamed?.has(path)) continue;
     if (status === "added" && renamed === null) unverified.push(path);
-    else if (c.base_cut === true) unverified.push(path);
+    else if (c.base_unverified === true || c.base_cut === true) unverified.push(path);
     else broken.push(status === "removed" ? `${path} (the PR deletes it; the merge brought it back)` : `${path} (the PR adds it; the merge dropped it)`);
   }
   if (!unverified.length) return { broken, unverified: null };
-  const why = [...(c.base_cut === true ? ["the base comparison reached its 300-file cap"] : []), ...(renamed === null ? ["the captured head could not be compared"] : [])];
+  const why = [
+    ...(c.base_unverified === true ? ["the base branch no longer descends from the captured merge-base"] : []),
+    ...(c.base_cut === true ? ["the base comparison reached its 300-file cap"] : []),
+    ...(renamed === null ? ["the captured head could not be compared"] : []),
+  ];
   return { broken, unverified: `${unverified.slice(0, 20).join(", ")} could not be verified (${why.join("; ")})` };
 }
 /** Whether the PR's head moved from `from` to `to` only by merging its base in (github's `pr_head_moved`): a fix at work goes on. */

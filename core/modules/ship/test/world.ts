@@ -76,12 +76,16 @@ worker: { entry: src/main.ts }`,
     const head = c.head ?? f.head ?? "h1";
     const merge_base = c.merge_base ?? base;
     const base_changed = a.since_base === undefined ? undefined : a.since_base === base ? [] : (c.base_changed ?? []);
+    const base_removed = a.since_base === undefined ? undefined : a.since_base === base ? [] : (c.base_removed ?? []);
     const base_cut = a.since_base === undefined ? undefined : a.since_base === base ? false : c.base_cut === true;
+    const base_unverified = a.since_base === undefined ? false : a.since_base === base ? false : c.base_unverified === true;
     const head_renamed = a.since_head === undefined ? undefined : a.since_head === head ? [] : ("head_renamed" in c ? c.head_renamed : []);
     return {
-      base, head, merge_base, files: c.files, cut: false,
+      base, head, merge_base, files: c.files, cut: c.cut === true,
       ...(base_changed === undefined ? {} : { base_changed }),
+      ...(base_removed === undefined ? {} : { base_removed }),
       ...(base_cut ? { base_cut: true } : {}),
+      ...(base_unverified ? { base_unverified: true } : {}),
       ...(head_renamed === undefined ? {} : { head_renamed }),
     };
   },
@@ -126,7 +130,7 @@ type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
   task: string | null; published?: boolean; authorBot?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; readDelayMs?: number; sweepDelayMs?: number; sweepFailRepos?: string[]; sweepRateLimitedUntil?: string; checksCut?: boolean; missing?: string[]; running?: boolean; baseSha?: string; readFails?: number; rateLimitedUntil?: string; slowFor?: number; slowMs?: number;
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; appMayApprove?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed"; mergesOnly?: boolean;
-  changes?: { base: string; head?: string; merge_base?: string; files: { path: string; status: string; previous_filename?: string }[]; base_changed?: string[]; base_cut?: boolean; head_renamed?: { from: string; to: string }[] | null };
+  changes?: { base: string; head?: string; merge_base?: string; cut?: boolean; files: { path: string; status: string; previous_filename?: string }[]; base_changed?: string[]; base_removed?: string[]; base_cut?: boolean; base_unverified?: boolean; head_renamed?: { from: string; to: string }[] | null };
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 

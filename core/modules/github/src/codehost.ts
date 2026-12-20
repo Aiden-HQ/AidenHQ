@@ -571,7 +571,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_changes: read(
-    "A pull request's net change against its base, file by file (path and status: added, removed, modified, renamed, with `previous_filename` when renamed), with its base branch's tip, its head commit and the merge-base of the two; `since_base` (an earlier commit) adds `base_changed`: the paths the base branch itself changed since then, and `base_cut` when that comparison reached GitHub's 300-file cap; `since_head` (an earlier head) adds `head_renamed`: the files renamed between that head and the current one, or null when GitHub cannot compare them directly. `cut` when a file list ran out.",
+    "A pull request's net change against its base, file by file (path and status: added, removed, modified, renamed, with `previous_filename` when renamed), with its base branch's tip, its head commit and the merge-base of the two; `since_base` (an earlier commit) adds `base_changed`: the paths the base branch itself changed since then, `base_removed`: the paths it removed or moved away, `base_cut` when that comparison reached GitHub's 300-file cap, and `base_unverified` when the base branch no longer descends from that commit; `since_head` (an earlier head) adds `head_renamed`: the files renamed between that head and the current one, or null when GitHub cannot compare them directly. `cut` when a file list ran out.",
     z.object({ repo: repoArg, number, since_base: z.string().regex(/^[0-9a-f]{40}$/).optional(), since_head: z.string().regex(/^[0-9a-f]{40}$/).optional() }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -596,13 +596,32 @@ export const codehostReads: Record<string, Read> = {
         }
         let cut = page > FILE_PAGES;
         let baseChanged: string[] | undefined;
+        let baseRemoved: string[] | undefined;
         let baseCut = false;
+        let baseUnverified = false;
         if (a.since_base !== undefined) {
-          if (a.since_base === base) baseChanged = [];
-          else {
-            const c = Compare.parse(await gh.get(`${at}/compare/${a.since_base}...${base}`, { per_page: 100 }));
-            baseChanged = c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]);
-            baseCut = c.files.length >= COMPARE_FILES;
+          if (a.since_base === base) {
+            baseChanged = [];
+            baseRemoved = [];
+          } else {
+            try {
+              const c = Compare.parse(await gh.get(`${at}/compare/${a.since_base}...${base}`, { per_page: 100 }));
+              // Compare is merge-base relative: a base force-pushed or retargeted since is no changes-since comparison.
+              if (c.merge_base_commit?.sha !== a.since_base) {
+                baseUnverified = true;
+                baseChanged = [];
+                baseRemoved = [];
+              } else {
+                baseChanged = c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]);
+                baseRemoved = c.files.flatMap((f) => (f.status === "removed" ? [f.filename] : f.status === "renamed" && f.previous_filename ? [f.previous_filename] : []));
+                baseCut = c.files.length >= COMPARE_FILES;
+              }
+            } catch (err) {
+              if (!(err instanceof HttpError && (err.status === 404 || err.status === 422))) throw err;
+              baseUnverified = true;
+              baseChanged = [];
+              baseRemoved = [];
+            }
           }
         }
         let headRenamed: { from: string; to: string }[] | null | undefined;
@@ -628,7 +647,9 @@ export const codehostReads: Record<string, Read> = {
         return {
           base, head, merge_base: mergeBase, files, cut,
           ...(baseChanged === undefined ? {} : { base_changed: baseChanged }),
+          ...(baseRemoved === undefined ? {} : { base_removed: baseRemoved }),
           ...(baseCut ? { base_cut: true } : {}),
+          ...(baseUnverified ? { base_unverified: true } : {}),
           ...(headRenamed === undefined ? {} : { head_renamed: headRenamed }),
         };
       }

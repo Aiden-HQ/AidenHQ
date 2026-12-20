@@ -132,6 +132,7 @@ test("pr_changes reports the merge-base, head and prior names, and compares base
   const baseTip = "c".repeat(40), mergeBase = "d".repeat(40), head = "e".repeat(40), sinceHead = "1".repeat(40);
   let headCompare: "renamed" | "rebased" | "gone" = "renamed";
   let baseCompare: "small" | "capped" = "small";
+  let baseAncestry: "ok" | "rewritten" | "gone" = "ok";
   w.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { base: { ref: "main" }, head: { sha: head } } };
@@ -141,10 +142,16 @@ test("pr_changes reports the merge-base, head and prior names, and compares base
       { filename: "src/index.ts", status: "modified" },
       { filename: "migrations/029_people_excluded.sql", status: "renamed", previous_filename: "migrations/028_people_excluded.sql" },
     ] };
-    if (p === `/repos/acme/api/compare/${mergeBase}...${baseTip}`) return { status: 200, body: { files: baseCompare === "small" ? [
-      { filename: "src/pages/setup.test.tsx", status: "modified" },
-      { filename: "migrations/028_ask_auto_resolved.sql", status: "renamed", previous_filename: "migrations/028_old.sql" },
-    ] : Array.from({ length: 300 }, (_, i) => ({ filename: `src/file-${i}.ts`, status: "modified" })) } };
+    if (p === `/repos/acme/api/compare/${mergeBase}...${baseTip}`) {
+      if (baseAncestry === "gone") return { status: 404, body: { message: "Not Found" } };
+      return { status: 200, body: {
+        merge_base_commit: { sha: baseAncestry === "rewritten" ? "9".repeat(40) : mergeBase },
+        files: baseCompare === "small" ? [
+          { filename: "src/pages/setup.test.tsx", status: "modified" },
+          { filename: "migrations/028_ask_auto_resolved.sql", status: "renamed", previous_filename: "migrations/028_old.sql" },
+        ] : Array.from({ length: 300 }, (_, i) => ({ filename: `src/file-${i}.ts`, status: "modified" })),
+      } };
+    }
     if (p === `/repos/acme/api/compare/${sinceHead}...${head}`) {
       if (headCompare === "gone") return { status: 404, body: { message: "Not Found" } };
       return headCompare === "renamed"
@@ -170,16 +177,23 @@ test("pr_changes reports the merge-base, head and prior names, and compares base
     kind: "ok",
     result: {
       base_changed: ["src/pages/setup.test.tsx", "migrations/028_ask_auto_resolved.sql", "migrations/028_old.sql"],
+      base_removed: ["migrations/028_old.sql"],
       head_renamed: [{ from: "migrations/028_people_excluded.sql", to: "migrations/029_people_excluded.sql" }],
     },
   });
   // A base already at its tip, and a head already at the captured head, have nothing to report.
-  expect(await w.call("pr_changes", { repo: "acme/api", number: 7, since_base: baseTip, since_head: head })).toMatchObject({ kind: "ok", result: { base_changed: [], head_renamed: [] } });
+  expect(await w.call("pr_changes", { repo: "acme/api", number: 7, since_base: baseTip, since_head: head })).toMatchObject({ kind: "ok", result: { base_changed: [], base_removed: [], head_renamed: [] } });
   // A head rebased or amended since the capture cannot be compared directly: renames are unknown, never assumed absent.
   headCompare = "rebased";
   expect(await w.call("pr_changes", { repo: "acme/api", number: 7, since_head: sinceHead })).toMatchObject({ kind: "ok", result: { head_renamed: null } });
   headCompare = "gone";
   expect(await w.call("pr_changes", { repo: "acme/api", number: 7, since_head: sinceHead })).toMatchObject({ kind: "ok", result: { head_renamed: null } });
+  // A base force-pushed or retargeted since the capture is no direct changes-since comparison: its paths are not trusted.
+  baseAncestry = "rewritten";
+  expect(await w.call("pr_changes", { repo: "acme/api", number: 7, since_base: mergeBase })).toMatchObject({ kind: "ok", result: { base_unverified: true, base_changed: [], base_removed: [] } });
+  baseAncestry = "gone";
+  expect(await w.call("pr_changes", { repo: "acme/api", number: 7, since_base: mergeBase })).toMatchObject({ kind: "ok", result: { base_unverified: true, base_changed: [], base_removed: [] } });
+  baseAncestry = "ok";
   // A base comparison that reaches GitHub's 300-file cap is marked incomplete rather than read as complete.
   baseCompare = "capped";
   const capped = z.object({ kind: z.literal("ok"), result: z.object({ base_cut: z.boolean(), base_changed: z.array(z.string()), cut: z.boolean() }).loose() }).parse(await w.call("pr_changes", { repo: "acme/api", number: 7, since_base: mergeBase }));

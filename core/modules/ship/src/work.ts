@@ -88,7 +88,7 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
       await q("update adoptions set intent_broken = $3, intent_head = $4, intent = $5, intent_unverified = null where repo = $1 and number = $2", [repo, n, words, head, JSON.stringify(was)]);
       close([String(r.marker)], `Ship ended this task: its merge on ${url(repo, n)} undid the pull request's own change (${words}), so the fix is asked again.`);
     } else if (unverified) {
-      await q("update adoptions set intent_unverified = $3, intent_head = $4, intent_broken = null, intent = null where repo = $1 and number = $2", [repo, n, unverified, head]);
+      await q("update adoptions set intent_unverified = $3, intent_head = $4, intent_broken = null, intent = $5 where repo = $1 and number = $2", [repo, n, unverified, head, was === null ? null : JSON.stringify(was)]);
       close([String(r.marker)], `Ship ended this task: its push landed on ${url(repo, n)}, but Ship could not verify the conflict merge kept the pull request's own change (${unverified}); a person checks it.`);
     } else close([String(r.marker)], `Ship closed this task: its push landed on ${url(repo, n)}, and Ship takes the PR on from its new head.`);
   }
@@ -185,8 +185,24 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // before its head was known has none to compare.)
     const outside = r.fork && r.head !== "" && f.state === "open" && r.needs_handoff === null ? "a new commit came from the fork, so it needs a new hand-off" : null;
     // A new head starts its own counters; a retargeted PR's new head has its base.
-    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, intent_unverified = null, wakes = 0, merge_asked = null, merge_asked_at = null, merge_asks = 0, refused = null, refused_at = null, needs_handoff = coalesce($5, needs_handoff) where repo = $1 and number = $2", [repo, n, f.head, regen, outside]);
+    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, merge_asks = 0, refused = null, refused_at = null, needs_handoff = coalesce($5, needs_handoff) where repo = $1 and number = $2", [repo, n, f.head, regen, outside]);
     r = (await adoption(q, repo, n)) ?? r;
+    // A conflict merge that could not be verified stays held across later heads until the new head is checked against the
+    // intent captured before that merge: only a complete check that keeps the pull request's own change lifts the hold.
+    if (r.intent_unverified !== null && f.state === "open") {
+      const was = IntentSchema.nullable().catch(null).parse(r.intent);
+      if (was !== null) {
+        const checked = await intentBroken(ctx, repo, n, was);
+        if (!checked.broken.length && checked.unverified === null) {
+          await q("update adoptions set intent_unverified = null, intent_broken = null, intent_head = null, intent = null where repo = $1 and number = $2", [repo, n]);
+          r = { ...r, intent_unverified: null, intent_broken: null, intent_head: null, intent: null };
+        } else {
+          const why = checked.unverified ?? `the merge lost ${checked.broken.slice(0, 20).join(", ")}`;
+          await q("update adoptions set intent_unverified = $3, intent_head = $4 where repo = $1 and number = $2", [repo, n, why, f.head]);
+          r = { ...r, intent_unverified: why, intent_head: f.head };
+        }
+      }
+    }
   }
   // The PR moved onto another base (a retarget, by anyone): CI tested its old one, so the new base is brought in first (the branch
   // update's new head runs CI), as after Ship's own retarget. The first base seen is only recorded.
@@ -232,7 +248,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     await q("update adoptions set carry_head = null where repo = $1 and number = $2", [repo, n]);
     r = { ...r, carry_head: null };
   }
-  const partial = { carry, carryHead: r.carry_head, intentBroken: r.intent_head === f.head ? r.intent_broken : null, intentUnverified: r.intent_head === f.head ? r.intent_unverified : null, threads: { before: ids(answered), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
+  const partial = { carry, carryHead: r.carry_head, intentBroken: r.intent_head === f.head ? r.intent_broken : null, intentUnverified: r.intent_unverified, threads: { before: ids(answered), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
   const facts = leftover ? { ...f, dirty: true } : f;
   const wantedFixes = f.state === "open" ? wantedAll(s, facts, partial) : [];
   // The Ship-filed fixes asked at this head for any of what is wanted now, all ended with nothing pushed: asked again after a backoff.
@@ -401,7 +417,7 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   const late = w && w.bound !== null && waiting && Number(stored.rows[0]?.age) > w.bound ? { kind: "late" as const, owner: w.owner, why: waiting.why, head: f.head } : undefined;
   if (decided.kind === "wait" && w?.hold && r.told !== `${f.head}:${decided.code}`) {
     await q("update adoptions set told = $3 where repo = $1 and number = $2", [repo, n, `${f.head}:${decided.code}`]);
-    const resumes = w.cap ? "A person lifts it, or a new hand-off resumes it." : decided.code === "fork_handoff" ? "It needs a new hand-off." : "Push a new commit to it to resume.";
+    const resumes = w.cap ? "A person lifts it, or a new hand-off resumes it." : decided.code === "fork_handoff" ? "It needs a new hand-off." : decided.code === "intent_unverified" ? "A person checks the merge; a new hand-off or a verified new commit resumes it." : "Push a new commit to it to resume.";
     if (r.task && !w.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${decided.why}. ${resumes}` });
     else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
   }

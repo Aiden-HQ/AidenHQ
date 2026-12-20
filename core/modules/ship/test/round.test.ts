@@ -225,6 +225,7 @@ test("the status line says only what a person needs: holds and the pause, once p
   expect(statusLine({ kind: "wait", code: "stopped", why: "x" })).toContain("Ship is paused on this pull request");
   expect(statusLine({ kind: "wait", code: "fork_fix", why: "needs a fix" })).toBe("Ship stopped working on this pull request: needs a fix. A new commit or a new hand-off (the `ship` label or `/ship`) resumes it.");
   expect(statusLine({ kind: "wait", code: "capped", why: "the round cap is reached" })).toContain("A person lifts it");
+  expect(statusLine({ kind: "wait", code: "intent_unverified", why: "the merge could not be verified" })).toBe("Ship stopped working on this pull request: the merge could not be verified. A person checks the merge; a new hand-off (the `ship` label or `/ship`) or a verified new commit resumes it.");
   expect(statusLine({ kind: "wait", code: "approval", why: "x" })).toBeUndefined();
   expect(statusLine({ kind: "wait", code: "fix_working", why: "x" })).toBeUndefined();
   expect(statusLine({ kind: "fix", fixes: ["ci"], retry: 0 })).toBeUndefined();
