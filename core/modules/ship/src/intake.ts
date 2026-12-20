@@ -90,7 +90,7 @@ async function adopt(q: Query, e: Ev, n: number, via: string, pr?: Facts, at?: s
   const author = pr ? pr.author || null : e.kind === "pull_request.opened" && e.author ? e.author : null;
   await q(
     `insert into adoptions (repo, number, state, via, head, author, fork, can_modify, head_repo, task, at) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9, coalesce($10::timestamptz, now()))
-     on conflict (repo, number) do update set state = 'active', via = excluded.via, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null,
+     on conflict (repo, number) do update set state = 'active', via = excluded.via, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, intent_broken = null, intent_head = null, intent = null,
        wakes = 0, rounds = 0, merge_asked = null, refused = null, refused_at = null, handed_back = false, needs_handoff = null, told = null, wait_code = null, wait_why = null, wait_key = null, wait_since = null,
        said = null, saying = null, saying_ref = null, saying_at = null, at = excluded.at, fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author), task = coalesce(excluded.task, adoptions.task)`,

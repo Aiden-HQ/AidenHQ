@@ -69,7 +69,7 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   };
   // A task the kernel refused to create (no enabled Engineer) would keep the PR waiting forever: drop it so the fix is asked again.
   // Filing a counted fix spent a wake and a round; a row no task ever linked gives them back.
-  const dropped = await q("delete from fixes where repo = $1 and number = $2 and task is null and run <> 'ended' and at < now() - interval '10 minutes' returning kinds && array['ci', 'conflicts'] as counted", [repo, n]);
+  const dropped = await q("delete from fixes where repo = $1 and number = $2 and task is null and run <> 'ended' and at < now() - interval '10 minutes' returning kinds && array['ci', 'conflicts', 'intent'] as counted", [repo, n]);
   const back = dropped.rows.filter((r) => r.counted === true).length;
   if (back) await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [back, repo, n]);
   // A fix whose own push landed (the kernel's receipt, at this PR's branch) and whose run ended has done its job: it ends now, and the
@@ -231,11 +231,11 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const wantedFixes = f.state === "open" ? wantedAll(s, facts, partial) : [];
   // The Ship-filed fixes asked at this head for any of what is wanted now, all ended with nothing pushed: asked again after a backoff.
   const prefix = markerPrefix(e.repo, n, at);
-  // Every ended Ship fix at this head, whatever is wanted now: the empty-fix bound counts CI and conflict tasks even when only
-  // one of those is wanted again (CI turned green, then a conflict came); the backoff reads the ones that cover what is wanted.
-  const endedFixes = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago, kinds && $5::text[] as wanted, kinds && array['ci', 'conflicts'] as counted, kinds && $6::text[] as other from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%'", [repo, n, f.head, r.generation, wantedFixes, wantedFixes.filter((k) => k !== "ci" && k !== "conflicts")])).rows : [];
+  // Every ended Ship fix at this head, whatever is wanted now: the empty-fix bound counts CI, conflict and intent tasks even when
+  // only one of those is wanted again (CI turned green, then a conflict came); the backoff reads the ones that cover what is wanted.
+  const endedFixes = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago, kinds && $5::text[] as wanted, kinds && array['ci', 'conflicts', 'intent'] as counted, kinds && $6::text[] as other from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%'", [repo, n, f.head, r.generation, wantedFixes, wantedFixes.filter((k) => !counted([k]))])).rows : [];
   const stat = (rows: typeof endedFixes) => (rows.length ? { n: rows.length, agoMs: Math.min(...rows.map((x) => Number(x.ago))) } : null);
-  // `counted`: the ended tasks that held CI or conflict work, which the empty-fix bound counts; `rest`: those that held other work.
+  // `counted`: the ended tasks that held CI, conflict or intent work, which the empty-fix bound counts; `rest`: those that held other work.
   const covering = endedFixes.filter((x) => x.wanted === true);
   const heldEnded = endedFixes.filter((x) => x.counted === true).length;
   const fixEnded = covering.length || heldEnded ? { ...(stat(covering) ?? { n: 0, agoMs: Number.MAX_SAFE_INTEGER }), counted: heldEnded, rest: stat(covering.filter((x) => x.other === true)) } : null;
@@ -330,7 +330,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     const intent = d.fixes.includes("conflicts") ? await intentOf(ctx, e.repo, n) : d.fixes.includes("intent") ? r.intent : null;
     const first = await q("insert into fixes (marker, repo, number, head, generation, threads, intent, kinds) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (marker) do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : []), intent === null || intent === undefined ? null : JSON.stringify(intent), d.fixes]);
     if (first.rowCount) {
-      // The caps count CI and conflict work only (findings are never capped).
+      // The caps count CI, conflict and intent work only (findings are never capped).
       if (counted(d.fixes)) await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);
       // The one smaller retry of the approval check is asked at this head: a later head that still fails is dismissed.
       if (d.fixes.includes("carry")) await q("update adoptions set carry_head = $3 where repo = $1 and number = $2", [repo, n, f.head]);

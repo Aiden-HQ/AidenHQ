@@ -101,6 +101,8 @@ const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string(),
 type PrState = NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>;
 // GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut.
 const FILE_PAGES = 30;
+// GitHub's compare lists at most 300 files without paging: at the cap a path's absence is not proof it did not change.
+const COMPARE_FILES = 300;
 const REVIEW_PAGES = 50;
 const CHECK_PAGES = 20;
 
@@ -569,23 +571,64 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_changes: read(
-    "A pull request's net change against its base, file by file (path and status: added, removed, modified, renamed), with its base branch's tip; `since_base` (an earlier tip) adds `base_changed`: the paths the base branch itself changed since then. `cut` when GitHub's 3,000-file list ran out.",
-    z.object({ repo: repoArg, number, since_base: z.string().regex(/^[0-9a-f]{40}$/).optional() }),
+    "A pull request's net change against its base, file by file (path and status: added, removed, modified, renamed, with `previous_filename` when renamed), with its base branch's tip, its head commit and the merge-base of the two; `since_base` (an earlier commit) adds `base_changed`: the paths the base branch itself changed since then; `since_head` (an earlier head) adds `head_renamed`: the files renamed between that head and the current one, or null when GitHub cannot compare them directly. `cut` when a file list ran out.",
+    z.object({ repo: repoArg, number, since_base: z.string().regex(/^[0-9a-f]{40}$/).optional(), since_head: z.string().regex(/^[0-9a-f]{40}$/).optional() }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
-      const pr = z.looseObject({ base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
-      const base = z.looseObject({ sha: z.string() }).parse(await gh.get(`/repos/${owner}/${name}/commits/${encodeURIComponent(pr.base.ref)}`)).sha;
-      const files: { path: string; status: string }[] = [];
-      let page = 1;
-      for (; page <= FILE_PAGES; page++) {
-        const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}/files`, { per_page: 100, page }));
-        files.push(...got.map((f) => ({ path: f.filename, status: f.status })));
-        if (got.length < 100) break;
+      const at = `/repos/${owner}/${name}`;
+      const Pr = z.looseObject({ base: z.looseObject({ ref: z.string() }), head: z.looseObject({ sha: z.string() }) });
+      const Compare = z.looseObject({ merge_base_commit: z.looseObject({ sha: z.string() }).optional(), files: PrFile.default([]) });
+      // A head that moved between reads would make the file list, merge-base and head describe different snapshots: read again once.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const pr = Pr.parse(await gh.get(`${at}/pulls/${a.number}`));
+        const head = pr.head.sha;
+        if (!SHA.test(head)) throw new Refused(`${owner}/${name}#${a.number}'s head commit can't be read`);
+        const base = z.looseObject({ sha: z.string() }).parse(await gh.get(`${at}/commits/${encodeURIComponent(pr.base.ref)}`)).sha;
+        const mb = Compare.parse(await gh.get(`${at}/compare/${base}...${head}`, { per_page: 1 }));
+        const mergeBase = mb.merge_base_commit?.sha;
+        if (!mergeBase || !SHA.test(mergeBase)) throw new Refused(`${owner}/${name}#${a.number}'s merge-base with ${pr.base.ref} can't be read`);
+        const files: { path: string; status: string; previous_filename?: string }[] = [];
+        let page = 1;
+        for (; page <= FILE_PAGES; page++) {
+          const got = PrFile.parse(await gh.get(`${at}/pulls/${a.number}/files`, { per_page: 100, page }));
+          files.push(...got.map((f) => ({ path: f.filename, status: f.status, ...(f.previous_filename ? { previous_filename: f.previous_filename } : {}) })));
+          if (got.length < 100) break;
+        }
+        let cut = page > FILE_PAGES;
+        let baseChanged: string[] | undefined;
+        if (a.since_base !== undefined) {
+          if (a.since_base === base) baseChanged = [];
+          else {
+            const c = Compare.parse(await gh.get(`${at}/compare/${a.since_base}...${base}`, { per_page: 100 }));
+            baseChanged = c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]);
+            if (c.files.length >= COMPARE_FILES) cut = true;
+          }
+        }
+        let headRenamed: { from: string; to: string }[] | null | undefined;
+        if (a.since_head !== undefined) {
+          if (a.since_head === head) headRenamed = [];
+          else {
+            try {
+              const c = Compare.parse(await gh.get(`${at}/compare/${a.since_head}...${head}`, { per_page: 100 }));
+              // Compare is merge-base relative: a head rebased or amended since is no direct old-to-new comparison.
+              headRenamed = c.merge_base_commit?.sha === a.since_head && c.files.length < COMPARE_FILES
+                ? c.files.flatMap((f) => (f.status === "renamed" && f.previous_filename ? [{ from: f.previous_filename, to: f.filename }] : []))
+                : null;
+            } catch (err) {
+              if (!(err instanceof HttpError && (err.status === 404 || err.status === 422))) throw err;
+              headRenamed = null;
+            }
+          }
+        }
+        const after = Pr.parse(await gh.get(`${at}/pulls/${a.number}`));
+        if (after.head.sha !== head || after.base.ref !== pr.base.ref) continue;
+        return {
+          base, head, merge_base: mergeBase, files, cut,
+          ...(baseChanged === undefined ? {} : { base_changed: baseChanged }),
+          ...(headRenamed === undefined ? {} : { head_renamed: headRenamed }),
+        };
       }
-      const cut = page > FILE_PAGES;
-      if (a.since_base === undefined || a.since_base === base) return { base, files, cut, ...(a.since_base === undefined ? {} : { base_changed: [] }) };
-      const c = z.looseObject({ files: PrFile.default([]) }).parse(await gh.get(`/repos/${owner}/${name}/compare/${a.since_base}...${base}`, { per_page: 100 }));
-      return { base, files, cut, base_changed: c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]) };
+      throw new Refused(`${owner}/${name}#${a.number} moved while its changes were read: read it again`);
     },
   ),
   pr_head_moved: read(

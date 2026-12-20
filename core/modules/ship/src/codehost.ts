@@ -27,25 +27,36 @@ export const ASSIGN = githubTool("pr_assign");
 export const REQUEST_REVIEW = githubTool("pr_request_review");
 const PR_CHANGES = githubTool("pr_changes");
 
-/** A PR's own change as a conflict merge must keep it: the files it adds and deletes, and its base's tip when read. */
-export const IntentSchema = z.object({ base: z.string(), files: z.record(z.string(), z.enum(["added", "removed"])) });
+/** A PR's own change as a conflict merge must keep it: the files it adds and deletes, with its merge-base and head when read. */
+export const IntentSchema = z.object({ v: z.literal(2), base: z.string(), head: z.string(), files: z.record(z.string(), z.enum(["added", "removed"])) });
 type Intent = z.infer<typeof IntentSchema>;
-const Changes = z.object({ base: z.string(), cut: z.boolean(), files: z.array(z.object({ path: z.string(), status: z.string() })), base_changed: z.array(z.string()).optional() });
+const Changes = z.object({
+  base: z.string(),
+  head: z.string(),
+  merge_base: z.string(),
+  cut: z.boolean(),
+  files: z.array(z.object({ path: z.string(), status: z.string(), previous_filename: z.string().optional() })),
+  base_changed: z.array(z.string()).optional(),
+  head_renamed: z.array(z.object({ from: z.string(), to: z.string() })).nullable().optional(),
+});
 
 export async function intentOf(ctx: HostApi, repo: string, number: number): Promise<Intent> {
   const c = Changes.parse(await read(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number }));
-  return { base: c.base, files: Object.fromEntries(c.files.flatMap((f) => (f.status === "added" || f.status === "removed" ? [[f.path, f.status]] : []))) };
+  return { v: 2, base: c.merge_base, head: c.head, files: Object.fromEntries(c.files.flatMap((f) => (f.status === "added" || f.status === "removed" ? [[f.path, f.status]] : []))) };
 }
 
 /** What a merge of the base undid of the PR's own change: a file it deletes brought back, or a file it adds dropped. A path the
- *  base itself changed since is the base's (it may have deleted or added the same file), so it never counts. */
+ *  base itself changed since the merge-base is the base's (it may have deleted or added the same file); a PR-added path the
+ *  merge renamed (a migration renumbered because the base took the number) is kept. Unknown rename data is never read as none. */
 export async function intentBroken(ctx: HostApi, repo: string, number: number, was: Intent): Promise<string[]> {
-  const c = Changes.parse(await read(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number, since_base: was.base }));
+  const c = Changes.parse(await read(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number, since_base: was.base, since_head: was.head }));
   if (c.cut) return [];
   const now = new Map(c.files.map((f) => [f.path, f.status]));
   const theirs = new Set(c.base_changed ?? []);
+  const renamed = c.head_renamed === null ? null : new Set((c.head_renamed ?? []).map((r) => r.from));
   return Object.entries(was.files).flatMap(([path, status]) => {
     if (now.get(path) === status || theirs.has(path)) return [];
+    if (status === "added" && (renamed === null || renamed.has(path))) return [];
     return [status === "removed" ? `${path} (the PR deletes it; the merge brought it back)` : `${path} (the PR adds it; the merge dropped it)`];
   });
 }
