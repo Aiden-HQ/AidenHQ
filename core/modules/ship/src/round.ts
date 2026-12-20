@@ -205,8 +205,9 @@ function again(b: Book, ask: Asked, d: Extract<Decision, { kind: "ask" | "resolv
 const MAX_EMPTY_FIXES = 5;
 const emptied = (b: Pick<Book, "fixEnded">, fixes: Fix[]) => b.fixEnded !== null && b.fixEnded.counted >= MAX_EMPTY_FIXES && counted(fixes);
 
-/** Whether a fix kind counts toward the caps and the empty-fix bound: CI, conflicts and intent; findings are never capped (owner, 11-22 and 12-10). */
-const cappedKind = (k: Fix) => k === "ci" || k === "conflicts" || k === "intent";
+/** The fix kinds the repo's caps and the empty-fix bound cover: findings are never capped (owner, 11-22 and 12-10). */
+export const CAPPED_FIXES: Fix[] = ["ci", "conflicts", "intent"];
+const cappedKind = (k: Fix) => CAPPED_FIXES.includes(k);
 
 /** The repo's caps, which bound only CI, conflict and intent fixes: findings are never capped. */
 function capped(s: Settings, b: Book, fixes: Fix[]): string | undefined {

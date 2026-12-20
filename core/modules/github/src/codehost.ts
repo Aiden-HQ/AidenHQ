@@ -622,6 +622,8 @@ export const codehostReads: Record<string, Read> = {
         }
         const after = Pr.parse(await gh.get(`${at}/pulls/${a.number}`));
         if (after.head.sha !== head || after.base.ref !== pr.base.ref) continue;
+        const baseAfter = z.looseObject({ sha: z.string() }).parse(await gh.get(`${at}/commits/${encodeURIComponent(after.base.ref)}`)).sha;
+        if (baseAfter !== base) continue;
         return {
           base, head, merge_base: mergeBase, files, cut,
           ...(baseChanged === undefined ? {} : { base_changed: baseChanged }),

@@ -10,7 +10,7 @@ import { APPROVE, ASSIGN, baseMergedOnly, carryVerify, carryWhy, DISMISS, intent
 import { parseEvent, type Ev } from "./events.ts";
 import { adoption, call, CLOSED_MARKER, closeFixes, due, ENGINEER, holdsWhilePaused, NOTE_WAIT, onPr, STATUS_MARKER, url, type Effect, type Query, type Reads, type Row } from "./intake.ts";
 import { repairConflict } from "./repair.ts";
-import { backoff, counted, decide, HELD, PAUSED, refusedWait, statusLine, waitOf, wantedAll, type Ask, type Asked, type Book, type Decision, type Fix, type WaitCode } from "./round.ts";
+import { backoff, CAPPED_FIXES, counted, decide, HELD, PAUSED, refusedWait, statusLine, waitOf, wantedAll, type Ask, type Asked, type Book, type Decision, type Fix, type WaitCode } from "./round.ts";
 import { isStopLabel, type Cfg, type Settings } from "./settings.ts";
 
 /** The only clock on a fix task: how long one with no activity is believed at all. The kernel's `task.unarmed` ends a fix when a run ends
@@ -69,7 +69,7 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   };
   // A task the kernel refused to create (no enabled Engineer) would keep the PR waiting forever: drop it so the fix is asked again.
   // Filing a counted fix spent a wake and a round; a row no task ever linked gives them back.
-  const dropped = await q("delete from fixes where repo = $1 and number = $2 and task is null and run <> 'ended' and at < now() - interval '10 minutes' returning kinds && array['ci', 'conflicts', 'intent'] as counted", [repo, n]);
+  const dropped = await q("delete from fixes where repo = $1 and number = $2 and task is null and run <> 'ended' and at < now() - interval '10 minutes' returning kinds && $3::text[] as counted", [repo, n, CAPPED_FIXES]);
   const back = dropped.rows.filter((r) => r.counted === true).length;
   if (back) await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [back, repo, n]);
   // A fix whose own push landed (the kernel's receipt, at this PR's branch) and whose run ended has done its job: it ends now, and the
@@ -233,7 +233,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const prefix = markerPrefix(e.repo, n, at);
   // Every ended Ship fix at this head, whatever is wanted now: the empty-fix bound counts CI, conflict and intent tasks even when
   // only one of those is wanted again (CI turned green, then a conflict came); the backoff reads the ones that cover what is wanted.
-  const endedFixes = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago, kinds && $5::text[] as wanted, kinds && array['ci', 'conflicts', 'intent'] as counted, kinds && $6::text[] as other from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%'", [repo, n, f.head, r.generation, wantedFixes, wantedFixes.filter((k) => !counted([k]))])).rows : [];
+  const endedFixes = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago, kinds && $5::text[] as wanted, kinds && $7::text[] as counted, kinds && $6::text[] as other from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%'", [repo, n, f.head, r.generation, wantedFixes, wantedFixes.filter((k) => !counted([k])), CAPPED_FIXES])).rows : [];
   const stat = (rows: typeof endedFixes) => (rows.length ? { n: rows.length, agoMs: Math.min(...rows.map((x) => Number(x.ago))) } : null);
   // `counted`: the ended tasks that held CI, conflict or intent work, which the empty-fix bound counts; `rest`: those that held other work.
   const covering = endedFixes.filter((x) => x.wanted === true);
