@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { errText, isMap, literalCredential, refuse, secretIn, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
-import type { Store } from "../store/index.ts";
+import type { RowsQuery, Store } from "../store/index.ts";
 import type { Executor, ToolCall } from "../writes/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import { AIDENHQ_COMMITTER, PREFLIGHT_MS, stagedRef, type GitCache } from "./git.ts";
@@ -38,10 +38,12 @@ const deletionsOnly = (p: ProposePrepared): p is ProposePrepared & { deletions: 
 /** The keys of these rule paths (all validated as agent rules by the caller). */
 const ruleKeys = (paths: string[]) => [...new Set(paths.flatMap((path) => { const key = AGENT_RULE.exec(path)?.[1]; return key ? [key] : []; }))];
 
-/** The first of these keys that still has an agent row in this workspace, or undefined when none is claimed. */
-async function heldAgentKey(store: Store, ws: WorkspaceId, keys: string[]): Promise<string | undefined> {
+/** The first of these keys that a claiming agent row holds in this workspace, or undefined when none is claimed. */
+async function heldAgentKey(db: RowsQuery, ws: WorkspaceId, keys: string[]): Promise<string | undefined> {
   if (!keys.length) return undefined;
-  const held = (await store.pool.query("select key from core.agents where workspace_id = $1 and key = any($2::text[])", [ws, keys])).rows;
+  // A row claims its key when it is enabled, owned by a module, or a team member; a plain disabled legacy row kept for
+  // history does not keep its instance rule from being retired.
+  const held = (await db.query("select key from core.agents where workspace_id = $1 and key = any($2::text[]) and (enabled is true or module is not null or template is not null)", [ws, keys])).rows;
   return held.length ? (isMap(held[0]) && typeof held[0].key === "string" ? held[0].key : keys[0]) : undefined;
 }
 // `head`: the commit the caller uploaded; a later upload of the branch in between refuses the call rather than apply that one.
@@ -223,7 +225,7 @@ export function proposeModule(d: ProposeDeps) {
   }
 
   // What a deletions-only apply retires: top-level agents/<key>.md files main holds and the branch head has removed, for keys
-  // no agent row and no local module manifest claims. The commit is one deterministic removal on `base`; its diff is the review.
+  // no claiming agent row and no local module manifest claims. The commit is one deterministic removal on `base`; its diff is the review.
   async function retireChange(ws: WorkspaceId, p: { repo: string; base: string; head?: string; deletions: string[] }): Promise<{ expected: string; change: string } | Refusal> {
     const { repo, base, head, deletions } = p;
     if (!deletions.length) return refuse("nothing_to_apply", "the branch retires no instance rules");
@@ -240,7 +242,7 @@ export function proposeModule(d: ProposeDeps) {
       }
     }
     const keys = ruleKeys(deletions);
-    const held = await heldAgentKey(d.store, ws, keys);
+    const held = await heldAgentKey(d.store.pool, ws, keys);
     if (held) return refuse("agent_in_use", `${held} still has an agent row in this workspace: an agent's instance rule is retired only after its agent is gone`);
     const modules = await d.git.tree(repo, base, "modules", 0);
     for (const entry of modules ?? []) {
@@ -383,7 +385,7 @@ export function proposalHandlers(k: ProposalKit) {
       if (stop) return stop;
       // An agent row can be created while this write waits: check again at the push boundary, where the main's own lease holds.
       if (!deletionsOnly(p)) return undefined;
-      const held = await heldAgentKey(store, w.ws, ruleKeys(p.deletions));
+      const held = await heldAgentKey(store.pool, w.ws, ruleKeys(p.deletions));
       return held ? `agent_in_use: ${held} is now an agent in this workspace, so its instance rule is not retired: apply again` : undefined;
     };
     // A retirement blocks core.agents writes, not the workspace-wide declarations lock settings saves and module publishes
@@ -392,9 +394,7 @@ export function proposalHandlers(k: ProposalKit) {
     const out = deletionsOnly(p)
       ? await store.tx(async (tx) => {
           await tx.query("lock table core.agents in share mode");
-          const keys = ruleKeys(p.deletions);
-          const rows = (await tx.query("select key from core.agents where workspace_id = $1 and key = any($2::text[])", [w.ws, keys])).rows;
-          const held = rows.length ? (isMap(rows[0]) && typeof rows[0].key === "string" ? rows[0].key : keys[0]) : undefined;
+          const held = await heldAgentKey(tx, w.ws, ruleKeys(p.deletions));
           return held ? { refused: `agent_in_use: ${held} is now an agent in this workspace, so its instance rule is not retired: apply again` } : await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
         })
       : await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
