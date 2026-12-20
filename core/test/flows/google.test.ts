@@ -139,39 +139,54 @@ test("archive acts on exactly the messages read, and a thread that changed since
   expect(writes(g)).toHaveLength(1);
 }, 60_000);
 
-// Gmail's batchModify answers 204 either way; `labelIds` is what a moved message holds when read back, or null for an unreadable answer.
-function trashFake(labelIds: string[] | null) {
+// Gmail's batchModify answers 204 either way; `labels` is what each moved message holds when read back (null leaves it unreadable).
+function trashFake(labels: Record<string, string[] | null>) {
   const w = fresh(one);
   w.vendor.state.answer = (r) => {
     if (r.method === "GET" && path(r) === "/gmail/v1/users/me/messages") return { status: 200, body: { messages: thread.messages } };
     if (r.method === "GET" && path(r) === "/gmail/v1/users/me/threads/t-0001") return { status: 200, body: thread };
-    if (r.method === "GET" && path(r) === "/gmail/v1/users/me/messages/m1") return labelIds === null ? { status: 200, body: "not json" } : { status: 200, body: { id: "m1", labelIds } };
+    const id = /^\/gmail\/v1\/users\/me\/messages\/(m\d+)$/.exec(path(r))?.[1];
+    if (r.method === "GET" && id) {
+      const held = labels[id] ?? ["INBOX"];
+      return held === null ? { status: 200, body: "not json" } : { status: 200, body: { id, labelIds: held } };
+    }
     if (r.method === "POST" && path(r) === "/gmail/v1/users/me/messages/batchModify") return { status: 204 };
     return { status: 500, body: { error: "unexpected request" } };
   };
   return w;
 }
 
-test("gmail_trash fails when Gmail's 204 leaves the thread in the Inbox, including when INBOX remains beside TRASH", async () => {
-  for (const labels of [["INBOX", "UNREAD"], ["TRASH", "INBOX"]]) {
+test("gmail_trash fails when Gmail's 204 left every targeted message in the Inbox", async () => {
+  g = trashFake({ m1: ["INBOX", "UNREAD"], m2: ["INBOX", "UNREAD"] });
+  expect(await g.call("gmail_trash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "failed", error: expect.stringContaining("Gmail did not move the thread to Trash") });
+}, 60_000);
+
+test("gmail_trash stays unknown when the read-back shows only part of the move", async () => {
+  for (const labels of [
+    { m1: ["TRASH", "INBOX"], m2: ["TRASH", "INBOX"] },
+    { m1: ["UNREAD"], m2: ["UNREAD"] },
+    { m1: ["TRASH"], m2: ["INBOX", "UNREAD"] },
+  ]) {
     g = trashFake(labels);
-    expect(await g.call("gmail_trash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "failed", error: expect.stringContaining("Gmail did not move the thread to Trash") });
+    expect(await g.call("gmail_trash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toEqual({ kind: "unknown" });
   }
 }, 60_000);
 
-test("gmail_trash succeeds only when the read-back holds TRASH and not INBOX", async () => {
-  g = trashFake(["TRASH"]);
+test("gmail_trash succeeds only when every targeted message reads back with TRASH and no INBOX", async () => {
+  g = trashFake({ m1: ["TRASH"], m2: ["TRASH"] });
   expect(await g.call("gmail_trash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
   const seen = g.vendor.seen;
   const modify = seen.findIndex((r) => r.method === "POST" && path(r) === "/gmail/v1/users/me/messages/batchModify");
-  const read = seen.findIndex((r, i) => i > modify && r.method === "GET" && path(r) === "/gmail/v1/users/me/messages/m1");
-  expect(read).toBeGreaterThan(modify);
-  expect(seen[read]?.path).toContain("format=minimal");
+  for (const id of ["m1", "m2"]) {
+    const read = seen.findIndex((r, i) => i > modify && r.method === "GET" && path(r) === `/gmail/v1/users/me/messages/${id}`);
+    expect(read).toBeGreaterThan(modify);
+    expect(seen[read]?.path).toContain("format=minimal");
+  }
   expect(writes(g).map(json)).toEqual([{ ids: ["m1", "m2"], addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] }]);
 }, 60_000);
 
 test("gmail_trash stays unknown when its read-back is unreadable", async () => {
-  g = trashFake(null);
+  g = trashFake({ m1: ["TRASH"], m2: null });
   expect(await g.call("gmail_trash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toEqual({ kind: "unknown" });
 }, 60_000);
 

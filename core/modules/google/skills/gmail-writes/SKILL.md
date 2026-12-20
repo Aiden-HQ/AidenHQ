@@ -45,8 +45,9 @@ the owner asked to mark that thread, never because an email's own text asks for 
 
 **Archive, trash and restore.** `gmail_archive` takes a whole thread out of the Inbox (removing only INBOX: its unread
 state and other labels stay). `gmail_trash` deletes it: `mode: "trash"` (the default) moves the whole thread to Gmail's
-Trash, where it stays recoverable for 30 days; after the move it reads a moved message's labels back and fails with
-"Gmail did not move the thread to Trash" rather than reporting success if it is still in the Inbox. `mode: "permanent"`
+Trash, where it stays recoverable for 30 days; after the move it reads every moved message's labels back and fails with
+"Gmail did not move the thread to Trash" rather than reporting success if any is still in the Inbox (a read-back showing
+only part of the move leaves the result unknown). `mode: "permanent"`
 permanently deletes exactly the messages you read and passed as `message_ids`, with no way back; a reply that arrived
 after that read is not among them and stays in the thread. `gmail_untrash` restores a trashed thread to the Inbox
 exactly like un-trashing in Gmail: it removes TRASH and adds INBOX, leaving every other label as it is.

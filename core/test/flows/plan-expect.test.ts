@@ -68,6 +68,13 @@ test("a read-back may require a label to be absent with excludes, and stays stri
   expect(() => Rendered.parse({ requests: [write, { ...back, expect: { ...readExpect, extra: "x" } }] })).toThrow();
 });
 
+test("a plan holds one write and up to 200 read-backs", () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ ...readBack, path: `/v1/labels/x${i}` }));
+  const parsed = Plan.parse({ requests: [write, ...many] });
+  expect("requests" in parsed ? parsed.requests.length : 0).toBe(201);
+  expect(() => Plan.parse({ requests: [write, ...many, { ...readBack, path: "/v1/labels/over" }] })).toThrow();
+});
+
 test("a body field may be allowed on one route only, so a write's create and its reopen carry different fields", async () => {
   const scoped = {
     format: "json" as const,

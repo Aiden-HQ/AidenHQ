@@ -172,7 +172,7 @@ test("gmail_draft_delete plans exactly one draft's deletion", async () => {
   expect(plan).toMatchObject({ requests: [{ method: "DELETE", path: `${gmail}/drafts/d-9` }] });
 });
 
-test("gmail_trash trash mode plans a read-back requiring TRASH and excluding INBOX, and its verify allows that read", async () => {
+test("gmail_trash trash mode plans a read-back of every targeted message requiring TRASH and excluding INBOX, and its verify allows those reads", async () => {
   const g: Google = {
     api,
     get: async (schema, url) => {
@@ -187,6 +187,7 @@ test("gmail_trash trash mode plans a read-back requiring TRASH and excluding INB
   expect(reqs).toEqual([
     { method: "POST", path: `${gmail}/messages/batchModify`, body: { ids: ["m1", "m2"], addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] } },
     { method: "GET", path: `${gmail}/messages/m1`, query: { format: "minimal" }, expect: { at: "/labelIds", omitted: "empty", includes: "TRASH", excludes: "INBOX", why: "Gmail did not move the thread to Trash" } },
+    { method: "GET", path: `${gmail}/messages/m2`, query: { format: "minimal" }, expect: { at: "/labelIds", omitted: "empty", includes: "TRASH", excludes: "INBOX", why: "Gmail did not move the thread to Trash" } },
   ]);
   const tool = verifyOf("gmail_trash");
   const args = { thread_id: "t-0001", message_ids: ["m1", "m2"], mode: "trash" };
