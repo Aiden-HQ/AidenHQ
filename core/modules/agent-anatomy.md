@@ -57,8 +57,10 @@ Read this before changing an agent, skill, routine or memory.
 - **Memory** is the kernel's: rows in Postgres (`core/src/memory`), one set per agent; the repo and the instance hold
   no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
 - **Self-change.** `self_change` writes only the caller's own rules (`{ kind: "rules" }`: a module agent's instance rules,
-  or a hand-made agent's handbook) as a plain settings revision with Undo (`core/src/settings/executor.ts`). Skills, skill
-  lists and routines change through the reviewed `code.library_change` path (`core/AGENTS.md`).
+  or a hand-made agent's handbook) as a plain settings revision with Undo (`core/src/settings/executor.ts`). A module agent's
+  rules seed `core.agents.rules` from the instance repository's `agents/<key>.md` (or, for a local pin, its own
+  `rules/<key>.md`); a saved change stays live, and Reset returns to that seed. Skills, skill lists and routines change
+  through the reviewed `code.library_change` path (`core/AGENTS.md`).
 - **Sharing.** The owner publishes a local module (`github.publish_module`): its `manifest.yaml` (each agent's identity is its
   entry there, in every module), agents' `AGENTS.md`, skills and code go out, memory never (docs/design/sharing.md).
 

@@ -186,6 +186,7 @@ test("a local module loads from the instance sha", async () => {
   expect(kit?.tier).toBe("local");
   expect(Object.keys(kit?.manifest.agents ?? {})).toEqual(["kit-bot"]);
   expect(kit?.manifest.pages).toBeDefined();
+  expect((await w.q("select rules from core.agents where workspace_id = $1 and key = 'kit-bot'", [w.ws]))[0]?.rules).toBe("Instance rules for Kit Bot.");
 
   expect(await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: first.digest } })).toMatchObject({ revision: expect.any(String) });
   reg = await w.reload({ instance });

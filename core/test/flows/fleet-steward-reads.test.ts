@@ -808,6 +808,33 @@ test("fleet_status {agent} reads the handbook a page at a time, with the whole m
   expect(tight?.handbook).toBe("short");
 }, 30_000);
 
+test("fleet_status {agent} carries the agent's live rules a page at a time", async () => {
+  w = await world();
+  await w.agent("b");
+  const rules = `${"r".repeat(6_000)}${"s".repeat(6_000)}${"t".repeat(100)}`;
+  await w.q("update core.agents set rules = $1 where key = 'b'", [rules]);
+  const read = (rules_from: number) => w!.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "", rules_from }));
+  const first = await read(0);
+  expect(first?.rules).toBe(`${"r".repeat(6_000)}\n[cut: 6100 more characters, pass rules_from=6000]`);
+  expect(first?.rules_chars).toBe(12_100);
+  expect((await read(6_000))?.rules).toBe(`${"s".repeat(6_000)}\n[cut: 100 more characters, pass rules_from=12000]`);
+  expect((await read(12_000))?.rules).toBe("t".repeat(100));
+  // Many grants shorten both pages inside the reply cap; the rules page names the rules_from to read on from.
+  const handbook = "h".repeat(7_000);
+  await w.q("update core.agents set handbook = $1 where key = 'b'", [handbook]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, a.id, 'conn-' || g, 'tool-' || g from core.agents a cross join generate_series(1, 500) g where a.key = 'b'", [w.ws]);
+  const shortened = await read(0);
+  expect(JSON.stringify(shortened).length).toBeLessThanOrEqual(14_000);
+  const [rulesText = "", rulesCut = ""] = shortened?.rules.split("\n[cut: ") ?? [];
+  expect(rulesText.length).toBeLessThan(6_000);
+  expect(rulesCut).toBe(`${rules.length - rulesText.length} more characters, pass rules_from=${rulesText.length}]`);
+  const [handbookText = "", handbookCut = ""] = shortened?.handbook.split("\n[cut: ") ?? [];
+  expect(handbookText.length).toBeLessThan(6_000);
+  expect(handbookCut).toBe(`${handbook.length - handbookText.length} more characters, pass from=${handbookText.length}]`);
+  const schema = z.object({ properties: z.record(z.string(), z.unknown()) }).parse(coreTools().find((one) => one.view.tool === "fleet_status")?.view?.parameters);
+  expect(schema.properties.rules_from).toMatchObject({ type: "integer" });
+}, 30_000);
+
 test("the Steward's restored tools are the settler's alone: no other agent is offered them", () => {
   const tools = ["fleet_owner_cards", "coach_due", "coach_record", "owner_tasks_recheck"];
   const offered = (settler: boolean) => coreTools().filter((c) => !c.granted || (settler && c.settler)).map((c) => c.view.tool);

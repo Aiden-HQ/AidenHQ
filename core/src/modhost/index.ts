@@ -75,7 +75,8 @@ export { TIER } from "./module.ts";
 export { redirectOf, resolveRoute, signinOrigin } from "./route.ts";
 export { authOf, resolveConnections, signingSecret } from "./connection.ts";
 export { channelReceipts, KERNEL_DIGEST, notReadOnly, reservedNameClaim, seedKernelModule } from "./registry.ts";
-export { browse, settleUnsplitCaches, fetchListed, listedAt, placeLocal, marketplacesOf, resolveRef, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
+export { AGENT_KEY, browse, settleUnsplitCaches, fetchListed, listedAt, placeLocal, marketplacesOf, resolveRef, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
+export { READ_MAX } from "./share.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner } from "./sandbox.ts";
 export { suggestions, type Facts } from "./suggest.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
@@ -117,7 +118,8 @@ export type ModuleHostOpts = {
     list?(connection: string, timeoutMs?: number): Promise<Listed[] | undefined>;
     pair?: AdapterPairing;
   };
-  // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
+  // The instance's own rules per agent key (its `agents/<key>.md`): the seed for `core.agents.rules`; absent leaves existing
+  // rules untouched, `{}` seeds null for every key.
   instance?: { agentRules: Record<string, string> };
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
   // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.

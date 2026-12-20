@@ -275,17 +275,17 @@ export async function connectionGrants(tx: Tx, ws: string, connection: string) {
   return { connection: conn.name, module: conn.module, status: conn.status, agents, ...(agents.length ? {} : { note: "no agent holds any tool of this connection" }) };
 }
 
-const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), enabled_by: z.string(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
+const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), enabled_by: z.string(), handbook: z.string(), rules: z.string().nullable(), skills: z.array(z.string()), description: z.string() });
 const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
 /** The review read stays inside one tool reply: the handbook comes a page at a time from `from`, and says where the next starts. */
 const HANDBOOK_PAGE = 6_000;
 /** The agent review read's whole reply, inside the loop's tool reply cap. */
 const REVIEW_REPLY_MAX = 14_000;
-const page = (s: string, from: number, chars = HANDBOOK_PAGE) => {
+const page = (s: string, from: number, chars = HANDBOOK_PAGE, arg = "from") => {
   // A page ends on a whole character: never between the two halves of a surrogate pair.
   let end = Math.min(s.length, from + chars);
   if (end < s.length && end > from && /[\uD800-\uDBFF]/.test(s.charAt(end - 1))) end = end - 1 > from ? end - 1 : Math.min(s.length, end + 1);
-  return end < s.length ? `${s.slice(from, end)}\n[cut: ${s.length - end} more characters, pass from=${end}]` : s.slice(from);
+  return end < s.length ? `${s.slice(from, end)}\n[cut: ${s.length - end} more characters, pass ${arg}=${end}]` : s.slice(from);
 };
 const clippedText = (s: string, chars: number, marker: (more: number) => string) => {
   const cut = Math.min(chars, s.length);
@@ -323,25 +323,35 @@ function fitText(text: string, render: (chars: number) => string, set: (text: st
   }
   set(best < 0 ? "" : render(best));
 }
-function fitHandbook(out: AgentReview, handbook: string, from: number, over: () => boolean) {
-  const remaining = handbook.length - from;
+function fitPage(text: string, from: number, arg: string, set: (s: string) => void, over: () => boolean) {
+  const remaining = text.length - from;
   const available = Math.max(0, Math.min(HANDBOOK_PAGE, remaining));
   const least = remaining > 0 ? 1 : 0;
-  out.handbook = page(handbook, from, available);
+  set(page(text, from, available, arg));
   if (!over()) return;
   let low = least;
   let high = remaining <= HANDBOOK_PAGE ? available - 1 : available;
   let best = -1;
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    out.handbook = page(handbook, from, mid);
+    set(page(text, from, mid, arg));
     if (over()) high = mid - 1;
     else {
       best = mid;
       low = mid + 1;
     }
   }
-  out.handbook = page(handbook, from, best < 0 ? least : best);
+  set(page(text, from, best < 0 ? least : best, arg));
+}
+function fitHandbook(out: AgentReview, handbook: string, from: number, over: () => boolean) {
+  fitPage(handbook, from, "from", (s) => {
+    out.handbook = s;
+  }, over);
+}
+function fitRules(out: AgentReview, rules: string, from: number, over: () => boolean) {
+  fitPage(rules, from, "rules_from", (s) => {
+    out.rules = s;
+  }, over);
 }
 
 const RUNS_SHOWN = 20;
@@ -388,6 +398,8 @@ type AgentReview = {
   description: string;
   handbook: string;
   handbook_chars: number;
+  rules: string;
+  rules_chars: number;
   skills: string[];
   skills_more?: number;
   grants: string[];
@@ -532,18 +544,20 @@ async function reviewPage(tx: Tx, ws: string, agent: { key: string; id: string }
 }
 
 /** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. `from`
- * pages the handbook (its first page by default); `cursor` reads an omitted page of runs and traces without the profile. */
-export function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; cursor?: undefined; now?: Date }): Promise<AgentReview | undefined>;
-export function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; cursor: string; from?: number; now?: Date }): Promise<AgentReviewPage | undefined>;
+ * and `rules_from` page the handbook and stored rules (each first page by default); `cursor` reads an omitted page of runs
+ * and traces without the profile. */
+export function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; rules_from?: number; cursor?: undefined; now?: Date }): Promise<AgentReview | undefined>;
+export function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; cursor: string; from?: number; rules_from?: number; now?: Date }): Promise<AgentReviewPage | undefined>;
 export async function agentReview(
   tx: Tx,
   ws: string,
   key: string,
-  o: { memory: (agent: string) => Promise<string>; from?: number; cursor?: string | undefined; now?: Date },
+  o: { memory: (agent: string) => Promise<string>; from?: number; rules_from?: number; cursor?: string | undefined; now?: Date },
 ): Promise<AgentReview | AgentReviewPage | undefined> {
   const snapshot = o.now ?? new Date();
   const from = o.from ?? 0;
-  const row = (await tx.query(`select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by, a.handbook, a.skills, a.description from core.agents a where a.workspace_id = $1 and a.key = $2`, [ws, key])).rows[0];
+  const rulesFrom = o.rules_from ?? 0;
+  const row = (await tx.query(`select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by, a.handbook, a.rules, a.skills, a.description from core.agents a where a.workspace_id = $1 and a.key = $2`, [ws, key])).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
   if (o.cursor !== undefined) return reviewPage(tx, ws, a, o.cursor);
@@ -555,6 +569,7 @@ export async function agentReview(
   const runs = runRows.map((row) => row.value);
   const traces = traceRows.map((row) => row.value);
   const spend = await agentSpend(tx, ws, a.key, snapshot);
+  const rules = a.rules ?? "";
   const allApps = (await tx.query("select name, enabled, decl->>'own_repo' as own_repo, decl->>'repo' as repo, decl->'sources' as sources from core.apps where workspace_id = $1 and owner = $2 order by updated_at desc, name", [ws, a.key])).rows.map((r) => {
     const app = OwnedApp.parse(r);
     const repo = app.own_repo ?? app.repo;
@@ -568,6 +583,8 @@ export async function agentReview(
     description: a.description,
     handbook: page(a.handbook, from),
     handbook_chars: a.handbook.length,
+    rules: page(rules, rulesFrom, HANDBOOK_PAGE, "rules_from"),
+    rules_chars: rules.length,
     skills: a.skills,
     grants,
     runs,
@@ -615,6 +632,7 @@ export async function agentReview(
   while (over() && out.traces.length > KEEP_TRACES) cutTrace();
   if (over()) {
     fitHandbook(out, a.handbook, from, over);
+    fitRules(out, rules, rulesFrom, over);
     if (over()) {
       const signals = { tail_calls: out.tool_signals.tail_calls.length, find_misses: out.tool_signals.find_misses.length };
       const spendDays = out.spend.days.length;
@@ -697,6 +715,7 @@ export async function agentReview(
     }
   }
   fitHandbook(out, a.handbook, from, over);
+  fitRules(out, rules, rulesFrom, over);
   if (!reviewFits(out)) throw new Error("agent review exceeds the reply cap");
   syncCursor();
   return out;

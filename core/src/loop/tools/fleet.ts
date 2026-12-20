@@ -86,7 +86,7 @@ export const FLEET_HANDLERS = {
       if (!settler.rowCount) return { refused: true };
       const memory = (id: string) => memoryView(tx, ws, AgentId.parse(id), e.now());
       const agent = p.cursor === undefined
-        ? await agentReview(tx, ws, p.agent, { memory, from: p.from ?? 0, now: e.now() })
+        ? await agentReview(tx, ws, p.agent, { memory, from: p.from ?? 0, rules_from: p.rules_from ?? 0, now: e.now() })
         : await agentReview(tx, ws, p.agent, { memory, cursor: p.cursor, now: e.now() });
       return { agent: agent ?? null };
     };

@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { localToolRows, OFFER_ONLY, webToolRows } from "../tool-rows/index.ts";
 import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, thirdPartyProblem, wider, type Declared } from "../policy/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { AgentId, Cell, errText, Tier, ToolOutside, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
+import { AgentId, Cell, errText, log, Tier, ToolOutside, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
@@ -20,19 +20,31 @@ import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts
 
 /** A value the loader writes that the owner may also change (phase 5's subjects, same shapes). */
 export type Subject =
-  | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "max_parallel" | "title" | "description" }
+  | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "rules" | "max_parallel" | "title" | "description" }
   | { kind: "grant"; agent: AgentId; connection: string }
   | { kind: "schedule"; schedule: string; field: "cron" | "tz" | "paused" | "model" };
 /** The loader's one way to write a manifest value: settings' `seedDefault`, which keeps a value the owner saved. */
 export type Seed = (tx: Tx, ws: WorkspaceId, subject: Subject, value: unknown) => Promise<"written" | "kept">;
 export type DeclOpts = {
   seed: Seed;
-  // The instance's own rules for an agent (`agents/<key>.md` in the instance repo), appended to its handbook.
+  // The instance's own rules per agent key (its `agents/<key>.md`): absent leaves stored rules alone (the read failed or
+  // no instance repository exists); present with no entry for a key seeds null.
   instance?: { agentRules: Record<string, string> };
   // The install's time zone, for routines that name none or `${settings.timezone}`.
   timezone: string;
   now(): Date;
 };
+
+/** The cap `AGENT_SCHEMA.rules` holds (`settings/kinds.ts`); `seedDefault` writes without parsing, so it holds here too. */
+const RULES_MAX = 20_000;
+/** A module agent's rules from their source: trimmed, null when empty, capped at RULES_MAX. */
+function seededRules(raw: string | undefined, what: string): string | null {
+  const text = raw?.trim() ?? "";
+  if (!text) return null;
+  if (text.length <= RULES_MAX) return text;
+  log("warn", "modhost", `${what} are ${text.length.toLocaleString("en-US")} characters: seeding the first ${RULES_MAX.toLocaleString("en-US")}`);
+  return text.slice(0, RULES_MAX);
+}
 
 /** One load's transaction and every module of it by name, so a declaration may name another module's parts. */
 // `all` is every module read for this load, for finding what a declaration names; `admitted` only the revisions that
@@ -145,10 +157,19 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   const adders = [...[...admitted.values()].filter((x) => x.name !== m.name), m];
   const extraOf = (key: string): string[] => [...new Set(adders.flatMap((x) => x.manifest.agent_skills?.[key] ?? []))].filter((id) => skills.has(id));
 
-  // (2) Agents. Handbook: the module's agents/<key>/AGENTS.md, then the instance's rules for the agent.
+  // (2) Agents. Handbook: the module's agents/<key>/AGENTS.md. Rules: a local pin's own rules/<key>.md, else the instance's
+  // agents/<key>.md; when neither applies (unknown instance rules) the stored rules stay untouched.
   for (const [key, a] of agents) {
     for (const s of a.skills ?? []) if (!optional(s) && !skills.has(s)) refuse(`agent ${key} lists skill ${s}, which no loaded module has: add skills/${s.split(".")[1] ?? s}/SKILL.md to module ${s.split(".")[0] ?? "?"}, or drop it (write ${s}? to use it only while its module is loaded)`);
-    const handbook = [readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim(), o.instance?.agentRules[key]?.trim()].filter(Boolean).join("\n\n");
+    const handbook = readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim();
+    let rules: string | null | undefined;
+    if (m.pinnedRulesDir !== undefined) {
+      const file = join(m.pinnedRulesDir, `${key}.md`);
+      if (existsSync(file) && !lstatSync(file).isFile()) refuse(`agent ${key}'s rules file in its pin is not a plain file`);
+      rules = seededRules(existsSync(file) ? readFileSync(file, "utf8") : undefined, `agent ${key}'s instance rules in its pin`);
+    } else if (o.instance !== undefined) {
+      rules = seededRules(o.instance.agentRules[key], `agent ${key}'s instance rules`);
+    }
     const up = await tx.query(
       `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description) values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills
@@ -169,6 +190,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       ["title", a.title ?? ""],
       ["description", a.description ?? ""],
     ];
+    if (rules !== undefined) seeds.push(["rules", rules]);
     for (const [field, value] of seeds) await o.seed(tx, ws, { kind: "agent", agent: id, field }, value);
   }
   for (const [key, a] of agents) {

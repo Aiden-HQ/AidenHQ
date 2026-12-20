@@ -3,7 +3,7 @@ import { revokePolicies } from "../policy/index.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../kinds/index.ts";
@@ -505,7 +505,9 @@ async function readFolder(f: Folder, o: ReadOpts, kernel: Set<string>): Promise<
   if (f.pin !== undefined && r.name !== f.pin) return { ...at, why: `manifest name ${r.name} differs from its pin ${f.pin}` };
   if (f.pin === undefined && r.name !== folder && f.tier !== "third-party") return { ...at, why: `manifest name ${r.name} differs from its folder ${folder}` };
   if (kernel.has(r.name)) return { ...at, why: `the kernel's own connections use the name ${r.name}` };
-  return { ...at, module: r };
+  // A local module loaded from its pin decides its rules from that pin's own rules/ folder (absent: null), never the
+  // instance repository's head.
+  return { ...at, module: f.tier === "local" && f.pin !== undefined ? { ...r, pinnedRulesDir: join(dirname(f.dir), "rules") } : r };
 }
 
 /**
