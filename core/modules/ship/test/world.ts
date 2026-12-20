@@ -68,8 +68,27 @@ worker: { entry: src/main.ts }`,
     const ready = f.review.passed && f.checks.state === "green" && !f.retarget && !f.needsApproval && !f.settling;
     return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : f.settling ? "BLOCKED" : null, ...(f.base ? { base_ref: f.base } : {}), ...(f.baseSha ? { base_sha: f.baseSha } : {}), review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, author_bot: f.authorBot ?? false, check_summary, approval_check, open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, stale_app_approval: f.staleApproval ?? false, app_approved_here: f.appApproved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: f.mergeFail ? { do: "fail", why: f.mergeFail } : ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : f.needsApproval ? { do: "wait", approval: true, ...(f.appMayApprove === false ? { appApprove: false } : {}) } : f.settling ? { do: "wait", why: "GitHub has not said it can merge it yet (it reads BLOCKED)", settling: true } : { do: "wait" } };
   },
-  // The PR's net change: \`changes\` in the facts (none by default), with what the base changed since \`since_base\`.
-  pr_changes: async (a, ctx) => { const c = (await ctx.db.query("select f from facts")).rows[0].f.changes ?? { base: "b".repeat(40), files: [] }; return { base: c.base, files: c.files, cut: false, ...(a.since_base ? { base_changed: c.base_changed ?? [] } : {}) }; },
+  // The PR's net change: \`changes\` in the facts (none by default), with the merge-base and head, and what changed since a base or head.
+  pr_changes: async (a, ctx) => {
+    const f = (await ctx.db.query("select f from facts")).rows[0].f;
+    const c = f.changes ?? { base: "b".repeat(40), files: [] };
+    const base = c.base;
+    const head = c.head ?? f.head ?? "h1";
+    const merge_base = c.merge_base ?? base;
+    const base_changed = a.since_base === undefined ? undefined : a.since_base === base ? [] : (c.base_changed ?? []);
+    const base_removed = a.since_base === undefined ? undefined : a.since_base === base ? [] : (c.base_removed ?? []);
+    const base_cut = a.since_base === undefined ? undefined : a.since_base === base ? false : c.base_cut === true;
+    const base_unverified = a.since_base === undefined ? false : a.since_base === base ? false : c.base_unverified === true;
+    const head_renamed = a.since_head === undefined ? undefined : a.since_head === head ? [] : ("head_renamed" in c ? c.head_renamed : []);
+    return {
+      base, head, merge_base, files: c.files, cut: c.cut === true,
+      ...(base_changed === undefined ? {} : { base_changed }),
+      ...(base_removed === undefined ? {} : { base_removed }),
+      ...(base_cut ? { base_cut: true } : {}),
+      ...(base_unverified ? { base_unverified: true } : {}),
+      ...(head_renamed === undefined ? {} : { head_renamed }),
+    };
+  },
   // Whether the head moved only by a base merge: \`mergesOnly\` in the facts (no by default: someone's own push).
   pr_head_moved: async (a, ctx) => { await ctx.db.query("insert into asked (args) values ($1)", [JSON.stringify({ moved: a })]); return { merges_only: (await ctx.db.query("select f from facts")).rows[0].f.mergesOnly === true }; },
   github_issue_read: () => ({}),
@@ -111,7 +130,7 @@ type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
   task: string | null; published?: boolean; authorBot?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; readDelayMs?: number; sweepDelayMs?: number; sweepFailRepos?: string[]; sweepRateLimitedUntil?: string; checksCut?: boolean; missing?: string[]; running?: boolean; baseSha?: string; readFails?: number; rateLimitedUntil?: string; slowFor?: number; slowMs?: number;
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; appMayApprove?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed"; mergesOnly?: boolean;
-  changes?: { base: string; files: { path: string; status: string }[]; base_changed?: string[] };
+  changes?: { base: string; head?: string; merge_base?: string; cut?: boolean; files: { path: string; status: string; previous_filename?: string }[]; base_changed?: string[]; base_removed?: string[]; base_cut?: boolean; base_unverified?: boolean; head_renamed?: { from: string; to: string }[] | null };
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 

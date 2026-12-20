@@ -45,6 +45,8 @@ export type Book = {
   carryHead: string | null;
   /** What a conflict fix's merge undid of the PR's own change at this head (files it deletes brought back, files it adds dropped). */
   intentBroken: string | null;
+  /** A conflict merge whose intent could not be checked at this head: the PR waits for a person to verify it. */
+  intentUnverified: string | null;
   /** The review threads (root comment ids) fix tasks of this hand-off were asked to answer: `before` at earlier heads (their push landed: Ship resolves them), `here` at this head (their task is still to push). */
   threads: { before: number[]; here: { ids: number[]; ended: boolean } | null };
   /** The PR's head is in a fork: no fix of the Engineer's can be pushed there. */
@@ -93,6 +95,7 @@ export const WAITS = {
   fix_settling: { owner: "engineer", bound: 3 * HOUR },
   fix_capped: { owner: "person", bound: null, recheck: HOUR },
   fix_backoff: { owner: "engineer", bound: 3 * HOUR },
+  intent_unverified: { owner: "person", bound: null, hold: true },
   updating: { owner: "github", bound: HOUR },
   update_refused: { owner: "person", bound: null, hold: true },
   carry_person: { owner: "person", bound: null },
@@ -200,14 +203,18 @@ function again(b: Book, ask: Asked, d: Extract<Decision, { kind: "ask" | "resolv
   return left > 0 ? wait(code, waiting, left) : asking;
 }
 
-/** How many CI or conflict fixes may end at one head with nothing pushed before Ship hands the PR to a person, whatever the repo's
- *  caps (a null cap is unlimited rounds, not unlimited rounds that produce nothing). A new head starts the count again. */
+/** How many CI, conflict or intent fixes may end at one head with nothing pushed before Ship hands the PR to a person, whatever
+ *  the repo's caps (a null cap is unlimited rounds, not unlimited rounds that produce nothing). A new head starts it again. */
 const MAX_EMPTY_FIXES = 5;
 const emptied = (b: Pick<Book, "fixEnded">, fixes: Fix[]) => b.fixEnded !== null && b.fixEnded.counted >= MAX_EMPTY_FIXES && counted(fixes);
 
-/** The repo's caps, which bound only CI and conflict fixes: findings are never capped (owner, 11-22 and 12-10). */
+/** The fix kinds the repo's caps and the empty-fix bound cover: findings are never capped (owner, 11-22 and 12-10). */
+export const CAPPED_FIXES: Fix[] = ["ci", "conflicts", "intent"];
+const cappedKind = (k: Fix) => CAPPED_FIXES.includes(k);
+
+/** The repo's caps, which bound only CI, conflict and intent fixes: findings are never capped. */
 function capped(s: Settings, b: Book, fixes: Fix[]): string | undefined {
-  if (!fixes.some((k) => k === "ci" || k === "conflicts")) return undefined;
+  if (!fixes.some(cappedKind)) return undefined;
   if (emptied(b, fixes)) return `the Engineer's fix ended ${b.fixEnded?.counted} times at this head without a new commit`;
   if (over(s.caps.rounds, b.rounds)) return `the round cap (${s.caps.rounds}) is reached`;
   if (over(s.caps.wakes_per_head, b.wakes)) return `the fixes asked at this head reached the cap (${s.caps.wakes_per_head})`;
@@ -215,8 +222,8 @@ function capped(s: Settings, b: Book, fixes: Fix[]): string | undefined {
   return undefined;
 }
 
-/** Whether a fix set counts toward the caps (it holds CI or conflict work). */
-export const counted = (fixes: Fix[]) => fixes.some((k) => k === "ci" || k === "conflicts");
+/** Whether a fix set counts toward the caps and the empty-fix bound (it holds CI, conflict or intent work). */
+export const counted = (fixes: Fix[]) => fixes.some(cappedKind);
 
 export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, paused: boolean): Decision {
   if (f.state !== "open") return { kind: "done" };
@@ -248,13 +255,14 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
   // work.ts `onOutcome`) ends the wait.
   if (b.retargeted) return update("it must take the default branch in");
+  if (b.intentUnverified) return wait("intent_unverified", b.intentUnverified);
   const fixes = wantedAll(s, f, b);
   const fix = fixes[0];
   // A fix asked at this head that ended with nothing pushed is asked again, after a wait that doubles each time.
-  // Once the empty-fix bound holds the CI and conflict work back, only the other work's own ended tasks set the wait.
+  // Once the empty-fix bound holds the capped work back, only the other work's own ended tasks set the wait.
   if (fix && b.fixEnded) {
     const held = emptied(b, fixes);
-    const eligible = held ? fixes.filter((k) => k !== "ci" && k !== "conflicts") : fixes;
+    const eligible = held ? fixes.filter((k) => !cappedKind(k)) : fixes;
     const ended = held ? b.fixEnded.rest : b.fixEnded;
     const left = ended ? backoff(ended.n) - ended.agoMs : 0;
     if (left > 0 && eligible.length) return wait("fix_backoff", `the ${eligible.join(" and ")} fix ended without a new commit: it is asked again`, left);
@@ -281,8 +289,8 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
     if (b.fork) return wait("fork_fix", `it needs a ${fixes.join(" and ")} fix, and Ship can't push fixes to a fork`);
     const cap = capped(s, b, fixes);
     if (!cap) return { kind: "fix", fixes, retry: b.fixEnded?.n ?? 0 };
-    // The cap stops only the CI and conflict work: the rest of what is wanted is still fixed.
-    const rest = fixes.filter((k) => k !== "ci" && k !== "conflicts");
+    // The cap stops only the capped work: the rest of what is wanted is still fixed.
+    const rest = fixes.filter((k) => !cappedKind(k));
     return rest.length ? { kind: "fix", fixes: rest, retry: b.fixEnded?.n ?? 0 } : wait("capped", cap);
   }
   // Review threads still open (a repo may require them resolved to merge): those a task answered at an earlier head are resolved,
@@ -397,7 +405,7 @@ export function statusLine(d: Decision | { kind: "adopted"; stopLabel: string } 
       if (d.code === "reapprove") return statusLine({ kind: "reapprove" });
       const w = waitOf(d.code);
       if (!w.hold) return undefined;
-      return `${HELD}${d.why}. ${w.cap ? "A person lifts it, or a new hand-off (the `ship` label or `/ship`) resumes it." : "A new commit or a new hand-off (the `ship` label or `/ship`) resumes it."}`;
+      return `${HELD}${d.why}. ${w.cap ? "A person lifts it, or a new hand-off (the `ship` label or `/ship`) resumes it." : d.code === "intent_unverified" ? "A person checks the merge, or a new hand-off (the `ship` label or `/ship`) resumes it." : "A new commit or a new hand-off (the `ship` label or `/ship`) resumes it."}`;
     }
     // The hand-off is acknowledged once (`adopted`); a later fix round has nothing of its own to say, so the last status stands.
     case "fix":

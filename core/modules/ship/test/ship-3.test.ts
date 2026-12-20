@@ -584,10 +584,249 @@ test("a conflict fix whose merge keeps the PR's change, or loses a file only bec
   await taskEvent(h, "attempt.started", "t121");
   await taskEventWith(h, "code.pushed", "t121", { repo: REPO, branch: "agent/1/x", head: "h2" });
   // The base deleted src/old.ts too, so the PR's diff no longer shows it: that is the base's change, not the merge undoing the PR's.
-  await h.facts({ head: "h2", dirty: false, changes: { base: "2".repeat(40), files: [], base_changed: ["src/old.ts"] } });
+  await h.facts({ head: "h2", dirty: false, changes: { base: "2".repeat(40), files: [], base_changed: ["src/old.ts"], base_removed: ["src/old.ts"] } });
   const ended = await taskEvent(h, "attempt.done", "t121");
   expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(121, "h2")]));
   expect(tasks(ended)).toEqual([]);
+});
+
+test("a file the base added after the PR branched is not flagged when the conflict merge keeps it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/pages/setup.test.tsx", status: "added" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 160, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  expect((await h.db.owner.pool.query("select intent from mod_ship.fixes where marker = $1", [marker])).rows).toEqual([{ intent: { v: 2, base: MERGE, head: "h1", cut: false, files: { "src/pages/setup.test.tsx": "added" } } }]);
+  await taskEvent(h, "task.created", "t160", [marker]);
+  await taskEvent(h, "attempt.started", "t160");
+  await taskEventWith(h, "code.pushed", "t160", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  // Main's version of the test file is no longer "added" in the PR's diff: the merge-base compare says the base changed it.
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [{ path: "src/pages/setup.test.tsx", status: "modified" }], base_changed: ["src/pages/setup.test.tsx"], head_renamed: [] } });
+  const ended = await taskEvent(h, "attempt.done", "t160");
+  expect(tasks(ended)).toEqual([]);
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(160, "h2")]));
+});
+
+test("a PR-added file the conflict merge renamed because the base took its number is not flagged", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "migrations/028_people_excluded.sql", status: "added" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 161, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t161", [marker]);
+  await taskEvent(h, "attempt.started", "t161");
+  await taskEventWith(h, "code.pushed", "t161", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [{ path: "migrations/029_people_excluded.sql", status: "added" }], base_changed: ["migrations/028_ask_auto_resolved.sql"], head_renamed: [{ from: "migrations/028_people_excluded.sql", to: "migrations/029_people_excluded.sql" }] } });
+  const ended = await taskEvent(h, "attempt.done", "t161");
+  expect(tasks(ended)).toEqual([]);
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(161, "h2")]));
+});
+
+test("a genuinely dropped addition and a restored deletion are still flagged", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/old.ts", status: "removed" }, { path: "src/dropped.ts", status: "added" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 162, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t162", [marker]);
+  await taskEvent(h, "attempt.started", "t162");
+  await taskEventWith(h, "code.pushed", "t162", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [], base_changed: [], head_renamed: [] } });
+  const ended = await taskEvent(h, "attempt.done", "t162");
+  const intent = tasks(ended)[0];
+  expect(intent).toMatchObject({ title: expect.stringContaining("fix intent") });
+  expect(intent?.body).toEqual(expect.stringContaining("src/old.ts (the PR deletes it; the merge brought it back)"));
+  expect(intent?.body).toEqual(expect.stringContaining("src/dropped.ts (the PR adds it; the merge dropped it)"));
+  expect(calls(ended, "pr_merge")).toEqual([]);
+});
+
+test("a head the compare cannot relate directly to the captured head holds the PR for a person, never merging unverified", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "migrations/028_people_excluded.sql", status: "added" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 164, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t164", [marker]);
+  await taskEvent(h, "attempt.started", "t164");
+  await taskEventWith(h, "code.pushed", "t164", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [{ path: "migrations/029_people_excluded.sql", status: "added" }], base_changed: [], head_renamed: null } });
+  const ended = await taskEvent(h, "attempt.done", "t164");
+  expect(calls(ended, "pr_merge")).toEqual([]);
+  expect(tasks(ended)).toEqual([]);
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("could not verify the conflict merge") })]));
+  expect(await waitRow(h, 164)).toMatchObject({ state: "active", wait_code: "intent_unverified", wait_why: expect.stringContaining("the captured head could not be compared") });
+  // An explicit hand-off resumes the PR without waiting on the hold.
+  const handed = await feed(h, event("issue_comment.created", { number: 164, pr: true }, { author: "maya", text: "/ship" }));
+  expect(handed).toEqual(expect.arrayContaining([merge(164, "h2")]));
+});
+
+test("a base comparison at GitHub's file cap holds a missing added path for a person, not as dropped", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/added.ts", status: "added" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 165, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t165", [marker]);
+  await taskEvent(h, "attempt.started", "t165");
+  await taskEventWith(h, "code.pushed", "t165", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [], base_changed: [], base_cut: true, head_renamed: [] } });
+  const ended = await taskEvent(h, "attempt.done", "t165");
+  expect(calls(ended, "pr_merge")).toEqual([]);
+  expect(tasks(ended)).toEqual([]);
+  expect(await waitRow(h, 165)).toMatchObject({ state: "active", wait_code: "intent_unverified", wait_why: expect.stringContaining("base comparison reached its 300-file cap") });
+});
+
+test("a conflict merge whose intent capture was incomplete (more than 3,000 files) holds for a person", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", cut: true, files: [{ path: "src/added.ts", status: "added" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 166, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  expect((await h.db.owner.pool.query("select intent from mod_ship.fixes where marker = $1", [marker])).rows).toEqual([{ intent: { v: 2, base: MERGE, head: "h1", cut: true, files: { "src/added.ts": "added" } } }]);
+  await taskEvent(h, "task.created", "t166", [marker]);
+  await taskEvent(h, "attempt.started", "t166");
+  await taskEventWith(h, "code.pushed", "t166", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [{ path: "src/added.ts", status: "added" }], base_changed: [], head_renamed: [] } });
+  const ended = await taskEvent(h, "attempt.done", "t166");
+  expect(calls(ended, "pr_merge")).toEqual([]);
+  expect(tasks(ended)).toEqual([]);
+  expect(await waitRow(h, 166)).toMatchObject({ state: "active", wait_code: "intent_unverified", wait_why: expect.stringContaining("file list was incomplete when its intent was captured") });
+});
+
+test("a PR deletion the base modified is still flagged when the conflict merge restores it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/old.ts", status: "removed" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 167, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t167", [marker]);
+  await taskEvent(h, "attempt.started", "t167");
+  await taskEventWith(h, "code.pushed", "t167", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  // The base modified src/old.ts, and the conflict merge restored the base's version instead of keeping the PR's deletion.
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [], base_changed: ["src/old.ts"], base_removed: [], head_renamed: [] } });
+  const ended = await taskEvent(h, "attempt.done", "t167");
+  const intent = tasks(ended)[0];
+  expect(intent).toMatchObject({ title: expect.stringContaining("fix intent") });
+  expect(intent?.body).toEqual(expect.stringContaining("src/old.ts (the PR deletes it; the merge brought it back)"));
+  expect(calls(ended, "pr_merge")).toEqual([]);
+});
+
+test("a rebuilt base that no longer descends from the captured merge-base holds for a person", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/added.ts", status: "added" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 168, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t168", [marker]);
+  await taskEvent(h, "attempt.started", "t168");
+  await taskEventWith(h, "code.pushed", "t168", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [], base_changed: [], base_removed: [], base_unverified: true, head_renamed: [] } });
+  const ended = await taskEvent(h, "attempt.done", "t168");
+  expect(calls(ended, "pr_merge")).toEqual([]);
+  expect(tasks(ended)).toEqual([]);
+  expect(await waitRow(h, 168)).toMatchObject({ state: "active", wait_code: "intent_unverified", wait_why: expect.stringContaining("base branch no longer descends from the captured merge-base") });
+});
+
+test("an unverified conflict merge stays held across an unrelated new head and lifts only when the new head verifies", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "migrations/028_people_excluded.sql", status: "added" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 169, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t169", [marker]);
+  await taskEvent(h, "attempt.started", "t169");
+  await taskEventWith(h, "code.pushed", "t169", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [{ path: "migrations/029_people_excluded.sql", status: "added" }], base_changed: [], head_renamed: null } });
+  await taskEvent(h, "attempt.done", "t169");
+  expect(await waitRow(h, 169)).toMatchObject({ state: "active", wait_code: "intent_unverified" });
+  // An unrelated push to a new head cannot clear the hold while the captured intent still cannot be verified.
+  await h.facts({ head: "h3", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h3", files: [{ path: "migrations/029_people_excluded.sql", status: "added" }], base_changed: [], head_renamed: null } });
+  const moved = await feed(h, event("pull_request.synchronize", { number: 169, head: "h3" }));
+  expect(calls(moved, "pr_merge")).toEqual([]);
+  expect(await waitRow(h, 169)).toMatchObject({ state: "active", wait_code: "intent_unverified", wait_why: expect.stringContaining("the captured head could not be compared") });
+  // A head that verifies against the captured intent lifts the hold and resumes the PR.
+  await h.facts({ head: "h4", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h4", files: [{ path: "migrations/029_people_excluded.sql", status: "added" }], base_changed: [], head_renamed: [{ from: "migrations/028_people_excluded.sql", to: "migrations/029_people_excluded.sql" }] } });
+  const verified = await feed(h, event("pull_request.synchronize", { number: 169, head: "h4" }));
+  expect(verified).toEqual(expect.arrayContaining([merge(169, "h4")]));
+  expect(await rows(h, "select intent_unverified, intent_head, intent from mod_ship.adoptions where number = 169")).toEqual([{ intent_unverified: null, intent_head: null, intent: null }]);
+});
+
+test("an intent-only fix kept ending at one head reaches the capped hold after five empty fixes, and a hand-off clears it", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: null, ci_rounds: null, rounds: null } } } });
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/dropped.ts", status: "added" }] } });
+  const conflict = tasks(await throughRepair(h, event("pull_request.labeled", { number: 163, label: "ship", actor: "maya" })));
+  const conflictMarker = String((conflict[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t163c", [conflictMarker]);
+  await taskEvent(h, "attempt.started", "t163c");
+  await taskEventWith(h, "code.pushed", "t163c", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [], base_changed: [], head_renamed: [] } });
+  const broken = await taskEvent(h, "attempt.done", "t163c");
+  const first = tasks(broken)[0];
+  expect(first).toMatchObject({ title: expect.stringContaining("fix intent"), markers: [`ship:fix:${REPO}#163:h2:g1:intent`] });
+  let marker = String((first?.markers as string[])[0]);
+  for (let n = 1; n <= 5; n++) {
+    await taskEvent(h, "task.created", `t163-${n}`, [marker]);
+    await taskEvent(h, "task.done", `t163-${n}`);
+    if (n < 5) {
+      expect(await waitRow(h, 163)).toMatchObject({ wait_code: "fix_backoff" });
+      await h.db.owner.pool.query("update mod_ship.fixes set ended_at = now() - interval '3 hours' where number = 163");
+      await dueNow(h, 163);
+      const next = tasks(await tick(h));
+      expect(next).toEqual([expect.objectContaining({ title: expect.stringContaining("fix intent"), markers: [`ship:fix:${REPO}#163:h2:g1:intent:r${n + 1}`] })]);
+      marker = String((next[0]?.markers as string[])[0]);
+    } else {
+      expect(await waitRow(h, 163)).toMatchObject({ state: "active", wait_code: "capped", wait_why: expect.stringContaining("ended 5 times") });
+      await dueNow(h, 163);
+      expect(tasks(await tick(h))).toEqual([]);
+    }
+  }
+  const handed = await feed(h, event("issue_comment.created", { number: 163, pr: true }, { author: "maya", text: "/ship" }));
+  expect(await rows(h, "select intent_broken, intent_head, intent from mod_ship.adoptions where number = 163")).toEqual([{ intent_broken: null, intent_head: null, intent: null }]);
+  expect(calls(handed, "pr_merge")).toEqual([expect.objectContaining({ repo: REPO, number: 163, head: "h2" })]);
+});
+
+test("the 0033 migration clears stale intent state on adoptions and old-shape intent on fixes", async () => {
+  h = await fresh();
+  const old = { base: "1".repeat(40), files: { "src/a.ts": "added" } };
+  const current = { v: 2, base: "a".repeat(40), head: "h1", cut: false, files: { "src/a.ts": "added" } };
+  await h.db.owner.pool.query(
+    "insert into mod_ship.adoptions (repo, number, state, via, head, intent_broken, intent_head, intent, intent_unverified) values ($1, 170, 'active', 'label', 'h1', 'src/a.ts (the PR adds it; the merge dropped it)', 'h1', $2, null), ($1, 171, 'active', 'label', 'h1', null, null, null, 'could not check')",
+    [REPO, JSON.stringify(old)],
+  );
+  await h.db.owner.pool.query(
+    "insert into mod_ship.fixes (marker, repo, number, head, intent) values ('m1', $1, 170, 'h1', $2), ('m2', $1, 170, 'h1', $3), ('m3', $1, 170, 'h1', null)",
+    [REPO, JSON.stringify(old), JSON.stringify(current)],
+  );
+  const migration = readFileSync(new URL("../migrations/0033_intent_merge_base.sql", import.meta.url), "utf8");
+  const client = await h.db.owner.pool.connect();
+  try {
+    await client.query("begin");
+    await client.query("set local search_path = mod_ship");
+    await client.query(migration);
+    await client.query("commit");
+  } finally {
+    client.release();
+  }
+  expect(await rows(h, "select number, intent_broken, intent_head, intent, intent_unverified from mod_ship.adoptions where number in (170, 171) order by number")).toEqual([
+    { number: 170, intent_broken: null, intent_head: null, intent: null, intent_unverified: null },
+    { number: 171, intent_broken: null, intent_head: null, intent: null, intent_unverified: null },
+  ]);
+  expect(await rows(h, "select marker, intent from mod_ship.fixes where marker in ('m1', 'm2', 'm3') order by marker")).toEqual([
+    { marker: "m1", intent: null },
+    { marker: "m2", intent: current },
+    { marker: "m3", intent: null },
+  ]);
 });
 
 // Live 12-10: Ship's conflict fix and the PR author's own merge of the base raced on one branch. One pusher at a time.

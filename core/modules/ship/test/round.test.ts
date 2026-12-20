@@ -9,7 +9,7 @@ const MIN = 60_000;
 const settings = (over: Partial<Settings> = {}): Settings => ({ ...structuredClone(PRESETS.cautious), ...over });
 const book = (over: Partial<Book & { stopped: boolean }> = {}): Book & { stopped: boolean } => ({
   head: "h1", wakes: 0, rounds: 0, mergeAsked: null, mergeAsks: 0, refused: null, ciRounds: 0, asked: {}, updateBase: null, tries: {}, landed: {}, refusedAsk: {}, retargeted: false,
-  fixEnded: null, busy: null, carry: null, carryHead: null, intentBroken: null, threads: { before: [], here: null }, fork: false, needsHandoff: null, regen: null, headAgeMs: 0, stopped: false, ...over,
+  fixEnded: null, busy: null, carry: null, carryHead: null, intentBroken: null, intentUnverified: null, threads: { before: [], here: null }, fork: false, needsHandoff: null, regen: null, headAgeMs: 0, stopped: false, ...over,
 });
 const facts = (over: Partial<Facts> = {}): Facts => ({
   state: "open", head: "h1", headRef: "agent/1/x", title: "feat: a change", author: "zed", authorBot: false, draft: false, fork: false, headRepo: "acme/api", canModify: false, labels: [], task: null, published: false,
@@ -81,6 +81,7 @@ const ROWS: Row[] = [
   { name: "a conflict whose fix is not in the repo's fixes is not asked", s: settings({ fix: ["ci"] }), f: facts({ dirty: true }), is: { kind: "merge" } },
   { name: "a conflict hides red checks, and checks hide comments: one task with everything, in that order", f: facts({ dirty: true, checks: red("ci"), member_comments: 2 }), b: { asked: { rerun: 5 * MIN } }, is: fix(["conflicts", "ci", "review"]) },
   { name: "a conflict fix that undid the PR's change is asked again with what it undid", b: { intentBroken: "a.ts" }, is: fix(["intent"]) },
+  { name: "a conflict merge whose intent could not be checked holds the PR for a person", b: { intentUnverified: "the conflict merge could not be verified" }, is: wait("intent_unverified") },
   { name: "members' comments are a review fix", f: facts({ member_comments: 1 }), is: fix(["review"]) },
   { name: "code review's findings are a review fix", f: facts({ open_findings: 1 }), is: fix(["review"]) },
   { name: "an open thread no task was asked to answer is a review fix", f: facts({ threads: [thread(9)] }), is: fix(["review"]) },
@@ -90,14 +91,20 @@ const ROWS: Row[] = [
   { name: "the second ended fix doubles the wait", b: { fixEnded: { n: 2, counted: 2, agoMs: 4 * MIN, rest: null } }, f: facts({ dirty: true }), is: wait("fix_backoff", 16 * MIN) },
   { name: "a conflict fix that ended 5 times with nothing pushed is a person's, under any cap", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 5, counted: 5, agoMs: 4 * MIN, rest: null } }, f: facts({ dirty: true }), is: wait("capped") },
   { name: "four ended conflict fixes are still asked again", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 4, counted: 4, agoMs: 4 * MIN, rest: null } }, f: facts({ dirty: true }), is: wait("fix_backoff", 76 * MIN) },
-  { name: "review-only tasks that ended do not spend the CI and conflict budget", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 5, counted: 0, agoMs: 120 * MIN, rest: null } }, f: facts({ dirty: true, open_findings: 1 }), is: fix(["conflicts", "review"], 5) },
+  { name: "an intent fix that ended 5 times with nothing pushed is a person's, under any cap", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { intentBroken: "a.ts", fixEnded: { n: 5, counted: 5, agoMs: 4 * MIN, rest: null } }, f: facts(), is: wait("capped") },
+  { name: "four ended intent fixes are still asked again", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { intentBroken: "a.ts", fixEnded: { n: 4, counted: 4, agoMs: 4 * MIN, rest: null } }, f: facts(), is: wait("fix_backoff", 76 * MIN) },
+  { name: "with the intent work held and no review task ended, the review fix is asked at once", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { intentBroken: "a.ts", fixEnded: { n: 5, counted: 5, agoMs: 4 * MIN, rest: null } }, f: facts({ member_comments: 1 }), is: fix(["review"], 5) },
+  { name: "review-only tasks that ended do not spend the CI, conflict and intent budget", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 5, counted: 0, agoMs: 120 * MIN, rest: null } }, f: facts({ dirty: true, open_findings: 1 }), is: fix(["conflicts", "review"], 5) },
   { name: "with the conflict work held and no review task ended, the review fix is asked at once", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 5, counted: 5, agoMs: 4 * MIN, rest: null } }, f: facts({ dirty: true, open_findings: 1 }), is: fix(["review"], 5) },
   { name: "with the conflict work held, the review fix that stays waits out its own ended tasks' backoff", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 6, counted: 5, agoMs: 4 * MIN, rest: { n: 1, agoMs: 4 * MIN } } }, f: facts({ dirty: true, open_findings: 1 }), is: wait("fix_backoff", 6 * MIN) },
   { name: "a review fix that ended many times is still asked again (findings are never capped)", b: { fixEnded: { n: 9, counted: 9, agoMs: 4 * MIN, rest: null } }, f: facts({ open_findings: 1 }), is: wait("fix_backoff", 116 * MIN) },
   { name: "a fork's fix is a person's: no push can be verified there", b: { fork: true, landed: { fork_review: true } }, f: facts({ fork: true, dirty: true }), is: wait("fork_fix") },
 
-  // Caps bound CI and conflict fixes only.
+  // Caps bound CI, conflict and intent fixes only.
   { name: "the round cap holds a conflict for a person", s: settings({ caps: { wakes_per_head: 3, ci_rounds: 3, rounds: 30 } }), b: { rounds: 30 }, f: facts({ dirty: true }), is: wait("capped") },
+  { name: "the round cap holds an intent fix for a person", s: settings({ caps: { wakes_per_head: 3, ci_rounds: 3, rounds: 30 } }), b: { rounds: 30, intentBroken: "a.ts" }, f: facts(), is: wait("capped") },
+  { name: "the fixes-per-head cap holds an intent fix for a person", b: { wakes: 3, intentBroken: "a.ts" }, f: facts(), is: wait("capped") },
+  { name: "a capped intent still lets the review fix through", b: { rounds: 30, intentBroken: "a.ts" }, f: facts({ member_comments: 1 }), is: fix(["review"]) },
   { name: "the fixes-per-head cap holds a CI fix for a person", b: { wakes: 3, asked: { rerun: 4 * MIN } }, f: facts({ checks: red("ci") }), is: wait("capped") },
   { name: "the CI-round cap holds a CI fix but not a conflict fix", b: { ciRounds: 3, wakes: 1 }, f: facts({ dirty: true, checks: red("ci") }), is: wait("capped") },
   { name: "the CI-round cap leaves a conflict alone", b: { ciRounds: 3, wakes: 1 }, f: facts({ dirty: true }), is: fix(["conflicts"]) },
@@ -218,6 +225,7 @@ test("the status line says only what a person needs: holds and the pause, once p
   expect(statusLine({ kind: "wait", code: "stopped", why: "x" })).toContain("Ship is paused on this pull request");
   expect(statusLine({ kind: "wait", code: "fork_fix", why: "needs a fix" })).toBe("Ship stopped working on this pull request: needs a fix. A new commit or a new hand-off (the `ship` label or `/ship`) resumes it.");
   expect(statusLine({ kind: "wait", code: "capped", why: "the round cap is reached" })).toContain("A person lifts it");
+  expect(statusLine({ kind: "wait", code: "intent_unverified", why: "the merge could not be verified" })).toBe("Ship stopped working on this pull request: the merge could not be verified. A person checks the merge, or a new hand-off (the `ship` label or `/ship`) resumes it.");
   expect(statusLine({ kind: "wait", code: "approval", why: "x" })).toBeUndefined();
   expect(statusLine({ kind: "wait", code: "fix_working", why: "x" })).toBeUndefined();
   expect(statusLine({ kind: "fix", fixes: ["ci"], retry: 0 })).toBeUndefined();

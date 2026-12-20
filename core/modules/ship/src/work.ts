@@ -10,7 +10,7 @@ import { APPROVE, ASSIGN, baseMergedOnly, carryVerify, carryWhy, DISMISS, intent
 import { parseEvent, type Ev } from "./events.ts";
 import { adoption, call, CLOSED_MARKER, closeFixes, due, ENGINEER, holdsWhilePaused, NOTE_WAIT, onPr, STATUS_MARKER, url, type Effect, type Query, type Reads, type Row } from "./intake.ts";
 import { repairConflict } from "./repair.ts";
-import { backoff, counted, decide, HELD, PAUSED, refusedWait, statusLine, waitOf, wantedAll, type Ask, type Asked, type Book, type Decision, type Fix, type WaitCode } from "./round.ts";
+import { backoff, CAPPED_FIXES, counted, decide, HELD, PAUSED, refusedWait, statusLine, waitOf, wantedAll, type Ask, type Asked, type Book, type Decision, type Fix, type WaitCode } from "./round.ts";
 import { isStopLabel, type Cfg, type Settings } from "./settings.ts";
 
 /** The only clock on a fix task: how long one with no activity is believed at all. The kernel's `task.unarmed` ends a fix when a run ends
@@ -69,21 +69,27 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   };
   // A task the kernel refused to create (no enabled Engineer) would keep the PR waiting forever: drop it so the fix is asked again.
   // Filing a counted fix spent a wake and a round; a row no task ever linked gives them back.
-  const dropped = await q("delete from fixes where repo = $1 and number = $2 and task is null and run <> 'ended' and at < now() - interval '10 minutes' returning kinds && array['ci', 'conflicts'] as counted", [repo, n]);
+  const dropped = await q("delete from fixes where repo = $1 and number = $2 and task is null and run <> 'ended' and at < now() - interval '10 minutes' returning kinds && $3::text[] as counted", [repo, n, CAPPED_FIXES]);
   const back = dropped.rows.filter((r) => r.counted === true).length;
   if (back) await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [back, repo, n]);
   // A fix whose own push landed (the kernel's receipt, at this PR's branch) and whose run ended has done its job: it ends now, and the
   // threads it answered are Ship's to resolve, unless its head is gone (a force-push): then they stay open for the next fix.
-  const pushed = await q("update fixes set run = 'ended', ended_at = now(), threads = case when pushed = $3 then threads else '[]'::jsonb end where repo = $1 and number = $2 and run in ('queued', 'idle', 'capped') and task is not null and pushed is not null returning marker, pushed, intent", [repo, n, head]);
+  const pushed = await q("update fixes set run = 'ended', ended_at = now(), threads = case when pushed = $3 then threads else '[]'::jsonb end where repo = $1 and number = $2 and run in ('queued', 'idle', 'capped') and task is not null and pushed is not null returning marker, pushed, intent, kinds", [repo, n, head]);
   for (const r of [...pushed.rows].sort((a, b) => String(a.marker).localeCompare(String(b.marker)))) {
     // A conflict fix keeps the PR's own change: its merge is checked against what the PR added and deleted when it was asked. One
     // that undid any of it is no repair: the fix is asked again at this head with what it undid.
     const was = IntentSchema.nullable().catch(null).parse(r.intent);
-    const undone = was !== null && r.pushed === head ? await intentBroken(ctx, repo, n, was) : [];
-    if (undone.length) {
-      const words = undone.slice(0, 20).join(", ");
-      await q("update adoptions set intent_broken = $3, intent_head = $4, intent = $5 where repo = $1 and number = $2", [repo, n, words, head, JSON.stringify(was)]);
+    const checked = was !== null && r.pushed === head ? await intentBroken(ctx, repo, n, was) : null;
+    // A conflict fix whose stored intent was dropped by the upgrade (or is corrupt) cannot be checked: hold for a person.
+    const legacy = was === null && r.pushed === head && z.array(z.string()).parse(r.kinds).some((k) => k === "conflicts" || k === "intent");
+    const unverified = legacy ? "its intent was recorded before the merge-base change" : checked?.unverified ?? null;
+    if (checked?.broken.length) {
+      const words = checked.broken.slice(0, 20).join(", ");
+      await q("update adoptions set intent_broken = $3, intent_head = $4, intent = $5, intent_unverified = null where repo = $1 and number = $2", [repo, n, words, head, JSON.stringify(was)]);
       close([String(r.marker)], `Ship ended this task: its merge on ${url(repo, n)} undid the pull request's own change (${words}), so the fix is asked again.`);
+    } else if (unverified) {
+      await q("update adoptions set intent_unverified = $3, intent_head = $4, intent_broken = null, intent = $5 where repo = $1 and number = $2", [repo, n, unverified, head, was === null ? null : JSON.stringify(was)]);
+      close([String(r.marker)], `Ship ended this task: its push landed on ${url(repo, n)}, but Ship could not verify the conflict merge kept the pull request's own change (${unverified}); a person checks it.`);
     } else close([String(r.marker)], `Ship closed this task: its push landed on ${url(repo, n)}, and Ship takes the PR on from its new head.`);
   }
   // One pusher at a time: someone else's push moved the head while a fix was queued or at work (its own push would be the receipt's
@@ -181,6 +187,22 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // A new head starts its own counters; a retargeted PR's new head has its base.
     await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, merge_asks = 0, refused = null, refused_at = null, needs_handoff = coalesce($5, needs_handoff) where repo = $1 and number = $2", [repo, n, f.head, regen, outside]);
     r = (await adoption(q, repo, n)) ?? r;
+    // A conflict merge that could not be verified stays held across later heads until the new head is checked against the
+    // intent captured before that merge: only a complete check that keeps the pull request's own change lifts the hold.
+    if (r.intent_unverified !== null && f.state === "open") {
+      const was = IntentSchema.nullable().catch(null).parse(r.intent);
+      if (was !== null) {
+        const checked = await intentBroken(ctx, repo, n, was);
+        if (!checked.broken.length && checked.unverified === null) {
+          await q("update adoptions set intent_unverified = null, intent_broken = null, intent_head = null, intent = null where repo = $1 and number = $2", [repo, n]);
+          r = { ...r, intent_unverified: null, intent_broken: null, intent_head: null, intent: null };
+        } else {
+          const why = checked.unverified ?? `the merge lost ${checked.broken.slice(0, 20).join(", ")}`;
+          await q("update adoptions set intent_unverified = $3, intent_head = $4 where repo = $1 and number = $2", [repo, n, why, f.head]);
+          r = { ...r, intent_unverified: why, intent_head: f.head };
+        }
+      }
+    }
   }
   // The PR moved onto another base (a retarget, by anyone): CI tested its old one, so the new base is brought in first (the branch
   // update's new head runs CI), as after Ship's own retarget. The first base seen is only recorded.
@@ -226,16 +248,16 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     await q("update adoptions set carry_head = null where repo = $1 and number = $2", [repo, n]);
     r = { ...r, carry_head: null };
   }
-  const partial = { carry, carryHead: r.carry_head, intentBroken: r.intent_head === f.head ? r.intent_broken : null, threads: { before: ids(answered), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
+  const partial = { carry, carryHead: r.carry_head, intentBroken: r.intent_head === f.head ? r.intent_broken : null, intentUnverified: r.intent_unverified, threads: { before: ids(answered), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
   const facts = leftover ? { ...f, dirty: true } : f;
   const wantedFixes = f.state === "open" ? wantedAll(s, facts, partial) : [];
   // The Ship-filed fixes asked at this head for any of what is wanted now, all ended with nothing pushed: asked again after a backoff.
   const prefix = markerPrefix(e.repo, n, at);
-  // Every ended Ship fix at this head, whatever is wanted now: the empty-fix bound counts CI and conflict tasks even when only
-  // one of those is wanted again (CI turned green, then a conflict came); the backoff reads the ones that cover what is wanted.
-  const endedFixes = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago, kinds && $5::text[] as wanted, kinds && array['ci', 'conflicts'] as counted, kinds && $6::text[] as other from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%'", [repo, n, f.head, r.generation, wantedFixes, wantedFixes.filter((k) => k !== "ci" && k !== "conflicts")])).rows : [];
+  // Every ended Ship fix at this head, whatever is wanted now: the empty-fix bound counts CI, conflict and intent tasks even when
+  // only one of those is wanted again (CI turned green, then a conflict came); the backoff reads the ones that cover what is wanted.
+  const endedFixes = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago, kinds && $5::text[] as wanted, kinds && $7::text[] as counted, kinds && $6::text[] as other from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%'", [repo, n, f.head, r.generation, wantedFixes, wantedFixes.filter((k) => !counted([k])), CAPPED_FIXES])).rows : [];
   const stat = (rows: typeof endedFixes) => (rows.length ? { n: rows.length, agoMs: Math.min(...rows.map((x) => Number(x.ago))) } : null);
-  // `counted`: the ended tasks that held CI or conflict work, which the empty-fix bound counts; `rest`: those that held other work.
+  // `counted`: the ended tasks that held CI, conflict or intent work, which the empty-fix bound counts; `rest`: those that held other work.
   const covering = endedFixes.filter((x) => x.wanted === true);
   const heldEnded = endedFixes.filter((x) => x.counted === true).length;
   const fixEnded = covering.length || heldEnded ? { ...(stat(covering) ?? { n: 0, agoMs: Number.MAX_SAFE_INTEGER }), counted: heldEnded, rest: stat(covering.filter((x) => x.other === true)) } : null;
@@ -330,7 +352,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     const intent = d.fixes.includes("conflicts") ? await intentOf(ctx, e.repo, n) : d.fixes.includes("intent") ? r.intent : null;
     const first = await q("insert into fixes (marker, repo, number, head, generation, threads, intent, kinds) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (marker) do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : []), intent === null || intent === undefined ? null : JSON.stringify(intent), d.fixes]);
     if (first.rowCount) {
-      // The caps count CI and conflict work only (findings are never capped).
+      // The caps count CI, conflict and intent work only (findings are never capped).
       if (counted(d.fixes)) await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);
       // The one smaller retry of the approval check is asked at this head: a later head that still fails is dismissed.
       if (d.fixes.includes("carry")) await q("update adoptions set carry_head = $3 where repo = $1 and number = $2", [repo, n, f.head]);
@@ -395,7 +417,7 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   const late = w && w.bound !== null && waiting && Number(stored.rows[0]?.age) > w.bound ? { kind: "late" as const, owner: w.owner, why: waiting.why, head: f.head } : undefined;
   if (decided.kind === "wait" && w?.hold && r.told !== `${f.head}:${decided.code}`) {
     await q("update adoptions set told = $3 where repo = $1 and number = $2", [repo, n, `${f.head}:${decided.code}`]);
-    const resumes = w.cap ? "A person lifts it, or a new hand-off resumes it." : decided.code === "fork_handoff" ? "It needs a new hand-off." : "Push a new commit to it to resume.";
+    const resumes = w.cap ? "A person lifts it, or a new hand-off resumes it." : decided.code === "fork_handoff" ? "It needs a new hand-off." : decided.code === "intent_unverified" ? "A person checks the merge, or a new hand-off resumes it." : "Push a new commit to it to resume.";
     if (r.task && !w.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${decided.why}. ${resumes}` });
     else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
   }
