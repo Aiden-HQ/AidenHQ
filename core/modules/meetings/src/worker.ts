@@ -65,11 +65,12 @@ export const DECLARED = {
     },
     meeting_match: {
       description:
-        "Match a source to its calendar occurrence. Pass the events you listed in its calendar_window (calendar_status unavailable if the calendar could not be read: the source stays pending). Code scores and decides: matched, needs_review with numbered candidates for the owner, or unmatched. Optional hints: other title guesses and people named in the text.",
+        "Match a source to its calendar occurrence. Pass the events you listed in its calendar_window (calendar_status unavailable if the calendar could not be read: the source stays pending). calendar_complete: true only when those events cover the whole window — calendar_list_events caps its reply and does not flag truncation, so list a long window in chunks and combine them. A late carry beyond the first-write window is refused without a complete calendar. Code scores and decides: matched, needs_review with numbered candidates for the owner, or unmatched. Optional hints: other title guesses and people named in the text.",
       input_schema: objectSchema(
         {
           source_id: id,
           calendar_status: { enum: ["ok", "unavailable"] },
+          calendar_complete: { type: "boolean" },
           events: { type: "array", maxItems: 200, items: event },
           hints: objectSchema({ title_guesses: texts(10, 300), people: texts(50, 200) }),
         },

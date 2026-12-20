@@ -82,6 +82,30 @@ const LATE_DOCS: Record<string, ReturnType<typeof lateDoc>[]> = {
     lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
     lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, invalidated later: the rollout plan is approved."),
   ],
+  "doc-late-inherited": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-03T12:00:00.000Z", "Weekly sync notes, inherited series attachment: the rollout plan is approved."),
+  ],
+  "doc-late-outside-series": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-03T12:00:00.000Z", "Weekly sync notes, outside series: the rollout plan is approved."),
+  ],
+  "doc-late-direct": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-03T12:00:00.000Z", "Weekly sync notes, attached later only: the rollout plan is approved."),
+  ],
+  "doc-late-series-title": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, another series names it too: the rollout plan is approved."),
+  ],
+  "doc-late-incomplete": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, incomplete calendar: the rollout plan is approved."),
+  ],
+  "doc-late-refresh": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-03T12:00:00.000Z", "Weekly sync notes, refreshed occurrence: the rollout plan is approved."),
+  ],
 };
 
 const GOOGLE_MAIN = `const T = ${JSON.stringify(TRANSCRIPT)};
