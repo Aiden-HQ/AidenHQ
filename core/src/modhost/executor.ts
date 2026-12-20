@@ -485,7 +485,8 @@ export function createExecutor(d: Deps): Executor {
     // One budget for the whole plan, under the time after which an unanswered claim is reconciled as abandoned.
     const deadline = Date.now() + PLAN_MS;
     // Read-backs with `excludes` describe a two-sided change (adds `includes`, removes `excludes`), so they are judged together:
-    // only every read-back showing neither side applied proves the write left nothing.
+    // only every read-back showing neither side applied proves the write left nothing. A resume starts only before the first
+    // read-back, so every read-back of the write is judged in this one pass.
     let readBacks = 0;
     let unapplied = 0;
     let unappliedWhy: string | undefined;
@@ -680,6 +681,9 @@ export function createExecutor(d: Deps): Executor {
     if (!o || o.m.name !== m.name || o.c.transport.kind !== "http" || !rendered.success || rendered.data.requests.some((q) => "webpush" in q)) return { state: "unknown" };
     const requests = rendered.data.requests.flatMap((q) => ("webpush" in q ? [] : [q]));
     if (first.from < 1 || first.from >= requests.length || requests.slice(first.from).some((q) => hasRef(q.path) || hasRef(q.body))) return { state: "unknown" };
+    // A plan's read-backs are judged together, and the executor keeps no verdict for one already sent: a suffix may resume
+    // only before the first read-back has run, so the counters always cover every read-back of the write.
+    if (requests.slice(0, first.from).some((q) => q.expect !== undefined)) return { state: "unknown" };
     // Only a suffix known to have had no effect may be sent: a lost answer or an abandoned claim may still be in flight.
     const notAppliedFrom = fresh ? (fresh.outcome === "unknown" ? fresh.notAppliedFrom : undefined) : notAppliedFromOf(r.outcome);
     if (notAppliedFrom === undefined || first.from < notAppliedFrom) return { state: "unknown" };
