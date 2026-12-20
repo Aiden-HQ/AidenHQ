@@ -8,7 +8,7 @@ import { createIdentity, ownerId, type Identity, type KeyWrapper } from "../iden
 import type { HostPorts } from "../loop/index.ts";
 import { localToolRows, upsertToolRows, webToolRows } from "../tool-rows/index.ts";
 import { CODE, onceEvery, OWNER_REPOS_SETTING, ownerRepoList, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId, log } from "../kinds/index.ts";
-import { channelReceipts, moduleRetention, appPasses, appSources, asText, createGate, gateSecret, PASS_DOOR, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { AGENT_KEY, channelReceipts, moduleRetention, appPasses, appSources, asText, createGate, gateSecret, PASS_DOOR, markSignedOut, READ_MAX, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { EMBEDDING_MODEL, keyedTurn, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
 import { createNotices, type Channel, type HeldReview, type Notices } from "../notify/index.ts";
@@ -162,6 +162,48 @@ const loadedModules: SourceNeeds = {
 const unwired: Executor = { execute: async () => ({ outcome: "failed", error: "no executor is wired in this build" }) };
 const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "no reviewer is wired in this build" });
 
+// The instance repository's agent rules (`agents/<key>.md` at its default-branch head): each plain blob whose name is an
+// agent key, strict UTF-8 (trimmed when seeded). Undefined when there is no reachable instance repository or the read
+// fails, so stored rules stay as they are; an empty map means the repository has no agents/ rules.
+async function readInstanceRules(
+  git: GitCache,
+  reachable: (repo: string) => Promise<boolean>,
+  repo: string | undefined,
+): Promise<{ agentRules: Record<string, string | undefined> } | undefined> {
+  if (!repo) {
+    log("warn", "runtime", "no instance repository is set: stored agent rules are kept");
+    return undefined;
+  }
+  if (!(await reachable(repo).catch(() => false))) {
+    log("warn", "runtime", `the instance repository ${repo} is not reachable: stored agent rules are kept`);
+    return undefined;
+  }
+  try {
+    const { head } = await git.fetch(repo);
+    // List the folder without loading every file in it: only plain top-level `agents/<key>.md` files count.
+    const entries = await git.tree(repo, head, "agents", 0);
+    if (!entries) return { agentRules: {} };
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const rules: Record<string, string | undefined> = Object.create(null);
+    for (const e of entries) {
+      const key = e.path.endsWith(".md") ? e.path.slice(0, -3) : "";
+      if (!key || !AGENT_KEY.test(key)) continue;
+      if (e.mode !== "100644" && e.mode !== "100755") continue;
+      try {
+        const bytes = await git.blob(repo, head, `agents/${e.path}`, READ_MAX);
+        rules[key] = bytes === "absent" ? undefined : decoder.decode(bytes);
+      } catch (err) {
+        rules[key] = undefined;
+        log("error", "runtime", `agent ${key}'s instance rule file in ${repo} could not be read: its stored rule is kept`, err);
+      }
+    }
+    return { agentRules: rules };
+  } catch (err) {
+    log("error", "runtime", `the instance repository ${repo}'s agents/ rules could not be read: stored agent rules are kept`, err);
+    return undefined;
+  }
+}
+
 // Policy's paid-call paths bound to this install's store, limits and true-up.
 export type Billing = KeyedBilling & { billedCall<T>(ref: AttemptRef, step: string, o: BilledOpts<T>): Promise<T> };
 
@@ -251,6 +293,19 @@ export async function startCore(
   const mods = deps.modules;
   // The repos the owner listed to take agent work as his own GitHub sign-in (docs/design/github-identity.md), read live.
   const ownerRepos = () => (mods ? ownerRepoList(view.get(mods.ws, OWNER_REPOS_SETTING)) : []);
+  // The module host and the code tools share the git cache; the module host reads the instance repository's agent rules
+  // itself, at every declarations pass and when that repository changes, from the saved setting (or its default).
+  const sb = deps.sandbox && kit ? { ...deps.sandbox, kit } : undefined;
+  const git = sb ? sb.kit.gitCache(sb.dataDir, sb.codeHost) : undefined;
+  const instance =
+    mods && sb && git
+      ? async () => {
+          const row = (await store.pool.query("select value from core.settings where workspace_id = $1 and key = 'instance_repo'", [mods.ws])).rows[0]?.value;
+          const raw: unknown = row ?? settings.catalog(mods.ws).decl("instance_repo")?.decl.default;
+          const repo = typeof raw === "string" ? raw.trim() || undefined : undefined;
+          return readInstanceRules(git, (name) => sb.codeHost.reachable(name), repo);
+        }
+      : undefined;
   const host = mods
     ? await startModuleHost(store, {
         ownerRepos,
@@ -265,6 +320,7 @@ export async function startCore(
           },
         },
         ...mods,
+        ...(instance ? { instance } : {}),
         ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}),
         databaseUrl,
         admin: () => openStore(databaseUrl, { role: "owner" }),
@@ -303,7 +359,6 @@ export async function startCore(
       if (keys.some((k) => host.registry.modules.has(settings.catalog(ws).decl(k)?.module ?? ""))) applying(host.settingsChanged());
     });
   }
-  const sb = deps.sandbox && kit ? { ...deps.sandbox, kit } : undefined;
   // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
   const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));
   // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
@@ -325,7 +380,6 @@ export async function startCore(
   }
   if (host && kit && deps.modules) kit.bindAppSetup(host, store, deps.modules.vault, sb?.githubApi ? { api: sb.githubApi } : {});
   if (host && kit) kit.bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
-  const git = sb ? sb.kit.gitCache(sb.dataDir, sb.codeHost) : undefined;
   // An app's code (the owner's Claude's `app/` folder): the app starter and the ci template a new app's repository is seeded with, read from the
   // applied product's modules, and an existing app's repository at its head.
   const publishScope = { agentsOrgs: sb?.scope.agentsOrgs ?? (() => []), productRepo: sb?.publish?.productRepo ?? (() => undefined), instanceRepo: sb?.publish?.instanceRepo ?? (() => undefined) };

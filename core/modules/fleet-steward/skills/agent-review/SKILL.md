@@ -8,7 +8,7 @@ tools: [ core.coach_due, core.coach_record, core.fleet_status, core.team, core.t
 
 - `coach_due`: the agents (at most 3, in order), you among them in turn: review yourself as any agent. Empty: `task_close`
   "nobody due".
-- **Per agent:** `fleet_status` with `agent` (handbook, a page at a time with `from`; skills, grants, latest runs, memory),
+- **Per agent:** `fleet_status` with `agent` (handbook and stored rules, each a page at a time with `from` and `rules_from`; skills, grants, latest runs, memory),
   then sample 3 outputs (`task_get` on its runs' tasks; one the owner corrected or a flag points at first), then
   `coach_record` (`agent_key`, `outcome` `reviewed|inconclusive`, `findings`, `filed`, `window_from`/`window_to`, `note`).
   No record, no review.

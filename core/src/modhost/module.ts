@@ -12,6 +12,9 @@ export type LoadedModule = {
   manifest: Manifest;
   // The bundled worker code, when the module has any.
   bundle?: string;
+  // A local module loaded from its pin: the pin's own `rules/` folder beside its `module/` folder, which decides its agents'
+  // instance rules (absent keys: null). Absent for every other module.
+  pinnedRulesDir?: string;
   // Named GraphQL query documents (`graphql/<name>.graphql`), checked to hold no mutation or subscription.
   graphql: Map<string, string>;
 };

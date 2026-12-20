@@ -43,7 +43,7 @@ type Exported = { findings: Finding[] } | { files: { path: string; text: string 
 // cuts at 16,000 characters, so both are bounded. READ_MAX is the most read from git into memory to find that out, past which
 // nothing is loaded and the folder is too big.
 const SHARE_MAX = { files: 200, total: 800_000 };
-const READ_MAX = SHARE_MAX.total * 4;
+export const READ_MAX = SHARE_MAX.total * 4;
 const NAMES = "(file names)";
 // The key a saved marketplace's values are scanned under (no setting key has a space).
 const MARKETPLACE = "saved marketplace";

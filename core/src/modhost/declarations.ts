@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { localToolRows, OFFER_ONLY, webToolRows } from "../tool-rows/index.ts";
 import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, thirdPartyProblem, wider, type Declared } from "../policy/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { AgentId, Cell, errText, Tier, ToolOutside, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
+import { AgentId, Cell, errText, head, log, Tier, ToolOutside, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
@@ -20,19 +20,51 @@ import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts
 
 /** A value the loader writes that the owner may also change (phase 5's subjects, same shapes). */
 export type Subject =
-  | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "max_parallel" | "title" | "description" }
+  | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "rules" | "max_parallel" | "title" | "description" }
   | { kind: "grant"; agent: AgentId; connection: string }
   | { kind: "schedule"; schedule: string; field: "cron" | "tz" | "paused" | "model" };
 /** The loader's one way to write a manifest value: settings' `seedDefault`, which keeps a value the owner saved. */
 export type Seed = (tx: Tx, ws: WorkspaceId, subject: Subject, value: unknown) => Promise<"written" | "kept">;
 export type DeclOpts = {
   seed: Seed;
-  // The instance's own rules for an agent (`agents/<key>.md` in the instance repo), appended to its handbook.
-  instance?: { agentRules: Record<string, string> };
+  // The instance's own rules per agent key (its `agents/<key>.md`): absent leaves stored rules alone (the read failed or
+  // no instance repository exists); present: an absent key seeds null, and a key mapped to undefined could not be read
+  // and keeps its stored rule.
+  instance?: { agentRules: Record<string, string | undefined> };
   // The install's time zone, for routines that name none or `${settings.timezone}`.
   timezone: string;
   now(): Date;
 };
+
+/** The cap `AGENT_SCHEMA.rules` holds (`settings/kinds.ts`); `seedDefault` writes without parsing, so it holds here too. */
+const RULES_MAX = 20_000;
+/** A module agent's rules from their source: trimmed, null when empty, capped at RULES_MAX; undefined when unreadable. */
+function seededRules(raw: string | undefined, what: string): string | null | undefined {
+  const text = raw?.trim() ?? "";
+  if (!text) return null;
+  // PostgreSQL's text and jsonb cannot hold NUL: treat the file as unreadable so its stored rule stays, not the module refused.
+  if (text.includes("\0")) {
+    log("error", "modhost", `${what} contain a NUL character, which cannot be stored: the stored rule is kept`);
+    return undefined;
+  }
+  if (text.length <= RULES_MAX) return text;
+  const kept = head(text, RULES_MAX);
+  log("warn", "modhost", `${what} are ${text.length.toLocaleString("en-US")} characters: seeding the first ${kept.length.toLocaleString("en-US")}`);
+  return kept;
+}
+
+/** A declared module agent's rules: its pin's own `rules/<key>.md`, else the instance's `agents/<key>.md`; undefined keeps the stored rule. */
+function rulesFor(m: LoadedModule, key: string, instance: DeclOpts["instance"]): string | null | undefined {
+  if (m.pinnedRulesDir !== undefined) {
+    const file = join(m.pinnedRulesDir, `${key}.md`);
+    if (existsSync(file) && !lstatSync(file).isFile()) refuse(`agent ${key}'s rules file in its pin is not a plain file`);
+    return seededRules(existsSync(file) ? readFileSync(file, "utf8") : undefined, `agent ${key}'s instance rules in its pin`);
+  }
+  if (instance === undefined) return undefined;
+  if (!Object.hasOwn(instance.agentRules, key)) return null;
+  const raw = instance.agentRules[key];
+  return raw === undefined ? undefined : seededRules(raw, `agent ${key}'s instance rules`);
+}
 
 /** One load's transaction and every module of it by name, so a declaration may name another module's parts. */
 // `all` is every module read for this load, for finding what a declaration names; `admitted` only the revisions that
@@ -145,10 +177,12 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   const adders = [...[...admitted.values()].filter((x) => x.name !== m.name), m];
   const extraOf = (key: string): string[] => [...new Set(adders.flatMap((x) => x.manifest.agent_skills?.[key] ?? []))].filter((id) => skills.has(id));
 
-  // (2) Agents. Handbook: the module's agents/<key>/AGENTS.md, then the instance's rules for the agent.
+  // (2) Agents. Handbook: the module's agents/<key>/AGENTS.md. Rules: a local pin's own rules/<key>.md, else the instance's
+  // agents/<key>.md; when neither applies (unknown instance rules) the stored rules stay untouched.
   for (const [key, a] of agents) {
     for (const s of a.skills ?? []) if (!optional(s) && !skills.has(s)) refuse(`agent ${key} lists skill ${s}, which no loaded module has: add skills/${s.split(".")[1] ?? s}/SKILL.md to module ${s.split(".")[0] ?? "?"}, or drop it (write ${s}? to use it only while its module is loaded)`);
-    const handbook = [readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim(), o.instance?.agentRules[key]?.trim()].filter(Boolean).join("\n\n");
+    const handbook = readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim();
+    const rules = rulesFor(m, key, o.instance);
     const up = await tx.query(
       `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description) values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills
@@ -169,6 +203,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       ["title", a.title ?? ""],
       ["description", a.description ?? ""],
     ];
+    if (rules !== undefined) seeds.push(["rules", rules]);
     for (const [field, value] of seeds) await o.seed(tx, ws, { kind: "agent", agent: id, field }, value);
   }
   for (const [key, a] of agents) {
@@ -222,6 +257,41 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await writeRoutines(c, m, o);
   await writeTicks(c, m, o);
   await refreshRecipes(c, m);
+}
+
+type AgentRulesSeed = { tx: Tx; ws: WorkspaceId; instance: DeclOpts["instance"]; seed: Seed };
+
+/** Reseeds loaded module agents' rules from their source (a pin's `rules/<key>.md` or the instance's `agents/<key>.md`), or one agent's after a Reset. */
+export async function seedAgentRules(modules: Iterable<LoadedModule>, o: AgentRulesSeed, only?: AgentId): Promise<void> {
+  const list = [...modules];
+  // A pin file that stopped being plain is refused at its module's own load; here it keeps that agent's stored rule.
+  const rulesOf = (m: LoadedModule, key: string): string | null | undefined => {
+    try {
+      return rulesFor(m, key, o.instance);
+    } catch (err) {
+      if (!(err instanceof Refused)) throw err;
+      log("error", "modhost", `agent ${key}'s rules in module ${m.name} could not be read: its stored rule is kept`, err);
+      return undefined;
+    }
+  };
+  if (only !== undefined) {
+    const got = (await o.tx.query("select key, module, template from core.agents where workspace_id = $1 and id = $2", [o.ws, only])).rows[0];
+    if (!got) return;
+    const row = z.object({ key: z.string(), module: z.string().nullable(), template: z.string().nullable() }).parse(got);
+    if (row.module === null || row.template !== null) return;
+    const m = list.find((x) => x.name === row.module);
+    const rules = m ? rulesOf(m, row.key) : undefined;
+    if (rules !== undefined) await o.seed(o.tx, o.ws, { kind: "agent", agent: only, field: "rules" }, rules);
+    return;
+  }
+  for (const m of list) {
+    for (const key of Object.keys(m.manifest.agents ?? {})) {
+      const rules = rulesOf(m, key);
+      if (rules === undefined) continue;
+      const row = (await o.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [o.ws, key, m.name])).rows[0];
+      if (row) await o.seed(o.tx, o.ws, { kind: "agent", agent: AgentId.parse(Row.parse(row).id), field: "rules" }, rules);
+    }
+  }
 }
 
 // ---- Routines ----
@@ -908,6 +978,7 @@ const TeamTemplate = z.object({
   description: z.string(),
   title: z.string(),
   handbook: z.string(),
+  rules: z.string().nullable(),
   models: z.unknown(),
   max_parallel: z.coerce.number(),
   enabled: z.boolean(),
@@ -920,7 +991,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
   const listed = new Map<string, string[]>();
   for (const team of Object.values(teams)) {
     const [mod = "", key = ""] = team.template.split(".");
-    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
+    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, rules, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
     // The template's module isn't loaded: its members wait for its publish.
     if (!got) continue;
     const tpl = TeamTemplate.parse(got);
@@ -954,7 +1025,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
         (own.model || own.reasoning_effort) && base
           ? { ...models, openrouter: { model: base.replace(/^openrouter\//, ""), effort: own.reasoning_effort ?? or?.effort ?? tpl.effort ?? "high" } }
           : models;
-      for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["max_parallel", own.max_parallel ?? tpl.max_parallel], ["title", own.title?.trim() ?? tpl.title], ["description", own.description?.trim() ?? tpl.description]] as const)
+      for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["rules", tpl.rules], ["max_parallel", own.max_parallel ?? tpl.max_parallel], ["title", own.title?.trim() ?? tpl.title], ["description", own.description?.trim() ?? tpl.description]] as const)
         await seed(tx, ws, { kind: "agent", agent: id, field }, value);
       await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to]);
       for (const g of grants) await seed(tx, ws, { kind: "grant", agent: id, connection: g.connection }, g.tools);
