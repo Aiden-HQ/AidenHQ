@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "nod
 import { join, relative, sep } from "node:path";
 import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { AgentId, Cell, errText, log, Tier, ToolOutside, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
+import { AgentId, Cell, errText, head, log, Tier, ToolOutside, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
@@ -48,8 +48,9 @@ function seededRules(raw: string | undefined, what: string): string | null | und
     return undefined;
   }
   if (text.length <= RULES_MAX) return text;
-  log("warn", "modhost", `${what} are ${text.length.toLocaleString("en-US")} characters: seeding the first ${RULES_MAX.toLocaleString("en-US")}`);
-  return text.slice(0, RULES_MAX);
+  const kept = head(text, RULES_MAX);
+  log("warn", "modhost", `${what} are ${text.length.toLocaleString("en-US")} characters: seeding the first ${kept.length.toLocaleString("en-US")}`);
+  return kept;
 }
 
 /** A declared module agent's rules: its pin's own `rules/<key>.md`, else the instance's `agents/<key>.md`; undefined keeps the stored rule. */

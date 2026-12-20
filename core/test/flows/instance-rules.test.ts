@@ -87,6 +87,7 @@ test("a module load seeds rules from the instance and from a local pin's own rul
     { key: "unruled-bot", name: "Unruled Bot", handbook: "Unruled handbook." },
     { key: "constructor", name: "Constructor Bot", handbook: "Constructor handbook." },
     { key: "nul-bot", name: "Nul Bot", handbook: "Nul handbook." },
+    { key: "emoji-bot", name: "Emoji Bot", handbook: "Emoji handbook." },
   ]);
   const pinOne = pin(scratch, "pin-mod", [{ key: "pin-bot", name: "Pin Bot", handbook: "Pin handbook." }], { "pin-bot": "Pin rules for pin-bot.\n" });
   const pinBare = pin(scratch, "bare-mod", [{ key: "bare-bot", name: "Bare Bot", handbook: "Bare handbook." }]);
@@ -102,6 +103,7 @@ test("a module load seeds rules from the instance and from a local pin's own rul
         "pin-bot": "Instance head must not win.",
         "bare-bot": "Instance head must not win either.",
         "nul-bot": "Instance rules with a \u0000 NUL.",
+        "emoji-bot": `${"x".repeat(19_999)}\u{1F600}tail`,
       },
     },
     review: async () => ({ decision: "approve", reason: "looks fine" }),
@@ -117,6 +119,8 @@ test("a module load seeds rules from the instance and from a local pin's own rul
   expect(rows["nul-bot"]).toMatchObject({ handbook: "Nul handbook.", rules: null });
   expect(rows["nul-pin-bot"]).toMatchObject({ handbook: "Nul pin handbook.", rules: null });
   expect(String(rows["cap-bot"]?.rules).length).toBe(20_000);
+  // A non-BMP character across the cap is dropped whole: PostgreSQL cannot store a lone high surrogate.
+  expect(rows["emoji-bot"]).toMatchObject({ handbook: "Emoji handbook.", rules: "x".repeat(19_999) });
 
   // self_change overrides the seed; a later module load re-seeds the default but keeps the saved value.
   const offBot = AgentId.parse(String(rows["off-bot"]?.id));
