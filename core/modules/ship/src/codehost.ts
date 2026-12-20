@@ -47,7 +47,8 @@ export async function intentOf(ctx: HostApi, repo: string, number: number): Prom
 
 /** What a merge of the base undid of the PR's own change: a file it deletes brought back, or a file it adds dropped. A path the
  *  base itself changed since the merge-base is the base's (it may have deleted or added the same file); a PR-added path the
- *  merge renamed (a migration renumbered because the base took the number) is kept. Unknown rename data is never read as none. */
+ *  merge renamed (a migration renumbered because the base took the number) is kept. A head whose renames cannot be compared
+ *  leaves a missing added path unverified, which still asks for a fix rather than passing as kept. */
 export async function intentBroken(ctx: HostApi, repo: string, number: number, was: Intent): Promise<string[]> {
   const c = Changes.parse(await read(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number, since_base: was.base, since_head: was.head }));
   if (c.cut) return [];
@@ -56,8 +57,8 @@ export async function intentBroken(ctx: HostApi, repo: string, number: number, w
   const renamed = c.head_renamed === null ? null : new Set((c.head_renamed ?? []).map((r) => r.from));
   return Object.entries(was.files).flatMap(([path, status]) => {
     if (now.get(path) === status || theirs.has(path)) return [];
-    if (status === "added" && (renamed === null || renamed.has(path))) return [];
-    return [status === "removed" ? `${path} (the PR deletes it; the merge brought it back)` : `${path} (the PR adds it; the merge dropped it)`];
+    if (status === "added" && renamed?.has(path)) return [];
+    return [status === "removed" ? `${path} (the PR deletes it; the merge brought it back)` : renamed === null ? `${path} (the PR adds it; the merge may have dropped or renamed it, and the captured head could not be compared)` : `${path} (the PR adds it; the merge dropped it)`];
   });
 }
 /** Whether the PR's head moved from `from` to `to` only by merging its base in (github's `pr_head_moved`): a fix at work goes on. */

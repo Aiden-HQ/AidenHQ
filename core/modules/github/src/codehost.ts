@@ -101,7 +101,7 @@ const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string(),
 type PrState = NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>;
 // GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut.
 const FILE_PAGES = 30;
-// GitHub's compare lists at most 300 files without paging: at the cap a path's absence is not proof it did not change.
+// GitHub's compare lists at most 300 files without paging: at the cap a missing rename is unknown, never empty.
 const COMPARE_FILES = 300;
 const REVIEW_PAGES = 50;
 const CHECK_PAGES = 20;
@@ -601,7 +601,6 @@ export const codehostReads: Record<string, Read> = {
           else {
             const c = Compare.parse(await gh.get(`${at}/compare/${a.since_base}...${base}`, { per_page: 100 }));
             baseChanged = c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]);
-            if (c.files.length >= COMPARE_FILES) cut = true;
           }
         }
         let headRenamed: { from: string; to: string }[] | null | undefined;

@@ -643,7 +643,7 @@ test("a genuinely dropped addition and a restored deletion are still flagged", a
   expect(calls(ended, "pr_merge")).toEqual([]);
 });
 
-test("a head the compare cannot relate directly to the captured head is not read as having no renames", async () => {
+test("a head the compare cannot relate directly to the captured head leaves a missing added path unverified", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   const MERGE = "a".repeat(40), BASE = "b".repeat(40);
@@ -655,8 +655,8 @@ test("a head the compare cannot relate directly to the captured head is not read
   await taskEventWith(h, "code.pushed", "t164", { repo: REPO, branch: "agent/1/x", head: "h2" });
   await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [{ path: "migrations/029_people_excluded.sql", status: "added" }], base_changed: [], head_renamed: null } });
   const ended = await taskEvent(h, "attempt.done", "t164");
-  expect(tasks(ended)).toEqual([]);
-  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(164, "h2")]));
+  expect(calls(ended, "pr_merge")).toEqual([]);
+  expect(tasks(ended)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix intent"), body: expect.stringContaining("migrations/028_people_excluded.sql (the PR adds it; the merge may have dropped or renamed it, and the captured head could not be compared)") })]);
 });
 
 test("an intent-only fix kept ending at one head reaches the capped hold after five empty fixes, and a hand-off clears it", async () => {
