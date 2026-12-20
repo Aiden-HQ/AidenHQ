@@ -124,6 +124,7 @@ test("a module agent's compiled prompt carries repo instance rules under stored 
     "agents/mod-a-bot.md": `  ${seed}\n`,
     "agents/not_a_key.md": "An underscore key is no agent key.",
     "agents/nested/x.md": "A nested file is no rule.",
+    "agents/nested/unrelated.txt": "x".repeat(3_300_000),
   });
   const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-rules-vault-")));
   await vault.put("agent_token_key", "k".repeat(48));

@@ -180,7 +180,8 @@ async function readInstanceRules(
   }
   try {
     const { head } = await git.fetch(repo);
-    const entries = await git.tree(repo, head, "agents", READ_MAX);
+    // List the folder without loading every file in it: only plain top-level `agents/<key>.md` files count.
+    const entries = await git.tree(repo, head, "agents", 0);
     if (!entries) return { agentRules: {} };
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const rules: Record<string, string> = {};
@@ -188,8 +189,9 @@ async function readInstanceRules(
       const key = e.path.endsWith(".md") ? e.path.slice(0, -3) : "";
       if (!key || !AGENT_KEY.test(key)) continue;
       if (e.mode !== "100644" && e.mode !== "100755") continue;
-      if (!e.bytes) throw new Error(`agents/ is over the ${READ_MAX}-byte read bound`);
-      rules[key] = decoder.decode(e.bytes);
+      const bytes = await git.blob(repo, head, `agents/${e.path}`, READ_MAX);
+      if (bytes === "absent") continue;
+      rules[key] = decoder.decode(bytes);
     }
     return { agentRules: rules };
   } catch (err) {
