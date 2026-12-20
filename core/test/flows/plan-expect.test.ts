@@ -58,6 +58,16 @@ test("read-backs are GETs after the plan's one write, one or many, and no write 
   expect(await check([write, readBack, write])).toContain("a plan with read-backs holds its one write, then GETs");
 });
 
+test("a read-back may require a label to be absent with excludes, and stays strict about it", async () => {
+  const readExpect = { at: "/labels", includes: "TRASH", excludes: "INBOX", why: "Gmail did not move the thread to Trash" };
+  const back: PlanRequest = { method: "GET", path: "/v1/labels/x", expect: readExpect };
+  expect(Plan.parse({ requests: [write, back] })).toEqual({ requests: [write, back] });
+  expect(Rendered.parse({ requests: [write, back] })).toEqual({ requests: [write, back] });
+  expect(await check([write, back])).toBeUndefined();
+  expect(() => Plan.parse({ requests: [write, { ...back, expect: { ...readExpect, excludes: "" } }] })).toThrow();
+  expect(() => Rendered.parse({ requests: [write, { ...back, expect: { ...readExpect, extra: "x" } }] })).toThrow();
+});
+
 test("a body field may be allowed on one route only, so a write's create and its reopen carry different fields", async () => {
   const scoped = {
     format: "json" as const,

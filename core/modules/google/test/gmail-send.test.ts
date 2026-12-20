@@ -172,6 +172,32 @@ test("gmail_draft_delete plans exactly one draft's deletion", async () => {
   expect(plan).toMatchObject({ requests: [{ method: "DELETE", path: `${gmail}/drafts/d-9` }] });
 });
 
+test("gmail_trash trash mode plans a read-back requiring TRASH and excluding INBOX, and its verify allows that read", async () => {
+  const g: Google = {
+    api,
+    get: async (schema, url) => {
+      if (String(url).endsWith("/messages")) return schema.parse({ messages: [{ id: "m1", threadId: "t-0001" }, { id: "m2", threadId: "t-0001" }] });
+      return schema.parse({ messages: [{ id: "m1" }, { id: "m2" }] });
+    },
+    getText: async () => ({ text: "", truncated: false }),
+    readPost: async () => ({}) as never,
+  };
+  const planned = await gmailWrites.gmail_trash!.plan({ thread_id: "t-0001", message_ids: ["m1", "m2"] }, ctx(g));
+  const reqs = (planned as { requests: { method: string; path: string; query?: unknown; body?: unknown; expect?: unknown }[] }).requests;
+  expect(reqs).toEqual([
+    { method: "POST", path: `${gmail}/messages/batchModify`, body: { ids: ["m1", "m2"], addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] } },
+    { method: "GET", path: `${gmail}/messages/m1`, query: { format: "minimal" }, expect: { at: "/labelIds", omitted: "empty", includes: "TRASH", excludes: "INBOX", why: "Gmail did not move the thread to Trash" } },
+  ]);
+  const tool = verifyOf("gmail_trash");
+  const args = { thread_id: "t-0001", message_ids: ["m1", "m2"], mode: "trash" };
+  expect(await checkPlan(connection(), { tool, plan: plan(planned as never), args, allowHttp: true })).toBeUndefined();
+  const extraQuery = { requests: reqs.map((r) => (r.method === "GET" ? { ...r, query: { format: "minimal", other: "x" } } : r)) };
+  expect(await checkPlan(connection(), { tool, plan: plan(extraQuery), args, allowHttp: true })).toContain("query parameter other is not one the tool may send");
+  const permanent = await gmailWrites.gmail_trash!.plan({ thread_id: "t-0001", message_ids: ["m1", "m2"], mode: "permanent" }, ctx(g));
+  expect(permanent).toEqual({ requests: [{ method: "POST", path: `${gmail}/messages/batchDelete`, body: { ids: ["m1", "m2"] } }] });
+  expect(await checkPlan(connection(), { tool, plan: plan(permanent as never), args: { ...args, mode: "permanent" }, allowHttp: true })).toBeUndefined();
+});
+
 /** The connection's declared verify for a tool, parsed from the real manifest. */
 function verifyOf(tool: string) {
   const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");

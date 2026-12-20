@@ -85,10 +85,10 @@ const PlanRequest = z.strictObject({
   // narrows nothing (the route's own list stands).
   permissions: z.array(z.string().regex(/^[a-z_]{1,40}$/)).min(1).max(5).optional(),
   // A read-back after the write: in the JSON answer, the list at `at` (or, with `each`, the lists at `each` in every item of the array at `at`)
-  // must hold `includes` somewhere. An answer that proves it did not (a list without it) fails the write with `why` (Gmail answers a label change
-  // 200 and may leave the thread as it was); an answer that proves nothing (not JSON, no such list) leaves the write unknown. `omitted: "empty"`: the
+  // must hold `includes` and, when `excludes` is given, must not hold it. An answer that proves it did not fails the write with `why` (Gmail answers
+  // a label change 200 and may leave the thread as it was); an answer that proves nothing (not JSON, no such list) leaves the write unknown. `omitted: "empty"`: the
   // vendor leaves an empty list out of an item, or of the answer without `each` (Gmail omits `labelIds` from a message with none), so one without it holds nothing.
-  expect: z.strictObject({ at: z.string(), each: z.string().optional(), omitted: z.literal("empty").optional(), includes: z.string().min(1), why: z.string().min(1).max(200) }).optional(),
+  expect: z.strictObject({ at: z.string(), each: z.string().optional(), omitted: z.literal("empty").optional(), includes: z.string().min(1), excludes: z.string().min(1).optional(), why: z.string().min(1).max(200) }).optional(),
 });
 export type PlanRequest = z.infer<typeof PlanRequest>;
 const Webpush = z.strictObject({

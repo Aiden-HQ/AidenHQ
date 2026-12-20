@@ -549,13 +549,14 @@ export function createExecutor(d: Deps): Executor {
         answer = text;
       }
       answers.push(answer);
-      // A read-back after the write: a list that does not hold what the write should have left proves the vendor answered success and
-      // changed nothing, so the write failed (never delivered) and may be asked again; an answer with no such list proves nothing,
-      // and the write stays unknown, as any trouble after a request left.
+      // A read-back after the write: a list that does not hold what the write should have left, or holds what it should have
+      // removed, proves the vendor answered success and changed nothing, so the write failed (never delivered) and may be asked
+      // again; an answer with no such list proves nothing, and the write stays unknown, as any trouble after a request left.
       if (req.expect) {
         const lists = readBack(answer, req.expect);
         if (lists === undefined) return { outcome: "unknown", why: redact(`the read-back after request ${i} did not answer as expected: ${req.expect.why}`), sent };
-        if (!lists.some((l) => l.includes(req.expect?.includes))) return failed(redact(req.expect.why));
+        const { includes, excludes, why } = req.expect;
+        if (!lists.some((l) => l.includes(includes)) || (excludes !== undefined && lists.some((l) => l.includes(excludes)))) return failed(redact(why));
       }
     }
     // A tool that declares `keep` stores only those fields of the answer (an app's new secrets are never recorded).

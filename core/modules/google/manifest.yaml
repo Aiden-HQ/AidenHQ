@@ -368,6 +368,7 @@ connections:
         visibility: workspace
         none: changes labels or folders only; it sends no message
         verify:
+          # The write, then a read of one moved message's labels for trash mode (it must hold TRASH and no INBOX).
           routes:
           - "POST /gmail/v1/users/me/messages/batchModify"
           - route: "POST /gmail/v1/users/me/messages/batchDelete"
@@ -375,10 +376,15 @@ connections:
               arg: mode
               in:
                 - permanent
+          - "GET /gmail/v1/users/me/messages/[^/]+"
           format: json
+          only:
+            query:
+              - format
           recipient:
             arg: message_ids
             at: /ids
+            route: "POST /gmail/v1/users/me/messages/batch(?:Modify|Delete)"
           allowed:
             /addLabelIds:
               - TRASH
