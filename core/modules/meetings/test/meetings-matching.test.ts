@@ -630,6 +630,14 @@ test("later series occurrences reusing this file or an ambiguous elapsed occurre
   const [mReused] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", events: reused } }]);
   expect(mReused).toMatchObject({ status: "unmatched" });
   expect(mReused?.event_id).toBeUndefined();
+
+  const otherReuse = [
+    weekly("2026-01-13", "doc-weekly-0113"),
+    { id: "evt-other-reuse", series_id: "other-series", title: "Other meeting", start: "2026-01-21T10:00:00Z", end: "2026-01-21T11:00:00Z", attendees: [], attached: "doc-late-reuse" },
+  ].map(cal);
+  const [mOtherReuse] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", events: otherReuse } }]);
+  expect(mOtherReuse).toMatchObject({ status: "unmatched" });
+  expect(mOtherReuse?.event_id).toBeUndefined();
   expect(await store(h, `select note, note_hash, rev from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([before]);
   expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([]);
 }, 90_000);
@@ -679,6 +687,16 @@ test("a changed title date does not carry a late Gemini notes revision", async (
   expect(m2?.event_id).toBeUndefined();
 }, 90_000);
 
+test("a same-date title naming a different time does not carry", async () => {
+  h = await fresh();
+  const meeting = cal(weekly("2026-01-06", "doc-late-time"));
+  await firstRevision(h, "doc-late-time", meeting);
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-time" } }]);
+  const [m2] = await run(h, [{ tool: "meeting_match", args: { source_id: String(v2?.source_id), calendar_status: "ok", events: [] } }]);
+  expect(m2).toMatchObject({ status: "unmatched" });
+  expect(m2?.event_id).toBeUndefined();
+}, 90_000);
+
 test("a title date in a different local timezone from the meeting does not carry", async () => {
   h = await fresh();
   await saveSetting(h, "timezone", "Asia/Dubai");
@@ -718,6 +736,23 @@ test("prior revisions linked to different meetings do not auto-carry a late revi
   expect(m3).toMatchObject({ status: "unmatched" });
   expect(m3?.event_id).toBeUndefined();
   expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v3Id}'`)).toEqual([]);
+}, 90_000);
+
+test("a rescheduled offered occurrence invalidates a late Gemini notes carry and re-scores", async () => {
+  h = await fresh();
+  const meeting = cal(weekly("2026-01-06", "doc-late-reschedule"));
+  await firstRevision(h, "doc-late-reschedule", meeting);
+  const [before] = await store(h, `select note, note_hash, rev from mod_meetings.meetings where id = '${meeting.id}'`);
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-reschedule" } }]);
+  const v2Id = String(v2?.source_id);
+  const [carried] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", events: [meeting] } }]);
+  expect(carried).toMatchObject({ status: "matched", event_id: meeting.id });
+  const moved = cal({ ...weekly("2026-01-07", "doc-late-reschedule"), id: meeting.id });
+  const [invalidated] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", events: [moved] } }]);
+  expect(invalidated).toMatchObject({ status: "unmatched" });
+  expect(invalidated?.event_id).toBeUndefined();
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([]);
+  expect(await store(h, `select note, note_hash, rev from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([before]);
 }, 90_000);
 
 test("an initially carried late Gemini notes match is invalidated when later reuse evidence is offered", async () => {

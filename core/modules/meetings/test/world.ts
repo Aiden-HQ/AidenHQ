@@ -53,6 +53,14 @@ const LATE_DOCS: Record<string, ReturnType<typeof lateDoc>[]> = {
     lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
     lateDoc("Weekly sync - 2026-01-07 09:55 PST - Notes by Gemini", "2026-02-10T09:00:00.000Z", "Weekly sync notes, new title date: the rollout plan is approved."),
   ],
+  "doc-late-time": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc("Weekly sync - 2026-01-06 14:00 PST - Notes by Gemini", "2026-02-10T09:00:00.000Z", "Weekly sync notes, new title time: the rollout plan is approved."),
+  ],
+  "doc-late-reschedule": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, rescheduled: the rollout plan is approved."),
+  ],
   "doc-late-tz": [
     lateDoc(ALL_HANDS, "2026-12-14T22:40:00.000Z", "All Hands notes: the team agreed the launch plan."),
     lateDoc(ALL_HANDS, "2026-12-18T10:00:00.000Z", "All Hands notes, later: the team agreed the launch plan."),
@@ -60,7 +68,7 @@ const LATE_DOCS: Record<string, ReturnType<typeof lateDoc>[]> = {
   "doc-late-diff": [
     lateDoc(ALL_HANDS, "2026-12-14T17:10:00.000Z", "All Hands notes: the team agreed the launch plan."),
     lateDoc("All Hands - 2026/12/21 08:28 MST - Notes by Gemini", "2026-12-21T17:10:00.000Z", "All Hands notes, next week: the team agreed the launch plan."),
-    lateDoc(ALL_HANDS, "2026-12-28T10:00:00.000Z", "All Hands notes, third revision: the team agreed the launch plan."),
+    lateDoc("All Hands - 2026/12/21 08:28 MST - Notes by Gemini", "2026-12-28T10:00:00.000Z", "All Hands notes, third revision: the team agreed the launch plan."),
   ],
   "doc-late-invalidate": [
     lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
