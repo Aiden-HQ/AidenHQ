@@ -92,6 +92,11 @@ export async function reportEpisode(w: W, e: Episode, digest?: TaskId): Promise<
   }
   const told = TOLD[e.kind === "idle" ? "idle" : "parked"];
   const route = await requesterOf(w, e.task, told.purpose);
+  // An install spend-limit failure is paged on its own; the generic parked-failure notice would duplicate it for the owner.
+  if (e.kind === "parked" && e.reason === "spend_limit" && route.kind === "owner") {
+    await recordEffect(w, episodeKey(e.item), e.task, { to: "owner" });
+    return false;
+  }
   // An idle item with no asking agent is the settler's: one open digest holds every such item, so a mass pass files one task.
   if (route.kind === "settler" && e.kind === "idle") {
     const line = digestLine(at.number, at.title);
