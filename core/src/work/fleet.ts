@@ -343,17 +343,6 @@ function fitPage(text: string, from: number, arg: string, set: (s: string) => vo
   }
   set(page(text, from, best < 0 ? least : best, arg));
 }
-function fitHandbook(out: AgentReview, handbook: string, from: number, over: () => boolean) {
-  fitPage(handbook, from, "from", (s) => {
-    out.handbook = s;
-  }, over);
-}
-function fitRules(out: AgentReview, rules: string, from: number, over: () => boolean) {
-  fitPage(rules, from, "rules_from", (s) => {
-    out.rules = s;
-  }, over);
-}
-
 const RUNS_SHOWN = 20;
 const TRACES = 4;
 const ReviewCursor = z.object({
@@ -631,8 +620,8 @@ export async function agentReview(
   while (over() && out.runs.length > KEEP_RUNS) cutRun();
   while (over() && out.traces.length > KEEP_TRACES) cutTrace();
   if (over()) {
-    fitHandbook(out, a.handbook, from, over);
-    fitRules(out, rules, rulesFrom, over);
+    fitPage(a.handbook, from, "from", (s) => { out.handbook = s; }, over);
+    fitPage(rules, rulesFrom, "rules_from", (s) => { out.rules = s; }, over);
     if (over()) {
       const signals = { tail_calls: out.tool_signals.tail_calls.length, find_misses: out.tool_signals.find_misses.length };
       const spendDays = out.spend.days.length;
@@ -675,7 +664,8 @@ export async function agentReview(
         out.name = value;
       }, over);
     }
-    fitHandbook(out, a.handbook, from, over);
+    fitPage(a.handbook, from, "from", (s) => { out.handbook = s; }, over);
+    fitPage(rules, rulesFrom, "rules_from", (s) => { out.rules = s; }, over);
   }
   while (over() && out.runs.length > 1) cutRun();
   while (over() && out.traces.length > 1) cutTrace();
@@ -714,8 +704,8 @@ export async function agentReview(
       }
     }
   }
-  fitHandbook(out, a.handbook, from, over);
-  fitRules(out, rules, rulesFrom, over);
+  fitPage(a.handbook, from, "from", (s) => { out.handbook = s; }, over);
+  fitPage(rules, rulesFrom, "rules_from", (s) => { out.rules = s; }, over);
   if (!reviewFits(out)) throw new Error("agent review exceeds the reply cap");
   syncCursor();
   return out;

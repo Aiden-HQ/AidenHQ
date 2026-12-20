@@ -163,8 +163,8 @@ const unwired: Executor = { execute: async () => ({ outcome: "failed", error: "n
 const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "no reviewer is wired in this build" });
 
 // The instance repository's agent rules (`agents/<key>.md` at its default-branch head): each plain blob whose name is an
-// agent key, strict UTF-8, trimmed. Undefined when there is no reachable instance repository or the read fails, so stored
-// rules stay as they are; an empty map means the repository has no agents/ rules.
+// agent key, strict UTF-8 (trimmed when seeded). Undefined when there is no reachable instance repository or the read
+// fails, so stored rules stay as they are; an empty map means the repository has no agents/ rules.
 async function readInstanceRules(
   git: GitCache,
   reachable: (repo: string) => Promise<boolean>,
@@ -189,8 +189,7 @@ async function readInstanceRules(
       if (!key || !AGENT_KEY.test(key)) continue;
       if (e.mode !== "100644" && e.mode !== "100755") continue;
       if (!e.bytes) throw new Error(`agents/ is over the ${READ_MAX}-byte read bound`);
-      const text = decoder.decode(e.bytes).trim();
-      if (text) rules[key] = text;
+      rules[key] = decoder.decode(e.bytes);
     }
     return { agentRules: rules };
   } catch (err) {
