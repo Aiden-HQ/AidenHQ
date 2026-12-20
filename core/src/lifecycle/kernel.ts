@@ -7,7 +7,7 @@ import { search } from "../search/index.ts";
 import { WorkspaceId, log as kernelLog, refuse } from "../kinds/index.ts";
 import { zoneOr } from "../schedule/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
-import { adapterClient, detectSandbox, settleUnsplitCaches, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, settleUnsplitCaches, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type ModuleHost, type Registry, type Signin } from "../modhost/index.ts";
 import { providerReadiness } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, keyCheck, launcherClaudeBox, PROVIDER_CONNECTIONS, providerSignin, type ProviderId } from "../models/index.ts";
 import { telemetryConsent, type SettingsView } from "../settings/index.ts";
@@ -363,7 +363,7 @@ export async function runKernel(env: Env): Promise<void> {
         // The running module host probes a candidate sign-in before the owner is paged; read when a pass runs, after startCore returns.
         get signinCheck() {
           const signin = startedCore?.modules?.signin;
-          return signin ? (connection: string) => signin.check(connection) : undefined;
+          return signin ? (connection: string, o?: Parameters<Signin["check"]>[1]) => signin.check(connection, o) : undefined;
         },
       });
       return problems.revalidateNotice;
