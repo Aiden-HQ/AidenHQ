@@ -405,7 +405,7 @@ export function statusLine(d: Decision | { kind: "adopted"; stopLabel: string } 
       if (d.code === "reapprove") return statusLine({ kind: "reapprove" });
       const w = waitOf(d.code);
       if (!w.hold) return undefined;
-      return `${HELD}${d.why}. ${w.cap ? "A person lifts it, or a new hand-off (the `ship` label or `/ship`) resumes it." : d.code === "intent_unverified" ? "A person checks the merge; a new hand-off (the `ship` label or `/ship`) or a verified new commit resumes it." : "A new commit or a new hand-off (the `ship` label or `/ship`) resumes it."}`;
+      return `${HELD}${d.why}. ${w.cap ? "A person lifts it, or a new hand-off (the `ship` label or `/ship`) resumes it." : d.code === "intent_unverified" ? "A person checks the merge, or a new hand-off (the `ship` label or `/ship`) resumes it." : "A new commit or a new hand-off (the `ship` label or `/ship`) resumes it."}`;
     }
     // The hand-off is acknowledged once (`adopted`); a later fix round has nothing of its own to say, so the last status stands.
     case "fix":

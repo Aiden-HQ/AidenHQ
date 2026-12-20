@@ -417,7 +417,7 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   const late = w && w.bound !== null && waiting && Number(stored.rows[0]?.age) > w.bound ? { kind: "late" as const, owner: w.owner, why: waiting.why, head: f.head } : undefined;
   if (decided.kind === "wait" && w?.hold && r.told !== `${f.head}:${decided.code}`) {
     await q("update adoptions set told = $3 where repo = $1 and number = $2", [repo, n, `${f.head}:${decided.code}`]);
-    const resumes = w.cap ? "A person lifts it, or a new hand-off resumes it." : decided.code === "fork_handoff" ? "It needs a new hand-off." : decided.code === "intent_unverified" ? "A person checks the merge; a new hand-off or a verified new commit resumes it." : "Push a new commit to it to resume.";
+    const resumes = w.cap ? "A person lifts it, or a new hand-off resumes it." : decided.code === "fork_handoff" ? "It needs a new hand-off." : decided.code === "intent_unverified" ? "A person checks the merge, or a new hand-off resumes it." : "Push a new commit to it to resume.";
     if (r.task && !w.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${decided.why}. ${resumes}` });
     else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
   }
