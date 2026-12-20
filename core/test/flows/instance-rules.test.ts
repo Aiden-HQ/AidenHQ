@@ -35,7 +35,7 @@ const pin = (root: string, name: string, agents: { key: string; name: string; ha
 };
 
 // A local bare instance repository as the local code host serves it (`<dir>/<name>.git` on main).
-const localInstanceRepo = (localDir: string, files: Record<string, string>) => {
+const localInstanceRepo = (localDir: string, files: Record<string, string | Buffer>) => {
   const work = mkdtempSync(join(tmpdir(), "ahq-instance-work-"));
   cleanups.push(() => rmSync(work, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH ?? "", HOME: localDir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x.test" };
@@ -63,6 +63,7 @@ test("a module load seeds rules from the instance and from a local pin's own rul
     { key: "off-bot", name: "Off Bot", handbook: "Official handbook." },
     { key: "cap-bot", name: "Cap Bot", handbook: "Cap handbook." },
     { key: "unruled-bot", name: "Unruled Bot", handbook: "Unruled handbook." },
+    { key: "constructor", name: "Constructor Bot", handbook: "Constructor handbook." },
   ]);
   const pinOne = pin(scratch, "pin-mod", [{ key: "pin-bot", name: "Pin Bot", handbook: "Pin handbook." }], { "pin-bot": "Pin rules for pin-bot.\n" });
   const pinBare = pin(scratch, "bare-mod", [{ key: "bare-bot", name: "Bare Bot", handbook: "Bare handbook." }]);
@@ -84,6 +85,7 @@ test("a module load seeds rules from the instance and from a local pin's own rul
   const rows = Object.fromEntries((await x.q("select id, key, handbook, rules from core.agents order by key")).map((r) => [String(r.key), r]));
   expect(rows["off-bot"]).toMatchObject({ handbook: "Official handbook.", rules: seed });
   expect(rows["unruled-bot"]).toMatchObject({ handbook: "Unruled handbook.", rules: null });
+  expect(rows["constructor"]).toMatchObject({ handbook: "Constructor handbook.", rules: null });
   expect(rows["pin-bot"]).toMatchObject({ handbook: "Pin handbook.", rules: "Pin rules for pin-bot." });
   expect(rows["bare-bot"]).toMatchObject({ handbook: "Bare handbook.", rules: null });
   expect(String(rows["cap-bot"]?.rules).length).toBe(20_000);
@@ -105,6 +107,23 @@ test("a module load seeds rules from the instance and from a local pin's own rul
   expect(await x.host.publish(x.host.registry.modules.get("official-mod")!)).toEqual({ ok: true });
   expect(await saved()).toMatchObject({ rules: trimmed, overridden: true, seeded: seed });
 
+  // A team member copies its template's live rules, as it copies its handbook.
+  const subject = { kind: "setting" as const, key: "teams" };
+  const [cur] = await x.core.settings.read(x.ws, [subject]);
+  const teams = await x.core.settings.ownerSave(
+    x.ws,
+    x.ownerId,
+    [{ subject, value: { alpha: { template: "official-mod.off-bot", members: { "member-bot": { name: "Member Bot" } } } }, base: cur?.rev ?? 0 }],
+    "board",
+  );
+  expect(teams).toMatchObject({ revision: expect.any(String) });
+  expect((await x.q("select module, template, handbook, rules from core.agents where key = 'member-bot'"))[0]).toEqual({
+    module: "official-mod",
+    template: "off-bot",
+    handbook: "Official handbook.",
+    rules: trimmed,
+  });
+
   // No instance rules were read on this start: stored rules stay untouched rather than being seeded null.
   const again = await x.restart();
   cleanups.push(() => again.close());
@@ -116,12 +135,16 @@ test("a module agent's compiled prompt carries repo instance rules under stored 
   cleanups.push(() => rmSync(scratch, { recursive: true, force: true }));
   const official = join(scratch, "official");
   const handbook = "# Mod A\n\nKeep the records accurate.";
-  writeModule(join(official, "mod-a"), "mod-a", [{ key: "mod-a-bot", name: "Mod A Bot", handbook }]);
+  writeModule(join(official, "mod-a"), "mod-a", [
+    { key: "mod-a-bot", name: "Mod A Bot", handbook },
+    { key: "bad-bot", name: "Bad Bot", handbook: "Bad handbook." },
+  ]);
   const seed = "Rule one.\nRule two.\nRule three.\nRule four.";
   const trimmed = "Rule one.\nRule two.\nRule three.";
   const localDir = join(scratch, "local");
   localInstanceRepo(localDir, {
     "agents/mod-a-bot.md": `  ${seed}\n`,
+    "agents/bad-bot.md": Buffer.from([0xff, 0xfe]),
     "agents/not_a_key.md": "An underscore key is no agent key.",
     "agents/nested/x.md": "A nested file is no rule.",
     "agents/nested/unrelated.txt": "x".repeat(3_300_000),
@@ -136,7 +159,10 @@ test("a module agent's compiled prompt carries repo instance rules under stored 
   });
   cleanups.push(() => w.close());
   const bot = AgentId.parse(String((await w.q("select id from core.agents where key = 'mod-a-bot'"))[0]?.id));
-  expect(await w.q("select handbook, rules from core.agents where id = $1", [bot])).toEqual([{ handbook, rules: seed }]);
+  expect(await w.q("select key, handbook, rules from core.agents order by key")).toEqual([
+    { key: "bad-bot", handbook: "Bad handbook.", rules: null },
+    { key: "mod-a-bot", handbook, rules: seed },
+  ]);
 
   const run = async (agent: AgentId, key: string, extra?: { tool: string; args: unknown }) => {
     const turn = extra ? calls(fnCall(key, `core__${extra.tool}`, JSON.stringify(extra.args))) : calls(fnCall(key, "core__task_get", "{}"));

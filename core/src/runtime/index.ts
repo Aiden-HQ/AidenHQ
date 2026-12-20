@@ -169,7 +169,7 @@ async function readInstanceRules(
   git: GitCache,
   reachable: (repo: string) => Promise<boolean>,
   repo: string | undefined,
-): Promise<{ agentRules: Record<string, string> } | undefined> {
+): Promise<{ agentRules: Record<string, string | undefined> } | undefined> {
   if (!repo) {
     log("warn", "runtime", "no instance repository is set: stored agent rules are kept");
     return undefined;
@@ -184,14 +184,18 @@ async function readInstanceRules(
     const entries = await git.tree(repo, head, "agents", 0);
     if (!entries) return { agentRules: {} };
     const decoder = new TextDecoder("utf-8", { fatal: true });
-    const rules: Record<string, string> = {};
+    const rules: Record<string, string | undefined> = Object.create(null);
     for (const e of entries) {
       const key = e.path.endsWith(".md") ? e.path.slice(0, -3) : "";
       if (!key || !AGENT_KEY.test(key)) continue;
       if (e.mode !== "100644" && e.mode !== "100755") continue;
-      const bytes = await git.blob(repo, head, `agents/${e.path}`, READ_MAX);
-      if (bytes === "absent") continue;
-      rules[key] = decoder.decode(bytes);
+      try {
+        const bytes = await git.blob(repo, head, `agents/${e.path}`, READ_MAX);
+        rules[key] = bytes === "absent" ? undefined : decoder.decode(bytes);
+      } catch (err) {
+        rules[key] = undefined;
+        log("error", "runtime", `agent ${key}'s instance rule file in ${repo} could not be read: its stored rule is kept`, err);
+      }
     }
     return { agentRules: rules };
   } catch (err) {

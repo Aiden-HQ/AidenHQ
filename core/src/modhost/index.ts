@@ -119,8 +119,8 @@ export type ModuleHostOpts = {
     pair?: AdapterPairing;
   };
   // The instance's own rules per agent key (its `agents/<key>.md`): the seed for `core.agents.rules`; absent leaves existing
-  // rules untouched, `{}` seeds null for every key.
-  instance?: { agentRules: Record<string, string> };
+  // rules untouched, `{}` seeds null for every key, and a key mapped to undefined keeps its stored rule.
+  instance?: { agentRules: Record<string, string | undefined> };
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
   // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.
   pins?: { root: string; fetch: FetchOpts; instance?: InstanceAt };

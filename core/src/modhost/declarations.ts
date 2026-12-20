@@ -28,8 +28,9 @@ export type Seed = (tx: Tx, ws: WorkspaceId, subject: Subject, value: unknown) =
 export type DeclOpts = {
   seed: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`): absent leaves stored rules alone (the read failed or
-  // no instance repository exists); present with no entry for a key seeds null.
-  instance?: { agentRules: Record<string, string> };
+  // no instance repository exists); present: an absent key seeds null, and a key mapped to undefined could not be read
+  // and keeps its stored rule.
+  instance?: { agentRules: Record<string, string | undefined> };
   // The install's time zone, for routines that name none or `${settings.timezone}`.
   timezone: string;
   now(): Date;
@@ -168,7 +169,11 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       if (existsSync(file) && !lstatSync(file).isFile()) refuse(`agent ${key}'s rules file in its pin is not a plain file`);
       rules = seededRules(existsSync(file) ? readFileSync(file, "utf8") : undefined, `agent ${key}'s instance rules in its pin`);
     } else if (o.instance !== undefined) {
-      rules = seededRules(o.instance.agentRules[key], `agent ${key}'s instance rules`);
+      if (!Object.hasOwn(o.instance.agentRules, key)) rules = null;
+      else {
+        const raw = o.instance.agentRules[key];
+        if (raw !== undefined) rules = seededRules(raw, `agent ${key}'s instance rules`);
+      }
     }
     const up = await tx.query(
       `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description) values ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -930,6 +935,7 @@ const TeamTemplate = z.object({
   description: z.string(),
   title: z.string(),
   handbook: z.string(),
+  rules: z.string().nullable(),
   models: z.unknown(),
   max_parallel: z.coerce.number(),
   enabled: z.boolean(),
@@ -942,7 +948,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
   const listed = new Map<string, string[]>();
   for (const team of Object.values(teams)) {
     const [mod = "", key = ""] = team.template.split(".");
-    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
+    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, rules, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
     // The template's module isn't loaded: its members wait for its publish.
     if (!got) continue;
     const tpl = TeamTemplate.parse(got);
@@ -976,7 +982,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
         (own.model || own.reasoning_effort) && base
           ? { ...models, openrouter: { model: base.replace(/^openrouter\//, ""), effort: own.reasoning_effort ?? or?.effort ?? tpl.effort ?? "high" } }
           : models;
-      for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["max_parallel", own.max_parallel ?? tpl.max_parallel], ["title", own.title?.trim() ?? tpl.title], ["description", own.description?.trim() ?? tpl.description]] as const)
+      for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["rules", tpl.rules], ["max_parallel", own.max_parallel ?? tpl.max_parallel], ["title", own.title?.trim() ?? tpl.title], ["description", own.description?.trim() ?? tpl.description]] as const)
         await seed(tx, ws, { kind: "agent", agent: id, field }, value);
       await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to]);
       for (const g of grants) await seed(tx, ws, { kind: "grant", agent: id, connection: g.connection }, g.tools);
