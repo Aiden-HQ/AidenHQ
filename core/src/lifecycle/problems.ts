@@ -172,13 +172,32 @@ function settingErrors(errors: DeclError[], tiers: Map<string, Tier>): Problem[]
 }
 
 /** A connection connected when the last release last looked (`before`, the baseline) and not connected now. */
-async function brokenConnections(q: Q, ws: WorkspaceId, before: string[]): Promise<Problem[]> {
+async function brokenConnections(q: Q, ws: WorkspaceId, before: string[], check?: Signin["check"]): Promise<Problem[]> {
   const rows = await q(
     `select c.name, c.status, m.tier, c.module, exists (select 1 from core.added_connections a where a.workspace_id = c.workspace_id and a.name = c.name) as added from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
       where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and not c.optional and m.enabled and m.state = 'loaded' and c.name = any($2) order by c.name`,
     [ws, before],
   );
-  return group(rows.map((r) => {
+  const kept: typeof rows = [];
+  for (const r of rows) {
+    const name = String(r.name);
+    let status = String(r.status);
+    if (check) {
+      let live: SigninCheck;
+      try {
+        live = await check(name);
+      } catch (err) {
+        log("error", "upgrade check", `checking ${name}'s connection failed`, err);
+        continue;
+      }
+      if (live.ok || live.outage || live.waiting) continue;
+      const current = (await q("select status from core.connections where workspace_id = $1 and name = $2", [ws, name]))[0];
+      if (current?.status !== "problem" && current?.status !== "needs_connect") continue;
+      status = String(current.status);
+    }
+    kept.push({ ...r, status });
+  }
+  return group(kept.map((r) => {
     const official = r.tier === "official";
     const name = official ? String(r.name) : String(r.tier);
     return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it`, tel: { check: "connection", module: official ? String(r.module) : "kernel", subject: official && r.added !== true ? name : "local", run_end: null }, connection: String(r.name) };
@@ -252,12 +271,12 @@ function compose(p: Problem, o: { release: string; product: string; modules: str
 }
 
 /** Everything the check sees now. */
-async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; before: string[]; declErrors: DeclError[] }): Promise<Problem[]> {
+async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; before: string[]; declErrors: DeclError[]; signinCheck?: Signin["check"] | undefined }): Promise<Problem[]> {
   const q: Q = async (sql, params) => (await store.pool.query(sql, params)).rows;
   const tiers = new Map((await q("select name, tier from core.modules where workspace_id = $1", [ws])).map((r) => [String(r.name), Tiers.parse(r.tier)]));
   // A connection is judged once the release has run half an hour: one still starting (an adapter being placed) is not broken.
   const settled = o.now.getTime() - o.opened.getTime() >= SETTLE_MS;
-  const live = [...(await refusedModules(q, ws)), ...settingErrors(o.declErrors, tiers), ...(settled ? await brokenConnections(q, ws, o.before) : []), ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))];
+  const live = [...(await refusedModules(q, ws)), ...settingErrors(o.declErrors, tiers), ...(settled ? await brokenConnections(q, ws, o.before, o.signinCheck) : []), ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))];
   return live;
 }
 
@@ -280,7 +299,7 @@ type ProblemDeps = {
   now(): Date;
   /** Module settings the catalog left out (settings `catalogErrors`). */
   declErrors?(): DeclError[];
-  /** A live check of a sign-in before paging it; absent without a module host, where the stored row stands. */
+  /** A live check of a connection before recording it or paging about its sign-in; absent without a module host, where the stored row stands. */
   signinCheck?: Signin["check"] | undefined;
 };
 
@@ -327,7 +346,7 @@ export function upgradeProblems(d: ProblemDeps) {
     // last pass saw broken gets the one confirmation pass it was owed.
     const late = now.getTime() - opened.getTime() > DAY_MS;
     if (late && !seenConnections.size) return tell(release, now);
-    const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [] });
+    const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck });
     const broken = found.filter((p) => p.tel.check === "connection");
     const connections = new Set(broken.flatMap((p) => p.connections ?? []));
     const confirmed = found.flatMap((p) => {
@@ -507,7 +526,7 @@ export function upgradeProblems(d: ProblemDeps) {
   async function liveFingerprints(scope: string, now: Date): Promise<Set<string> | undefined> {
     const current = await inputs(scope);
     if (!current) return undefined;
-    return new Set((await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [] })).map((p) => p.fingerprint));
+    return new Set((await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck })).map((p) => p.fingerprint));
   }
   async function observe<T extends { scope?: unknown; position?: unknown; fingerprint?: unknown; body?: unknown; filing_digest?: unknown; retry_seen?: unknown; filed?: unknown }>(rows: T[], now: Date) {
     const refs = rows.flatMap((row) => {
@@ -607,7 +626,7 @@ export function upgradeProblems(d: ProblemDeps) {
     const current = await inputs(release);
     if (!current || !fingerprints.length) return undefined;
     const now = d.now();
-    const live = new Map((await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [] })).map((p) => [p.fingerprint, p]));
+    const live = new Map((await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck })).map((p) => [p.fingerprint, p]));
     const wanted = [...new Set(fingerprints)].filter((f) => live.has(f));
     if (!wanted.length) return undefined;
     const rows = await q(

@@ -871,6 +871,116 @@ test("a connection problem seen by two passes in a row is recorded once", async 
   expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
 }, 30_000);
 
+// A wake can leave a stored problem row behind while the sign-in still works. The upgrade check probes it live first, so
+// signin.check restores the row and neither pass records an upgrade problem.
+test("a stale connection problem is probed live, restored when healthy, and never recorded", async () => {
+  const g = await githubWorld({ kernelCredentials: true });
+  close = g.close;
+  const h = g.h;
+  await h.host.credentials.put("github", "default", {
+    access_token: "token-gh",
+    refresh_token: "refresh-gh",
+    client_id: "client-test",
+    token_endpoint: `${g.vendor.url}/token`,
+    expires_at: Date.now() + 3_600_000,
+  });
+  g.vendor.state.answer = (r) => (r.path === "/user" ? { status: 200, body: { login: "owner" } } : { status: 200, body: {} });
+  const owner: Q = async (sql, p = []) => (await h.db.owner.pool.query(sql, p)).rows;
+  await owner("update events.log set at = now() - interval '2 hours' where kind = 'connection.status' and body->>'connection' = 'github'");
+  await opened(owner);
+  for (const status of ["problem", "needs_connect"]) {
+    await owner("update core.connections set status = $2, problem = $3 where workspace_id = $1 and name = 'github'", [h.ws, status, status === "problem" ? "the vendor check failed" : null]);
+    let now = new Date();
+    const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now, signinCheck: h.host.signin.check });
+    await check.run(RELEASE, PRODUCT);
+    expect((await h.q("select status from core.connections where workspace_id = $1 and name = 'github'", [h.ws]))[0]).toMatchObject({ status: "connected" });
+    now = new Date(now.getTime() + 11 * MIN);
+    await check.run(RELEASE, PRODUCT);
+    expect((await h.q("select status from core.connections where workspace_id = $1 and name = 'github'", [h.ws]))[0]).toMatchObject({ status: "connected" });
+    expect(await h.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+    expect(await h.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(0);
+  }
+}, 60_000);
+
+// A live check is evidence, but not every non-ok answer is a break: outages, reconnecting adapters and probe errors skip
+// this pass, and a row that heals while the probe runs is no longer broken when the row is re-read.
+test("a connection problem is skipped when its live check is an outage, waiting, error, or already healed", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  await owner("update events.log set at = now() - interval '2 hours' where source_id = 'chat:x'");
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, 'chat', 'chat', '{}', 'problem', 'the vendor check failed')", [w.ws]);
+  let mode: "outage" | "waiting" | "throw" | "healed" = "outage";
+  let calls = 0;
+  const live = async (): Promise<{ ok: true } | { ok: false; problem: string; fix: string; outage?: true; waiting?: true }> => {
+    calls++;
+    if (mode === "throw") throw new Error("vendor check failed");
+    if (mode === "healed") {
+      await owner("update core.connections set status = 'connected', problem = null where workspace_id = $1 and name = 'chat'", [w.ws]);
+      return { ok: false, problem: "the check did not answer", fix: "retry" };
+    }
+    return mode === "outage"
+      ? { ok: false, problem: "vendor down", fix: "retry", outage: true }
+      : { ok: false, problem: "adapter reconnecting", fix: "wait", waiting: true };
+  };
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now, signinCheck: live });
+  for (const next of ["outage", "waiting", "throw"] as const) {
+    mode = next;
+    await check.run(RELEASE, PRODUCT);
+    expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+    now = new Date(now.getTime() + 11 * MIN);
+    await check.run(RELEASE, PRODUCT);
+    expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+    expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(0);
+    now = new Date(now.getTime() + 11 * MIN);
+  }
+  await owner("update core.connections set status = 'problem', problem = 'the vendor check failed' where workspace_id = $1 and name = 'chat'", [w.ws]);
+  mode = "healed";
+  await check.run(RELEASE, PRODUCT);
+  expect((await w.q("select status from core.connections where workspace_id = $1 and name = 'chat'", [w.ws]))[0]).toMatchObject({ status: "connected" });
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+  expect(calls).toBe(7);
+}, 30_000);
+
+// A live check that still refuses the sign-in is a real break: two consecutive passes record it once and stop there.
+test("a connection whose live check still fails is recorded once on the second pass", async () => {
+  const g = await githubWorld({ kernelCredentials: true });
+  close = g.close;
+  const h = g.h;
+  await h.host.credentials.put("github", "default", {
+    access_token: "token-gh",
+    refresh_token: "refresh-gh",
+    client_id: "client-test",
+    token_endpoint: `${g.vendor.url}/token`,
+    expires_at: Date.now() - 1,
+  });
+  g.vendor.state.answer = (r) => {
+    if (r.path === "/user") return { status: 401, body: { message: "Bad credentials" } };
+    if (r.path === "/token") return { status: 400, body: { error: "invalid_grant" } };
+    return { status: 200, body: {} };
+  };
+  const owner: Q = async (sql, p = []) => (await h.db.owner.pool.query(sql, p)).rows;
+  await owner("update events.log set at = now() - interval '2 hours' where kind = 'connection.status' and body->>'connection' = 'github'");
+  await opened(owner);
+  await owner("update core.connections set status = 'needs_connect', problem = null where workspace_id = $1 and name = 'github'", [h.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now, signinCheck: h.host.signin.check });
+  await check.run(RELEASE, PRODUCT);
+  expect(await h.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect((await h.q("select fingerprint from core.upgrade_problems")).map((r) => r.fingerprint)).toEqual(["product-bug:upgrade-connection-github"]);
+  expect(await h.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await h.q("select 1 from core.upgrade_problems")).toHaveLength(1);
+  expect(await h.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
+}, 60_000);
+
 // Local connections share one fingerprint; a break in a different one on the next pass is not that first break confirmed.
 test("a local connection is not confirmed by a different local connection's earlier break", async () => {
   const w = await world();
