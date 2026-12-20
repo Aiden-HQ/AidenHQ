@@ -642,6 +642,17 @@ test("later series occurrences reusing this file or an ambiguous elapsed occurre
   expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([]);
 }, 90_000);
 
+test("a later same-title meeting without a series ID still blocks the late carry when it has no notes", async () => {
+  h = await fresh();
+  const meeting = cal({ id: "evt-no-series-jan6", title: "Weekly sync", start: "2026-01-06T17:55:00Z", end: "2026-01-06T18:25:00Z", attendees: [], attached: "doc-late-no-series" });
+  await firstRevision(h, "doc-late-no-series", meeting);
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-no-series" } }]);
+  const later = cal({ id: "evt-no-series-jan20", title: "Weekly sync", start: "2026-01-20T17:55:00Z", end: "2026-01-20T18:25:00Z", attendees: [] });
+  const [m2] = await run(h, [{ tool: "meeting_match", args: { source_id: String(v2?.source_id), calendar_status: "ok", events: [later] } }]);
+  expect(m2).toMatchObject({ status: "unmatched" });
+  expect(m2?.event_id).toBeUndefined();
+}, 90_000);
+
 test("an offered event fitting the edit time stops the late carry and re-scores, while all-day and cancelled events are ignored", async () => {
   h = await fresh();
   const fitMeeting = cal(weekly("2026-01-06", "doc-late-fit"));
@@ -753,6 +764,25 @@ test("a rescheduled offered occurrence invalidates a late Gemini notes carry and
   expect(invalidated?.event_id).toBeUndefined();
   expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([]);
   expect(await store(h, `select note, note_hash, rev from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([before]);
+}, 90_000);
+
+test("a cancelled offered occurrence cannot carry or keep a late Gemini notes match", async () => {
+  h = await fresh();
+  const meeting = cal(weekly("2026-01-06", "doc-late-cancelled"));
+  await firstRevision(h, "doc-late-cancelled", meeting);
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-cancelled" } }]);
+  const v2Id = String(v2?.source_id);
+  const cancelled = { ...meeting, status: "cancelled" };
+  const [first, carried, invalidated] = await run(h, [
+    { tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", events: [cancelled] } },
+    { tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", events: [] } },
+    { tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", events: [cancelled] } },
+  ]);
+  expect(first).toMatchObject({ status: "unmatched" });
+  expect(carried).toMatchObject({ status: "matched", event_id: meeting.id });
+  expect(invalidated).toMatchObject({ status: "unmatched" });
+  expect(invalidated?.event_id).toBeUndefined();
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([]);
 }, 90_000);
 
 test("an initially carried late Gemini notes match is invalidated when later reuse evidence is offered", async () => {

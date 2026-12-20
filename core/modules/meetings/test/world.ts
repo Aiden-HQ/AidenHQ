@@ -61,6 +61,14 @@ const LATE_DOCS: Record<string, ReturnType<typeof lateDoc>[]> = {
     lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
     lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, rescheduled: the rollout plan is approved."),
   ],
+  "doc-late-no-series": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, no series: the rollout plan is approved."),
+  ],
+  "doc-late-cancelled": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, cancelled occurrence: the rollout plan is approved."),
+  ],
   "doc-late-tz": [
     lateDoc(ALL_HANDS, "2026-12-14T22:40:00.000Z", "All Hands notes: the team agreed the launch plan."),
     lateDoc(ALL_HANDS, "2026-12-18T10:00:00.000Z", "All Hands notes, later: the team agreed the launch plan."),

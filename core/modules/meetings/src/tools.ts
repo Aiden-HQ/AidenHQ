@@ -91,10 +91,11 @@ async function saveHints(q: Query, s: Source, timezone: string): Promise<Source>
   return fresh;
 }
 
-type OccurrenceFit = { id?: string; start: string; end: string; attachments?: CalendarEvent["attachments"]; series_id?: string };
+type OccurrenceFit = { id?: string; title?: string; start: string; end: string; attachments?: CalendarEvent["attachments"]; series_id?: string };
 
 const occurrenceOf = (start: string, end: string, e?: CalendarEvent): OccurrenceFit => ({
   ...(e?.id ? { id: e.id } : {}),
+  ...(e?.title ? { title: e.title } : {}),
   start,
   end,
   ...(e?.attachments ? { attachments: e.attachments } : {}),
@@ -192,13 +193,15 @@ function ownNotesFlags(events: CalendarEvent[], ownFileId: string): boolean[] {
 }
 
 /** Whether a later offered occurrence of the meeting's series shows this file was reused. */
-function laterSeriesReusesFile(o: { fileId: string; meetingId?: string; seriesId: string | undefined; events: CalendarEvent[]; meetingStartMs: number; editMs: number }): boolean {
+function laterSeriesReusesFile(o: { fileId: string; meetingId?: string; meetingTitle?: string | undefined; seriesId: string | undefined; events: CalendarEvent[]; meetingStartMs: number; editMs: number }): boolean {
   const later = o.events.filter((e) => e.id !== o.meetingId && !e.all_day && e.status !== "cancelled" && Date.parse(e.start) > o.meetingStartMs);
   if (later.some((e) => attachmentReusesFile(e, o.fileId))) return true;
-  if (o.seriesId === undefined) return false;
-  const laterSeries = later.filter((e) => e.series_id === o.seriesId);
-  const own = ownNotesFlags(laterSeries, o.fileId);
-  return laterSeries.some((e, i) => own[i] !== true && Date.parse(e.start) <= o.editMs);
+  const title = o.meetingTitle?.trim().toLowerCase();
+  const sameMeeting = (e: CalendarEvent) =>
+    (o.seriesId !== undefined && e.series_id === o.seriesId) || (title !== undefined && title !== "" && e.title.trim().toLowerCase() === title);
+  const laterSame = later.filter(sameMeeting);
+  const own = ownNotesFlags(laterSame, o.fileId);
+  return laterSame.some((e, i) => own[i] !== true && Date.parse(e.start) <= o.editMs);
 }
 
 function beyondCarryLag(s: Source, m: OccurrenceFit): boolean {
@@ -220,15 +223,16 @@ function lateSeriesCarryFits(s: Source, m: OccurrenceFit, cfg: MatchConfig, even
   const editMs = Date.parse(s.modified_at);
   if (events === undefined) return true;
   if (events.some((e) => e.id !== m.id && !e.all_day && e.status !== "cancelled" && fitsWindow(editMs, Date.parse(e.start), Date.parse(e.end)))) return false;
-  return !laterSeriesReusesFile({ fileId: s.file_id, ...(m.id ? { meetingId: m.id } : {}), seriesId: m.series_id, events, meetingStartMs: startMs, editMs });
+  return !laterSeriesReusesFile({ fileId: s.file_id, ...(m.id ? { meetingId: m.id } : {}), meetingTitle: m.title, seriesId: m.series_id, events, meetingStartMs: startMs, editMs });
 }
 
 /** The earlier meeting's occurrence as the offered calendar now shows it, or as the stored meeting has it. */
-function offeredOccurrence(prior: PriorMeeting, events: CalendarEvent[]): OccurrenceFit {
+function offeredOccurrence(prior: PriorMeeting, events: CalendarEvent[]): OccurrenceFit | undefined {
   const e = events.find((x) => x.id === prior.id);
-  if (!e) return { id: prior.id, start: prior.start, end: prior.end, ...(prior.series_id ? { series_id: prior.series_id } : {}) };
+  if (!e) return { id: prior.id, title: prior.title, start: prior.start, end: prior.end, ...(prior.series_id ? { series_id: prior.series_id } : {}) };
+  if (e.all_day || e.status === "cancelled") return undefined;
   const series_id = e.series_id ?? prior.series_id;
-  return { id: prior.id, start: e.start, end: e.end, ...(series_id ? { series_id } : {}) };
+  return { id: prior.id, title: prior.title, start: e.start, end: e.end, ...(series_id ? { series_id } : {}) };
 }
 
 /** The occurrence a stored decision chose, from its stored candidate or its linked meeting. */
@@ -236,7 +240,7 @@ function storedOccurrence(d: Decision, m: Meeting | undefined): OccurrenceFit | 
   if (d.event_id === undefined) return undefined;
   const c = d.candidates.find((x) => x.event_id === d.event_id);
   if (c) return occurrenceOf(c.start, c.end, c.event);
-  return m && m.id === d.event_id ? { id: m.id, start: m.start_at, end: m.end_at, ...(m.series_id ? { series_id: m.series_id } : {}) } : undefined;
+  return m && m.id === d.event_id ? { id: m.id, title: m.title, start: m.start_at, end: m.end_at, ...(m.series_id ? { series_id: m.series_id } : {}) } : undefined;
 }
 
 /** Whether a stored decision's occurrence still fits this revision's own evidence and, when offered, the calendar event. */
@@ -248,7 +252,7 @@ async function decisionFits(q: Query, s: Source, d: Decision, o: { cfg: MatchCon
     const prior = links[0];
     if (prior?.id === d.event_id) {
       const occurrence = o.offered ? offeredOccurrence(prior, o.offered) : o.stored;
-      return lateSeriesCarryFits(s, occurrence, o.cfg, o.offered);
+      return occurrence !== undefined && lateSeriesCarryFits(s, occurrence, o.cfg, o.offered);
     }
   }
   if (o.stored && !occurrenceFitsSource(s, o.stored, o.cfg, true)) return false;
@@ -529,7 +533,7 @@ async function carried(q: Query, s: Source, cfg: MatchConfig, calendar: { status
   if (edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS) return { meeting: prior, late: false };
   if (calendar.status !== "ok" || links.length > 1) return undefined;
   const occurrence = offeredOccurrence(prior, calendar.events);
-  return lateSeriesCarryFits(s, occurrence, cfg, calendar.events) ? { meeting: prior, late: true } : undefined;
+  return occurrence !== undefined && lateSeriesCarryFits(s, occurrence, cfg, calendar.events) ? { meeting: prior, late: true } : undefined;
 }
 
 async function match(input: unknown, ctx: HostApi): Promise<Dict> {
