@@ -199,11 +199,11 @@ const emitEnd = (w: W, ref: AttemptRef, actor: Actor, o: Outcome) =>
  * A run that did not finish gives its item back: it parks (or, `resume`, runs again by itself), and a parked one is reported once
  * (`reportEpisode`; input already owed runs it again at once, and that run reports if it parks). Without `item` nothing is reported.
  */
-async function parkItem(w: W, ref: AttemptRef, o: { item: string | null | undefined; kind: "parked" | "refused"; why: string; by: Actor; recovery: Recovery; reply?: string }): Promise<{ parked: boolean; module: boolean }> {
+async function parkItem(w: W, ref: AttemptRef, o: { item: string | null | undefined; kind: "parked" | "refused"; why: string; code?: RunEndCode; by: Actor; recovery: Recovery; reply?: string }): Promise<{ parked: boolean; module: boolean }> {
   const after = await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery: o.recovery });
   const parked = after.failedRev !== null;
   if (!parked || !o.item) return { parked, module: false };
-  const module = await reportEpisode(w, { task: ref.task, agent: ref.agent, item: o.item, kind: o.kind, from: "run", by: o.by, reason: o.why, ran: ref.authority, ...(o.reply ? { reply: o.reply } : {}) });
+  const module = await reportEpisode(w, { task: ref.task, agent: ref.agent, item: o.item, kind: o.kind, from: "run", by: o.by, reason: o.why, ...(o.code ? { code: o.code } : {}), ran: ref.authority, ...(o.reply ? { reply: o.reply } : {}) });
   return { parked, module };
 }
 
@@ -407,7 +407,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: own("finish:note").key, item: i.item });
             const answer = out.reply || out.note;
             if (unfinished) {
-              await parkItem(w, ref, { item: i.item, kind: "parked", why: unfinished.why, by: actor, recovery: recoveryOf(unfinished), ...(answer ? { reply: answer } : {}) });
+              await parkItem(w, ref, { item: i.item, kind: "parked", why: unfinished.why, code: unfinished.code, by: actor, recovery: recoveryOf(unfinished), ...(answer ? { reply: answer } : {}) });
               if (unfinished.code === "spend_limit") await pageSpendLimit(w.tx, w.ws, { task: i.task, agent: i.agent, attempt: ref.attempt });
             } else {
               const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });

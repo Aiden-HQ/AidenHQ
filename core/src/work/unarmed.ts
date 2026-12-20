@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, Authority, OPEN_TASK, TaskId, WorkspaceId, type Actor, log } from "../kinds/index.ts";
+import { AgentId, Authority, OPEN_TASK, TaskId, WorkspaceId, type Actor, type RunEndCode, log } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import { workspaces, type Store, type Tx, lockNumbering } from "../store/index.ts";
 import { episodeKey, unarmedSql } from "./unarmed-sql.ts";
@@ -50,9 +50,10 @@ const TOLD = {
 /**
  * An item's episode: `idle` (its run finished with nothing armed), `parked` (its run failed and waits for input or a Retry) or
  * `refused`. `from`: the run's end (`run`, a parked or refused item) or the check after commit (`check`). `ran`: the authority the
- * ending run held (by default the task's filing and its newest attempt's). `reply`: the failed run's own answer.
+ * ending run held (by default the task's filing and its newest attempt's). `code`: the ended run's outcome code where the caller
+ * knows it. `reply`: the failed run's own answer.
  */
-export type Episode = { task: TaskId; agent: AgentId; item: string; kind: UnarmedWhy; from: "run" | "check"; by: Actor; reason?: string; reply?: string; ran?: Authority };
+export type Episode = { task: TaskId; agent: AgentId; item: string; kind: UnarmedWhy; from: "run" | "check"; by: Actor; reason?: string; code?: RunEndCode; reply?: string; ran?: Authority };
 
 /**
  * The one report of an episode, under the item's episode key (callers hold the numbering lock: it may file the settler's task). A
@@ -92,8 +93,8 @@ export async function reportEpisode(w: W, e: Episode, digest?: TaskId): Promise<
   }
   const told = TOLD[e.kind === "idle" ? "idle" : "parked"];
   const route = await requesterOf(w, e.task, told.purpose);
-  // An install spend-limit failure is paged on its own; the generic parked-failure notice would duplicate it for the owner.
-  if (e.kind === "parked" && e.reason === "spend_limit" && route.kind === "owner") {
+  // A spend-limit outcome is paged on its own; the generic parked-failure notice would duplicate it for the owner.
+  if (e.kind === "parked" && e.code === "spend_limit" && route.kind === "owner") {
     await recordEffect(w, episodeKey(e.item), e.task, { to: "owner" });
     return false;
   }

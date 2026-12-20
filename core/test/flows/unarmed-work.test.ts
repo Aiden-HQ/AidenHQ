@@ -108,6 +108,23 @@ test("the same item failed through both paths (a run that did not finish, then a
   expect(await heard(f.parent, f.ptask)).toHaveLength(1);
 }, 30_000);
 
+test("a failure whose message is spend_limit still notifies the owner; only a real spend-limit outcome is suppressed", async () => {
+  w = await world({ attempts: 1 });
+  const a = await w.agent("a");
+  const other = await w.agent("other");
+  w.bodies.set(a, async () => {
+    throw new Error("spend_limit");
+  });
+  // Filed by an agent with no live parent, so the parked failure routes to the owner.
+  const task = await w.tx((x) => createTask(x, { title: "Misleading failure", assignee: { agent: a }, by: as(other), authority: "owner" }));
+  await w.settled(task);
+  expect(await w.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "spend_limit", code: "error" }]);
+  const told = await w.events("notice.owner");
+  expect(told).toHaveLength(1);
+  expect(told[0]?.task_id).toBe(task);
+  expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("a's run failed: spend_limit");
+}, 30_000);
+
 test("a standing task (a self-filed log) whose newest run is done is not unarmed; an ordinary self-filed task still is", async () => {
   w = await world();
   const a = await w.agent("a");
