@@ -840,13 +840,20 @@ test("code.apply retires dead top-level agents rules as one reviewed deletions-o
   await sh(join(r.dir, "clone"), "git", "push", "-q", join(r.remotes, "instance.git"), `${seeded}:refs/heads/main`);
   expect(await main()).toBe(seeded);
 
-  // A key with an agent row is not dead.
+  // An enabled agent row claims its key and keeps the rule.
   await r.l.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'retired-a', 'Retired A', 'm')", [r.l.ws]);
   await r.upload("a/in-use", { repo: instance, from: seeded, files: {}, delete: ["agents/retired-a.md"] });
   // The instance repo still changes only through apply.
   expect((await r.publish("a/in-use", { repo: instance })).text).toContain("instance-repo");
   expect(await refusedWith(await apply("a/in-use"))).toContain("agent_in_use");
-  await r.l.q("delete from core.agents where workspace_id = $1 and key = 'retired-a'", [r.l.ws]);
+  // A module-owned row claims its key even while disabled.
+  await r.l.q("update core.agents set enabled = false, module = 'keeper' where workspace_id = $1 and key = 'retired-a'", [r.l.ws]);
+  expect(await refusedWith(await apply("a/in-use"))).toContain("agent_in_use");
+  // A team member's row claims its key even while disabled.
+  await r.l.q("update core.agents set module = null, template = 'keeper.worker' where workspace_id = $1 and key = 'retired-a'", [r.l.ws]);
+  expect(await refusedWith(await apply("a/in-use"))).toContain("agent_in_use");
+  // A plain disabled legacy row (module and template null) does not claim its key.
+  await r.l.q("update core.agents set enabled = false, module = null, template = null where workspace_id = $1 and key = 'retired-a'", [r.l.ws]);
   // A local module's declaration keeps its agent's rule.
   await r.upload("a/declared", { repo: instance, from: seeded, files: {}, delete: ["agents/declared-c.md"] });
   expect(await refusedWith(await apply("a/declared"))).toContain("agent_declared");
@@ -862,7 +869,7 @@ test("code.apply retires dead top-level agents rules as one reviewed deletions-o
   expect(await refusedWith(await apply("a/edit"))).toContain("not_a_deletion");
   expect(await main()).toBe(seeded);
 
-  // Both dead rules land as one commit on the main, after the AI reviewer read the removals whole.
+  // Both dead rules land as one commit on the main despite the disabled legacy row, after the AI reviewer read the removals whole.
   const head = await r.upload("a/retire", { repo: instance, from: seeded, files: {}, delete: ["agents/retired-a.md", "agents/retired-b.md"] });
   const out = await apply("a/retire");
   expect(out.isError).toBe(false);
