@@ -143,6 +143,7 @@ function group(items: { key: string; module: string; title: string; check: strin
 }
 
 type Q = (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
+type ProblemSet = { problems: Problem[]; unsettled: Set<string> };
 
 /**
  * Enabled official modules refused at load: their code is the product's, so the error is filed. An official name a local or
@@ -172,15 +173,17 @@ function settingErrors(errors: DeclError[], tiers: Map<string, Tier>): Problem[]
 }
 
 /** A connection connected when the last release last looked (`before`, the baseline) and not connected now. */
-async function brokenConnections(q: Q, ws: WorkspaceId, before: string[], check?: Signin["check"]): Promise<Problem[]> {
+async function brokenConnections(q: Q, ws: WorkspaceId, before: string[], check?: Signin["check"]): Promise<ProblemSet> {
   const rows = await q(
     `select c.name, c.status, m.tier, c.module, exists (select 1 from core.added_connections a where a.workspace_id = c.workspace_id and a.name = c.name) as added from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
       where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and not c.optional and m.enabled and m.state = 'loaded' and c.name = any($2) order by c.name`,
     [ws, before],
   );
   const kept: typeof rows = [];
+  const unsettled = new Set<string>();
   for (const r of rows) {
     const name = String(r.name);
+    const key = fp("connection", r.tier === "official" ? name : String(r.tier));
     let status = String(r.status);
     if (check) {
       let live: SigninCheck;
@@ -188,20 +191,28 @@ async function brokenConnections(q: Q, ws: WorkspaceId, before: string[], check?
         live = await check(name);
       } catch (err) {
         log("error", "upgrade check", `checking ${name}'s connection failed`, err);
+        unsettled.add(key);
         continue;
       }
-      if (live.ok || live.outage || live.waiting) continue;
+      if (live.ok) continue;
+      if (live.outage || live.waiting) {
+        unsettled.add(key);
+        continue;
+      }
       const current = (await q("select status from core.connections where workspace_id = $1 and name = $2", [ws, name]))[0];
       if (current?.status !== "problem" && current?.status !== "needs_connect") continue;
       status = String(current.status);
     }
     kept.push({ ...r, status });
   }
-  return group(kept.map((r) => {
-    const official = r.tier === "official";
-    const name = official ? String(r.name) : String(r.tier);
-    return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it`, tel: { check: "connection", module: official ? String(r.module) : "kernel", subject: official && r.added !== true ? name : "local", run_end: null }, connection: String(r.name) };
-  }));
+  return {
+    problems: group(kept.map((r) => {
+      const official = r.tier === "official";
+      const name = official ? String(r.name) : String(r.tier);
+      return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it`, tel: { check: "connection", module: official ? String(r.module) : "kernel", subject: official && r.added !== true ? name : "local", run_end: null }, connection: String(r.name) };
+    })),
+    unsettled,
+  };
 }
 
 /** A schedule that should run (not paused, its agent on, its needed connections connected) whose next slot passed two hours ago. */
@@ -271,13 +282,16 @@ function compose(p: Problem, o: { release: string; product: string; modules: str
 }
 
 /** Everything the check sees now. */
-async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; before: string[]; declErrors: DeclError[]; signinCheck?: Signin["check"] | undefined }): Promise<Problem[]> {
+async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; before: string[]; declErrors: DeclError[]; signinCheck?: Signin["check"] | undefined }): Promise<ProblemSet> {
   const q: Q = async (sql, params) => (await store.pool.query(sql, params)).rows;
   const tiers = new Map((await q("select name, tier from core.modules where workspace_id = $1", [ws])).map((r) => [String(r.name), Tiers.parse(r.tier)]));
   // A connection is judged once the release has run half an hour: one still starting (an adapter being placed) is not broken.
   const settled = o.now.getTime() - o.opened.getTime() >= SETTLE_MS;
-  const live = [...(await refusedModules(q, ws)), ...settingErrors(o.declErrors, tiers), ...(settled ? await brokenConnections(q, ws, o.before, o.signinCheck) : []), ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))];
-  return live;
+  const connections: ProblemSet = settled ? await brokenConnections(q, ws, o.before, o.signinCheck) : { problems: [], unsettled: new Set<string>() };
+  return {
+    problems: [...(await refusedModules(q, ws)), ...settingErrors(o.declErrors, tiers), ...connections.problems, ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))],
+    unsettled: connections.unsettled,
+  };
 }
 
 /** A prefilled new-issue link for one problem, short enough to sit in a notice; it ends with the fingerprint the filer dedupes on. */
@@ -346,7 +360,7 @@ export function upgradeProblems(d: ProblemDeps) {
     // last pass saw broken gets the one confirmation pass it was owed.
     const late = now.getTime() - opened.getTime() > DAY_MS;
     if (late && !seenConnections.size) return tell(release, now);
-    const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck });
+    const { problems: found } = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck });
     const broken = found.filter((p) => p.tel.check === "connection");
     const connections = new Set(broken.flatMap((p) => p.connections ?? []));
     const confirmed = found.flatMap((p) => {
@@ -526,7 +540,8 @@ export function upgradeProblems(d: ProblemDeps) {
   async function liveFingerprints(scope: string, now: Date): Promise<Set<string> | undefined> {
     const current = await inputs(scope);
     if (!current) return undefined;
-    return new Set((await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck })).map((p) => p.fingerprint));
+    const collected = await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck });
+    return new Set([...collected.problems.map((p) => p.fingerprint), ...collected.unsettled]);
   }
   async function observe<T extends { scope?: unknown; position?: unknown; fingerprint?: unknown; body?: unknown; filing_digest?: unknown; retry_seen?: unknown; filed?: unknown }>(rows: T[], now: Date) {
     const refs = rows.flatMap((row) => {
@@ -626,8 +641,9 @@ export function upgradeProblems(d: ProblemDeps) {
     const current = await inputs(release);
     if (!current || !fingerprints.length) return undefined;
     const now = d.now();
-    const live = new Map((await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck })).map((p) => [p.fingerprint, p]));
-    const wanted = [...new Set(fingerprints)].filter((f) => live.has(f));
+    const collected = await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck });
+    const live = new Map(collected.problems.map((p) => [p.fingerprint, p]));
+    const wanted = [...new Set(fingerprints)].filter((f) => live.has(f) || collected.unsettled.has(f));
     if (!wanted.length) return undefined;
     const rows = await q(
       `select p.scope, p.fingerprint, p.body, p.at, p.position, p.retry_seen, p.filing_digest, p.filed from core.upgrade_problems p

@@ -981,6 +981,52 @@ test("a connection whose live check still fails is recorded once on the second p
   expect(await h.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
 }, 60_000);
 
+// An outage, reconnecting adapter or probe error during revalidation is indeterminate, not proof a recorded problem cleared.
+test("an indeterminate live check keeps a recorded connection problem standing during revalidation", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  await owner("update events.log set at = now() - interval '2 hours' where source_id = 'chat:x'");
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, 'chat', 'chat', '{}', 'problem', 'the vendor check failed')", [w.ws]);
+  let mode: "stored" | "outage" | "waiting" | "throw" | "ok" = "stored";
+  const live = async (): Promise<{ ok: true } | { ok: false; problem: string; fix: string; outage?: true; waiting?: true }> => {
+    if (mode === "throw") throw new Error("vendor check failed");
+    if (mode === "outage") return { ok: false, problem: "vendor down", fix: "retry", outage: true };
+    if (mode === "waiting") return { ok: false, problem: "adapter reconnecting", fix: "wait", waiting: true };
+    return { ok: true };
+  };
+  let now = new Date();
+  const check = upgradeProblems({
+    store: w.core.store,
+    ws: w.ws,
+    owner: ownerNotice(w.core.store, w.ws, "info"),
+    repo: () => "Aiden-HQ/AidenHQ",
+    now: () => now,
+    get signinCheck() {
+      return mode === "stored" ? undefined : live;
+    },
+  });
+  await check.run(RELEASE, PRODUCT);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  const notice = (await w.q("select body->>'subject' as subject, body->>'text' as text from events.log where kind = 'notice.owner' and body->>'subject' like 'upgrade-problems:%' order by position desc limit 1"))[0];
+  if (!notice) throw new Error("the fallback notice was not recorded");
+  const held = { subject: String(notice.subject), source: "core:notice:upgrade-problems", text: String(notice.text) };
+  for (const next of ["outage", "waiting", "throw"] as const) {
+    mode = next;
+    const result = await check.revalidateNotice(held);
+    if (!result || "drop" in result) throw new Error(`the held notice was dropped on ${next}`);
+    expect(decodeURIComponent(result.text)).toContain("product-bug:upgrade-connection-chat");
+  }
+  mode = "ok";
+  expect(await check.revalidateNotice(held)).toEqual({ drop: true });
+}, 30_000);
+
 // Local connections share one fingerprint; a break in a different one on the next pass is not that first break confirmed.
 test("a local connection is not confirmed by a different local connection's earlier break", async () => {
   const w = await world();
