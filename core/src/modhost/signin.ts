@@ -47,8 +47,9 @@ export type Signin = {
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
   // A refusal after the state was found names its `connection`, so the tab can return to that connection's Connect with the reason.
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | (Refusal & { connection?: string })>;
-  // `outage`: the vendor's token endpoint is down; the grant is fine, so no reconnect is asked for.
-  check(connection: string): Promise<SigninCheck>;
+  // `outage`: the vendor's token endpoint is down; the grant is fine, so no reconnect is asked for. `selfOnly` writes this
+  // row alone (a problem recheck proves nothing about borrowers); `timeoutMs` bounds the probe and cuts it off at the deadline.
+  check(connection: string, o?: { selfOnly?: true; timeoutMs?: number }): Promise<SigninCheck>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
   // The device sign-in attempt on one account of a connection ("default" is its default account): an ended one stays readable for ENDED_KEPT_MS, so every dialog on that account sees it, then a later Test reads the connection itself.
   device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
@@ -233,6 +234,17 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   };
   const isAdapter = (connection: string) => d.registry.connection(connection)?.transport === "adapter";
   const setProblem = (connection: string, problem: string, observedAt: number) => d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "problem", problem, observedAt }));
+  // Whether anything here can prove a row healthy again: its probe, an MCP server's tool list, an adapter's pairing, or (for
+  // a problem that is not an outage) a sign-in's saved credential, as before. A worker with no probe, an unprobed route with
+  // no sign-in (the App-only github_approve), or a borrow has no such proof: reporting it connected would clear a problem the
+  // module raised (and, for a borrow, rows this check never observed). An outage of one heals on its next real call.
+  const provable = (name: string, outage: boolean): boolean => {
+    const conn = d.registry.connection(name);
+    if (!conn) return false;
+    const { decl: c, auth } = conn;
+    if (c.health || c.transport.kind === "mcp" || c.transport.kind === "adapter") return true;
+    return !outage && auth.kind !== "none" && auth.kind !== "credential";
+  };
 
   const startDevice = async (t: Target, account: string, groups?: string[]): Promise<StartResult | Refusal> => {
     const connection = t.decl.connection;
@@ -386,6 +398,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const probed = c.health ? await d.probe(connection, c.health.tool, c.health.args ?? {}, { ...bounds, probe: true }) : undefined;
     const pinged = c.health ? undefined : c.transport.kind === "mcp" && d.ping ? await d.ping(connection, bounds) : undefined;
     const answered = probed ? probed.kind === "ok" || (probed.kind === "failed" && probed.answered) : pinged === "ok";
+    // A bounded check cut off at its deadline has no answer: retry it rather than read the cut-off as the vendor's failure.
+    if (!answered && (o.bounds?.signal?.aborted === true || (o.bounds?.timeoutMs !== undefined && Date.now() - probeAt >= o.bounds.timeoutMs))) {
+      return { ok: false, problem: `${connection} did not answer within the check's deadline`, fix: RETRYING, waiting: true };
+    }
     if (!answered) {
       const { rows } = await d.store.pool.query("select status, problem, outage_since from core.connections where workspace_id = $1 and name = $2", [d.ws, connection]);
       const row = rows[0];
@@ -410,24 +426,23 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if (probed.kind !== "refused") await setProblem(connection, problem, probeAt);
         return { ok: false, problem, fix: "it is checked again by itself" };
       }
+      // A problem the module raised is not disproved here when this check has nothing that can prove the connection healthy.
+      if (row?.status === "problem" && !provable(connection, false)) {
+        return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not working`, fix: "its module clears this when it works again" };
+      }
     }
     await d.creds.setStatus(connection, "connected", undefined, { observedAt: probeAt, keepOutages: true, ...only });
     return { ok: true };
   };
+  // One check within `timeoutMs`: the probe gets the deadline and an abort at it.
+  const boundedCheck = (connection: string, timeoutMs: number, o: { selfOnly?: true } = {}): Promise<SigninCheck> => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    return checkConnection(connection, { ...(o.selfOnly ? { selfOnly: true } : {}), bounds: { timeoutMs, signal: ctrl.signal } }).finally(() => clearTimeout(timer));
+  };
 
   // Rechecks back off per connection while they keep failing: the minutes until the next, by how many failed in a row.
   const backoff = new Map<string, { step: number; next: number }>();
-  // Whether anything here can prove a row healthy again: its probe, an MCP server's tool list, an adapter's pairing, or (for
-  // a problem that is not an outage) a sign-in's saved credential, as before. A worker with no probe, an unprobed route with
-  // no sign-in (the App-only github_approve), or a borrow has no such proof: reporting it connected would clear a problem the
-  // module raised (and, for a borrow, rows this check never observed). An outage of one heals on its next real call.
-  const provable = (name: string, outage: boolean): boolean => {
-    const conn = d.registry.connection(name);
-    if (!conn) return false;
-    const { decl: c, auth } = conn;
-    if (c.health || c.transport.kind === "mcp" || c.transport.kind === "adapter") return true;
-    return !outage && auth.kind !== "none" && auth.kind !== "credential";
-  };
 
   return {
     async start(connection, o) {
@@ -596,7 +611,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return "kind" in a ? a : a.pair.cancel(connection);
     },
 
-    check: checkConnection,
+    check: (connection, o) => (o?.timeoutMs !== undefined ? boundedCheck(connection, o.timeoutMs, o) : checkConnection(connection, o?.selfOnly ? { selfOnly: true } : {})),
 
     async device(connection, account) {
       const now = Date.now();
@@ -759,10 +774,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       // A few at a time, each held to its own deadline: one vendor that hangs never holds up another's recovery.
       const queue = [...due];
       const one = async (name: string) => {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), RECHECK_MS);
         try {
-          const r = await checkConnection(name, { selfOnly: true, bounds: { timeoutMs: RECHECK_MS, signal: ctrl.signal } });
+          const r = await boundedCheck(name, RECHECK_MS, { selfOnly: true });
           if (r.ok) backoff.delete(name);
           else {
             const step = Math.min((backoff.get(name)?.step ?? -1) + 1, BACKOFF_MIN.length - 1);
@@ -770,8 +783,6 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           }
         } catch (err) {
           log("error", "modhost", `re-checking ${name}'s problem failed`, err);
-        } finally {
-          clearTimeout(timer);
         }
       };
       await Promise.all(Array.from({ length: Math.min(RECHECK_POOL, queue.length) }, async () => {

@@ -7,7 +7,7 @@ import { CAP_REFUSAL } from "../policy/index.ts";
 import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { needSubject, signinPageKey, signinSubjects } from "../work/index.ts";
-import { reservedNameClaim, type Signin } from "../modhost/index.ts";
+import { RECHECK_MS, reservedNameClaim, type Signin } from "../modhost/index.ts";
 import type { OwnerNotice } from "./review.ts";
 
 // The kernel's own check after an update (owner, 2026-12-09: "if they face these issues, their Aiden creates issues on our
@@ -34,6 +34,8 @@ const PASS_MS = 10 * 60_000;
 /** How long a recorded problem waits for its filer before the owner gets the link instead. */
 const FILE_WAIT_MS = 5 * 60_000;
 const SETTLE_MS = 30 * 60_000;
+/** The digest revalidates held notices under its cursor and notice locks, so its probes get a shorter deadline. */
+const REVALIDATE_PROBE_MS = 10_000;
 /** Failed or refused runs of one kind, in one module, since the release opened, that make a problem. */
 const RUN_FAILURES = 5;
 const LINES = 20;
@@ -173,42 +175,46 @@ function settingErrors(errors: DeclError[], tiers: Map<string, Tier>): Problem[]
 }
 
 /** A connection connected when the last release last looked (`before`, the baseline) and not connected now. */
-async function brokenConnections(q: Q, ws: WorkspaceId, before: string[], check?: Signin["check"]): Promise<ProblemSet> {
+async function brokenConnections(q: Q, ws: WorkspaceId, before: string[], o: { check?: Signin["check"]; only?: ReadonlySet<string>; timeoutMs?: number } = {}): Promise<ProblemSet> {
   const rows = await q(
     `select c.name, c.status, m.tier, c.module, exists (select 1 from core.added_connections a where a.workspace_id = c.workspace_id and a.name = c.name) as added from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
       where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and not c.optional and m.enabled and m.state = 'loaded' and c.name = any($2) order by c.name`,
     [ws, before],
   );
-  const kept: typeof rows = [];
   const unsettled = new Set<string>();
-  for (const r of rows) {
+  // Probes run together, each self-only and bounded, so one slow vendor or a lender's check never decides another row.
+  const checked = await Promise.all(rows.map(async (r): Promise<Record<string, unknown> | undefined> => {
+    const key = fp("connection", r.tier === "official" ? String(r.name) : String(r.tier));
+    if (o.only !== undefined && !o.only.has(key)) return undefined;
     const name = String(r.name);
-    const key = fp("connection", r.tier === "official" ? name : String(r.tier));
     let status = String(r.status);
-    if (check) {
-      let live: SigninCheck;
+    if (o.check) {
+      let live: SigninCheck | undefined;
       try {
-        live = await check(name);
+        live = await o.check(name, { selfOnly: true, timeoutMs: o.timeoutMs ?? RECHECK_MS });
       } catch (err) {
         log("error", "upgrade check", `checking ${name}'s connection failed`, err);
-        unsettled.add(key);
-        continue;
       }
+      if (!live) {
+        unsettled.add(key);
+        return undefined;
+      }
+      const current = (await q("select status from core.connections where workspace_id = $1 and name = $2", [ws, name]))[0];
+      const broken = current?.status === "problem" || current?.status === "needs_connect";
       if (live.ok) {
-        const current = (await q("select status from core.connections where workspace_id = $1 and name = $2", [ws, name]))[0];
-        if (current?.status === "problem" || current?.status === "needs_connect") unsettled.add(key);
-        continue;
+        if (broken) unsettled.add(key);
+        return undefined;
       }
       if (live.outage || live.waiting) {
         unsettled.add(key);
-        continue;
+        return undefined;
       }
-      const current = (await q("select status from core.connections where workspace_id = $1 and name = $2", [ws, name]))[0];
-      if (current?.status !== "problem" && current?.status !== "needs_connect") continue;
-      status = String(current.status);
+      if (!broken) return undefined;
+      status = String(current?.status);
     }
-    kept.push({ ...r, status });
-  }
+    return { ...r, status };
+  }));
+  const kept: typeof rows = checked.filter((r): r is Record<string, unknown> => r !== undefined);
   return {
     problems: group(kept.map((r) => {
       const official = r.tier === "official";
@@ -286,12 +292,18 @@ function compose(p: Problem, o: { release: string; product: string; modules: str
 }
 
 /** Everything the check sees now. */
-async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; before: string[]; declErrors: DeclError[]; signinCheck?: Signin["check"] | undefined }): Promise<ProblemSet> {
+async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; before: string[]; declErrors: DeclError[]; signinCheck?: Signin["check"] | undefined; only?: ReadonlySet<string> | undefined; timeoutMs?: number | undefined }): Promise<ProblemSet> {
   const q: Q = async (sql, params) => (await store.pool.query(sql, params)).rows;
   const tiers = new Map((await q("select name, tier from core.modules where workspace_id = $1", [ws])).map((r) => [String(r.name), Tiers.parse(r.tier)]));
   // A connection is judged once the release has run half an hour: one still starting (an adapter being placed) is not broken.
   const settled = o.now.getTime() - o.opened.getTime() >= SETTLE_MS;
-  const connections: ProblemSet = settled ? await brokenConnections(q, ws, o.before, o.signinCheck) : { problems: [], unsettled: new Set<string>() };
+  const connections: ProblemSet = settled
+    ? await brokenConnections(q, ws, o.before, {
+        ...(o.signinCheck ? { check: o.signinCheck } : {}),
+        ...(o.only !== undefined ? { only: o.only } : {}),
+        ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
+      })
+    : { problems: [], unsettled: new Set<string>() };
   return {
     problems: [...(await refusedModules(q, ws)), ...settingErrors(o.declErrors, tiers), ...connections.problems, ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))],
     unsettled: connections.unsettled,
@@ -541,10 +553,10 @@ export function upgradeProblems(d: ProblemDeps) {
   async function githubRunning(): Promise<boolean> {
     return (await q("select 1 from core.modules where workspace_id = $1 and name = 'github' and enabled and state = 'loaded' limit 1", [d.ws])).length === 1;
   }
-  async function liveFingerprints(scope: string, now: Date): Promise<Set<string> | undefined> {
+  async function liveFingerprints(scope: string, now: Date, only?: ReadonlySet<string>): Promise<Set<string> | undefined> {
     const current = await inputs(scope);
     if (!current) return undefined;
-    const collected = await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck });
+    const collected = await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck, ...(only !== undefined ? { only } : {}) });
     return new Set([...collected.problems.map((p) => p.fingerprint), ...collected.unsettled]);
   }
   async function observe<T extends { scope?: unknown; position?: unknown; fingerprint?: unknown; body?: unknown; filing_digest?: unknown; retry_seen?: unknown; filed?: unknown }>(rows: T[], now: Date) {
@@ -645,9 +657,10 @@ export function upgradeProblems(d: ProblemDeps) {
     const current = await inputs(release);
     if (!current || !fingerprints.length) return undefined;
     const now = d.now();
-    const collected = await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck });
+    const cover = new Set(fingerprints);
+    const collected = await collectProblems(d.store, d.ws, { ...current, now, declErrors: d.declErrors?.() ?? [], signinCheck: d.signinCheck, only: cover, timeoutMs: REVALIDATE_PROBE_MS });
     const live = new Map(collected.problems.map((p) => [p.fingerprint, p]));
-    const wanted = [...new Set(fingerprints)].filter((f) => live.has(f) || collected.unsettled.has(f));
+    const wanted = [...cover].filter((f) => live.has(f) || collected.unsettled.has(f));
     if (!wanted.length) return undefined;
     const rows = await q(
       `select p.scope, p.fingerprint, p.body, p.at, p.position, p.retry_seen, p.filing_digest, p.filed from core.upgrade_problems p
@@ -710,7 +723,7 @@ export function upgradeProblems(d: ProblemDeps) {
     const filed = evaluated.filter((row) => row.delivered).map((row) => String(row.fingerprint));
     if (filed.length) await d.store.pool.query("update core.upgrade_problems set told = true, filed = true where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, scope, filed]);
     const rechecked = pending.filter((row) => row.retry_seen === true || row.retry);
-    const live = rechecked.length ? await liveFingerprints(scope, now) : undefined;
+    const live = rechecked.length ? await liveFingerprints(scope, now, new Set(rechecked.map((row) => String(row.fingerprint)))) : undefined;
     if (rechecked.length && !live) return;
     const retired = live ? rechecked.filter((row) => !live.has(String(row.fingerprint))).map((row) => String(row.fingerprint)) : [];
     if (retired.length) await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, scope, retired]);

@@ -200,6 +200,10 @@ test("a problem no check can probe is left for its module", async () => {
   expect(await s.w.host.signin.recheckProblems()).toEqual([]);
   expect(await s.status("sgn-worker")).toMatchObject({ status: "problem", problem: "keeps hanging" });
   expect(await s.status("sgn-open")).toMatchObject({ status: "problem", problem: "keeps hanging" });
+  for (const name of ["sgn-worker", "sgn-open"]) {
+    expect((await s.w.host.signin.check(name)).ok).toBe(false);
+    expect(await s.status(name)).toMatchObject({ status: "problem", problem: "keeps hanging" });
+  }
 });
 
 test("a refresh refused after a newer success does not sign the connection out", async () => {
