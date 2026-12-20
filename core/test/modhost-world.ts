@@ -61,7 +61,7 @@ export async function hostWorld(
       deviceWaitMs: () => 10,
       ...(o.sandbox ? { sandbox: o.sandbox } : {}),
       ...(o.net ? { net: o.net } : {}),
-      ...(o.instance ? { instance: o.instance } : {}),
+      ...(o.instance ? { instance: async () => o.instance } : {}),
       ...(o.board ? { board: o.board } : {}),
       ...(o.pins ? { pins: o.pins } : {}),
       ...(o.serviceUrl ? { serviceUrl: o.serviceUrl } : {}),

@@ -21,7 +21,7 @@ import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { readOrganisations, sharedApp, type OrgEntry } from "./organisations.ts";
 import { catalogue, type Facts } from "./suggest.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
-import { rezoneRoutines, uncoveredRequiredConnection, type Seed } from "./declarations.ts";
+import { rezoneRoutines, seedAgentRules, syncTeams, uncoveredRequiredConnection, type DeclOpts, type Seed } from "./declarations.ts";
 import { TIER } from "./module.ts";
 import { claimPass } from "./claims.ts";
 import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
@@ -47,7 +47,7 @@ export { moduleSecretName, pasteableSecrets, readModuleSecret } from "./module-s
 import { clearHangProblem, markHangProblem, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
-import { errText, log } from "../kinds/index.ts";
+import { AgentId, errText, log } from "../kinds/index.ts";
 
 export { adapterClient, adapterKeys, type AdapterAt } from "./adapter-client.ts";
 export { ADDED_MODULE } from "./module.ts";
@@ -118,9 +118,10 @@ export type ModuleHostOpts = {
     list?(connection: string, timeoutMs?: number): Promise<Listed[] | undefined>;
     pair?: AdapterPairing;
   };
-  // The instance's own rules per agent key (its `agents/<key>.md`): the seed for `core.agents.rules`; absent leaves existing
-  // rules untouched, `{}` seeds null for every key, and a key mapped to undefined keeps its stored rule.
-  instance?: { agentRules: Record<string, string | undefined> };
+  // The instance's own rules per agent key (its `agents/<key>.md`): the seed for `core.agents.rules`; undefined leaves
+  // existing rules untouched, `{}` seeds null for every key, and a key mapped to undefined keeps its stored rule. Read
+  // again for every publish pass and on an instance-repository change, never kept for the host's lifetime.
+  instance?: () => Promise<{ agentRules: Record<string, string | undefined> } | undefined>;
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
   // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.
   pins?: { root: string; fetch: FetchOpts; instance?: InstanceAt };
@@ -239,7 +240,23 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const db = modDb({ databaseUrl: o.databaseUrl, admin: o.admin, store, ws: o.ws, vault: o.vault });
   const apps = appsAccess({ store, admin: o.admin, ws: o.ws, vault: o.vault });
   // The install's timezone as saved now: routines that name none (or `${settings.timezone}`) run in it.
-  const decl = { seed: o.seed, ...(o.instance ? { instance: o.instance } : {}), timezone: await o.timezone(), now: o.now ?? (() => new Date()) };
+  // The instance's agent rules: read again for every declarations pass and when the instance repository changes or an
+  // agent's rules are reset, so a republish or a Reset never seeds from a snapshot taken at startup.
+  const readInstance = async (): Promise<DeclOpts["instance"]> => {
+    if (!o.instance) return undefined;
+    try {
+      return await o.instance();
+    } catch (err) {
+      log("error", "modhost", "the instance repository's agent rules could not be read: stored rules are kept", err);
+      return undefined;
+    }
+  };
+  const decl: DeclOpts = { seed: o.seed, timezone: await o.timezone(), now: o.now ?? (() => new Date()) };
+  const refreshInstance = async () => {
+    const next = await readInstance();
+    if (next === undefined) delete decl.instance;
+    else decl.instance = next;
+  };
   // A module's own setting only: as saved (`o.settings`), else its declared default.
   const settingOf = (m: LoadedModule, key: string): string | undefined => {
     const d = m.manifest.settings?.[key];
@@ -364,6 +381,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // publishes after it; the start settles and finishes all at once after its last pass.
   const publishPass = (mods: readonly LoadedModule[], o2: { rivals: ReadonlyMap<string, LoadedModule>; start?: { all: ReadonlyMap<string, LoadedModule> } }) => {
     const run = publishing.then(async () => {
+      await refreshInstance();
       const out = new Map<string, Published>();
       const pass = (name: string) => mods.find((m) => m.name === name)!;
       const runnable = mods.filter((m) => {
@@ -524,6 +542,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   let cursor = headBefore;
   // A list setting some module's grants follow changed and its reseed has not succeeded yet.
   let regrant = false;
+  // The instance repository changed, or a rules Reset needs its default read again: reseed loaded agents' rules from a
+  // fresh snapshot, kept until the pass succeeds.
+  let rulesAll = false;
+  const rulesReset = new Set<AgentId>();
   // A pin the load could not fetch (the network, or a setting the kernel had not read yet) is tried again by the first pass.
   const retry = new Set<string>(unfetched);
   let converging: Promise<unknown> = Promise.resolve();
@@ -540,12 +562,28 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           for (const r of (await store.pool.query("select name from core.modules where workspace_id = $1", [o.ws])).rows) names.add(String(r.name));
           // A followed setting may have changed in what was pruned: the grants are seeded again from the settings as they are.
           regrant = true;
+          rulesAll = true;
           if (page.prunedThrough > cursor) cursor = page.prunedThrough;
         }
         for (const e of page.rows) {
           const m = z.object({ module: z.string() }).safeParse(e.body);
           if (m.success) names.add(m.data.module);
-          if (e.kind === "settings.changed" && z.object({ subjects: z.array(z.string()) }).safeParse(e.body).data?.subjects.some((s) => followed.has(s))) regrant = true;
+          if (e.kind === "settings.changed") {
+            const body = z.object({ revision: z.string().optional(), subjects: z.array(z.string()) }).safeParse(e.body);
+            if (body.success) {
+              if (body.data.subjects.some((s) => followed.has(s))) regrant = true;
+              if (body.data.subjects.includes("setting:instance_repo")) rulesAll = true;
+              // A Reset saves null for the rules subject; a self_change saves text. Only a reset re-reads the default.
+              const revision = body.data.revision;
+              const reset = revision === undefined ? [] : body.data.subjects.filter((s) => /^agent:[^:]+:rules$/i.test(s));
+              if (revision !== undefined && reset.length) {
+                for (const r of (await store.pool.query("select subject_key from core.revision_changes where workspace_id = $1 and revision_id = $2 and subject_key = any($3) and after is null", [o.ws, revision, reset])).rows) {
+                  const id = AgentId.safeParse(String(r.subject_key).split(":")[1]);
+                  if (id.success) rulesReset.add(id.data);
+                }
+              }
+            }
+          }
           cursor = e.position;
         }
         if (page.rows.length < 500) break;
@@ -610,7 +648,30 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           log("error", "modhost", "the grants a list setting drives were not seeded; they are tried again", err);
         }
       }
-      return { changed, retry: retry.size > 0 || regrant };
+      // The instance repository changed, or an agent's rules were reset: read the rules snapshot again and reseed the
+      // loaded module agents from it, so the next republish or Reset uses the current default.
+      if (rulesAll || rulesReset.size) {
+        const run = publishing.then(async () => {
+          await refreshInstance();
+          await store.tx(async (tx) => {
+            await lockDeclarations(tx, o.ws);
+            const seed = { tx, ws: o.ws, instance: decl.instance, seed: decl.seed };
+            if (rulesAll) await seedAgentRules(registry.modules.values(), seed);
+            else for (const id of rulesReset) await seedAgentRules(registry.modules.values(), seed, id);
+            await syncTeams(tx, o.ws, decl.seed);
+          });
+        });
+        // ignore: the failure is logged and retried on the next pass
+        publishing = run.catch(() => undefined);
+        try {
+          await run;
+          rulesAll = false;
+          rulesReset.clear();
+        } catch (err) {
+          log("error", "modhost", "the instance agent rules were not seeded again; they are tried again", err);
+        }
+      }
+      return { changed, retry: retry.size > 0 || regrant || rulesAll || rulesReset.size > 0 };
     });
     converging = run.catch(() => undefined);
     return run;

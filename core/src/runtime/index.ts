@@ -293,13 +293,18 @@ export async function startCore(
   const mods = deps.modules;
   // The repos the owner listed to take agent work as his own GitHub sign-in (docs/design/github-identity.md), read live.
   const ownerRepos = () => (mods ? ownerRepoList(view.get(mods.ws, OWNER_REPOS_SETTING)) : []);
-  // The module host and the code tools share the git cache; instance agent rules are read before modules are admitted.
+  // The module host and the code tools share the git cache; the module host reads the instance repository's agent rules
+  // itself, at every declarations pass and when that repository changes, from the saved setting (or its default).
   const sb = deps.sandbox && kit ? { ...deps.sandbox, kit } : undefined;
   const git = sb ? sb.kit.gitCache(sb.dataDir, sb.codeHost) : undefined;
-  const instanceRepo = mods ? view.get(mods.ws, "instance_repo") : undefined;
   const instance =
     mods && sb && git
-      ? await readInstanceRules(git, (repo) => sb.codeHost.reachable(repo), typeof instanceRepo === "string" ? instanceRepo.trim() || undefined : undefined)
+      ? async () => {
+          const row = (await store.pool.query("select value from core.settings where workspace_id = $1 and key = 'instance_repo'", [mods.ws])).rows[0]?.value;
+          const raw: unknown = row ?? settings.catalog(mods.ws).decl("instance_repo")?.decl.default;
+          const repo = typeof raw === "string" ? raw.trim() || undefined : undefined;
+          return readInstanceRules(git, (name) => sb.codeHost.reachable(name), repo);
+        }
       : undefined;
   const host = mods
     ? await startModuleHost(store, {

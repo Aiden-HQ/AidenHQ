@@ -38,13 +38,31 @@ export type DeclOpts = {
 
 /** The cap `AGENT_SCHEMA.rules` holds (`settings/kinds.ts`); `seedDefault` writes without parsing, so it holds here too. */
 const RULES_MAX = 20_000;
-/** A module agent's rules from their source: trimmed, null when empty, capped at RULES_MAX. */
-function seededRules(raw: string | undefined, what: string): string | null {
+/** A module agent's rules from their source: trimmed, null when empty, capped at RULES_MAX; undefined when unreadable. */
+function seededRules(raw: string | undefined, what: string): string | null | undefined {
   const text = raw?.trim() ?? "";
   if (!text) return null;
+  // PostgreSQL's text and jsonb cannot hold NUL: treat the file as unreadable so its stored rule stays, not the module refused.
+  if (text.includes("\0")) {
+    log("error", "modhost", `${what} contain a NUL character, which cannot be stored: the stored rule is kept`);
+    return undefined;
+  }
   if (text.length <= RULES_MAX) return text;
   log("warn", "modhost", `${what} are ${text.length.toLocaleString("en-US")} characters: seeding the first ${RULES_MAX.toLocaleString("en-US")}`);
   return text.slice(0, RULES_MAX);
+}
+
+/** A declared module agent's rules: its pin's own `rules/<key>.md`, else the instance's `agents/<key>.md`; undefined keeps the stored rule. */
+function rulesFor(m: LoadedModule, key: string, instance: DeclOpts["instance"]): string | null | undefined {
+  if (m.pinnedRulesDir !== undefined) {
+    const file = join(m.pinnedRulesDir, `${key}.md`);
+    if (existsSync(file) && !lstatSync(file).isFile()) refuse(`agent ${key}'s rules file in its pin is not a plain file`);
+    return seededRules(existsSync(file) ? readFileSync(file, "utf8") : undefined, `agent ${key}'s instance rules in its pin`);
+  }
+  if (instance === undefined) return undefined;
+  if (!Object.hasOwn(instance.agentRules, key)) return null;
+  const raw = instance.agentRules[key];
+  return raw === undefined ? undefined : seededRules(raw, `agent ${key}'s instance rules`);
 }
 
 /** One load's transaction and every module of it by name, so a declaration may name another module's parts. */
@@ -163,18 +181,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   for (const [key, a] of agents) {
     for (const s of a.skills ?? []) if (!optional(s) && !skills.has(s)) refuse(`agent ${key} lists skill ${s}, which no loaded module has: add skills/${s.split(".")[1] ?? s}/SKILL.md to module ${s.split(".")[0] ?? "?"}, or drop it (write ${s}? to use it only while its module is loaded)`);
     const handbook = readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim();
-    let rules: string | null | undefined;
-    if (m.pinnedRulesDir !== undefined) {
-      const file = join(m.pinnedRulesDir, `${key}.md`);
-      if (existsSync(file) && !lstatSync(file).isFile()) refuse(`agent ${key}'s rules file in its pin is not a plain file`);
-      rules = seededRules(existsSync(file) ? readFileSync(file, "utf8") : undefined, `agent ${key}'s instance rules in its pin`);
-    } else if (o.instance !== undefined) {
-      if (!Object.hasOwn(o.instance.agentRules, key)) rules = null;
-      else {
-        const raw = o.instance.agentRules[key];
-        if (raw !== undefined) rules = seededRules(raw, `agent ${key}'s instance rules`);
-      }
-    }
+    const rules = rulesFor(m, key, o.instance);
     const up = await tx.query(
       `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description) values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills
@@ -249,6 +256,41 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await writeRoutines(c, m, o);
   await writeTicks(c, m, o);
   await refreshRecipes(c, m);
+}
+
+type AgentRulesSeed = { tx: Tx; ws: WorkspaceId; instance: DeclOpts["instance"]; seed: Seed };
+
+/** Reseeds loaded module agents' rules from their source (a pin's `rules/<key>.md` or the instance's `agents/<key>.md`), or one agent's after a Reset. */
+export async function seedAgentRules(modules: Iterable<LoadedModule>, o: AgentRulesSeed, only?: AgentId): Promise<void> {
+  const list = [...modules];
+  // A pin file that stopped being plain is refused at its module's own load; here it keeps that agent's stored rule.
+  const rulesOf = (m: LoadedModule, key: string): string | null | undefined => {
+    try {
+      return rulesFor(m, key, o.instance);
+    } catch (err) {
+      if (!(err instanceof Refused)) throw err;
+      log("error", "modhost", `agent ${key}'s rules in module ${m.name} could not be read: its stored rule is kept`, err);
+      return undefined;
+    }
+  };
+  if (only !== undefined) {
+    const got = (await o.tx.query("select key, module, template from core.agents where workspace_id = $1 and id = $2", [o.ws, only])).rows[0];
+    if (!got) return;
+    const row = z.object({ key: z.string(), module: z.string().nullable(), template: z.string().nullable() }).parse(got);
+    if (row.module === null || row.template !== null) return;
+    const m = list.find((x) => x.name === row.module);
+    const rules = m ? rulesOf(m, row.key) : undefined;
+    if (rules !== undefined) await o.seed(o.tx, o.ws, { kind: "agent", agent: only, field: "rules" }, rules);
+    return;
+  }
+  for (const m of list) {
+    for (const key of Object.keys(m.manifest.agents ?? {})) {
+      const rules = rulesOf(m, key);
+      if (rules === undefined) continue;
+      const row = (await o.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [o.ws, key, m.name])).rows[0];
+      if (row) await o.seed(o.tx, o.ws, { kind: "agent", agent: AgentId.parse(Row.parse(row).id), field: "rules" }, rules);
+    }
+  }
 }
 
 // ---- Routines ----
