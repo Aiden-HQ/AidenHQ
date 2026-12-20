@@ -803,6 +803,36 @@ test("a box's gateway spend refusal parks at spend_limit, not a harness failure,
   expect((await l.events("notice.owner")).length).toBe(1);
 }, 30_000);
 
+test("a parked spend-limit failure pages an owner-routed task once, while a parent still hears its child failed", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const other = await l.agent("other");
+  const steward = await l.agent("steward");
+  const spendLimit = { calls: 0, spendLimit: { message: "the install's spend limit would be exceeded by this model call" } };
+  const refused = { exit: "harness_failed", final: "", why: "unexpected status 402 Payment Required: {\"error\":{\"type\":\"spend_limit\"}}", harnessSession: null };
+  // An agent-filed task with no live parent routes its failure to the owner: the spend-limit page is the only alert.
+  const own = await l.task(agent, { title: "Over the limit", by: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) } });
+  const first = await box(l, own, 1);
+  await ends(l, first, refused, spendLimit);
+  await l.settled(own);
+  const told = await l.events("notice.owner");
+  expect(told).toHaveLength(1);
+  expect(told[0]?.task_id).toBe(own);
+  expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
+  const item = String((await l.q("select work_item from core.attempts where task_id = $1", [own]))[0]?.work_item);
+  expect(await l.q("select result from core.effects where kind = 'episode' and effect_key = $1", [`failed:${item}`])).toEqual([{ result: { to: "owner" } }]);
+  // A child under an open parent still tells its parent agent, not the owner.
+  const parent = await l.tx((t) => createTask(t, { title: "Fleet work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
+  const child = await l.tx((t) => createTask(t, { title: "Over the limit", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  const second = await box(l, child, 1);
+  await ends(l, second, refused, spendLimit);
+  await l.settled(child);
+  const toParent = await l.q("select body from core.inputs where agent_id = $1 and task_id = $2 and body->>'kind' = 'child.failed'", [steward, parent]);
+  expect(toParent).toHaveLength(1);
+  expect(z.object({ why: z.string() }).parse(toParent[0]?.body).why).toBe("spend_limit");
+  expect((await l.events("notice.owner")).length).toBe(1);
+}, 30_000);
+
 test("a launch refused at the task's cap fails the attempt with its item kept, so the task runs again once there is room", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");
