@@ -9,7 +9,7 @@ const MIN = 60_000;
 const settings = (over: Partial<Settings> = {}): Settings => ({ ...structuredClone(PRESETS.cautious), ...over });
 const book = (over: Partial<Book & { stopped: boolean }> = {}): Book & { stopped: boolean } => ({
   head: "h1", wakes: 0, rounds: 0, mergeAsked: null, mergeAsks: 0, refused: null, ciRounds: 0, asked: {}, updateBase: null, tries: {}, landed: {}, refusedAsk: {}, retargeted: false,
-  fixEnded: null, busy: null, carry: null, carryHead: null, intentBroken: null, threads: { before: [], here: null }, fork: false, needsHandoff: null, regen: null, headAgeMs: 0, stopped: false, ...over,
+  fixEnded: null, busy: null, carry: null, carryHead: null, intentBroken: null, intentUnverified: null, threads: { before: [], here: null }, fork: false, needsHandoff: null, regen: null, headAgeMs: 0, stopped: false, ...over,
 });
 const facts = (over: Partial<Facts> = {}): Facts => ({
   state: "open", head: "h1", headRef: "agent/1/x", title: "feat: a change", author: "zed", authorBot: false, draft: false, fork: false, headRepo: "acme/api", canModify: false, labels: [], task: null, published: false,
@@ -81,6 +81,7 @@ const ROWS: Row[] = [
   { name: "a conflict whose fix is not in the repo's fixes is not asked", s: settings({ fix: ["ci"] }), f: facts({ dirty: true }), is: { kind: "merge" } },
   { name: "a conflict hides red checks, and checks hide comments: one task with everything, in that order", f: facts({ dirty: true, checks: red("ci"), member_comments: 2 }), b: { asked: { rerun: 5 * MIN } }, is: fix(["conflicts", "ci", "review"]) },
   { name: "a conflict fix that undid the PR's change is asked again with what it undid", b: { intentBroken: "a.ts" }, is: fix(["intent"]) },
+  { name: "a conflict merge whose intent could not be checked holds the PR for a person", b: { intentUnverified: "the conflict merge could not be verified" }, is: wait("intent_unverified") },
   { name: "members' comments are a review fix", f: facts({ member_comments: 1 }), is: fix(["review"]) },
   { name: "code review's findings are a review fix", f: facts({ open_findings: 1 }), is: fix(["review"]) },
   { name: "an open thread no task was asked to answer is a review fix", f: facts({ threads: [thread(9)] }), is: fix(["review"]) },

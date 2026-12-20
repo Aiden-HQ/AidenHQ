@@ -45,6 +45,8 @@ export type Book = {
   carryHead: string | null;
   /** What a conflict fix's merge undid of the PR's own change at this head (files it deletes brought back, files it adds dropped). */
   intentBroken: string | null;
+  /** A conflict merge whose intent could not be checked at this head: the PR waits for a person to verify it. */
+  intentUnverified: string | null;
   /** The review threads (root comment ids) fix tasks of this hand-off were asked to answer: `before` at earlier heads (their push landed: Ship resolves them), `here` at this head (their task is still to push). */
   threads: { before: number[]; here: { ids: number[]; ended: boolean } | null };
   /** The PR's head is in a fork: no fix of the Engineer's can be pushed there. */
@@ -93,6 +95,7 @@ export const WAITS = {
   fix_settling: { owner: "engineer", bound: 3 * HOUR },
   fix_capped: { owner: "person", bound: null, recheck: HOUR },
   fix_backoff: { owner: "engineer", bound: 3 * HOUR },
+  intent_unverified: { owner: "person", bound: null, hold: true },
   updating: { owner: "github", bound: HOUR },
   update_refused: { owner: "person", bound: null, hold: true },
   carry_person: { owner: "person", bound: null },
@@ -252,6 +255,7 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
   // work.ts `onOutcome`) ends the wait.
   if (b.retargeted) return update("it must take the default branch in");
+  if (b.intentUnverified) return wait("intent_unverified", b.intentUnverified);
   const fixes = wantedAll(s, f, b);
   const fix = fixes[0];
   // A fix asked at this head that ended with nothing pushed is asked again, after a wait that doubles each time.

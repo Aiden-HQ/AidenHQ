@@ -131,6 +131,7 @@ test("pr_changes reports the merge-base, head and prior names, and compares base
   const w = g;
   const baseTip = "c".repeat(40), mergeBase = "d".repeat(40), head = "e".repeat(40), sinceHead = "1".repeat(40);
   let headCompare: "renamed" | "rebased" | "gone" = "renamed";
+  let baseCompare: "small" | "capped" = "small";
   w.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { base: { ref: "main" }, head: { sha: head } } };
@@ -140,10 +141,10 @@ test("pr_changes reports the merge-base, head and prior names, and compares base
       { filename: "src/index.ts", status: "modified" },
       { filename: "migrations/029_people_excluded.sql", status: "renamed", previous_filename: "migrations/028_people_excluded.sql" },
     ] };
-    if (p === `/repos/acme/api/compare/${mergeBase}...${baseTip}`) return { status: 200, body: { files: [
+    if (p === `/repos/acme/api/compare/${mergeBase}...${baseTip}`) return { status: 200, body: { files: baseCompare === "small" ? [
       { filename: "src/pages/setup.test.tsx", status: "modified" },
       { filename: "migrations/028_ask_auto_resolved.sql", status: "renamed", previous_filename: "migrations/028_old.sql" },
-    ] } };
+    ] : Array.from({ length: 300 }, (_, i) => ({ filename: `src/file-${i}.ts`, status: "modified" })) } };
     if (p === `/repos/acme/api/compare/${sinceHead}...${head}`) {
       if (headCompare === "gone") return { status: 404, body: { message: "Not Found" } };
       return headCompare === "renamed"
@@ -179,6 +180,11 @@ test("pr_changes reports the merge-base, head and prior names, and compares base
   expect(await w.call("pr_changes", { repo: "acme/api", number: 7, since_head: sinceHead })).toMatchObject({ kind: "ok", result: { head_renamed: null } });
   headCompare = "gone";
   expect(await w.call("pr_changes", { repo: "acme/api", number: 7, since_head: sinceHead })).toMatchObject({ kind: "ok", result: { head_renamed: null } });
+  // A base comparison that reaches GitHub's 300-file cap is marked incomplete rather than read as complete.
+  baseCompare = "capped";
+  const capped = z.object({ kind: z.literal("ok"), result: z.object({ base_cut: z.boolean(), base_changed: z.array(z.string()), cut: z.boolean() }).loose() }).parse(await w.call("pr_changes", { repo: "acme/api", number: 7, since_base: mergeBase }));
+  expect(capped.result).toMatchObject({ base_cut: true, cut: false });
+  expect(capped.result.base_changed).toHaveLength(300);
 }, 60_000);
 
 test("no `github: write` grant reaches repo_create or repo_settings: only a grant that names one does", () => {

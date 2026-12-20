@@ -74,16 +74,22 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   if (back) await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [back, repo, n]);
   // A fix whose own push landed (the kernel's receipt, at this PR's branch) and whose run ended has done its job: it ends now, and the
   // threads it answered are Ship's to resolve, unless its head is gone (a force-push): then they stay open for the next fix.
-  const pushed = await q("update fixes set run = 'ended', ended_at = now(), threads = case when pushed = $3 then threads else '[]'::jsonb end where repo = $1 and number = $2 and run in ('queued', 'idle', 'capped') and task is not null and pushed is not null returning marker, pushed, intent", [repo, n, head]);
+  const pushed = await q("update fixes set run = 'ended', ended_at = now(), threads = case when pushed = $3 then threads else '[]'::jsonb end where repo = $1 and number = $2 and run in ('queued', 'idle', 'capped') and task is not null and pushed is not null returning marker, pushed, intent, kinds", [repo, n, head]);
   for (const r of [...pushed.rows].sort((a, b) => String(a.marker).localeCompare(String(b.marker)))) {
     // A conflict fix keeps the PR's own change: its merge is checked against what the PR added and deleted when it was asked. One
     // that undid any of it is no repair: the fix is asked again at this head with what it undid.
     const was = IntentSchema.nullable().catch(null).parse(r.intent);
-    const undone = was !== null && r.pushed === head ? await intentBroken(ctx, repo, n, was) : [];
-    if (undone.length) {
-      const words = undone.slice(0, 20).join(", ");
-      await q("update adoptions set intent_broken = $3, intent_head = $4, intent = $5 where repo = $1 and number = $2", [repo, n, words, head, JSON.stringify(was)]);
+    const checked = was !== null && r.pushed === head ? await intentBroken(ctx, repo, n, was) : null;
+    // A conflict fix whose stored intent was dropped by the upgrade (or is corrupt) cannot be checked: hold for a person.
+    const legacy = was === null && r.pushed === head && z.array(z.string()).parse(r.kinds).some((k) => k === "conflicts" || k === "intent");
+    const unverified = legacy ? "its intent was recorded before the merge-base change" : checked?.unverified ?? null;
+    if (checked?.broken.length) {
+      const words = checked.broken.slice(0, 20).join(", ");
+      await q("update adoptions set intent_broken = $3, intent_head = $4, intent = $5, intent_unverified = null where repo = $1 and number = $2", [repo, n, words, head, JSON.stringify(was)]);
       close([String(r.marker)], `Ship ended this task: its merge on ${url(repo, n)} undid the pull request's own change (${words}), so the fix is asked again.`);
+    } else if (unverified) {
+      await q("update adoptions set intent_unverified = $3, intent_head = $4, intent_broken = null, intent = null where repo = $1 and number = $2", [repo, n, unverified, head]);
+      close([String(r.marker)], `Ship ended this task: its push landed on ${url(repo, n)}, but Ship could not verify the conflict merge kept the pull request's own change (${unverified}); a person checks it.`);
     } else close([String(r.marker)], `Ship closed this task: its push landed on ${url(repo, n)}, and Ship takes the PR on from its new head.`);
   }
   // One pusher at a time: someone else's push moved the head while a fix was queued or at work (its own push would be the receipt's
@@ -179,7 +185,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // before its head was known has none to compare.)
     const outside = r.fork && r.head !== "" && f.state === "open" && r.needs_handoff === null ? "a new commit came from the fork, so it needs a new hand-off" : null;
     // A new head starts its own counters; a retargeted PR's new head has its base.
-    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, merge_asks = 0, refused = null, refused_at = null, needs_handoff = coalesce($5, needs_handoff) where repo = $1 and number = $2", [repo, n, f.head, regen, outside]);
+    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, intent_unverified = null, wakes = 0, merge_asked = null, merge_asked_at = null, merge_asks = 0, refused = null, refused_at = null, needs_handoff = coalesce($5, needs_handoff) where repo = $1 and number = $2", [repo, n, f.head, regen, outside]);
     r = (await adoption(q, repo, n)) ?? r;
   }
   // The PR moved onto another base (a retarget, by anyone): CI tested its old one, so the new base is brought in first (the branch
@@ -226,7 +232,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     await q("update adoptions set carry_head = null where repo = $1 and number = $2", [repo, n]);
     r = { ...r, carry_head: null };
   }
-  const partial = { carry, carryHead: r.carry_head, intentBroken: r.intent_head === f.head ? r.intent_broken : null, threads: { before: ids(answered), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
+  const partial = { carry, carryHead: r.carry_head, intentBroken: r.intent_head === f.head ? r.intent_broken : null, intentUnverified: r.intent_head === f.head ? r.intent_unverified : null, threads: { before: ids(answered), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
   const facts = leftover ? { ...f, dirty: true } : f;
   const wantedFixes = f.state === "open" ? wantedAll(s, facts, partial) : [];
   // The Ship-filed fixes asked at this head for any of what is wanted now, all ended with nothing pushed: asked again after a backoff.

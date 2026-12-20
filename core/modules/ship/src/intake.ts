@@ -73,12 +73,13 @@ const RowSchema = z.object({
   intent_broken: z.string().nullable(),
   intent_head: z.string().nullable(),
   intent: z.unknown(),
+  intent_unverified: z.string().nullable(),
 });
 export type Row = z.infer<typeof RowSchema>;
 // A status note sent and not yet heard delivered holds back a repeat of itself this long; after it the next round sends it again.
 export const NOTE_WAIT = "10 minutes";
 export async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
-  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, (extract(epoch from now() - merge_asked_at) * 1000)::float8 as merge_ago, stack_head, merge_asks, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, retargeted, carry_head, regen, refused, (extract(epoch from now() - refused_at) * 1000)::float8 as refused_ago, handed_back, needs_handoff, told, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at, base, intent_broken, intent_head, intent from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
+  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, (extract(epoch from now() - merge_asked_at) * 1000)::float8 as merge_ago, stack_head, merge_asks, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, retargeted, carry_head, regen, refused, (extract(epoch from now() - refused_at) * 1000)::float8 as refused_ago, handed_back, needs_handoff, told, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at, base, intent_broken, intent_head, intent, intent_unverified from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
   return r ? RowSchema.parse(r) : undefined;
 }
 
@@ -90,7 +91,7 @@ async function adopt(q: Query, e: Ev, n: number, via: string, pr?: Facts, at?: s
   const author = pr ? pr.author || null : e.kind === "pull_request.opened" && e.author ? e.author : null;
   await q(
     `insert into adoptions (repo, number, state, via, head, author, fork, can_modify, head_repo, task, at) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9, coalesce($10::timestamptz, now()))
-     on conflict (repo, number) do update set state = 'active', via = excluded.via, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, intent_broken = null, intent_head = null, intent = null,
+     on conflict (repo, number) do update set state = 'active', via = excluded.via, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, intent_broken = null, intent_head = null, intent = null, intent_unverified = null,
        wakes = 0, rounds = 0, merge_asked = null, refused = null, refused_at = null, handed_back = false, needs_handoff = null, told = null, wait_code = null, wait_why = null, wait_key = null, wait_since = null,
        said = null, saying = null, saying_ref = null, saying_at = null, at = excluded.at, fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author), task = coalesce(excluded.task, adoptions.task)`,

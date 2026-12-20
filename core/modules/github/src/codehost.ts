@@ -571,7 +571,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_changes: read(
-    "A pull request's net change against its base, file by file (path and status: added, removed, modified, renamed, with `previous_filename` when renamed), with its base branch's tip, its head commit and the merge-base of the two; `since_base` (an earlier commit) adds `base_changed`: the paths the base branch itself changed since then; `since_head` (an earlier head) adds `head_renamed`: the files renamed between that head and the current one, or null when GitHub cannot compare them directly. `cut` when a file list ran out.",
+    "A pull request's net change against its base, file by file (path and status: added, removed, modified, renamed, with `previous_filename` when renamed), with its base branch's tip, its head commit and the merge-base of the two; `since_base` (an earlier commit) adds `base_changed`: the paths the base branch itself changed since then, and `base_cut` when that comparison reached GitHub's 300-file cap; `since_head` (an earlier head) adds `head_renamed`: the files renamed between that head and the current one, or null when GitHub cannot compare them directly. `cut` when a file list ran out.",
     z.object({ repo: repoArg, number, since_base: z.string().regex(/^[0-9a-f]{40}$/).optional(), since_head: z.string().regex(/^[0-9a-f]{40}$/).optional() }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -596,11 +596,13 @@ export const codehostReads: Record<string, Read> = {
         }
         let cut = page > FILE_PAGES;
         let baseChanged: string[] | undefined;
+        let baseCut = false;
         if (a.since_base !== undefined) {
           if (a.since_base === base) baseChanged = [];
           else {
             const c = Compare.parse(await gh.get(`${at}/compare/${a.since_base}...${base}`, { per_page: 100 }));
             baseChanged = c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]);
+            baseCut = c.files.length >= COMPARE_FILES;
           }
         }
         let headRenamed: { from: string; to: string }[] | null | undefined;
@@ -626,6 +628,7 @@ export const codehostReads: Record<string, Read> = {
         return {
           base, head, merge_base: mergeBase, files, cut,
           ...(baseChanged === undefined ? {} : { base_changed: baseChanged }),
+          ...(baseCut ? { base_cut: true } : {}),
           ...(headRenamed === undefined ? {} : { head_renamed: headRenamed }),
         };
       }

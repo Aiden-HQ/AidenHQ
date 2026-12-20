@@ -643,7 +643,7 @@ test("a genuinely dropped addition and a restored deletion are still flagged", a
   expect(calls(ended, "pr_merge")).toEqual([]);
 });
 
-test("a head the compare cannot relate directly to the captured head leaves a missing added path unverified", async () => {
+test("a head the compare cannot relate directly to the captured head holds the PR for a person, never merging unverified", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   const MERGE = "a".repeat(40), BASE = "b".repeat(40);
@@ -656,7 +656,26 @@ test("a head the compare cannot relate directly to the captured head leaves a mi
   await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [{ path: "migrations/029_people_excluded.sql", status: "added" }], base_changed: [], head_renamed: null } });
   const ended = await taskEvent(h, "attempt.done", "t164");
   expect(calls(ended, "pr_merge")).toEqual([]);
-  expect(tasks(ended)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix intent"), body: expect.stringContaining("migrations/028_people_excluded.sql (the PR adds it; the merge may have dropped or renamed it, and the captured head could not be compared)") })]);
+  expect(tasks(ended)).toEqual([]);
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("could not verify the conflict merge") })]));
+  expect(await waitRow(h, 164)).toMatchObject({ state: "active", wait_code: "intent_unverified", wait_why: expect.stringContaining("the captured head could not be compared") });
+});
+
+test("a base comparison at GitHub's file cap holds a missing added path for a person, not as dropped", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/added.ts", status: "added" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 165, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t165", [marker]);
+  await taskEvent(h, "attempt.started", "t165");
+  await taskEventWith(h, "code.pushed", "t165", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [], base_changed: [], base_cut: true, head_renamed: [] } });
+  const ended = await taskEvent(h, "attempt.done", "t165");
+  expect(calls(ended, "pr_merge")).toEqual([]);
+  expect(tasks(ended)).toEqual([]);
+  expect(await waitRow(h, 165)).toMatchObject({ state: "active", wait_code: "intent_unverified", wait_why: expect.stringContaining("base comparison reached its 300-file cap") });
 });
 
 test("an intent-only fix kept ending at one head reaches the capped hold after five empty fixes, and a hand-off clears it", async () => {
@@ -700,7 +719,7 @@ test("the 0033 migration clears stale intent state on adoptions and old-shape in
   const old = { base: "1".repeat(40), files: { "src/a.ts": "added" } };
   const current = { v: 2, base: "a".repeat(40), head: "h1", files: { "src/a.ts": "added" } };
   await h.db.owner.pool.query(
-    "insert into mod_ship.adoptions (repo, number, state, via, head, intent_broken, intent_head, intent) values ($1, 170, 'active', 'label', 'h1', 'src/a.ts (the PR adds it; the merge dropped it)', 'h1', $2), ($1, 171, 'active', 'label', 'h1', null, null, $2)",
+    "insert into mod_ship.adoptions (repo, number, state, via, head, intent_broken, intent_head, intent, intent_unverified) values ($1, 170, 'active', 'label', 'h1', 'src/a.ts (the PR adds it; the merge dropped it)', 'h1', $2, null), ($1, 171, 'active', 'label', 'h1', null, null, null, 'could not check')",
     [REPO, JSON.stringify(old)],
   );
   await h.db.owner.pool.query(
@@ -717,9 +736,9 @@ test("the 0033 migration clears stale intent state on adoptions and old-shape in
   } finally {
     client.release();
   }
-  expect(await rows(h, "select number, intent_broken, intent_head, intent from mod_ship.adoptions where number in (170, 171) order by number")).toEqual([
-    { number: 170, intent_broken: null, intent_head: null, intent: null },
-    { number: 171, intent_broken: null, intent_head: null, intent: null },
+  expect(await rows(h, "select number, intent_broken, intent_head, intent, intent_unverified from mod_ship.adoptions where number in (170, 171) order by number")).toEqual([
+    { number: 170, intent_broken: null, intent_head: null, intent: null, intent_unverified: null },
+    { number: 171, intent_broken: null, intent_head: null, intent: null, intent_unverified: null },
   ]);
   expect(await rows(h, "select marker, intent from mod_ship.fixes where marker in ('m1', 'm2', 'm3') order by marker")).toEqual([
     { marker: "m1", intent: null },
