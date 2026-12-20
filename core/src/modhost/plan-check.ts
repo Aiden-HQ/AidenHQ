@@ -85,10 +85,11 @@ const PlanRequest = z.strictObject({
   // narrows nothing (the route's own list stands).
   permissions: z.array(z.string().regex(/^[a-z_]{1,40}$/)).min(1).max(5).optional(),
   // A read-back after the write: in the JSON answer, the list at `at` (or, with `each`, the lists at `each` in every item of the array at `at`)
-  // must hold `includes` somewhere. An answer that proves it did not (a list without it) fails the write with `why` (Gmail answers a label change
-  // 200 and may leave the thread as it was); an answer that proves nothing (not JSON, no such list) leaves the write unknown. `omitted: "empty"`: the
-  // vendor leaves an empty list out of an item, or of the answer without `each` (Gmail omits `labelIds` from a message with none), so one without it holds nothing.
-  expect: z.strictObject({ at: z.string(), each: z.string().optional(), omitted: z.literal("empty").optional(), includes: z.string().min(1), why: z.string().min(1).max(200) }).optional(),
+  // must hold `includes` and, when `excludes` is given, must not hold it. Without `excludes`, a list that proves it did not fails the write with
+  // `why` (Gmail answers a label change 200 and may leave the thread as it was); with `excludes`, only every read-back showing neither change
+  // proves it left nothing, and one showing only part of it leaves the write unknown, as an answer with no such list (not JSON, no list) does.
+  // `omitted: "empty"`: the vendor leaves an empty list out of an item, or of the answer without `each` (Gmail omits `labelIds` from a message with none), so one without it holds nothing.
+  expect: z.strictObject({ at: z.string(), each: z.string().optional(), omitted: z.literal("empty").optional(), includes: z.string().min(1), excludes: z.string().min(1).optional(), why: z.string().min(1).max(200) }).optional(),
 });
 export type PlanRequest = z.infer<typeof PlanRequest>;
 const Webpush = z.strictObject({
@@ -97,10 +98,10 @@ const Webpush = z.strictObject({
   urgency: z.enum(["low", "normal", "high"]).optional(),
   ttl_s: z.number().int().min(0).max(2_419_200).optional(),
 });
-// A plan may hold no request for a no-op write (delivered with nothing sent), or up to 51: a batch restore reads one thread back per entry (one write, then up to 50 GETs, Gmail's batch cap).
+// A plan may hold no request for a no-op write (delivered with nothing sent), or up to 201: one write, then up to 200 GETs (a batch restore reads one thread back per entry; gmail_trash reads every targeted message back).
 // `report`: facts the module wants in the write's result beside the vendor's own answer (a batch that left some entries out says which).
 const Report = z.record(z.string(), z.unknown());
-export const Plan = z.union([z.strictObject({ requests: z.array(PlanRequest).max(51), report: Report.optional() }), z.strictObject({ webpush: Webpush })]);
+export const Plan = z.union([z.strictObject({ requests: z.array(PlanRequest).max(201), report: Report.optional() }), z.strictObject({ webpush: Webpush })]);
 export type Plan = z.infer<typeof Plan>;
 
 /** What is stored as a write's `rendered` and what the executor sends: a plan's requests as the worker wrote them,

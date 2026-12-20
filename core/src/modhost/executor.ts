@@ -484,6 +484,12 @@ export function createExecutor(d: Deps): Executor {
     for (let i = 0; i < from; i++) answers.push(undefined);
     // One budget for the whole plan, under the time after which an unanswered claim is reconciled as abandoned.
     const deadline = Date.now() + PLAN_MS;
+    // Read-backs with `excludes` describe a two-sided change (adds `includes`, removes `excludes`), so they are judged together:
+    // only every read-back showing neither side applied proves the write left nothing. A resume starts only before the first
+    // read-back, so every read-back of the write is judged in this one pass.
+    let readBacks = 0;
+    let unapplied = 0;
+    let unappliedWhy: string | undefined;
     for (const [i, req] of requests.entries()) {
       if (i < from) continue;
       // The credential's headers win over anything a request carries.
@@ -549,14 +555,38 @@ export function createExecutor(d: Deps): Executor {
         answer = text;
       }
       answers.push(answer);
-      // A read-back after the write: a list that does not hold what the write should have left proves the vendor answered success and
-      // changed nothing, so the write failed (never delivered) and may be asked again; an answer with no such list proves nothing,
-      // and the write stays unknown, as any trouble after a request left.
+      // A read-back after the write: a list that does not hold what the write should have left proves the vendor answered success
+      // and changed nothing, so the write failed (never delivered) and may be asked again; an answer with no such list proves
+      // nothing, and the write stays unknown, as any trouble after a request left. With `excludes`, a list showing only part of
+      // the two-sided change (TRASH beside INBOX, say) leaves the write unknown, and all read-backs are judged before failing it.
       if (req.expect) {
         const lists = readBack(answer, req.expect);
         if (lists === undefined) return { outcome: "unknown", why: redact(`the read-back after request ${i} did not answer as expected: ${req.expect.why}`), sent };
-        if (!lists.some((l) => l.includes(req.expect?.includes))) return failed(redact(req.expect.why));
+        const { includes, excludes, why } = req.expect;
+        if (excludes === undefined) {
+          if (!lists.some((l) => l.includes(includes))) return failed(redact(why));
+        } else {
+          const states = lists.map((l) => {
+            const added = l.includes(includes);
+            const removed = !l.includes(excludes);
+            return added && removed ? "applied" : !added && !removed ? "no-effect" : "inconclusive";
+          });
+          const state = states.every((s) => s === "applied") ? "applied" : states.every((s) => s === "no-effect") ? "no-effect" : "inconclusive";
+          if (state === "inconclusive") return { outcome: "unknown", why: redact(`the read-back after request ${i} shows the write may have applied in part: ${why}`), sent };
+          readBacks++;
+          if (state === "no-effect") {
+            unapplied++;
+            unappliedWhy ??= redact(why);
+          }
+        }
       }
+    }
+    // Every read-back of a two-sided change showing neither side applied proves the write left nothing; a mix of applied and
+    // no-effect targets proves it applied in part, so the write stays unknown.
+    if (unapplied > 0) {
+      const why = unappliedWhy ?? "the write did not apply";
+      if (unapplied === readBacks) return failed(why);
+      return { outcome: "unknown", why: redact(`the read-backs show the write applied only in part: ${why}`), sent };
     }
     // A tool that declares `keep` stores only those fields of the answer (an app's new secrets are never recorded).
     const { rows: kept } = await d.store.pool.query("select sends->'keep' as keep from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, r.connection, r.tool]);
@@ -651,6 +681,9 @@ export function createExecutor(d: Deps): Executor {
     if (!o || o.m.name !== m.name || o.c.transport.kind !== "http" || !rendered.success || rendered.data.requests.some((q) => "webpush" in q)) return { state: "unknown" };
     const requests = rendered.data.requests.flatMap((q) => ("webpush" in q ? [] : [q]));
     if (first.from < 1 || first.from >= requests.length || requests.slice(first.from).some((q) => hasRef(q.path) || hasRef(q.body))) return { state: "unknown" };
+    // A plan's read-backs are judged together, and the executor keeps no verdict for one already sent: a suffix may resume
+    // only before the first read-back has run, so the counters always cover every read-back of the write.
+    if (requests.slice(0, first.from).some((q) => q.expect !== undefined)) return { state: "unknown" };
     // Only a suffix known to have had no effect may be sent: a lost answer or an abandoned claim may still be in flight.
     const notAppliedFrom = fresh ? (fresh.outcome === "unknown" ? fresh.notAppliedFrom : undefined) : notAppliedFromOf(r.outcome);
     if (notAppliedFrom === undefined || first.from < notAppliedFrom) return { state: "unknown" };

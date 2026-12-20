@@ -40,6 +40,12 @@ export default defineModule({
       move_event: (a) => ({ requests: [{ method: "PATCH", path: "/events/e1", headers: { "if-match": a.etag }, body: { start: a.start } }] }),
       rsvp: (a) => ({ requests: [{ method: a.mode === "delete" ? "DELETE" : "PATCH", path: "/events/e1", ...(a.mode === "notify" ? { query: { sendUpdates: "all" } } : {}), ...(a.mode === "delete" ? {} : { body: { attendees: [{ email: "me@example.test", responseStatus: a.mode === "other" ? "declined" : a.response }], ...(a.mode === "extra" ? { description: "hi" } : {}) } }) }] }),
       mark: (a) => ({ requests: [{ method: "POST", path: "/messages/batchModify", body: { ids: a.mode === "extra" ? [...a.ids, "m9"] : a.ids, addLabelIds: [a.mode === "trash" ? "TRASH" : "UNREAD"] } }] }),
+      move_labels: (a) => ({
+        requests: [
+          { method: "POST", path: "/messages/batchModify", body: { ids: a.ids, addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] } },
+          ...a.ids.map((id) => ({ method: "GET", path: "/messages/" + id, query: { format: "minimal" }, expect: { at: "/labelIds", omitted: "empty", includes: "TRASH", excludes: "INBOX", why: "Gmail did not move the thread to Trash" } })),
+        ],
+      }),
       drop_event: () => ({ requests: [{ method: "DELETE", path: "/events/e1" }] }),
       graph_mail: (a) => {
         const list = (xs) => xs.map((address) => ({ emailAddress: { address } }));
@@ -67,7 +73,7 @@ export default defineModule({
     exnone: { post: (a) => ({ requests: [{ method: "POST", path: "/chat.postMessage", body: { channel: a.channel, text: a.text } }] }) },
     expush: { push_notice: (a) => ({ webpush: { subscription: a.device, payload: { title: "Aiden", body: a.text }, urgency: "high", ttl_s: 60 } }) },
   },
-  hooks: { status: async (input) => (input.tool === "three_step" ? { state: "resume", from: 1 } : { state: "unsupported" }) },
+  hooks: { status: async (input) => (input.tool === "three_step" ? { state: "resume", from: 1 } : input.tool === "move_labels" ? { state: "resume", from: 2 } : { state: "unsupported" }) },
 }, 30_000);
 `;
 
@@ -87,7 +93,7 @@ worker: { entry: src/main.ts }
 connections:
   exhttp:
     transport: { kind: http, base: "${base}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
-    tools: { write: [post_note, share_sheet, make_sheet, three_step, steal, echo_ref, host_ref, move_event, drop_event, share_quiet, upload, mark, rsvp, graph_mail, scoped_post, noop] }
+    tools: { write: [post_note, share_sheet, make_sheet, three_step, steal, echo_ref, host_ref, move_event, drop_event, share_quiet, upload, mark, move_labels, rsvp, graph_mail, scoped_post, noop] }
     sends:
       post_note: { signs: text, verify: ${json("to", "text")} }
       share_sheet: { none: "shares a sheet without mailing anyone", verify: { format: json, fixed: { /sendNotificationEmail: false } } }
@@ -100,6 +106,7 @@ connections:
       drop_event: { none: "deletes an event with a bodiless request", verify: { format: json } }
       rsvp: { none: "answers an invite with no message", verify: { format: json, routes: ["PATCH /events/[^/]+", { route: "DELETE /events/[^/]+", when: { arg: response, in: [declined] } }], only: { body: [attendees], query: [] }, member: [{ arg: response, at: /attendees/0/responseStatus }] } }
       mark: { none: "marks exactly the given messages unread", verify: { format: json, routes: ["POST /messages/batchModify"], recipient: { arg: ids, at: /ids }, allowed: { /addLabelIds: [UNREAD], /removeLabelIds: [] } } }
+      move_labels: { none: "moves the given messages to Trash", verify: { format: json, routes: ["POST /messages/batchModify", "GET /messages/[^/]+"], only: { query: ["format"] }, recipient: { arg: ids, at: /ids, route: "POST /messages/batchModify" }, allowed: { /addLabelIds: [TRASH], /removeLabelIds: [INBOX] } } }
       share_quiet: { none: "shares a file without mailing anyone", verify: { format: json, routes: ["POST /files/[^/]+/permissions", "DELETE /files/[^/]+/permissions/[^/]+"], fixed: { "?sendNotificationEmail": "false" }, fixed_when: { at: /type, in: [user, group] } } }
       graph_mail: { none: "mails exactly the given addresses", verify: { format: json, recipient: [{ arg: to, at: /message/toRecipients, each: /emailAddress/address }, { arg: cc, at: /message/ccRecipients, each: /emailAddress/address }], allowed: { /message/bccRecipients: [] } } }
       scoped_post: { signs: text, verify: { format: json, routes: ["POST /notes", "POST /tags"], content: { arg: text, at: /text, route: POST /notes } } }
@@ -168,7 +175,7 @@ beforeAll(async () => {
   await w.host.credentials.put("tgbot", "default", { access_token: TOKEN });
   await w.host.refresh();
   agent = await w.agent("mailer");
-  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','three_step'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','rsvp'),('exhttp','graph_mail'),('exhttp','scoped_post'),('exhttp','noop'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice'),('expin','pin_head'),('exreach','post'),('exnone','post')) v(c, t)", [w.ws, agent]);
+  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','three_step'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','move_labels'),('exhttp','rsvp'),('exhttp','graph_mail'),('exhttp','scoped_post'),('exhttp','noop'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice'),('expin','pin_head'),('exreach','post'),('exnone','post')) v(c, t)", [w.ws, agent]);
 }, 60_000);
 afterAll(async () => {
   await h?.close();
@@ -324,6 +331,22 @@ test("a resumed suffix that partly took effect is never resent from an earlier r
   const id = WriteId.parse(String(row?.id));
   expect(await w.core.writes.proveUnknown(w.ws, id)).toBe("unknown");
   expect(v.seen.map((r) => r.path)).toEqual(["/s0", "/s1", "/s1", "/s2"]);
+}, 30_000);
+
+test("a resume after a read-back has already run is refused, so every read-back is judged together", async () => {
+  const { w, v, agent } = await setup();
+  v.state.answer = (r) => {
+    if (r.path.endsWith("/messages/batchModify")) return { status: 200, body: {} };
+    if (r.path.startsWith("/messages/m1")) return { status: 200, body: { labelIds: ["TRASH"] } };
+    if (r.path.startsWith("/messages/m2")) return { status: 422, body: { message: "later" } };
+    return { status: 500, body: {} };
+  };
+  const { result, task } = await call(w, agent, { connection: "exhttp", tool: "move_labels", args: { ids: ["m1", "m2"] } });
+  expect(result).toMatchObject({ kind: "unknown" });
+  // The read-back for m1 ran before m2's refusal: resuming from m2 would leave m1's verdict out of the counters.
+  expect(v.seen.map((r) => r.path)).toEqual(["/messages/batchModify", "/messages/m1?format=minimal", "/messages/m2?format=minimal"]);
+  const [row] = await writesOf(w, task);
+  expect(row).toMatchObject({ state: "unknown", outcome: { sent: [0, 1, 2], notAppliedFrom: 2 } });
 }, 30_000);
 
 test("delivery is classified both ways: a documented no-effect rejection of the first request is failed, a lost answer is unknown", async () => {

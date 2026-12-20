@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.7.0
+core: ^3.10.0
 name: google
 title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox.
@@ -368,6 +368,7 @@ connections:
         visibility: workspace
         none: changes labels or folders only; it sends no message
         verify:
+          # The write, then a read of every moved message's labels for trash mode (each must hold TRASH and no INBOX).
           routes:
           - "POST /gmail/v1/users/me/messages/batchModify"
           - route: "POST /gmail/v1/users/me/messages/batchDelete"
@@ -375,10 +376,15 @@ connections:
               arg: mode
               in:
                 - permanent
+          - "GET /gmail/v1/users/me/messages/[^/]+"
           format: json
+          only:
+            query:
+              - format
           recipient:
             arg: message_ids
             at: /ids
+            route: "POST /gmail/v1/users/me/messages/batch(?:Modify|Delete)"
           allowed:
             /addLabelIds:
               - TRASH
