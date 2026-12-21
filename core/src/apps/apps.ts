@@ -412,11 +412,12 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     return { no_auto_rollback: check ? await check(await sourceOf(a.name, decl), a.sha) : false };
   });
   // The apps the platform's own reconcile pass deploys (for no agent): every enabled app with a
-  // repository to build from (a third-party module's too, built and run untrusted), with its repository (lowercase, as
+  // repository to build from (never a third-party module's: it deploys images only), with its repository (lowercase, as
   // the change feed names it) and branch. `auto`: it deploys when its branch moves (`auto_deploy`, default unless stateful); `first`: it gets its first
   // deploy once declared (every stateless app).
   const autoDeploying = async () =>
     (await enabledApps()).flatMap((r) => {
+      if (r.tier === "third-party") return [];
       const decl = Decl.safeParse(r.decl);
       const repo = decl.success ? (decl.data.own_repo ?? decl.data.repo) : undefined;
       if (!decl.success || !repo) return [];

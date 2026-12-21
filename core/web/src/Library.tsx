@@ -47,19 +47,15 @@ export function LibraryView({ entry }: { entry?: string }) {
   const [understood, setUnderstood] = useState("");
   // What installing the open listing hands out on this server (its install run and rolled back), for the pin it was read at.
   const [access, setAccess] = useState<{ key: string; got: ConsentShown } | null>(null);
-  const [checking, setChecking] = useState("");
   useEffect(() => setOpen(entry ?? null), [entry]);
   useEffect(() => (setMoved(false), setUnderstood(""), setProblem(""), setAccess(null)), [open]);
   const check = async (l: Listing) => {
-    setChecking(pinKey(l));
     setProblem("");
     try {
       setAccess({ key: pinKey(l), got: await modulesApi.installConsent(l.marketplace, l.name, pinOf(l)) });
     } catch (e) {
       if (e instanceof HttpStatusError && e.code === "moved") (setMoved(true), setUnderstood(""), await q.reload());
       else setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
-    } finally {
-      setChecking("");
     }
   };
   const header = <PageHeader title="Library" sub="Modules your marketplaces list. Each is added at the commit its marketplace pins, and you connect what it needs afterwards." />;

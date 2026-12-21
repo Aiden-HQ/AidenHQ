@@ -334,7 +334,7 @@ test("a pinned module installs from its sha", async () => {
   expect(listed.status).toBe(200);
   expect(listed.body).toMatchObject({ library: [{ name: "gadget", marketplace: "acme", from: { url: mktUrl, path: "gadget" }, consent: { lines: [], needs: [] } }] });
   // A module is listed only as it would load: the consent is never built from a manifest the loader refuses.
-  expect((listed.body as { problems: string[] }).problems.join("\n")).toContain("marketplace acme: broken not listed: its manifest would not load: connections.wa.transport.kind: adapter is not open to third-party modules");
+  expect((listed.body as { problems: string[] }).problems.join("\n")).toContain("marketplace acme: broken not listed: its manifest would not load: connections.wa.transport.kind: adapter runs outside the sandbox");
 
   // The dialog's repository, folder and commit ride along: a listing that moved since is refused before anything is recorded.
   const shown = (listed.body as { library: { from: { url: string; path: string }; sha: string }[] }).library[0]!;
@@ -827,3 +827,89 @@ test("GET /api/library/suggestions reads the catalogue, the off official modules
   await set("digest", true);
   expect(await get()).toEqual([]);
 });
+
+// The install and update dialogs show the effective access (the install run here and rolled back); the confirmation carries what
+// was shown, saved with the pin, and a publish that would hand out more is refused until the owner reviews it again.
+test("consent shown is consent held: a drift since the preview refuses, a retry or restart still refuses, and a review at the same pin loads", async () => {
+  const official = temp("ahq-official-");
+  // An official peer whose default grant (or a tool's access) moves between the preview and the install.
+  const peer = (o: { grant?: boolean; readIsWrite?: boolean } = {}) => {
+    mkdirSync(join(official, "peer"), { recursive: true });
+    writeFileSync(
+      join(official, "peer", "manifest.yaml"),
+      manifest(
+        "peer",
+        `connections:\n  peer:\n    transport: { kind: http, base: 'https://peer.test/api', auth: { kind: none } }\n    tools: { read: [${o.readIsWrite ? "" : "peer_read"}], write: [peer_write${o.readIsWrite ? ", peer_read" : ""}], destructive: [] }\n    sends:\n      peer_write: { none: "test writes carry no words" }\n${o.readIsWrite ? '      peer_read: { none: "test writes carry no words" }\n' : ""}${o.grant ? "default_grants:\n  - { id: chase, tools: [peer.peer_write], when: { fields: { key: chase-bot } } }\n" : ""}`,
+      ),
+    );
+  };
+  peer();
+  const w = await libraryWorld({ official });
+  const repo = fakeRepo();
+  const sha = repo.commit({
+    "marketplace.json": JSON.stringify({ plugins: [{ name: "chaser", source: "./chaser" }] }),
+    "chaser/manifest.yaml": manifest("chaser", "agents:\n  chase-bot: { name: Chase Bot, connections: { chase: read, 'peer?': [peer_read] } }\nconnections:\n  chase:\n    transport: { kind: http, base: 'https://chase.test/api', auth: { kind: none } }\n    tools: { read: [items] }\n"),
+    "chaser/agents/chase-bot/AGENTS.md": "# Chase\n\nYou chase.\n",
+  });
+  w.serve(MARKET, repo.dir);
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha }]);
+  await w.reload();
+  const pin = (await w.listedPin("chaser", "acme"))!;
+  const grants = async () => (await w.q("select g.connection || '.' || g.tool as t from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'chase-bot' order by 1")).map((r) => String(r.t));
+  // A restart's load, and the running host taking the peer's new revision as a live publish does.
+  const restart = async () => {
+    const reg = await w.reload();
+    const p = reg.modules.get("peer");
+    if (p) expect(await w.host.publish(p)).toEqual({ ok: true });
+  };
+  const head = async () => (await w.q("select position from events.heads where workspace_id = $1", [w.ws]))[0]?.position;
+
+  // The preview records nothing and appends no event.
+  const before = await head();
+  const shown = await w.call("POST", "/api/library/consent", { marketplace: "acme", name: "chaser", pin });
+  expect(shown).toMatchObject({ status: 200, body: { effective: { "chase-bot": ["chase.items:read", "peer.peer_read:read"] } } });
+  expect((shown.body as { consent: { lines: { text: string }[] } }).consent.lines.map((l) => l.text)).toContain("Chase Bot can read peer");
+  expect(await w.row("chaser")).toBeUndefined();
+  expect(await head()).toEqual(before);
+  // The modules list runs no preview: it never names an agent's effective access.
+  expect(JSON.stringify((await w.call("GET", "/api/modules")).body)).not.toContain("peer.peer_read:read");
+
+  // The peer starts granting the candidate's agent a write before the owner presses Install: the install is refused.
+  peer({ grant: true });
+  await restart();
+  const effective = (shown.body as { effective: Record<string, string[]> }).effective;
+  expect((await w.call("POST", "/api/library/install", { marketplace: "acme", name: "chaser", pin, consent: effective })).status).toBe(200);
+  expect((await w.row("chaser"))?.source?.consent).toEqual(effective);
+  await w.reload();
+  expect(await w.row("chaser")).toMatchObject({ state: "refused", why: expect.stringContaining("access_changed") });
+  expect(await grants()).toEqual([]);
+  // A retry, or a restart, without a review refuses again: the same digest is checked every time.
+  await w.reload();
+  expect(await w.row("chaser")).toMatchObject({ state: "refused", why: expect.stringContaining("access_changed") });
+
+  // Reviewed again at the same pin: the new consent is saved (not up_to_date), and the module loads with it.
+  const again = await w.call("POST", "/api/modules/:name/consent", { pin }, { name: "chaser" });
+  const wider = (again.body as { effective: Record<string, string[]> }).effective;
+  expect(wider["chase-bot"]).toContain("peer.peer_write:write");
+  const reviewed = await w.call("POST", "/api/modules/:name/update", { pin, consent: wider }, { name: "chaser" });
+  expect(reviewed.status).toBe(200);
+  await w.reload();
+  expect(await w.row("chaser")).toMatchObject({ state: "loaded", source: { consent: wider } });
+  expect(await grants()).toEqual(["chase.items", "peer.peer_read", "peer.peer_write"]);
+  expect((await w.call("POST", "/api/modules/:name/update", { pin, consent: wider }, { name: "chaser" })).body).toMatchObject({ code: "up_to_date" });
+
+  // Undo of the review restores the pin and the consent it replaced.
+  expect((await w.call("POST", "/api/settings/undo", { revision: (reviewed.body as { revision: string }).revision })).status).toBe(200);
+  expect((await w.row("chaser"))?.source?.consent).toEqual(effective);
+  await w.call("POST", "/api/modules/:name/update", { pin, consent: wider }, { name: "chaser" });
+
+  // A narrower drift (the peer stops granting the write) loads.
+  peer();
+  await w.reload();
+  expect(await w.row("chaser")).toMatchObject({ state: "loaded" });
+
+  // A tool shown as a read that became a write, the grant rows unchanged, refuses until reviewed again.
+  peer({ readIsWrite: true });
+  await w.reload();
+  expect(await w.row("chaser")).toMatchObject({ state: "refused", why: expect.stringContaining("peer.peer_read: write") });
+}, 120_000);

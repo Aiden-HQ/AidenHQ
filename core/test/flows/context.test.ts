@@ -722,6 +722,8 @@ test("the compiler labels stored rules, the module handbook and compiler-appende
   const own = (await w.specs(made))[0]?.handbook ?? "";
   expect(own).toContain("## Your stored handbook (the whole file self_change replaces)");
   expect(own).not.toContain("## Module handbook (published by the module)");
+  // The privacy rule reaches every agent, whatever its module: it is in the core's rules, never a module's prompt.
+  expect(own).toContain("attorney-client privileged");
 });
 
 // A box the test ends itself (loopWorld `manualBoxes`): the nth agent box of a task, once its attempt waits on it, and the MCP tools it is served.
