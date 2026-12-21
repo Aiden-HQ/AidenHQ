@@ -136,20 +136,24 @@ export async function read(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date, o
   return next < lines.length ? { ...page, next } : page;
 }
 
-/** The agent's live facts, newest first, one line each, cut at PROMPT_MEMORY characters on a whole line; a last line counts those left out. */
+const olderLine = (n: number) => `(${n} older fact${n === 1 ? "" : "s"} not shown: memory_read lists them all.)`;
+/**
+ * The agent's live facts, newest first, one line each, cut on a whole line so the block stays within PROMPT_MEMORY characters,
+ * a last line counting the facts left out included.
+ */
 export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date): Promise<string> {
-  const all = await live(tx, ws, agent, now);
+  const all = (await live(tx, ws, agent, now)).reverse().map(lineOf);
   const lines: string[] = [];
   let size = 0;
-  for (const m of [...all].reverse()) {
-    const line = lineOf(m);
+  for (const line of all) {
+    const left = all.length - lines.length - 1;
+    // Room for this line and, while older ones remain, the line that counts them.
+    if (size + line.length + (lines.length ? 1 : 0) + (left ? olderLine(left).length + 1 : 0) > PROMPT_MEMORY) break;
     size += line.length + (lines.length ? 1 : 0);
-    if (size > PROMPT_MEMORY) break;
     lines.push(line);
   }
   const older = all.length - lines.length;
-  if (older) lines.push(`(${older} older fact${older === 1 ? "" : "s"} not shown: memory_read lists them all.)`);
-  return lines.join("\n");
+  return [...lines, ...(older ? [olderLine(older)] : [])].join("\n");
 }
 
 /** The agent's live facts, newest first, each with its day, source and condition, and when its memory last changed (a note or a forget). */

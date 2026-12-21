@@ -274,9 +274,10 @@ test("memory has no storage ceiling: every note is kept and read, and the contex
   expect(pages).toEqual(all.map((f) => f.trim()));
   expect(await w.tx((x) => read(x.tx, ws, agent, now, { from: 1, digest: "other", page: 2_000 }))).toMatchObject({ code: "memory_changed" });
   // The context's view: newest first, whole lines within PROMPT_MEMORY, then one line counting the rest.
-  const shown = (await w.tx((x) => view(x.tx, ws, agent, now))).split("\n");
+  const block = await w.tx((x) => view(x.tx, ws, agent, now));
+  expect(block.length).toBeLessThanOrEqual(PROMPT_MEMORY);
+  const shown = block.split("\n");
   const more = shown.pop() ?? "";
-  expect(shown.join("\n").length).toBeLessThanOrEqual(PROMPT_MEMORY);
   expect(shown[0]).toContain("Fact number 29:");
   expect(more).toBe(`(${30 - shown.length} older facts not shown: memory_read lists them all.)`);
   // Nothing is forgotten by the cut; a merge is a new note and a forget, and the forgotten fact stays forgotten.
