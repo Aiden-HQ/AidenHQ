@@ -6,8 +6,9 @@ import { readFileSync } from "node:fs";
 import { PassCut, type HostApi } from "@aidenhq/core-sdk";
 import { append } from "../../../src/events/index.ts";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
+import { consumerGate } from "../../../src/runtime/routing.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
-import { close, comment, createTask } from "../../../src/work/index.ts";
+import { close, comment, createTask, fleetStatus, reopen } from "../../../src/work/index.ts";
 import { attachFiling, attachFilingToTask } from "../../../src/work/tasks.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { moduleDb, strictModuleApi } from "../../../test/module-strict.ts";
@@ -45,6 +46,7 @@ const settled = (x: HostWorld, what: string, check: () => Promise<boolean>) =>
   });
 const obligation = async (x: HostWorld, key: string) => (await rows(x, "select * from mod_open_loops.obligations where key = $1", [key]))[0];
 const laterIso = () => new Date(Date.now() + 60_000).toISOString();
+const futureOrigin = () => ({ ...ORIGIN, at: new Date(Date.now() + 30 * 86_400_000).toISOString() });
 
 let step = 0;
 async function asAgent(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<Dict[]> {
@@ -90,6 +92,70 @@ test("a waiting-on task is a loop; its due check hands the agent the claim, the 
   const after = await obligation(x, "test:a");
   expect(after.claim).toBeNull();
   expect(new Date(after.next_at).getTime()).toBeGreaterThan(Date.now());
+}, 180_000);
+
+test("a claimed loop waits for its lease before becoming owed again, and the detector does not count it while claimed", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "claim", { origin: futureOrigin(), counterparty: { name: "Sam", address: "u-sam" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:claim")));
+  const claim = await handOff(x, "test:claim", "claim-1");
+  const row = await obligation(x, "test:claim");
+  expect(row.claim).toBe(claim);
+  expect(Number(row.fails)).toBe(1);
+  const claimUntil = Date.parse(String(row.claim_until));
+  expect(Date.parse(String(row.next_at))).toBeGreaterThanOrEqual(claimUntil);
+  const stale = async (now: Date) =>
+    (await x.tx((w) => fleetStatus(w.tx, w.ws, now, 0, { gate: consumerGate(x.host) }))).stale_worklist.items.find((i) => i.module === "open-loops");
+  // Twenty minutes into the claim the old one-minute retry would be past its grace; the live lease must keep it out.
+  expect(await stale(new Date(claimUntil - 10 * 60_000))).toBeUndefined();
+  // Once next_at and the detector's ten-minute grace have passed, the row is owed again.
+  expect(await stale(new Date(claimUntil + 11 * 60_000))).toMatchObject({ module: "open-loops", table: "obligations", owed: 1, failing: 0 });
+}, 180_000);
+
+test("the stale worklist flags a loop after five failed asks even while its next check is in the future", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "failing", { origin: futureOrigin(), counterparty: { name: "Sam", address: "u-sam" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:failing")));
+  await rows(x, "update mod_open_loops.obligations set fails = 5, next_at = now() + interval '1 hour', claim = null, claim_until = null where key = $1", ["test:failing"]);
+  const item = (await x.tx((w) => fleetStatus(w.tx, w.ws, new Date(), 0, { gate: consumerGate(x.host) }))).stale_worklist.items.find((i) => i.module === "open-loops");
+  expect(item).toMatchObject({ module: "open-loops", table: "obligations", owed: 0, failing: 1 });
+}, 180_000);
+
+test("reopening a closed loop resets its failures, while refiling an open loop keeps them", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const origin = futureOrigin();
+  const party = { name: "Sam", address: "u-sam" };
+  const id = await waitingOn(x, "reopen", { origin, counterparty: party });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:reopen")));
+  await rows(x, "update mod_open_loops.obligations set fails = 5 where key = $1", ["test:reopen"]);
+  await x.tx((w) => close(w, id, "done", { kind: "system" }));
+  await settled(x, "the closed task closes the loop", async () => Boolean((await obligation(x, "test:reopen")).closed_at));
+  await x.tx((w) => reopen(w, id, { by: x.owner, authority: "owner" }));
+  await settled(x, "the reopened row starts again at zero failures", async () => {
+    const row = await obligation(x, "test:reopen");
+    return row.closed_at == null && Number(row.fails) === 0;
+  });
+  const reopened = await obligation(x, "test:reopen");
+  await rows(x, "update mod_open_loops.obligations set fails = 4 where key = $1", ["test:reopen"]);
+  const refile = (evidence: Dict) =>
+    x.tx((w) =>
+      createTask(w, {
+        title: "Sam: quote reopen",
+        assignee: { user: x.ownerId },
+        by: { kind: "system" },
+        authority: "external",
+        labels: ["waiting-on"],
+        file: { key: "test:reopen", filer: "test", closed: true, reconcile: true, evidence },
+      }),
+    );
+  expect(await refile({ origin, counterparty: party, due: "2026-12-02" })).toBe(id);
+  await settled(x, "the open row's deadline refreshes", async () => new Date((await obligation(x, "test:reopen")).due_at).toISOString() === "2026-12-02T00:00:00.000Z");
+  const after = await obligation(x, "test:reopen");
+  expect(after.fails).toBe(4);
+  expect(new Date(after.next_at).getTime()).toBe(new Date(reopened.next_at).getTime());
 }, 180_000);
 
 test("a chased loop keeps its draft reference through new evidence, exposes delete only where contributed, and a newer chase replaces it", async () => {

@@ -58,7 +58,7 @@ ticks:
   work: { schedule: "*/5 * * * *" }
 # Loops owed work past ten minutes show in Fleet status: a wedged dispatcher is visible even when nothing else says so.
 worklist:
-  - { table: obligations, due: next_at }
+  - { table: obligations, due: next_at, fails: fails }
 agents:
   open-loops:
     name: Tess

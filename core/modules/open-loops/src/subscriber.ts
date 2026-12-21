@@ -12,7 +12,7 @@ export const ROUTINE = "open-loops.open-loops-work";
 export const DUE = "open-loops.due";
 const TICK = "open-loops.tick";
 const LABEL = "waiting-on";
-const LEASE = "30 minutes";
+const LEASE_MIN = 30;
 const PASS_ROWS = 20;
 const PASS_EFFECTS = 200;
 const PRUNE_BATCH = 100;
@@ -101,7 +101,8 @@ async function adopt(q: Query, ctx: HostApi, t: Found, chase: Chase[]): Promise<
     `insert into obligations (task_id, number, key, conn, account, resource, conv, thread, url, party_name, party_addr, asked_at, due_at, next_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      on conflict (task_id) do update set closed_at = null, number = excluded.number, due_at = excluded.due_at,
-       next_at = case when obligations.closed_at is not null then excluded.next_at else obligations.next_at end`,
+       next_at = case when obligations.closed_at is not null then excluded.next_at else obligations.next_at end,
+       fails = case when obligations.closed_at is not null then 0 else obligations.fails end`,
     [t.task, t.number, f.key, str(origin.connection) ?? entry?.connection ?? null, str(origin.account) ?? str(ev.account) ?? null, parts.resource ?? null, conv ?? null,
       parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString()],
   );
@@ -314,7 +315,7 @@ async function ownWork(q: Query, ctx: HostApi, position: string, o: { tick: bool
   let full = false;
   if (room()) {
     const claimed = await q(
-      `update obligations set claim = $1, claim_until = now() + interval '${LEASE}', fails = fails + 1, next_at = now() + make_interval(mins => least(power(2, least(fails, 6))::int, 60))
+      `update obligations set claim = $1, claim_until = now() + make_interval(mins => ${LEASE_MIN}), fails = fails + 1, next_at = now() + make_interval(mins => greatest(${LEASE_MIN}, least(power(2, least(fails, 6))::int, 60)))
        where task_id in (select task_id from obligations where closed_at is null and decision is null and next_at <= now() and (claim is null or claim_until < now())
          order by next_at limit ${PASS_ROWS} for update skip locked) returning task_id`,
       [position],
