@@ -214,6 +214,8 @@ export type ScopeEvent =
   | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; seqFrom?: Date | undefined; lost?: { from: string; to: string; why?: string | undefined }[]; unread?: true }
   // S4: the history listing was refused; its page restarts inside the same frozen range.
   | { kind: "repaired"; run: string; cursor: Cursor }
+  // S4: a walk's page cursor was refused; its listing restarts from page 1 with the same head and no gap.
+  | { kind: "restarted"; run: string; walk: Walk; page: string }
   // S4: the live cursor was refused; `live` is a fresh one from now, and everything since the last proven boundary is owed.
   | { kind: "relived"; run: string; live: Cursor; gap: Date | null }
   // A gap (C1): a reconnect, a pause, a connector's signal, an owner's or agent's replay "from T". Widens the owed range.
@@ -344,6 +346,16 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
           { kind: "disposition", d: { outcome: "repaired", why: "the history cursor was refused; its walk restarts its page", detail: { walk: "history" } } },
           { kind: "ingest_run", status: "gap", detail: "history cursor refused; re-reading the walk's range from its start" },
         ],
+      };
+    }
+    case "restarted": {
+      if (!mine || !running(s)) return { refused: "superseded" };
+      const cursor = e.walk === "live" ? s.live : s.history;
+      if (!cursor) return { refused: "no cursor to restart" };
+      // A pagination cursor is not the head: the head keeps its position and the listing restarts from page 1 in place.
+      return {
+        state: e.walk === "live" ? { ...s, live: dropPage(cursor) } : { ...s, history: dropPage(cursor) },
+        effects: [{ kind: "disposition", d: { outcome: "repaired", why: `the ${e.walk} page cursor was refused; its listing restarts from its first page`, detail: { walk: e.walk, page: e.page } } }],
       };
     }
     case "relived": {

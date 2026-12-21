@@ -1,4 +1,4 @@
-import { HISTORY_ALL_DAYS } from "@aidenhq/core-sdk";
+import { HISTORY_ALL_DAYS, type FetchFrom } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { refuse } from "../../src/kinds/index.ts";
 import { until } from "../until.ts";
@@ -76,15 +76,103 @@ test("dead time cursor re-reads with overlap", () =>
     await s.idle();
     const t = s.now().getTime();
     for (const id of ["a", "b", "c", "d"]) v.add("c1", id, t + 1000);
-    v.script.push(() => undefined, () => undefined, () => ({ cursorInvalid: true }));
+    // Finish the listing first, so the committed live cursor is the walk's head (no page token).
     await s.nextPass();
-    await until("all four are read", async () => (await s.events()).length === 4 || (await s.nextPass(), false));
     expect((await s.events()).sort()).toEqual(["acct/message:c1/a", "acct/message:c1/b", "acct/message:c1/c", "acct/message:c1/d"]);
-    // The dead cursor restarts from now and owes the gap since its coverage; the recovery walk reads it back.
+    expect((await s.scope()).live.page).toBeUndefined();
+    // The dead head cursor restarts from now and owes the gap since its coverage; the recovery walk reads it back.
+    v.script.push(() => ({ cursorInvalid: true }));
+    await s.nextPass();
     await s.settled();
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/a", "acct/message:c1/b", "acct/message:c1/c", "acct/message:c1/d"]);
     expect((await s.dispositions()).map((x) => x.outcome)).toEqual(["repaired", "resynced"]);
     expect(v.log.filter((l) => l === "start:c1:now").length).toBe(2);
     expect(Number((await s.w.q("select count(*) as n from src_meta.ingest_run where status = 'gap'"))[0].n)).toBe(1);
+  }), 30_000);
+
+test("a refused page cursor restarts the listing from page 1 with the same head, no relive and no gap", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const t = s.now().getTime();
+    for (const id of ["a", "b", "c"]) v.add("c1", id, t + 1000);
+    // Page 2's cursor is refused once: the listing restarts from page 1 with the same head and finishes with every row.
+    let refused = false;
+    const refusePage = (from: FetchFrom, mode: "live" | "history") => {
+      if (mode === "live" && from.page === "2" && !refused) {
+        refused = true;
+        return { cursorInvalid: true as const };
+      }
+      v.script.unshift(refusePage);
+      return undefined;
+    };
+    v.script.push(refusePage);
+    await s.nextPass();
+    await s.settled();
+    expect(await s.events()).toEqual(["acct/message:c1/a", "acct/message:c1/b", "acct/message:c1/c"]);
+    const sc = await s.scope();
+    expect(sc.live.page).toBeUndefined();
+    expect(sc.last_error).toBeNull();
+    expect(sc.owed_from).toBeNull();
+    // No relive and no gap: the walk restarted its page in place with coverage and the head cursor intact.
+    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(1);
+    expect(v.log.filter((l) => l.includes(":history:")).length).toBe(0);
+    expect(Number((await s.w.q("select count(*) as n from src_meta.ingest_run where status = 'gap'"))[0].n)).toBe(0);
+    expect((await s.dispositions()).map((x) => x.outcome)).toEqual(["repaired"]);
+  }), 30_000);
+
+test("a vendor that refuses every page cursor restarts once, then fails naming the refused page cursor", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const t = s.now().getTime();
+    for (const id of ["a", "b"]) v.add("c1", id, t + 1000);
+    const refusePage = (from: FetchFrom, mode: "live" | "history") => {
+      v.script.unshift(refusePage);
+      return mode === "live" && from.page !== undefined ? { cursorInvalid: true as const } : undefined;
+    };
+    v.script.push(refusePage);
+    await s.nextPass();
+    const sc = await s.scope();
+    expect(sc.fails).toBe(1);
+    expect(sc.last_error).toBe("the vendor refused the page cursor 1");
+    expect(sc.live_run).toBeNull();
+    // A refused page never relives the head or records a gap.
+    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(1);
+    expect(Number((await s.w.q("select count(*) as n from src_meta.ingest_run where status = 'gap'"))[0].n)).toBe(0);
+  }), 30_000);
+
+test("a refused history page cursor restarts the walk inside the same frozen range", () =>
+  run({ historyDays: 7, pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const t0 = s.now().getTime();
+    for (const [id, days] of [["old1", 3], ["old2", 2], ["old3", 1]] as const) v.add("c1", id, t0 - days * DAY);
+    const from = new Date(t0 - 5 * DAY).toISOString();
+    v.log.length = 0;
+    let refused = false;
+    const refusePage = (from: FetchFrom, mode: "live" | "history") => {
+      if (mode === "history" && from.page === "1" && !refused) {
+        refused = true;
+        return { cursorInvalid: true as const };
+      }
+      v.script.unshift(refusePage);
+      return undefined;
+    };
+    v.script.push(refusePage);
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    await s.api.due();
+    await until("the replay walk ends", async () => {
+      const sc = await s.scope();
+      return sc.state === "live" && sc.live_run === null && sc.resync === null && sc;
+    });
+    expect(await s.events()).toEqual(["acct/message:c1/old1", "acct/message:c1/old2", "acct/message:c1/old3"]);
+    // Every page, before and after the restart, reads the same walk range; the head was never replaced.
+    const walked = v.log.filter((l) => l.includes(":history:"));
+    expect(walked.length).toBeGreaterThan(1);
+    expect(walked.every((l) => l.includes(`"since":"${from}"`))).toBe(true);
+    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(0);
+    expect((await s.dispositions()).map((x) => x.outcome)).toContain("resynced");
   }), 30_000);
 
 test("a live page run cut off mid-way still moves coverage to where it began once a later pass finishes it", () =>

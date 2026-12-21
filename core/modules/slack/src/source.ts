@@ -729,13 +729,24 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   return { items, done: true as const, cursor: undefined, state: { del, set }, newest, retryAfterMs: undefined };
 }
 
+const PIN_PAGE_SIZE = 200;
+// Slack's numbered paging block, when a `reactions.list` answer carries one: the page it is on and the page size.
+type Paging = { page: number; pages: number; count: number };
+function pagingOf(v: unknown): Paging | undefined {
+  if (!isObj(v)) return undefined;
+  const page = Number(v.page);
+  const pages = Number(v.pages);
+  if (!Number.isFinite(page) || !Number.isFinite(pages)) return undefined;
+  const count = Number(v.count ?? v.per_page);
+  return { page, pages, count: Number.isFinite(count) && count > 0 ? count : PIN_PAGE_SIZE };
+}
+
 // The owner's pins as the vendor lists them now (`reactions.list`, the sign-in's own), diffed against the pins held in the scope's
 // state: each observed transition is one event keyed by itself, so an add and a removal inside one read net to nothing. The first
 // listing announces only pins on messages newer than the account's activation (the kernel's news rule on the message's time), later
 // ones everything new. The live feed updates the same state, so a pin seen live is not announced again by the next listing.
 async function pinsPage(env: Env, me: Me, from: From, state: State) {
   const team = me.team;
-  const first = from.page === undefined;
   const now = env.now();
   const { owner } = await who(env, me);
   // A live listing and a recovery walk of this scope each keep their own progress.
@@ -743,26 +754,49 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
   const key = (k: string) => `${walk}.${k}`;
   // Slack pages this listing by cursor or by number; the page token says which (`c:<cursor>`, `p:<number>`).
   const at = from.page?.slice(2) ?? "";
-  const r = await env.api("reactions.list", { limit: "200", full: "true", ...(from.page?.startsWith("c:") ? { cursor: at } : from.page?.startsWith("p:") ? { page: at } : {}) });
+  const saved = pagingOf(state[key("paging")]);
+  const list = (cursor?: string, page?: { page: number; count: number }) =>
+    env.api("reactions.list", { full: "true", ...(cursor !== undefined ? { limit: String(PIN_PAGE_SIZE), cursor } : page ? { count: String(page.count), page: String(page.page) } : { limit: String(PIN_PAGE_SIZE) }) });
+  // The numbered page this request represents, when the listing is known to page by number.
+  let requestedPage: number | undefined;
+  let r: Obj;
+  if (from.page?.startsWith("c:")) {
+    try {
+      r = await list(at);
+    } catch (err) {
+      // A refused cursor page continues the same listing by number when an earlier page reported numbered paging; without one
+      // (or when the numbered page is refused too) the kernel restarts or backs off on the accurate refusal.
+      if (!(err instanceof SlackError && err.code === "invalid_cursor" && saved)) throw err;
+      r = await list(undefined, { page: saved.page + 1, count: saved.count });
+    }
+    requestedPage = saved ? saved.page + 1 : undefined;
+  } else if (from.page?.startsWith("p:")) {
+    requestedPage = Number(at);
+    r = await list(undefined, { page: requestedPage, count: saved?.count ?? PIN_PAGE_SIZE });
+  } else {
+    requestedPage = saved ? 1 : undefined;
+    r = await list();
+  }
   // A listing that is not whole proves nothing: a pin missing from it is not a pin removed.
   if (!Array.isArray(r.items)) throw new SlackError("reactions.list", "no_items");
-  const found = new Set(first ? [] : strings(state[key("found")]));
+  // A page restart keeps what earlier pages of this listing found; a complete listing clears the progress (see `del`).
+  const found = new Set(strings(state[key("found")]));
   for (const x of objs(r.items)) {
     const m = isObj(x.message) ? x.message : {};
     const mine = objs(m.reactions).some((e) => e.name === TASK_EMOJI && strings(e.users).includes(me.user));
     if (x.type === "message" && mine && str(x.channel) && str(m.ts)) found.add(`${String(x.channel)}:${String(m.ts)}`);
   }
   const next = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const paging = isObj(r.paging) ? r.paging : {};
-  const numbered = Number(paging.page) < Number(paging.pages) ? `p:${Number(paging.page) + 1}` : undefined;
+  const paging = pagingOf(r.paging) ?? (saved && requestedPage !== undefined ? { ...saved, page: requestedPage } : undefined);
+  const numbered = paging && paging.page < paging.pages ? `p:${paging.page + 1}` : undefined;
   const more = next ? `c:${next}` : numbered;
-  const readAt = Number(first ? now : (strings(state[key("readAt")])[0] ?? now));
-  if (more) return { items: [], done: false as const, cursor: more, state: { set: { [key("found")]: [...found], [key("readAt")]: [String(readAt)] } } };
+  const readAt = Number(strings(state[key("readAt")])[0] ?? now);
+  if (more) return { items: [], done: false as const, cursor: more, state: { set: { [key("found")]: [...found], [key("readAt")]: [String(readAt)], ...(paging ? { [key("paging")]: paging } : {}) } } };
   const held = new Set(Object.keys(state).filter((k) => k.startsWith(PIN)).map((k) => k.slice(PIN.length)));
   const initial = state.pinsRead === undefined;
   const items: Item[] = [];
   const set: Record<string, Json> = { pinsRead: [String(readAt)] };
-  const del: string[] = [key("found"), key("readAt")];
+  const del: string[] = [key("found"), key("readAt"), key("paging")];
   // Without a verified owner nothing is announced as theirs, and nothing is recorded as seen: the next listing sees it all again.
   if (!owner) return { items, done: true as const, cursor: undefined, state: { del } };
   for (const k of found) {
