@@ -201,7 +201,7 @@ function corroborated(c: ScoredCandidate): boolean {
 }
 
 export function decide(candidates: ScoredCandidate[], cfg: MatchConfig): MatchDecision {
-  const [top, second] = candidates;
+  const [top] = candidates;
   if (!top) return { status: "unmatched", score: 0, candidates, explanation: "No calendar candidates in the window." };
 
   const explicit = candidates.filter((c) => c.explicit_link);
@@ -216,21 +216,9 @@ export function decide(candidates: ScoredCandidate[], cfg: MatchConfig): MatchDe
   }
 
   const summary = candidates.slice(0, 3).map((c) => describe(c, cfg.timezone)).join("; ");
-  const strong = corroborated(top);
-  // Two temporal-only candidates are not genuinely ambiguous: neither has a signal beyond proximity.
-  const ambiguous = second !== undefined && second.score >= REVIEW && top.score - second.score < AMBIGUITY_MARGIN && (strong || corroborated(second));
-  if (top.score >= AUTO_MATCH && !ambiguous) {
-    return { status: "matched", score: top.score, chosen: top, candidates, explanation: `Auto-matched ${describe(top, cfg.timezone)}.` };
-  }
-  if (ambiguous) {
-    return {
-      status: "needs_review",
-      score: top.score,
-      candidates,
-      explanation: `Ambiguous: top candidates within ${AMBIGUITY_MARGIN} points. ${summary}`,
-    };
-  }
-  if (!strong) {
+  // A temporal-only candidate never decides a match on its own; a corroborated candidate lower in the list still counts.
+  const best = candidates.find(corroborated);
+  if (!best) {
     return {
       status: "unmatched",
       score: top.score,
@@ -238,17 +226,30 @@ export function decide(candidates: ScoredCandidate[], cfg: MatchConfig): MatchDe
       explanation: `No link, title, filename or attendee corroboration beyond temporal proximity. ${summary}`,
     };
   }
-  if (top.score < REVIEW && top.components.temporal < REVIEW_MIN_TEMPORAL) {
+  const rival = candidates.find((c) => c !== best);
+  const ambiguous = rival !== undefined && rival.score >= REVIEW && Math.abs(best.score - rival.score) < AMBIGUITY_MARGIN;
+  if (best.score >= AUTO_MATCH && !ambiguous) {
+    return { status: "matched", score: best.score, chosen: best, candidates, explanation: `Auto-matched ${describe(best, cfg.timezone)}.` };
+  }
+  if (ambiguous) {
+    return {
+      status: "needs_review",
+      score: best.score,
+      candidates,
+      explanation: `Ambiguous: top candidates within ${AMBIGUITY_MARGIN} points. ${summary}`,
+    };
+  }
+  if (best.score < REVIEW && best.components.temporal < REVIEW_MIN_TEMPORAL) {
     return {
       status: "unmatched",
-      score: top.score,
+      score: best.score,
       candidates,
       explanation: `Best score below review threshold. ${summary}`,
     };
   }
   return {
     status: "needs_review",
-    score: top.score,
+    score: best.score,
     candidates,
     explanation: `Score in review range. ${summary}`,
   };

@@ -150,6 +150,7 @@ export default { tools: { google_workspace: {
     if (a.id === "doc-undated") return { file: file("doc-undated", "Coffee chat - Notes by Gemini"), revision: "r1", text: "Coffee chat notes. Sam Owner will send the budget to finance.", truncated: false };
     if (a.id === "doc-meet-code") return { file: file("doc-meet-code", "Coffee chat - Notes by Gemini"), revision: "r1", text: "Coffee chat notes. Join abc-defg-hij.", truncated: false };
     if (a.id === "doc-weak-overlap") return { file: file("doc-weak-overlap", "Launch budget planning (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Launch budget planning notes. Dana Example agreed the rollout plan.", truncated: false };
+    if (a.id === "doc-weak-overlap-link") return { file: file("doc-weak-overlap-link", "Launch budget planning (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Launch budget planning notes. Join abc-defg-hij.", truncated: false };
     if (a.id === "doc-boundary-review") return { file: file("doc-boundary-review", "Launch planning (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Launch planning notes: the rollout plan is agreed.", truncated: false };
     if (a.id === "doc-off-calendar-dated") return { file: { ...file("doc-off-calendar-dated", "Budget planning (2026-12-08 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-08T06:50:00.000Z" }, revision: "r1", text: "Budget planning notes. Sam Owner will send the budget to finance.", truncated: false };
     if (a.id === "doc-running-fix") {

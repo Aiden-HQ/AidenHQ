@@ -409,6 +409,18 @@ test("a temporal-only candidate near review is unmatched, even when two close ca
   expect(corroboratedSecond).toMatchObject({ status: "needs_review" });
 }, 60_000);
 
+test("an uncorroborated top candidate does not hide a corroborated lower one", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-weak-overlap-link" } }]);
+  const id = String(reg?.source_id);
+  const unrelated = cal({ id: "evt-launch-review", title: "Launch review", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [] });
+  const linked = { ...cal({ id: "evt-meet-code", title: "Something else", start: "2026-12-07T06:10:00Z", end: "2026-12-07T06:50:00Z", attendees: [] }), meet_link: "https://meet.google.com/abc-defg-hij" };
+  const [review] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [unrelated, linked] } }]);
+  expect(review).toMatchObject({ status: "needs_review" });
+  expect(review?.event_id).toBeUndefined();
+  expect(((review?.candidates ?? []) as Dict[]).map((c) => c.event_id).sort()).toEqual(["evt-launch-review", "evt-meet-code"]);
+}, 60_000);
+
 test("a corroborated candidate in the review range still goes to the owner", async () => {
   h = await fresh();
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-boundary-review" } }]);
@@ -452,8 +464,8 @@ test("an agent resolves a document matching no calendar event off-calendar under
   const [pending] = await run(h, [{ tool: "meeting_resolve", args: { source_id: datedId, choice: "off_calendar" } }]);
   expect(String(pending?.refused)).toMatch(/pending/);
   const [m1, m2] = await run(h, [
-    { tool: "meeting_match", args: { source_id: datedId, calendar_status: "ok", events: [] } },
-    { tool: "meeting_match", args: { source_id: undatedId, calendar_status: "ok", events: [] } },
+    { tool: "meeting_match", args: { source_id: datedId, calendar_status: "ok", calendar_complete: true, events: [] } },
+    { tool: "meeting_match", args: { source_id: undatedId, calendar_status: "ok", calendar_complete: true, events: [] } },
   ]);
   expect(m1).toMatchObject({ status: "unmatched" });
   expect(m2).toMatchObject({ status: "unmatched" });
@@ -479,6 +491,49 @@ test("an agent resolves a document matching no calendar event off-calendar under
   expect(await store(h, `select user_note from mod_meetings.sources where id = '${datedId}'`)).toEqual([{ user_note: null }]);
   const [processed] = await run(h, [{ tool: "meeting_resolve", args: { source_id: datedId, choice: "off_calendar" } }]);
   expect(String(processed?.refused)).toMatch(/processed/);
+}, 60_000);
+
+test("off_calendar refuses an unmatched result from an incomplete calendar", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-off-calendar-dated" } }]);
+  const id = String(reg?.source_id);
+  const [incomplete] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [] } }]);
+  expect(incomplete).toMatchObject({ status: "unmatched" });
+  expect(String(incomplete?.next_step)).toMatch(/incomplete/);
+  const [refused] = await run(h, [{ tool: "meeting_resolve", args: { source_id: id, choice: "off_calendar" } }]);
+  expect(String(refused?.refused)).toMatch(/complete calendar/);
+  const [complete] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", calendar_complete: true, events: [] } }]);
+  expect(complete).toMatchObject({ status: "unmatched" });
+  expect(String(complete?.next_step)).toMatch(/off_calendar/);
+  const [resolved] = await run(h, [{ tool: "meeting_resolve", args: { source_id: id, choice: "off_calendar" } }]);
+  expect(resolved).toMatchObject({ status: "matched", event_id: `unscheduled:${id}`, unscheduled: true });
+}, 60_000);
+
+test("the owner applies an unmatched later revision to a published note and it updates that note", async () => {
+  h = await fresh();
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const firstId = String(first?.source_id);
+  const [m, p] = await run(h, [
+    { tool: "meeting_match", args: { source_id: firstId, calendar_status: "ok", calendar_complete: true, events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: firstId, extraction: EXTRACTION } },
+  ]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-1" });
+  expect(p).toMatchObject({ meeting_id: "evt-1", state: "published" });
+  const [notes] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-notes" } }]);
+  const notesId = String(notes?.source_id);
+  const [unmatched] = await run(h, [{ tool: "meeting_match", args: { source_id: notesId, calendar_status: "ok", calendar_complete: true, events: [] } }]);
+  expect(unmatched).toMatchObject({ status: "unmatched" });
+  const [missing] = await run(h, [{ tool: "meeting_resolve", args: { source_id: notesId, choice: "apply evt-nope" } }]);
+  expect(String(missing?.refused)).toMatch(/no meeting/);
+  const [applied] = await run(h, [{ tool: "meeting_resolve", args: { source_id: notesId, choice: "apply evt-1" } }]);
+  expect(applied).toMatchObject({ status: "matched", event_id: "evt-1" });
+  expect(await store(h, `select status, event_id, decided_by from mod_meetings.decisions where source_id = '${notesId}'`)).toEqual([{ status: "matched", event_id: "evt-1", decided_by: "owner" }]);
+  const revised = { ...EXTRACTION, summary: "The revised notes correct the summary." };
+  const [pub] = await run(h, [{ tool: "meeting_publish", args: { source_id: notesId, extraction: revised } }]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "published" });
+  expect(await store(h, "select count(*)::int as n from mod_meetings.meetings where not deleted")).toEqual([{ n: 1 }]);
+  const [again] = await run(h, [{ tool: "meeting_resolve", args: { source_id: notesId, choice: "apply evt-1" } }]);
+  expect(String(again?.refused)).toMatch(/processed/);
 }, 60_000);
 
 test("off_calendar refuses a source that is not unmatched", async () => {

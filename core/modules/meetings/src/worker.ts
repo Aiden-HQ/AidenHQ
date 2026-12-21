@@ -65,7 +65,7 @@ export const DECLARED = {
     },
     meeting_match: {
       description:
-        "Match a source to its calendar occurrence. Pass the events you listed in its calendar_window (calendar_status unavailable if the calendar could not be read: the source stays pending). calendar_complete: true only when those events cover the whole window — calendar_list_events caps its reply and does not flag truncation, so list a long window in chunks and combine them. A late carry beyond the first-write window is refused without a complete calendar. Code scores and decides: matched, needs_review with numbered candidates for the owner, or unmatched when no candidate is corroborated beyond temporal proximity (then read the source and resolve a real meeting note with choice off_calendar). Optional hints: other title guesses and people named in the text.",
+        "Match a source to its calendar occurrence. Pass the events you listed in its calendar_window (calendar_status unavailable if the calendar could not be read: the source stays pending). calendar_complete: true only when those events cover the whole window — calendar_list_events caps its reply and does not flag truncation, so list a long window in chunks and combine them. A late carry beyond the first-write window is refused without a complete calendar. Code scores and decides: matched, needs_review with numbered candidates for the owner, or unmatched when no candidate is corroborated beyond temporal proximity (then read the source and resolve a real meeting note with choice off_calendar; an incomplete calendar must be completed first). Optional hints: other title guesses and people named in the text.",
       input_schema: objectSchema(
         {
           source_id: id,
@@ -79,7 +79,7 @@ export const DECLARED = {
     },
     meeting_resolve: {
       description:
-        "Record a resolution for a source. For a needs_review source: the owner's answer `pick <n>` (or a candidate's event id), `ignore`, or `unscheduled` with note = who it was with and what it was about, in the owner's words. For an unmatched source that is a real meeting note matching no calendar event or attachment: `off_calendar` (no note), which links it off-calendar under its document title for reading and publishing.",
+        "Record a resolution for a source. For a needs_review source: the owner's answer `pick <n>` (or a candidate's event id), `ignore`, or `unscheduled` with note = who it was with and what it was about, in the owner's words. For an unmatched source that is a real meeting note matching no calendar event or attachment: `off_calendar` (no note), which links it off-calendar under its document title for reading and publishing; it is refused unless the match saw a complete calendar. The owner can also `unscheduled` with a note for an unmatched source, or `apply <meeting_id>` to link a later revision or duplicate to an existing published note for updating.",
       input_schema: objectSchema({ source_id: id, choice: text(300), note: text(1000) }, ["source_id", "choice"]),
     },
     meeting_publish: {
