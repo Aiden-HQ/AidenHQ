@@ -236,7 +236,7 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
   const gaps = new Map<string, { at: Date; ms: number }[]>();
   for (const c of await stalledRows(store.pool, new Date(now.getTime() - STALL_MS))) {
     // One task's contested lock or failure never skips the incidents after it.
-    await store.tx(async (tx) => {
+    const did = await store.tx(async (tx) => {
       const w: W = { ...deps, tx, ws: c.workspace_id };
       // Bounded like the rest of the pass: a lock a killed run left aborts this task's turn instead of holding the minute.
       await tx.query("set local statement_timeout = '30000 ms'");
@@ -269,7 +269,7 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
         // A parked run only a retry restarts; any other assignee takes the comment as input.
         if (parked) await retry(w, cur.agent, task, { kind: "system" });
         else await comment(w, task, { body: text, by: { kind: "system" }, wake: true });
-        moved++;
+        return 1;
       } else if (!held.includes(move)) {
         const had = [...new Set(held.map((k) => k.split(":")[2]).filter((x): x is string => !!x))];
         const next = await tx.query(
@@ -285,9 +285,13 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
         await assign(w, task, { to, by: { kind: "system" }, authority: "external" });
         // The owner is the end of the line: the Board lists an owner task labelled needs-response among what needs them.
         if (!agent) await tx.query("update core.tasks set labels = array_append(labels, 'needs-response') where workspace_id = $1 and id = $2 and not ('needs-response' = any(labels))", [w.ws, task]);
-        moved++;
+        return 1;
       }
-    }).catch((err: unknown) => log("error", "incidents", `the stall check of task ${c.id} failed`, err));
+    }).catch((err: unknown) => {
+      log("error", "scheduler", `the stall check of task ${c.id} failed`, err);
+      return 0;
+    });
+    moved += did ?? 0;
   }
   return moved;
 }
