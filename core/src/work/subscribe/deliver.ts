@@ -585,6 +585,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // memory: the incident a breach raises holds what was seen, and after a restart the slowest is measured afresh.
   const timings = new Map<string, Map<string, Timing>>();
   const lastBreach = new Map<string, Date>();
+  // One timeout overrun can be a transient stall; a second within RECENT_MS, or one that sets the event aside, confirms it.
+  const lastTimeout = new Map<string, number>();
+  const confirmTimeout = (module: string): boolean => {
+    const now = deps.now().getTime();
+    const prev = lastTimeout.get(module);
+    lastTimeout.set(module, now);
+    return prev !== undefined && now - prev <= RECENT_MS;
+  };
   const timed = (module: string, t: Timing) => {
     const by = timings.get(module) ?? new Map<string, Timing>();
     const cur = by.get(t.handler);
@@ -667,14 +675,17 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     }
     const failed = (error: string) =>
       oneAtATime(() => store.tx(async (tx) => {
-        if (!(await stillAt(tx, s))) return;
+        if (!(await stillAt(tx, s))) return false;
         if (last.position > (shrunk.get(s.id) ?? -1n)) shrunk.set(s.id, last.position);
         const tries = s.tries + 1;
         const first = batch.rows[0];
         if (tries >= POISON_TRIES && batch.rows.length === 1 && first) {
           await subscriptionDisposition(tx, s.workspace_id, s.id, { outcome: "poison", why: `${s.module}.${s.handler} failed ${tries} times: ${error}`, position: first.position, sourceId: first.sourceId, detail: { module: s.module, handler: s.handler } });
           await tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, first.position.toString()]);
-        } else await tx.query("update core.subscriptions set tries = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, tries]);
+          return true;
+        }
+        await tx.query("update core.subscriptions set tries = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, tries]);
+        return false;
       }));
     const done = await runHandler(s, batch.events, calls, batch.kind);
     if ("error" in done) {
@@ -690,8 +701,15 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         parked.set(s.id, done.retryAt);
         return false;
       }
-      if (done.breach) await breached(s, batch.kind, done.breach, batch.events);
-      await failed(done.error);
+      const poisoned = await failed(done.error);
+      if (done.breach) {
+        // Every overrun counts toward the incident's quiet time, whether or not this timeout opens one.
+        if (done.breach.reason === "timeout") lastBreach.set(s.module, deps.now());
+        // A timeout opens the module's incident only when confirmed: a second overrun of its delivery within RECENT_MS, or an
+        // attempt that sets the event aside. db_only is deterministic and opens it at once.
+        const confirmed = done.breach.reason !== "timeout" || poisoned || confirmTimeout(s.module);
+        if (confirmed) await breached(s, batch.kind, done.breach, batch.events);
+      }
       return false;
     }
     // A call another process is still sending (a claim not yet abandoned) has no outcome yet: the batch is held as it is, with no
@@ -870,6 +888,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       settled: (module: string) => {
         timings.delete(module);
         lastBreach.delete(module);
+        lastTimeout.delete(module);
       },
     },
     // Q6: one poisoned or skipped event delivered again under fresh keys, with the live pass's eligibility: an event this

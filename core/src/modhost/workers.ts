@@ -23,8 +23,9 @@ export type CallBy = { module: string; agent: string; app?: string };
 export const OWNER_CALL = "@owner";
 // `read`: the op is a tool call authorized as a read.
 // `dbOnly`: a module's event delivery: only a host function marked `db` may be called, and the first other call fails the whole invoke.
+// `deferDeadline`: the deadline and timer start when the invoke frame is written to a connected worker, not while it waits in the queue.
 // `outside`: the host-derived request facts of a call that answers someone other than the owner, passed to the worker as is.
-type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; outside?: Outside; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean; dbOnly?: boolean };
+type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; outside?: Outside; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean; dbOnly?: boolean; deferDeadline?: boolean };
 const readIn = (m: LoadedModule, op: string) => {
   const [conn = "", tool = ""] = op.startsWith("tool:") ? op.slice(5).split(".") : [];
   const c = m.manifest.connections?.[conn];
@@ -112,8 +113,8 @@ type Worker = {
   sup?: Supervised;
   server: Server;
   conn: Socket | undefined;
-  // Frames waiting for the worker to connect, each with the request id it carries.
-  queue: { line: string; rpc?: number }[];
+  // Frames waiting for the worker to connect, each with the request id it carries; a deferred invoke renders its frame when sent.
+  queue: { send: () => string | undefined; rpc?: number }[];
   // Requests the kernel sent on this connection, by JSON-RPC id.
   waiting: Map<number, (r: z.infer<typeof Response>) => void>;
   next: number;
@@ -168,10 +169,15 @@ export function startWorkers(d: WorkersDeps): Workers {
     c.resolve(c.unauthorized && "error" in out ? { ...out, unauthorized: true } : out);
   };
 
+  const sendFrame = (w: Worker, frame: () => string | undefined, rpc?: number) => {
+    if (w.conn && !w.conn.destroyed) {
+      const line = frame();
+      if (line !== undefined) w.conn.write(line);
+    } else w.queue.push({ send: frame, ...(rpc === undefined ? {} : { rpc }) });
+  };
   const write = (w: Worker, msg: unknown, rpc?: number) => {
     const line = encode(msg);
-    if (w.conn && !w.conn.destroyed) w.conn.write(line);
-    else w.queue.push({ line, ...(rpc === undefined ? {} : { rpc }) });
+    sendFrame(w, () => line, rpc);
   };
   const request = (w: Worker, method: string, params?: unknown, onId?: (id: number) => void): Promise<z.infer<typeof Response>> => {
     const id = w.next++;
@@ -188,7 +194,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     const claims = d.verify(msg.cap);
     if (!claims || claims.worker !== tokenId(w) || claims.gen !== w.gen) return { refused: "the capability token is not this worker's current one" };
     const call = live.get(msg.call);
-    if (!call || call.worker !== w.key || call.gen !== w.gen || call.ended || Date.now() >= call.deadline) return { refused: "no live call with that id on this worker" };
+    if (!call || call.worker !== w.key || call.gen !== w.gen || call.ended || call.deadline <= 0 || Date.now() >= call.deadline) return { refused: "no live call with that id on this worker" };
     if (!w.modules.some((m) => m.name === call.module.name)) return { refused: "the call's module is not in this worker" };
     // Before the declaration check: a caught call the module does not even declare still fails the delivery.
     const fn = d.hostFns.get(msg.fn);
@@ -301,7 +307,10 @@ export function startWorkers(d: WorkersDeps): Workers {
         if (w.conn === conn) w.conn = undefined;
       });
       conn.on("error", () => conn.destroy());
-      for (const q of w.queue.splice(0)) conn.write(q.line);
+      for (const q of w.queue.splice(0)) {
+        const line = q.send();
+        if (line !== undefined) conn.write(line);
+      }
     });
     server.listen(join(sockDir, "w.sock"));
     const memoryBytes = id === "official" ? 2 * GIB : GIB;
@@ -436,7 +445,8 @@ export function startWorkers(d: WorkersDeps): Workers {
       // A caller that has already ended never starts a call: no frame is sent and no timer is left behind.
       if (o.signal?.aborted) return Promise.resolve({ error: "cancelled", why: "its caller ended" });
       const id = CallId.parse(randomUUID());
-      const deadline = Date.now() + deadlineMs;
+      const defer = o.deferDeadline === true;
+      const deadline = defer ? 0 : Date.now() + deadlineMs;
       return new Promise<InvokeResult>((resolve) => {
         const c: LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> } = {
           id,
@@ -467,7 +477,7 @@ export function startWorkers(d: WorkersDeps): Workers {
             end(id, { error: "timeout", why: "no answer before the call's deadline" });
           }, Math.max(0, c.deadline - Date.now()));
         };
-        arm();
+        if (!defer) arm();
         if (o.signal) {
           const cancel = () => {
             write(w, { jsonrpc: "2.0", method: "cancel", params: { call: id } });
@@ -484,19 +494,29 @@ export function startWorkers(d: WorkersDeps): Workers {
               end(id, { error: "cancelled", why: "its holder let it go" });
               return;
             }
+            if (c.deadline <= 0) return;
             c.deadline = Date.now() + r.extendMs;
             write(w, { jsonrpc: "2.0", method: "renew", params: { call: id, deadline: c.deadline } });
             arm();
           }, r.everyMs);
         }
-        const params = { call: id, deadline, module, op, input, ...(o.ref ? { ref: o.ref } : {}), ...(o.bound ? { bound: o.bound } : {}), ...(o.outside ? { outside: o.outside } : {}), ...(o.execute ? { execute: o.execute } : {}) };
+        const rpc = w.next++;
+        // A deferred invoke's deadline and timer start when its frame is written to a connected worker.
+        const frame = () => {
+          if (c.ended) return undefined;
+          if (defer) {
+            c.deadline = Date.now() + deadlineMs;
+            arm();
+          }
+          const params = { call: id, deadline: c.deadline, module, op, input, ...(o.ref ? { ref: o.ref } : {}), ...(o.bound ? { bound: o.bound } : {}), ...(o.outside ? { outside: o.outside } : {}), ...(o.execute ? { execute: o.execute } : {}) };
+          return encode({ jsonrpc: "2.0", id: rpc, method: "invoke", params });
+        };
         // An invoke that ends unanswered drops its pending request, and its frame if it never left the queue.
-        const forget = (rpc: number) =>
-          c.cleanup.push(() => {
-            w.waiting.delete(rpc);
-            w.queue = w.queue.filter((q) => q.rpc !== rpc);
-          });
-        void request(w, "invoke", params, forget).then((res) => {
+        c.cleanup.push(() => {
+          w.waiting.delete(rpc);
+          w.queue = w.queue.filter((q) => q.rpc !== rpc);
+        });
+        w.waiting.set(rpc, (res) => {
           if ("result" in res) {
             const completed = !c.ended && !c.violation;
             const at = Date.now();
@@ -508,6 +528,7 @@ export function startWorkers(d: WorkersDeps): Workers {
             end(id, { error: errorOf(res.error.code), why: res.error.message, ...(at === undefined ? {} : { retryAt: at }) });
           }
         });
+        sendFrame(w, frame, rpc);
       });
     },
     dispatch: (worker, msg) => dispatch(workers.get(worker), msg),

@@ -62,7 +62,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     workspace: host.registry.ws,
     subscribers: {
       async handle(module, handler, events, o) {
-        const r = await host.workers.invoke(module, `subscriber:${module}.${handler}`, { events }, o.deadlineMs, o.dbOnly ? { dbOnly: true } : {});
+        const r = await host.workers.invoke(module, `subscriber:${module}.${handler}`, { events }, o.deadlineMs, { deferDeadline: true, ...(o.dbOnly ? { dbOnly: true } : {}) });
         if ("ok" in r) return r.value;
         if (r.error === "worker_restarted") throw new WorkerRestarted(`${r.error}: ${r.why}`);
         if (r.error === "timeout" || r.error === "db_only") throw new HandlerBreach(`${r.error}: ${r.why}`, r.error);
