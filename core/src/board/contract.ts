@@ -1020,6 +1020,9 @@ export const ModuleRow = z.object({
 });
 export type ModuleRow = z.infer<typeof ModuleRow>;
 const ConsentLine = z.object({ text: z.string(), class: z.enum(["serious", "notable", "plain"]) });
+const ModuleConsent = z.object({ lines: z.array(ConsentLine), needs: z.array(z.string()), settings: z.array(z.object({ key: z.string(), title: z.string() })), sample: z.string(), recipe: z.boolean() });
+/** What the install or update dialog showed, per agent key: `<connection>.<tool>:<access>` (sorted). Saved with the pin; a publish that would hand out more is refused (`access_changed`) until the owner reviews it again. */
+const ConsentSet = z.record(z.string().max(64), z.array(z.string().max(200).regex(/^[^:]+:(read|write|destructive)$/)).max(20_000));
 /** A module a marketplace lists at its pin that isn't installed (the Library). `consent`: what installing it hands out (serious lines first), the connections it needs and the settings it asks for, read from its manifest; `from` is the source to read before trusting it. */
 const LibraryListing = z.object({
   name: z.string(),
@@ -1028,7 +1031,7 @@ const LibraryListing = z.object({
   description: z.string(),
   sha: z.string(),
   from: z.object({ url: z.string(), path: z.string() }),
-  consent: z.object({ lines: z.array(ConsentLine), needs: z.array(z.string()), settings: z.array(z.object({ key: z.string(), title: z.string() })), sample: z.string(), recipe: z.boolean() }),
+  consent: ModuleConsent,
 });
 /** `library: "false"` leaves out the marketplaces (their listings, their "newer version" hints): the cheap list the owner MCP reads. */
 const ModulesIn = z.object({ library: z.enum(["true", "false"]).default("true") });
@@ -1042,7 +1045,12 @@ const LibraryInstall = z.strictObject({
   marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
   name: ModuleName,
   pin: ListedPin,
+  consent: ConsentSet,
 });
+/** The install dialog's consent: the listing's pin run as an install on this server and rolled back (nothing recorded). */
+const LibraryConsentInput = z.strictObject({ marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/), name: ModuleName, pin: ListedPin });
+/** The effective consent: its lines (`added`: the line texts new against the running pin, on an update), and `effective`, the set the install or update carries back. */
+export const ConsentShown = z.object({ consent: ModuleConsent, effective: ConsentSet, added: z.array(z.string()) });
 // A local module's Share (docs/design/sharing.md): the owner previews what would leave and where it lands, then saves exactly that.
 const ShareRepo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/);
 const ShareRef = z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/);
@@ -1059,12 +1067,15 @@ export const SharePreview = z.object({
   removes: z.array(z.string()),
   findings: z.array(z.object({ file: z.string(), rule: z.string(), detail: z.string() })),
   conflict: z.string().nullable(),
+  /** What installing it would hand out on an install like this one, as the destination reads it (third-party); null while findings block it. */
+  consent: ModuleConsent.nullable(),
 });
 /** Save of a preview: only what the preview showed. The files are read again at `source`, never taken from the page. */
 export const ShareSave = z.strictObject({ module: ModuleName, repo: ShareRepo, ref: ShareRef, source: z.string().regex(/^[0-9a-f]{40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), digest: z.string().regex(/^sha256:[0-9a-f]{64}$/) });
 const ShareSaved = z.object({ ok: z.literal(true), commit: z.string().nullable() });
 /** The module's page showed an update to this pin; one that moved since is refused (`moved`). */
-const ModuleUpdate = z.strictObject({ pin: ListedPin });
+const ModuleUpdate = z.strictObject({ pin: ListedPin, consent: ConsentSet });
+const ModuleConsentInput = z.strictObject({ pin: ListedPin });
 
 // --- Connections ---
 
@@ -1429,6 +1440,9 @@ export const ROUTES = {
   // Resolving a marketplace's branch is one bounded git fetch (120 s).
   "POST /api/marketplaces/resolve": { auth: "session", input: MarketplaceResolve, output: MarketplaceResolved, seconds: 125 },
   "POST /api/modules/:name/update": { auth: "session", input: ModuleUpdate, output: SettingsSaved },
+  // The update dialog's consent: one pinned git fetch (120 s) and a rolled-back install.
+  "POST /api/modules/:name/consent": { auth: "session", input: ModuleConsentInput, output: ConsentShown, seconds: 130 },
+  "POST /api/library/consent": { auth: "session", input: LibraryConsentInput, output: ConsentShown, seconds: 130 },
   // An install's two pinned git fetches (120 s each).
   "POST /api/library/install": { auth: "session", input: LibraryInstall, output: SettingsSaved, seconds: 255 },
   "POST /api/library/share/preview": { auth: "session", input: SharePreviewInput, output: SharePreview },

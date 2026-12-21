@@ -63,7 +63,7 @@ function bindChecks(h: HostWorld, script: Script): void {
       return o?.packed ? new TextEncoder().encode(o.packed.keep) : undefined;
     },
   };
-  bindCheckFns(h.host, { store, ws: h.ws, checks, codeHost, listed: () => true, git: { remoteTip: async () => HEAD } });
+  bindCheckFns(h.host, { store, ws: h.ws, checks, codeHost, git: { remoteTip: async () => HEAD } });
 }
 
 // One world for the file, emptied before each journey.

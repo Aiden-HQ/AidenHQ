@@ -194,6 +194,30 @@ describe("Library readiness", () => {
   });
 });
 
+describe("Library install", () => {
+  it("shows what installing hands out on this server, and installs with exactly that", async () => {
+    const sha = "a".repeat(40);
+    const listing = { name: "chaser", marketplace: "acme", title: "Chaser", description: "d", sha, from: { url: "https://github.com/acme/m", path: "chaser" }, consent: { lines: [{ text: "Chaser can read and change slack", class: "serious" }], needs: [], settings: [], sample: "", recipe: false } };
+    const effective = { chaser: ["slack.slack_read_channel:read"] };
+    const sent = stubKernel((p, m) => {
+      if (p === "/api/modules") return { modules: [], library: [listing], problems: [] };
+      if (p === "/api/marketplaces") return { marketplaces: [] };
+      if (p === "/api/connections") return { tiles: [], added: [], groups: [] };
+      if (p === "/api/library/consent" && m === "POST") return { consent: { lines: [{ text: "Chaser can read slack", class: "notable" }], needs: [], settings: [], sample: "", recipe: false }, effective, added: [] };
+      if (p === "/api/library/install" && m === "POST") return { revision: "rev-i", rev: {} };
+      return undefined;
+    });
+    const el = await mount(createElement(LibraryView, { entry: "chaser" }));
+    await settle();
+    expect(sent.find((s) => s.path === "/api/library/consent")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha } });
+    expect(document.body.textContent).toContain("Chaser can read slack");
+    expect(document.body.textContent).not.toContain("Chaser can read and change slack");
+    await act(async () => button(document.body, "Install and turn on").click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha }, consent: effective });
+  });
+});
+
 describe("Library sources", () => {
   const sha = "a".repeat(40);
   const market = { name: "acme-market", url: "https://github.com/acme/mods", sha, rev: 3, usedBy: ["extra"] };
@@ -279,25 +303,36 @@ describe("module page Contents", () => {
 });
 
 describe("module page update", () => {
-  it("offers the update the marketplace lists, names the commit it shows, and says when the listing moved meanwhile", async () => {
+  it("reads what the update hands out on this server, marks what is new, and updates with exactly that; a moved listing is read again", async () => {
     const from = { marketplace: "acme", url: "https://github.com/acme/mods", path: "gadget", sha: "a".repeat(40) };
     const newer = { url: from.url, path: from.path, sha: "b".repeat(40) };
+    const effective = { gadget: ["slack.post:write"] };
     let calls = 0;
     const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [mod("gadget", { tier: "third-party", source: from, newer })], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
-      if (p === "/api/modules/gadget/update" && m === "POST") return calls++ === 0 ? answer({ code: "moved", why: "gadget changed while you were reading: its marketplace now lists another version. Read the update again." }, 409) : { revision: "rev-u", rev: {} };
+      if (p === "/api/modules/gadget/consent" && m === "POST")
+        return calls++ === 0
+          ? answer({ code: "moved", why: "gadget changed while you were reading: its marketplace now lists another version. Read the update again." }, 409)
+          : { consent: { lines: [{ text: "Gadget can read and change slack", class: "serious" }], needs: [], settings: [], sample: "", recipe: false }, effective, added: ["Gadget can read and change slack"] };
+      if (p === "/api/modules/gadget/update" && m === "POST") return { revision: "rev-u", rev: {} };
       return undefined;
     });
     const el = await mount(createElement(ModulePage, { name: "gadget", tab: "overview" }));
     expect(el.textContent).toContain(`at commit ${"b".repeat(10)}`);
     await act(async () => button(el, "Update").click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/modules/gadget/update")!.body).toEqual({ pin: newer });
+    expect(sent.find((s) => s.path === "/api/modules/gadget/consent")!.body).toEqual({ pin: newer });
     expect(el.textContent).toContain("changed while you were reading");
+    expect(sent.some((s) => s.path === "/api/modules/gadget/update")).toBe(false);
     await act(async () => button(el, "Update").click());
     await settle();
-    expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/modules/gadget/update", "/api/modules/gadget/update"]);
+    expect(el.textContent).toContain("Gadget can read and change slack");
+    expect(el.textContent).toContain("New");
+    const confirm = [...el.querySelectorAll("dialog button")].find((b) => b.textContent === "Update") as HTMLButtonElement;
+    await act(async () => confirm.click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/modules/gadget/update")!.body).toEqual({ pin: newer, consent: effective });
   });
 });
 

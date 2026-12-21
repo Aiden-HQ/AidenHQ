@@ -49,7 +49,8 @@ export type ApplyCtx = {
   keyOf: KeyOf;
   owns: (connection: string) => boolean;
   tap?: Tap;
-  trusted: boolean;
+  // The module's words may reach the owner (a notice, an owner filing): TIER.ownerNotices.
+  ownerVoice: boolean;
   closesLabelled: readonly string[];
   // The module that declares a source connection: the one whose bound run staged that source's files.
   ownerOf?: (connection: string) => string | undefined;
@@ -223,7 +224,7 @@ async function carryPolicy(w: W, task: TaskId, p: Provenance): Promise<void> {
 }
 
 async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], ctx: ApplyCtx, standing: Targets, targets: Map<string, { agent: AgentId; task: TaskId }>, locked: Prelocked, keyed: Map<string, TaskId[]>) {
-  const { keyOf, owns, tap, trusted } = ctx;
+  const { keyOf, owns, tap, ownerVoice } = ctx;
   // The task each event's reply landed on, so a reply to that event's line (the voice echo) threads back to it.
   const landed = new Map<string, TaskId>();
   // The standing subscriptions this batch has already locked: a later enqueue to one is the row's only writer, so a
@@ -282,11 +283,11 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
       }
       case "create_task": {
         const authority = await effectAuthority(w, s, ev, e.of, ctx);
-        const file = e.key ? { key: e.key, filer: s.module, ...(e.dedupe_closed ? { closed: true } : {}), ...(e.evidence ? { evidence: e.evidence } : {}) } : undefined;
+        const file = e.key ? { key: e.key, filer: s.module, ...(e.dedupe_closed ? { closed: true } : {}), ...(e.reconcile ? { reconcile: true } : {}), ...(e.evidence ? { evidence: e.evidence } : {}) } : undefined;
         if (file && typeof e.attach === "object") {
           // An adoption: an owner filing on one open task that has none of this module's, allowed only for a label the module closes.
           assertLocked(locked, e.attach.task, "create_task attach");
-          const r = e.role !== "owner" ? { why: "an adoption is an owner filing: pass role: owner" } : await attachFilingToTask(w, e.attach.task, file, { kind: "system" }, ctx.closesLabelled);
+          const r = e.role !== "owner" ? { why: "an adoption is an owner filing: pass role: owner" } : !ctx.ownerVoice ? { why: "an adoption is an owner filing, which only an official or local module makes" } : await attachFilingToTask(w, e.attach.task, file, { kind: "system" }, ctx.closesLabelled);
           if (typeof r === "object") await refused(e, r.why);
           else if (r === e.attach.task) await carryPolicy(w, r, await filingPolicy(w, s.module, { of: e.of, event: ev.position }));
           break;
@@ -295,7 +296,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           // A second filing on another producer's open task: evidence, or owner only for a module that closes its label.
           const onto = await filingTasks(w, e.attach, false);
           for (const t of onto) assertLocked(locked, t, "create_task attach");
-          const role = e.role === "owner" && ctx.closesLabelled.length && onto.length && (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and labels && $3::text[]", [w.ws, onto[0], [...ctx.closesLabelled]])).rowCount ? "owner" : "evidence";
+          const role = e.role === "owner" && ctx.ownerVoice && ctx.closesLabelled.length && onto.length && (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and labels && $3::text[]", [w.ws, onto[0], [...ctx.closesLabelled]])).rowCount ? "owner" : "evidence";
           const r = await attachFiling(w, e.attach, { ...file, role }, { kind: "system" });
           if (typeof r === "object") {
             await refused(e, r.why);
@@ -498,7 +499,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         break;
       }
       case "notify": {
-        if (!trusted) {
+        if (!ownerVoice) {
           await refused(e, `notify refused: only an official or local module tells the owner`);
           break;
         }

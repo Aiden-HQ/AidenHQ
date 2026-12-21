@@ -71,12 +71,15 @@ These were accepted before but did nothing, or failed later at runtime. Module A
   - a `writers` entry that isn't one of the module's own write or destructive tools.
 
   Before, each of these only dropped the module's settings, with a problem report.
-- **Official-only rules:**
-  - `services.<name>.share: true` on a local or third-party module;
-  - `${settings.owner_name}`, `${settings.owner_email}` or `${settings.door_url}` in a local or third-party service's env;
-  - `closes_labelled` on a third-party module.
-
-  Before, each was ignored at runtime.
+- **Owner-identity rules (`OWNER_IDENTITY_ONLY`):** `services.<name>.share: true` and `${settings.door_url}` in a
+  service's env, on a local or third-party module. Before, each was ignored at runtime. Since module API 3.11 the other
+  formerly official-only keys (`closes_labelled`, `agent_skills`, `review: none|owner`, `gated`, `owner_actions`, `app`,
+  `tools.egress`, `provides`, `publish_scope`, `powers` but `owner_words`, `app_seed`, `checks.images|cache`, services'
+  `${settings.owner_name|owner_email}` and connected-key `when`) are open to every tier, and a third-party module refuses
+  only isolation keys (`adapter_env`, `secret_probes`, an adapter transport, app `caps` and `isolation`).
+- **A prompt that selects no agent** (no `when`, or one with no non-empty `tools`/`tools_any` and no `key`, `module` or
+  `settler` field) reaches only its own module's agents (module API 3.11, every tier); text every agent needs lives in
+  `core/prompts/rules.md`.
 - **`signins[].route.https_only`** is removed. `https_only: false` is dropped at load and by the codemod. `https_only: true` is refused: remove it, and sign in to that vendor from the Board's https address.
 
 ## Module code

@@ -32,7 +32,7 @@ const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
 const NET_MS = 120_000;
 const short = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 // A repository's address may carry `.git` or a trailing slash, and equal addresses must compare equal.
-const sameRepo = (a: string, b: string) => a.replace(/\/+$/, "").replace(/\.git$/, "") === b.replace(/\/+$/, "").replace(/\.git$/, "");
+export const sameRepo = (a: string, b: string) => a.replace(/\/+$/, "").replace(/\.git$/, "") === b.replace(/\/+$/, "").replace(/\.git$/, "");
 // Third-party text: one line, control characters dropped, capped.
 const plainText = (v: unknown, max: number) => (typeof v === "string" ? v : "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
@@ -318,6 +318,9 @@ function installedTree(root: string, name: string, w: Where): string | undefined
   const other = thirdPartyDir(root, name, { ...w, owned: w.owned !== true });
   return existsSync(other) ? other : undefined;
 }
+
+/** A listed module's tree at its pin, fetched (or read from the store) without recording anything: what the install preview reads. */
+export const fetchPinned = (f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> => fetchThirdParty(f, root, name, w);
 
 /** A third-party module at its pin, under `third-party/<name>/` or `third-party/.public/<name>/` by trust, its manifest naming it `name`. */
 async function fetchThirdParty(f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> {

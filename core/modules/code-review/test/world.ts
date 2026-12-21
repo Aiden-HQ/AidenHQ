@@ -132,7 +132,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
   const store = h.core.store, limits = h.core.settings.limits;
   const reach: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, isPublic: async () => false, openPulls: async () => [] };
   bindCheckFns(h.host, {
-    store, ws: h.ws, codeHost: reach, listed: () => true,
+    store, ws: h.ws, codeHost: reach,
     checks: {
       run: async (b) => {
         const gate = checkStartGates.get(h);

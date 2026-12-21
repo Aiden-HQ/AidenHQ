@@ -692,3 +692,82 @@ test("correcting an action's owner drops the earlier ownership flag, so filing r
   expect(after.map((a) => [a.owner, a.mine])).toEqual([["Alex Smith", undefined], ["Sam Owner", undefined]]);
   expect(after.map((a) => a.key)).toEqual([sam!.key, dana!.key]);
 }, 60_000);
+
+test("a correction to an action's deadline rewrites the (due: …) tail and keeps due in step", async () => {
+  h = await fresh();
+  const [t] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(t?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  type Stored = { actions: { owner: string; action: string; key: string; deadline: string | null; due?: string | null }[] };
+  const row = async () => (await store(h, "select note, extraction from mod_meetings.meetings where id = 'evt-1'"))[0] as { note: string; extraction: Stored };
+  const before = await row();
+  const key = before.extraction.actions[0]!.key;
+  const [sam, dana] = before.extraction.actions;
+
+  // Wording inside the speaker's deadline matches both the field and its rendered tail, and counts once for the deadline.
+  const [inner] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Friday", replace: "Monday" } }]);
+  expect(inner).toMatchObject({ meeting_id: "evt-1", replaced: 2 });
+  const afterInner = await row();
+  expect(afterInner.note).toContain("- [ ] Sam Owner — Send the budget to finance (due: Monday)");
+  expect(afterInner.note).not.toContain("(due: Friday)");
+  expect(afterInner.extraction.actions[0]).toMatchObject({ owner: sam!.owner, action: sam!.action, deadline: "Monday", key });
+  expect(afterInner.extraction.actions[0]).not.toHaveProperty("due");
+  expect(afterInner.extraction.actions[1]).toEqual(dana);
+
+  // A find naming the rendered wrapper updates the deadline, and an ISO deadline sets due to the same date.
+  const [wrapped] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: Monday)", replace: "(due: 2026-12-14)" } }]);
+  expect(wrapped).toMatchObject({ meeting_id: "evt-1", replaced: 1 });
+  const afterWrapper = await row();
+  expect(afterWrapper.note).toContain("(due: 2026-12-14)");
+  expect(afterWrapper.extraction.actions[0]).toMatchObject({ deadline: "2026-12-14", due: "2026-12-14", key });
+  expect(afterWrapper.extraction.actions[1]).toEqual(dana);
+
+  // A date-shaped but impossible deadline is stored as wording only, never promoted to due.
+  const [badDate] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: 2026-12-14)", replace: "(due: 2026-13-01)" } }]);
+  expect(badDate).toMatchObject({ meeting_id: "evt-1", replaced: 1 });
+  const afterBadDate = await row();
+  expect(afterBadDate.note).toContain("(due: 2026-13-01)");
+  expect(afterBadDate.extraction.actions[0]).toMatchObject({ deadline: "2026-13-01", key });
+  expect(afterBadDate.extraction.actions[0]).not.toHaveProperty("due");
+
+  // A replacement that would break the fixed `(due: …)` wrapper is refused and changes nothing.
+  const [partial] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "due: ", replace: "deadline: " } }]);
+  expect(String(partial?.refused)).toMatch(/replace the whole tail/);
+  expect(await row()).toEqual(afterBadDate);
+  const [broken] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: 2026-13-01)", replace: "by Monday" } }]);
+  expect(String(broken?.refused)).toMatch(/replace the whole tail/);
+  expect(await row()).toEqual(afterBadDate);
+
+  // Replacing the wrapper with nothing removes the action's deadline and its stale due.
+  const [removed] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: 2026-13-01)", replace: "" } }]);
+  expect(removed).toMatchObject({ meeting_id: "evt-1", replaced: 1 });
+  const afterRemoved = await row();
+  expect(afterRemoved.note).toContain("- [ ] Sam Owner — Send the budget to finance\n");
+  expect(afterRemoved.note).not.toContain("(due:");
+  expect(afterRemoved.extraction.actions[0]).toMatchObject({ deadline: null, key });
+  expect(afterRemoved.extraction.actions[0]).not.toHaveProperty("due");
+  expect(afterRemoved.extraction.actions[1]).toEqual(dana);
+}, 60_000);
+
+test("a correction to an action's deadline in a hand-edited note corrects the extraction and leaves the note as written", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const note = await handEdit(h, HAND_ACTIONS);
+  const [fixed] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: Friday)", replace: "(due: Monday)" } }]);
+  expect(fixed).toMatchObject({ meeting_id: "evt-1", replaced: 1 });
+  expect(String(fixed?.note)).toMatch(/hand is unchanged/);
+  const [row] = await store(h, "select note, extraction from mod_meetings.meetings where id = 'evt-1'");
+  expect(row?.note).toBe(note);
+  const actions = (row?.extraction as { actions: { owner: string; deadline: string | null; key: string; due?: string }[] }).actions;
+  expect(actions[0]).toMatchObject({ owner: "Sam Owner", deadline: "Monday" });
+  expect(actions[0]).not.toHaveProperty("due");
+  expect(actions[1]).toMatchObject({ owner: "Dana Example", deadline: null });
+}, 60_000);

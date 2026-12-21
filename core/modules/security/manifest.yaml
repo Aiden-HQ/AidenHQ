@@ -284,7 +284,7 @@ routines:
     description: |
       Today is {{date}}. Follow "Weekly rolling pass" in skill `red-team`: the next targets in rotation, under the rules
       of engagement; findings with a proof of concept, each filed as a finding task (task_create), with a fix task, and the owner
-      alerted only for an owner-only decision as "Reporting a finding" in skill `red-team` says. Then close this task with counts.
+      notified only for an owner-only decision as "Reporting a finding" in skill `red-team` says. Then close this task with counts.
     concurrency: skip_if_active
     needs:
       - apps

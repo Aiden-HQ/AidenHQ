@@ -100,7 +100,7 @@ async function adopt(q: Query, ctx: HostApi, t: Found, chase: Chase[]): Promise<
   await q(
     `insert into obligations (task_id, number, key, conn, account, resource, conv, thread, url, party_name, party_addr, asked_at, due_at, next_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-     on conflict (task_id) do update set closed_at = null, number = excluded.number,
+     on conflict (task_id) do update set closed_at = null, number = excluded.number, due_at = excluded.due_at,
        next_at = case when obligations.closed_at is not null then excluded.next_at else obligations.next_at end`,
     [t.task, t.number, f.key, str(origin.connection) ?? entry?.connection ?? null, str(origin.account) ?? str(ev.account) ?? null, parts.resource ?? null, conv ?? null,
       parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString()],
@@ -126,7 +126,9 @@ async function onTaskWork(q: Query, ctx: HostApi, getChase: () => Promise<Chase[
   if (!t || !isOpen(t) || !t.labels.includes(LABEL)) return [];
   if (e.kind === "task.filed") {
     const added = await fold(q, t);
-    if (added !== undefined) return added ? [{ kind: "emit", event: DUE, body: {} }] : [];
+    const adopted = await adopt(q, ctx, t, await getChase());
+    if (added === undefined || added > 0) return [...adopted, { kind: "emit", event: DUE, body: {} }];
+    return adopted;
   }
   return [...(await adopt(q, ctx, t, await getChase())), { kind: "emit", event: DUE, body: {} }];
 }

@@ -372,6 +372,14 @@ async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefix
   const r = isBound(policy) ? await boundRender(tx, ref, d, { policy, ask, at }) : await loadContext(tx, ref, d, at).then(({ context, chat }) => render(context, { chat }));
   const tools = canonicalJson(r.tools);
   const rev = createHash("sha256").update(r.instructions).update(tools).digest("hex");
+  // Published only while this attempt's agent still holds the item: a hand-over that moved it (and deleted its context) waits
+  // on this lock or is seen here, so a context rendered for the old agent never outlives the move.
+  const holder = await tx.query(
+    `select 1 from core.work_items wi join core.attempts a on a.workspace_id = wi.workspace_id and a.work_item = wi.id
+     where wi.workspace_id = $1 and wi.id = $2 and a.id = $3 and wi.agent_id = a.agent_id and a.state = 'running' for share of wi`,
+    [ref.ws, item.work_item, ref.attempt],
+  );
+  if (!holder.rowCount) throw new Error(`context for ${item.work_item}: attempt ${ref.attempt} no longer holds the item`);
   await tx.query("insert into core.context_prefixes (workspace_id, rev, instructions, tools) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, rev, r.instructions, tools]);
   await tx.query("insert into core.contexts (workspace_id, work_item, prefix_rev, at) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, item.work_item, rev, at]);
   const won = await stored();
