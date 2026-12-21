@@ -368,3 +368,16 @@ test("end to end: the woken agent is told why, reads its target, and settles the
   expect(specs.at(-1)?.prompt).toContain("could not be confirmed automatically");
   expect(await l.q("select account from core.tool_calls where tool = 'history'")).toEqual([{ account: "default" }]);
 });
+
+test("a vendor that dates messages in whole seconds counts the second the send was claimed in", async () => {
+  const s = await settling({ destination: conversationKey("chat", "default", "C123", "1700000000.0001") });
+  const ref = await until("the settling run", async () => s.held[0]);
+  const claimed = z.date().parse((await w.q("select sending_at from core.writes where id = $1", [s.write]))[0]?.sending_at);
+  const second = Math.floor(claimed.getTime() / 1000);
+  // A whole second before the claim's is still too early.
+  await journal(ref.attempt, { text: JSON.stringify({ messages: [{ ts: String(second - 1), thread_ts: "1700000000.0001", text: SENT }] }) });
+  expect(await settle(ref, s.write, "delivered", SENT)).toMatchObject({ kind: "refused", code: "readback_not_fresh" });
+  await journal(ref.attempt, { text: JSON.stringify({ messages: [{ ts: String(second), thread_ts: "1700000000.0001", text: SENT }] }) });
+  expect(await settle(ref, s.write, "delivered", SENT)).toEqual({ outcome: "delivered" });
+  s.release();
+});

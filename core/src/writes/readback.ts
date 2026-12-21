@@ -99,8 +99,9 @@ export function proves(text: string, quote: string, sentAt: Date, target: { reso
   if (!quoted.length) return { ok: false, code: "no_readback", why: "the quote is not in one record of the read's result" };
   const onTarget = quoted.filter((r) => tokens.every((t) => [...r.ids, ...r.context].some((s) => hasToken(s, t))));
   if (!onTarget.length) return { ok: false, code: "readback_off_target", why: "the record holding the quote does not name the write's conversation" };
-  // No allowance for a vendor clock behind the kernel's: an ambiguous time is the owner's to judge.
-  if (!onTarget.some((r) => r.times.some((t) => t >= sentAt.getTime()))) return { ok: false, code: "readback_not_fresh", why: "the record holding the quote has no message time at or after this write was made" };
+  // No allowance for a vendor clock behind the kernel's; a time the vendor gives in whole seconds is compared at that resolution.
+  const sent = sentAt.getTime();
+  if (!onTarget.some((r) => r.times.some((t) => t >= (t % 1000 === 0 ? Math.floor(sent / 1000) * 1000 : sent)))) return { ok: false, code: "readback_not_fresh", why: "the record holding the quote has no message time at or after this write was made" };
   return { ok: true };
 }
 
