@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.12.0
 name: "kit"
 title: Kit recipe
 description: One routine on the Researcher, held to the tools it lists.
@@ -14,6 +14,7 @@ routines:
   kit-digest:
     title: Kit digest
     agent: assistant
+    catch_up: latest
     description: Today is {{date}}. Send the owner one line naming the overdue tasks, with notify.
     schedules:
       - { schedule: "0 8 * * 1-5" }

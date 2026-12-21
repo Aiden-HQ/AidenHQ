@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.12.0
 name: weekly-review
 title: Weekly review
 description: "Every Friday afternoon, your week in review: wins, open loops, and how heavy next week's calendar is."
@@ -29,6 +29,7 @@ routines:
   weekly-review:
     title: Weekly review
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 16 * * 5"
     description: |

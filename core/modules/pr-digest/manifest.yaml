@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.1.0
-core: ^3.0.0
+core: ^3.12.0
 name: pr-digest
 replaces: [stale-pr-nudge]
 title: Pull request digest
@@ -35,6 +35,7 @@ routines:
   pr-digest:
     title: PR digest
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "30 8 * * 1-5"
     description: |

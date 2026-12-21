@@ -52,7 +52,7 @@ type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, 
 type CoreDeps = {
   // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
   body?: AttemptBody;
-  loop?(x: { store: Store; billing: Billing; host?: HostPorts; runs?: AgentRuns }): LoopParts;
+  loop?(x: { store: Store; billing: Billing; host?: HostPorts; runs?: AgentRuns; settleWrite?: Writes["settleByAgent"] }): LoopParts;
   secret(name: string): string;
   /** The vault's data key wrapped under the owner's password (the kernel's vault; absent in tests that open none). */
   wrapKey?: KeyWrapper;
@@ -428,7 +428,9 @@ export async function startCore(
   const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => log("error", "runtime", msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   // The same module-wait checker serves the unarmed sweep and the settler's fleet read.
   const waits = host ? moduleWaits(host, (msg, f) => log("error", "runtime", msg, f ?? {})) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(waits ? { waits } : {}), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
+  // The write record is built with the engine below; an agent's settle reaches it once it exists.
+  const settleWrite: Writes["settleByAgent"] = async (...a) => (writes ? writes.settleByAgent(...a) : refuse("not_wired", "the write record is not started yet"));
+  const loop = deps.loop?.({ store, billing, settleWrite, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(waits ? { waits } : {}), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const body = loop?.body ?? deps.body;
   if (!body) throw new Error("runtime: startCore needs a body or a loop");
   // A hook the caller supplies wins; otherwise the loop's own one decides.
@@ -889,7 +891,7 @@ export async function startCore(
         : {}),
     });
     const cports = { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()], tapDeps: (ws) => (writes ? { decide: writes.decide, covers: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)) } : undefined) }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) };
-    const consumer = startConsumer(store, work, { route: router.pass, ports: cports });
+    const consumer = startConsumer(store, work, { route: router.pass, replayRoute: router.replay, ports: cports });
     const health = cports.workspace ? startDeliveryHealth(store, work, { ws: cports.workspace, gate: consumerGate(host), delivery: consumer.delivery, ready: scheduler.booted }) : undefined;
     // Owner notices send like every other writer: only once the kernel is open.
     notices?.start();
@@ -1218,8 +1220,8 @@ function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: Worksp
   };
 }
 
-/** `computers_max` as set, else the smaller of the host's memory in GB divided by 1.5 and its usable vCPUs, within 4 to 64 (the setting's documented default). */
+/** `computers_max` as set, else the smaller of the host's memory in GB beyond one for the kernel and Postgres, divided by 1.5, and its usable vCPUs, within 1 to 64 (the setting's documented default). */
 export function computersMaxOf(v: unknown, ramBytes = totalmem(), parallelism = availableParallelism()): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
-  return Math.max(4, Math.min(64, Math.floor(ramBytes / 1024 ** 3 / 1.5), parallelism));
+  return Math.max(1, Math.min(64, Math.floor((ramBytes / 1024 ** 3 - 1) / 1.5), parallelism));
 }

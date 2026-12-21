@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.12.0
 name: release-notes-draft
 title: Release notes draft
 description: Every Friday afternoon, release notes drafted from the pull requests merged since your last release.
@@ -30,6 +30,7 @@ routines:
   release-notes-draft:
     title: Release notes draft
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 15 * * 5"
     description: |

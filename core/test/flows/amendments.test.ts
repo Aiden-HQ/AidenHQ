@@ -514,6 +514,8 @@ test("a detached call's unknown delivery keeps the write, makes no confirm task 
   const { agent, calls, world: x } = await writer({ access: "write", answer: { outcome: "unknown", why: "socket hang up" } });
   const results: ToolResult[] = [];
   x.bodies.set(agent, async (ctx) => {
+    // A run woken to settle the write its checks could not confirm only looks: it never sends again.
+    if (ctx.inputs.some((i) => z.object({ kind: z.literal("write.unresolved") }).safeParse(i.body).success)) return {};
     results.push(await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" }, detachDecision: true }));
     return { reply: "told the owner" };
   });
@@ -698,7 +700,8 @@ test("an owner comment's input names its comment", async () => {
 
 test("retention keeps a write whose delivery is unknown", async () => {
   const { agent, world: x } = await writer({ access: "write", answer: { outcome: "unknown", why: "socket hang up" } });
-  x.bodies.set(agent, async (ctx) => (await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" } }), {}));
+  // A run woken to settle the write only looks: it never sends again.
+  x.bodies.set(agent, async (ctx) => (ctx.inputs.some((i) => z.object({ kind: z.literal("write.unresolved") }).safeParse(i.body).success) ? {} : (await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" } }), {})));
   const task = await x.task(agent);
   const write = await until("an unknown write", async () => (await x.q("select * from core.writes where task_id = $1 and state = 'unknown'", [task]))[0]);
   await x.tx((t) => close(t, task, "cancelled", x.owner));
