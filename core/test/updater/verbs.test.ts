@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ownerVerb, fileStore, masterKeyFile, withLock, type Paths } from "../../src/updater/index.ts";
 import { h, manifest, PREVIOUS, state } from "./world.ts";
+import { bundleOf, fakeVerify } from "./signed-world.ts";
 
 type Exec = NonNullable<NonNullable<Parameters<typeof ownerVerb>[2]>["exec"]>;
 const roots: string[] = [];
@@ -115,13 +116,16 @@ function world(o: { running?: Parameters<typeof state>[0]; noWraps?: boolean; se
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input);
       if (url.includes("127.0.0.1:3121/ready")) return new Response(`aidenhq-ready ${PREVIOUS.release} install`);
-      return net(url) ?? new Response("", { status: 404 });
+      // The distro's files are served as signature bundles: `net` answers for the plain file, whose text the bundle carries.
+      if (!url.endsWith(".sigstore.json")) return net(url) ?? new Response("", { status: 404 });
+      const plain = net(url.slice(0, -".sigstore.json".length));
+      return plain?.ok ? new Response(bundleOf(url.split("/").at(-1)?.replace(/\.sigstore\.json$/, "") ?? "", await plain.text())) : new Response("", { status: 404 });
     }) as typeof globalThis.fetch;
     const [log, err] = [console.log, console.error];
     console.log = (...a: unknown[]) => void lines.push(a.join(" "));
     console.error = (...a: unknown[]) => void lines.push(a.join(" "));
     try {
-      return { code: await ownerVerb(cmd, args, { paths, dir, exec, say: () => undefined, ...(stdin !== undefined ? { stdin: (async function* () { yield typeof stdin === "string" ? new TextEncoder().encode(stdin) : stdin; })() } : {}), ...(lockWait !== undefined ? { lockWaitMs: lockWait } : {}) }), text: lines.join("\n") };
+      return { code: await ownerVerb(cmd, args, { paths, dir, exec, verify: fakeVerify, say: () => undefined, ...(stdin !== undefined ? { stdin: (async function* () { yield typeof stdin === "string" ? new TextEncoder().encode(stdin) : stdin; })() } : {}), ...(lockWait !== undefined ? { lockWaitMs: lockWait } : {}) }), text: lines.join("\n") };
     } finally {
       globalThis.fetch = real;
       [console.log, console.error] = [log, err];

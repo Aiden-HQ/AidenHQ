@@ -94,3 +94,4 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
 }
 export type Settings = ReturnType<typeof createSettings>;
 export { suggestAddress } from "./suggest.ts";
+export { reposAt } from "./repo-pointer.ts";

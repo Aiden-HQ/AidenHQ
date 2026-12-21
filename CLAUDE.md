@@ -1,7 +1,7 @@
 # AidenHQ: guide for coding agents and contributors
 
 AidenHQ is a self-hosted platform for creating, running and managing your own AI agents and the applications they
-build. The owner describes an agent or an app; agents design it (the Agent Architect), build it (Engineers in agent
+build. The owner describes an agent or an app; agents design it (the Agent Architect), build it (the code agent in agent
 computers), deploy and maintain it (the DevOps Engineer on the apps platform) and run it on schedules and events.
 Everything sits behind one chief of staff (Aiden) the owner talks to, with shared tool connections, a shared
 warehouse, a code-gated code host and a sandboxed apps platform; the kernel tracks, schedules and runs every agent.

@@ -5,7 +5,6 @@ import { type MaintainedRepo } from "@aidenhq/core-sdk/official";
 import { admit, DEFAULT_CAP, type Run } from "./rules.ts";
 
 export const AGENT = "maintainer";
-export const ENGINEER = "engineer";
 export const REJECT = ["invalid", "duplicate"];
 export const DUE = "maintainer.due";
 // The core's label for a task that is one run: the run's end closes it (the follow-up is this module's code).

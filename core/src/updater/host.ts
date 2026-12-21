@@ -23,7 +23,7 @@ import computerNetScript from "../../launcher/computer-net.sh" with { type: "tex
 import { AppsStopped, type Host, type Probes, type ServerSteps, type Stopped } from "./run.ts";
 import { writeWhole } from "./durable.ts";
 import { launcherRules } from "./launcher-firewall.ts";
-import { checkGeneration, dumpDigest, generationIn, newGeneration, publish, readRecord, sha256File, sweep } from "./dumps.ts";
+import { KEEP, checkGeneration, dumpDigest, generationIn, newGeneration, publish, readRecord, sha256File, sweep } from "./dumps.ts";
 export { writeWhole };
 
 /** `timedOut` is set only when this process's own timeout killed it: a killed spawn's stderr is empty, so the flag is the only
@@ -221,7 +221,7 @@ const PACKAGES_RETRY_MS = 60 * 60_000;
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
 /** A server's Host: every step, its own server-only steps both flat and as `server`, and what only this host's callers use. */
-type DockerHost = Host & ServerSteps & { server: ServerSteps; probes: Probes; packagesPending(): boolean; capBuildCache(tight?: boolean): Promise<void>; restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] };
+type DockerHost = Host & ServerSteps & { server: ServerSteps; probes: Probes; packagesPending(): boolean; capBuildCache(tight?: boolean): Promise<void>; restoreRoles(o?: { generation?: string }): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] };
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
 export function dockerHost(o: DockerHostOpts): DockerHost {
@@ -952,12 +952,15 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     },
 
     // The dump, as a new generation (dumps.ts): `pg_dump -Fd -j`, compressed per table with zstd level 1, decoded in full, with its
-    // roles and record, all fsynced; only then does the pointer name it, and the one it replaced goes. A failure, or a kill at any
-    // point, leaves the pointer on the good one; a generation a killed updater left behind is removed at the next dump.
+    // roles and record, all fsynced; only then does the pointer name it, and the generations beyond the newest `KEEP` go (the
+    // owner's backup keeps one). A failure, or a kill at any point, leaves the pointer on the good one; a generation a killed
+    // updater left behind is removed at the next dump.
     async dump(of, x = {}) {
       const into = x.into ?? paths.dumps;
+      const retain = x.into ? 1 : KEEP;
       await stopPgTool();
-      sweep(into);
+      // Room for the new one within the cap: one fewer is kept while it is written.
+      sweep(into, Math.max(1, retain - 1));
       const g = newGeneration(into);
       const gen = dirname(g.dump);
       try {
@@ -994,7 +997,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
         const meta = (await o.recordOf?.(of)) ?? { from: of ?? null };
         writeWhole(g.record, `${JSON.stringify({ from: meta.from, sha256, roles: await sha256File(g.roles), key: meta.key })}\n`, { mode: 0o600 });
         await x.add?.(gen, sha256);
-        publish(into, g);
+        publish(into, g, retain);
       } catch (e) {
         await stopPgTool();
         if (generationIn(into)?.name !== g.name) rmSync(gen, { recursive: true, force: true });
@@ -1010,9 +1013,14 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     restoreApps,
     withAppsStopped,
 
+    // Older generations are dropped to leave room for the next dump (run.ts `dumpRoom`); the current one is never touched.
+    async pruneDumps(keep) {
+      sweep(paths.dumps, keep);
+    },
+
     // A dump from another server: its roles first (the database's grants name them), then the database as `restoreDump` restores one.
-    async restoreRoles() {
-      const roles = generationIn(paths.dumps)?.roles;
+    async restoreRoles(x = {}) {
+      const roles = generationIn(paths.dumps, x.generation)?.roles;
       if (!roles || !existsSync(roles)) throw new Error(`there is no roles file in ${paths.dumps}: a dump made before roles were kept cannot be restored on a new server`);
       await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: roles });
     },
@@ -1030,10 +1038,10 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind. `from` reads another
     // folder (a backup being restored) without its dump being copied over this server's own first. The dump and its roles are
     // checked against their record before anything is dropped; only a dump of the older layout may have no record.
-    async restoreDump(x: { roles?: boolean; from?: string } = {}) {
+    async restoreDump(x: { roles?: boolean; from?: string; generation?: string } = {}) {
       // Absolute: Docker reads a relative bind source as a volume name.
       const dir = resolve(x.from ?? paths.dumps);
-      const g = generationIn(dir);
+      const g = generationIn(dir, x.generation);
       if (!g) throw new Error(`there is no dump in ${dir} to restore`);
       const rec = readRecord(g);
       if (rec) await checkGeneration(g, rec);

@@ -98,5 +98,5 @@ export async function maintainerBriefFix(input: unknown, ctx: HostApi): Promise<
   if (fix.closed) throw new Error(`${ref} is closed. Nothing is filed.`);
   if (fix.task || fix.prs.length) return { filed: false, ref, fix_task_open: fix.task, open_prs: fix.prs.map((n) => `${r.repo}#${n}`), next: "The fix is already in flight: nothing new is filed. Its merge closes the issue and is followed in code." };
   await ctx.events.append({ kind: "maintainer.brief", sourceId: `brief:${ref}:${ctx.call.id}`, body: { resource: r.repo, data: { repo: r.repo, number: a.number, brief: a.brief, ...(a.refs ? { refs: true } : {}) } } });
-  return { filed: true, ref, key: `maintainer-fix:${ref}`, next: "The Engineer's task is filed from this brief. Its merge, a cancelled or failed attempt and a pull request closed unmerged are followed in code: your task is done." };
+  return { filed: true, ref, key: `maintainer-fix:${ref}`, next: "The code agent's task is filed from this brief. Its merge, a cancelled or failed attempt and a pull request closed unmerged are followed in code: your task is done." };
 }

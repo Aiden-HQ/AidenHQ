@@ -5,9 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import { isDev, lastRun, restoreRefusal, restoreSteps, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { writeWhole } from "./host.ts";
-import { POINTER, adopt, backupDirOf, checkGeneration, generationIn, readRecord } from "./dumps.ts";
+import { KEEP, POINTER, adopt, backupDirOf, checkGeneration, generationIn, listGenerations, readRecord } from "./dumps.ts";
 import { holdsRelease, rebuildBase } from "./dev-build.ts";
-import { Refused, fetchPublished, github, readChannel } from "./manifest.ts";
+import { Refused, fetchPublished, readChannel } from "./manifest.ts";
 import { LOCAL_REPOS_FILE, addLocalRepos, localReposDir, pairedLocalRepos, restoreLocalRepos } from "./local-repos.ts";
 import { KEY_WRAPS_FILE, NoKeyWraps, askSecret, keyWraps, type Exported } from "./key-wraps.ts";
 
@@ -71,7 +71,16 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
         }
         return await updateWorker(workerDeps(w, updateHost), req);
       }
+      case "list-dumps": {
+        const all = listGenerations(w.paths.dumps);
+        if (!all.length) throw new Error(`${w.paths.dumps} holds no dump generation`);
+        for (const [i, x] of all.entries()) console.log(`${x.name}  ${x.release ?? "(no release recorded)"}  ${x.at}${i === 0 ? "  (current, the default)" : ""}`);
+        return 0;
+      }
       case "restore-dump": {
+        // Exactly `restore-dump` or `restore-dump --generation <name>`: any other argument is refused before anything is touched.
+        if (!(args.length === 0 || (args.length === 2 && args[0] === "--generation" && args[1] && !args[1].startsWith("-")))) throw new Error("usage: aidenhq-updater restore-dump [--generation <name>]  (`list-dumps` shows the names)");
+        const wanted = args[1];
         let release = "";
         let restart = "";
         await withLock(w.dir, async () => {
@@ -79,7 +88,7 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
           // An unfinished update resumes on its own (it may itself restore this dump): never dropped under it.
           if (s && !settled(s)) throw new Error(`the update to ${s.to.release} is unfinished (${s.phase}): it resumes by itself; restore once it has settled`);
           // The dump's own provenance, read before anything is dropped: a dump older than the last upgrade is restored as that release.
-          const g = generationIn(w.paths.dumps);
+          const g = generationIn(w.paths.dumps, wanted);
           const rec = g ? readRecord(g) : null;
           const from = rec?.from ?? null;
           if (!g || !rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
@@ -93,7 +102,7 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
           if (rec.key && !(existsSync(masterKeyFile(w.paths)) && canonicalKey(readFileSync(masterKeyFile(w.paths), "utf8").trim()) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === rec.key)) throw new Error(`${masterKeyFile(w.paths)} is not the master key this dump was made with: restoring it would leave its secrets unreadable`);
           const haveRoles = rec.roles !== undefined;
           const notStarted = await w.host.withAppsStopped(async (restored) => {
-            await w.host.restoreDump({ roles: haveRoles });
+            await w.host.restoreDump({ roles: haveRoles, ...(wanted ? { generation: wanted } : {}) });
             // From here the database is whole again: a start below this line writes to the restored one.
             restored();
             // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
@@ -194,8 +203,8 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
           if (running?.release !== dumped.release) {
             const { install, build } = restoreSteps(dumped);
             // A base the distro has since pruned gives way to a required stop the commit contains. With GitHub unreachable, the base.
-            const published = (r: string) => fetchPublished(github(), r).then(() => true, (e: unknown) => !(e instanceof Refused));
-            const instead = build ? await (async () => rebuildBase(install, build, { published, stops: (await readChannel(github())).stops, holds: (sha, r) => holdsRelease(fetch, sha, r) }))().catch((e: unknown) => { if (e instanceof Refused) throw e; return install; }) : install;
+            const published = (r: string) => fetchPublished(w.source, r).then(() => true, (e: unknown) => !(e instanceof Refused));
+            const instead = build ? await (async () => rebuildBase(install, build, { published, stops: (await readChannel(w.source)).stops, holds: (sha, r) => holdsRelease(w.fetch, sha, r, w.source) }))().catch((e: unknown) => { if (e instanceof Refused) throw e; return install; }) : install;
             throw new Error(restoreRefusal(running?.release ?? null, dumped, from, instead));
           }
           // The key that opens the backup (docs/design/master-key.md), found under the lock and before anything changes: the master key
@@ -235,7 +244,7 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
             // Then the dump this server keeps for its own rollback. The backup's is adopted when this server's key opens it; a database
             // opened by the password now holds this server's own wrap, so it is dumped again instead.
             if (wrap !== undefined) await w.host.dump(running);
-            else adopt(w.paths.dumps, g, running);
+            else adopt(w.paths.dumps, g, KEEP, running);
             // This server's own container files go; the release's start writes each one again from the restored vault.
             clearFolder(w.paths.secrets);
             // From here the restore is whole (database, key, rollback dump): a start below this line writes to it. A failure above

@@ -27,7 +27,7 @@ and keeps the list of what is open. Here is a day.
 - **Anything else.** "Follow up with Sam on the audit by Thursday." "Research this vendor." Aiden hands it to the agent
   that owns it, checks the result and tells you when it is done.
 - **It just works.** It fixes its own problems, learns from your corrections and builds what's missing: the Fleet
-  Steward unsticks stalled work and fixes the cause, and Engineers add a missing skill, agent or app as a reviewed change.
+  Steward unsticks stalled work and fixes the cause, and the code agent adds a missing skill, agent or app as a reviewed change.
 
 Connect your accounts first: each routine starts once the connections it needs are connected (see
 [docs/design/featureful-start.md](docs/design/featureful-start.md)). Day to day: [docs/USAGE.md](docs/USAGE.md).
@@ -40,7 +40,7 @@ Aiden leads a team, and the team is yours to extend.
   repos you point it at. Aria runs your calendar. Security Watch scans for vulnerabilities and the Red Teamer attacks your
   own apps. Open Loops tracks what people owe you and drafts the chasers. Meeting notes, a UI designer and more.
 - **Or describe one in a sentence.** Tell the Agent Architect who you need. It first looks for an agent you could extend
-  or install, otherwise it designs a new one: handbook, tools, schedule. An Engineer ships it behind your approval.
+  or install, otherwise it designs a new one: handbook, tools, schedule. The code agent ships it behind your approval.
 
 What makes the agents powerful is the Agent OS under them. Each agent gets its own computer, its own memory, only the tools
 you grant it, and a team to hand work to. Every write an agent makes (a push, a deploy, a message, a config change)

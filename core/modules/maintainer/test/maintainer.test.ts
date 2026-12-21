@@ -6,6 +6,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { admit } from "../src/rules.ts";
 import { applyChange } from "../src/tools.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
+import { saveSetting } from "../../../test/module-world.ts";
 import { maintainerWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
@@ -429,3 +430,35 @@ test("the cap counts only rejected runs and the unanswered ceiling, and never me
   for (const [name, runs, member, cap, ok] of rows) expect([name, admit(runs, "a", member, cap).ok]).toEqual([name, ok]);
 });
 
+
+test("the fix goes to the selected code agent: an open fix of a former one, a member of its template or the selected one is in flight, a triage task beside it is not", async () => {
+  h = await fresh();
+  const brief = async (number: number) => {
+    const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number, brief: "The cache key drops the tenant at src/cache.ts:40; key it by tenant and id." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+    if (!("ok" in r)) throw new Error(r.why);
+    return r.value as { filed: boolean };
+  };
+  const queue = async (number: number) => {
+    const queued = await h.q("select position::text, body from events.log where kind = 'maintainer.brief' and body->'data'->>'number' = $1", [String(number)]);
+    await invoke(h, "on_own", [{ position: String(queued[0].position), source: "maintainer", kind: "maintainer.brief", actor: { kind: "connector", connection: "maintainer" }, body: queued[0].body }]);
+  };
+  // Nothing stored, the setting at its default: the historical Engineer is the code agent, and its open issue fix is in flight.
+  await task(h, "issue:acme/api#7", { agent: "engineer" });
+  expect(await brief(7)).toMatchObject({ filed: false });
+  // The owner selects another agent: new fixes go to it, and the former agent's open fix stays in flight with no second one filed.
+  await h.agent("coder");
+  await saveSetting(h, "code_agent", "coder");
+  expect(await brief(7)).toMatchObject({ filed: false });
+  expect(await brief(11)).toMatchObject({ filed: true });
+  await queue(11);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ agent: "coder", key: "maintainer-fix:acme/api#11" })]);
+  // The selected agent's own task and a member copied from its template are in flight; another agent's task on the issue is not.
+  await task(h, "issue:acme/api#19", { agent: "coder" });
+  const kai = await h.agent("kai");
+  await h.q("update core.agents set template = 'coder' where id = $1", [kai]);
+  await task(h, "issue:acme/api#21", { agent: "kai" });
+  await task(h, "issue:acme/api#23", { agent: "maintainer" });
+  expect(await brief(19)).toMatchObject({ filed: false });
+  expect(await brief(21)).toMatchObject({ filed: false });
+  expect(await brief(23)).toMatchObject({ filed: true });
+});

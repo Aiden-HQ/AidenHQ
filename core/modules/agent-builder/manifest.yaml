@@ -15,9 +15,9 @@ agents:
       - agent-builder.agent-definition
       - agent-builder.agent-design
       - agent-builder.design-doc
-      - engineering.supply-chain
-      - engineering.engineering-standards
-      - engineering.write-code
+      - tasks.supply-chain
+      - tasks.engineering-standards
+      - tasks.write-code
       - primer.primer-docs?
       - tasks.delegate-work
       - tasks.look-first

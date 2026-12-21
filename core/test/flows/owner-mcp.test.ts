@@ -352,12 +352,12 @@ test("app_session refuses an app that is not running, and a role it does not kno
 // tools (the app list read from `listing`, a file the test writes), and the product files the build guide is made of, copied from the shipped modules.
 const GUIDE_FILES = [
   "apps-platform/prompts/build-guide.md",
-  "apps-platform/agents/app-maintainer/AGENTS.md",
+  "apps-platform/skills/new-app/SKILL.md",
   "apps-platform/design-system/guidelines.md",
   "apps-platform/design-system/review-checklist.md",
   "apps-platform/starter/src/styles/tokens.css",
   "tasks/skills/look-first/SKILL.md",
-  "engineering/skills/write-code/references/apps.md",
+  "apps-platform/skills/new-app/references/apps.md",
   "agent-builder/skills/design-doc/SKILL.md",
   "agent-builder/skills/design-doc/references/template.md",
   "agent-builder/skills/agent-design/SKILL.md",
@@ -493,9 +493,9 @@ test("build_guide serves the product's files in pages, then the instance's facts
   }
   const text = pages.join("");
   // The process, then each file under its source path, nothing cut between pages.
-  expect(text).toContain("You are the owner's own Claude, building a first version in AidenHQ's format.");
+  expect(text).toContain("You are the owner's own coding agent, building a first version in AidenHQ's format.");
   expect(text).toContain("# Source: apps-platform/design-system/guidelines.md");
-  expect(text).toContain("# Source: apps-platform/agents/app-maintainer/AGENTS.md#A new app");
+  expect(text).toContain("# Source: apps-platform/skills/new-app/SKILL.md#A new app");
   expect(text).toContain("An app is a module (manifest, owning agent, routines)");
   expect(text).not.toContain("## Teammate");
   expect(facts).toBeGreaterThan(1);

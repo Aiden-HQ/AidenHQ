@@ -20,9 +20,14 @@ The dump holds the database: tasks, settings and every secret, sealed under the 
 recovery code. The roles file holds the database logins the dump's grants name, with their passwords. The record names the
 release the dump belongs to, and the digests of the dump, the roles file and the master key.
 
-Each dump is written to a new `gen-` folder, checked in full and fsynced. Only then does `current` switch to it, and the
-previous one is deleted. A dump that is cut short (a crash, a full disk) never replaces the good one. Its leftover folder
-is removed by the next dump. A backup that fails partway keeps the last good one. A backup made by an updater before this layout (`pre-upgrade.dump`,
+Each dump is written to a new `gen-` folder, checked in full and fsynced. Only then does `current` switch to it. An update
+keeps its last three pre-upgrade dumps (the file `generations` records their order; the owner's `backup` keeps one). Before a
+dump is due, the update drops the generations beyond two to make room, and, if the disk is still short, all but the current
+one; it refuses the update, with nothing stopped, only if the disk is short even then. The current generation is never
+dropped. `list-dumps` shows the kept generations with the release each belongs to and when it was made;
+`restore-dump --generation <name>` restores that one (its database, roles and release) instead of `current`. A rollback always
+uses `current`. There is no scheduled or off-host backup: `backup` is the owner's own, manual one. A dump that is cut short (a
+crash, a full disk) never replaces the good one. Its leftover folder is removed by the next dump. A backup that fails partway keeps the last good one. A backup made by an updater before this layout (`pre-upgrade.dump`,
 `pre-upgrade.roles.sql` and `pre-upgrade.dump.release` side by side) is still restored, by the same commands.
 
 Forgetting the password loses a backup only on a new server: on the same server, `restore` opens it with the server's own

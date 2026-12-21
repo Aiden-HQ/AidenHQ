@@ -172,6 +172,17 @@ test("fleet_catalog searches row values, not shared field names", async () => {
   expect(r.out[0]).toContain('"agents":[]');
 }, 30_000);
 
+test("fleet_catalog names the agent that takes code work, and follows the setting", async () => {
+  const l = (w = await fresh());
+  const aiden = await l.agent("chief-of-staff");
+  await grantCore(l, aiden, "fleet_catalog");
+  const r = await run(l, aiden, () => agentTask(l, aiden, { title: "catalog" }), ["fleet_catalog", {}]);
+  expect(r.out[0]).toContain('"code_agent":"engineer"');
+  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'code_agent', '\"coder\"'::jsonb) on conflict (workspace_id, key) do update set value = excluded.value", [l.ws]);
+  const r2 = await run(l, aiden, () => agentTask(l, aiden, { title: "catalog again" }), ["fleet_catalog", {}]);
+  expect(r2.out[0]).toContain('"code_agent":"coder"');
+}, 30_000);
+
 test("words older than two hours never act now", async () => {
   const l = (w = await fresh());
   const aiden = await l.agent("chief-of-staff");

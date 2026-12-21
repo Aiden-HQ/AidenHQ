@@ -26,6 +26,23 @@ pgTest("restore undoes a migration", async () => {
   expect(await host.dbBytes()).toBeGreaterThan(0);
 }, 90_000);
 
+pgTest("an older retained generation restores its own database and roles; a bad name is refused; the default restores the current one", async () => {
+  const host = hostFor();
+  await host.dump();
+  const older = (await published()).name;
+  await psql("insert into public.probe values (3)");
+  await host.dump();
+  const newer = (await published()).name;
+  expect(gens()).toEqual([older, newer].sort());
+  await psql("delete from public.probe");
+  await expect(host.restoreDump({ generation: "../current" })).rejects.toThrow(/not a dump generation name/);
+  await host.restoreDump({ generation: older });
+  expect(await rows()).toBe("1,2");
+  await host.restoreRoles({ generation: older });
+  await host.restoreDump();
+  expect(await rows()).toBe("1,2,3");
+}, 120_000);
+
 pgTest("a table never migrated reads as schema 0", async () => {
   await psql("drop schema core_meta cascade");
   expect(await hostFor().installedSchema()).toBe(0);

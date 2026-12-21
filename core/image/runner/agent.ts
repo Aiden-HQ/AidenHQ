@@ -90,17 +90,27 @@ function prepareHome(home: string, handbook: string, skillsFrom: string, skills:
 }
 
 /**
- * A named repo in the workspace (clone.ts `syncRepo`). The kernel note for the run when it lands at anything but /workspace/<name>
- * (the prompt says each repo is at <name>), or when it can't be brought at all.
+ * The note for a repository that has instructions of its own at its root: the run's folder is /workspace, so the harness
+ * never reads them unless the agent looks. Nothing when the repo has neither `AGENTS.md` nor `CLAUDE.md`.
  */
-async function bringRepo(repo: string, o: AgentRunOpts): Promise<string | undefined> {
+export function repoInstructions(repo: string, dest: string): string | undefined {
+  const files = (existsSync(join(dest, "AGENTS.override.md")) ? ["AGENTS.override.md", "CLAUDE.md"] : ["AGENTS.md", "CLAUDE.md"]).filter((f) => existsSync(join(dest, f)));
+  return files.length ? `\`${repo}\` at ${dest} has its own instructions: read ${files.map((f) => `${dest}/${f}`).join(" and ")} first; a nested AGENTS.md applies to its folder.` : undefined;
+}
+
+/**
+ * A named repo in the workspace (clone.ts `syncRepo`). The notes for the run: where it landed when that is anything but
+ * /workspace/<name> (the prompt says each repo is at <name>), why it can't be brought at all, and the repo's own instructions.
+ */
+async function bringRepo(repo: string, o: AgentRunOpts): Promise<string[]> {
   const name = repo.split("/")[1] ?? "";
   try {
     const { dest } = await syncRepo(repo, { ws: o.ws, out: o.out, bundle: o.bundle });
-    return dest === join(o.ws, name) ? undefined : `\`${repo}\` is named in the task and cloned at ${dest}, not ${join(o.ws, name)}, which is another repository's or a file.`;
+    const elsewhere = dest === join(o.ws, name) ? undefined : `\`${repo}\` is named in the task and cloned at ${dest}, not ${join(o.ws, name)}, which is another repository's or a file.`;
+    return [elsewhere, repoInstructions(repo, dest)].filter((n) => n !== undefined);
   } catch (e) {
     if (e instanceof BundleUnavailable) throw e;
-    return `\`${repo}\` is named in the task but couldn't be cloned into your workspace (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}).`;
+    return [`\`${repo}\` is named in the task but couldn't be cloned into your workspace (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}).`];
   }
 }
 
@@ -198,7 +208,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     // Codex runs in the workspace, which is no repository: instructions left at its root (by an earlier run) would load
     // beside the frozen handbook, so none stays there. A repo's own AGENTS.md, in its folder, applies as Codex means it to.
     for (const f of ["AGENTS.md", "AGENTS.override.md"]) removeEntry(join(o.ws, f));
-    // The kernel's own notes (the push policy) lead, then each repo's note: cloned elsewhere, or not brought.
+    // The kernel's own notes (the push policy) lead, then each repo's notes: cloned elsewhere, not brought, or holding instructions of its own.
     const notes: string[] = [...spec.notes];
     // A volume trimmed when its task closed (launcher kinds.ts TRIM_SCRIPT): the dependencies are gone, the checkouts are not.
     const trimmed = join(o.ws, TRIM_MARKER);
@@ -208,8 +218,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     await listenerReachable(spec.kernelUrl, o);
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
-      const said = await bringRepo(repo, o);
-      if (said) notes.push(said);
+      notes.push(...(await bringRepo(repo, o)));
     }
     // What the kernel has to say leads the turn's prompt, the full one and the resumed one alike.
     const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);

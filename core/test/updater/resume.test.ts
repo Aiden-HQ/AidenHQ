@@ -29,7 +29,7 @@ const UP = `up ${TARGET.release}`;
 const OPEN = [`open ${TARGET.release}`, "ready"];
 const SETTLE = [UP, "resumeApps", "verifyRoute", "prune"];
 // A running release drains first, while the board serves: the stop follows as soon as nothing runs.
-const UPGRADE = ["selfDigest", "packages", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "drain", "busy", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
+const UPGRADE = ["selfDigest", "packages", "installedSchema", "missingImageBytes", "pruneDumps 2", "disk", "dbBytes", "pull", "drain", "busy", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
 const AT = (c: string) => UPGRADE.indexOf(c);
 const BACK = [`up ${PREVIOUS.release}`, "ready", "resumeApps"];
 // Before a restore every launcher box stops too, as the manual restore does: the database is dropped under them.
@@ -42,6 +42,19 @@ describe("runUpgrade", () => {
     expect(s).toMatchObject({ phase: "good", settled: true, dumped: true, from: { release: PREVIOUS.release } });
     expect(w.hostCalls()).toEqual(UPGRADE);
     expect(await w.alertIds()).toEqual(["good"]);
+  });
+
+  test("a due dump prunes to two generations before its room check, retries after pruning to the current one, and nothing is pruned when none is due", async () => {
+    const w = setup(RUNNING, { installed: 48 });
+    await runUpgrade(w.host, w.store, { ...TARGET, schema: 48 }, opts);
+    expect(w.hostCalls().filter((c) => c.startsWith("pruneDumps"))).toEqual([]);
+    const tight = setup();
+    let reads = 0;
+    // The first read is short of room; once only the current generation is kept, the second has enough.
+    tight.host.disk = async () => ({ free: ++reads === 1 ? 1e9 : 500e9, total: 1000e9 });
+    expect(await runUpgrade(tight.host, tight.store, TARGET, opts)).toMatchObject({ phase: "good" });
+    expect(tight.hostCalls().filter((c) => c.startsWith("pruneDumps"))).toEqual(["pruneDumps 2", "pruneDumps 1"]);
+    expect(tight.hostCalls().indexOf("pruneDumps 1")).toBeLessThan(tight.hostCalls().indexOf("quiesce"));
   });
 
   test("a dump is due whenever the target's ledger differs from the database's, a squash's fewer rows included", async () => {

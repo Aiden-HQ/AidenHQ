@@ -12,7 +12,7 @@
      base-image bump in the file the finding's task names as its build source (no note: an image named in `core/release-pins.json` is a digest bump there, any other of ours is built from a `core/` Dockerfile by `release-core.yml`), or in an app repo, proven by the check
      that repository runs: `image-scan` (scans lock files and pinned base images without building, fails on fixable high or
      critical CVEs) and `ci-required` with the registry's data for the tag and digest the PR pins. A package a RUN step
-     installs isn't covered by the scan, so its fix is proven by your next scan of the deployed image; Engineers have no
+     installs isn't covered by the scan, so its fix is proven by your next scan of the deployed image; the code agent has no
      Docker, so ask for no local build or scan. An upstream image (Postgres, Caddy...) is a version bump in the compose
      or registry, to the newest registry tag that fixes a row: read the registry's own tag list (Docker Hub:
      `https://hub.docker.com/v2/repositories/<namespace>/<name>/tags?ordering=last_updated`; GHCR: the package's versions),
@@ -32,7 +32,7 @@
      `- { ecosystem: <npm|pypi|docker|github-action|github-release|apt>, package: <name>, version: <the fixed version>, advisory: <GHSA or CVE id>, reason: <what it fixes and why it can't wait> }`,
      in the same PR as the bump (CI reads the list from the head; the code review is the approval).
    - **The brief names one change** (a base-image move or a lockfile bump is always available), and Aiden routes it to the
-     Engineer as a PR. A one-time host-root step on the owner's host (`sudo`, host Docker) is an operator ask (step 6): the
+     code agent as a PR. A one-time host-root step on the owner's host (`sudo`, host Docker) is an operator ask (step 6): the
      operator-ask route through the Fleet Steward and the chief of staff's chat (`chat_post`), which puts the command and
      done condition on the chat thread and relays a reply notice to the connected channel. Only a step that needs new
      automation (a root unit, a setup change) is a gap in automation and goes to a product issue. Neither goes to the owner

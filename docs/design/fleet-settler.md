@@ -17,7 +17,9 @@ The agent that settles fleet incidents, and the owner-call gate. Paths are relat
   and no release settled since), `limit` (`task_usd` with the capped `task`, which must really be near its cap; the day and month limits page the owner from the core), `grant
   {connection, tool}` ("no agent can": always refused with the way that is not the owner's hands: the agents that hold the
   tool, a grant proposed through `core.change_authority`, or a product gap to file) or, on an
-  alert with no answers, `security` with its `signal` (`secret_exposed`, `outside_grants`); one-tap answers count as a
+  alert with no answers, `product_bug` (a product-bug link the fleet cannot file: the sender holds `github_issue_link` and
+  not `github_product_issue`, and GitHub is not connected or no enabled non-internal agent holds `github_product_issue`) or
+  `security` with its `signal` (`secret_exposed`, `outside_grants`); one-tap answers count as a
   decision. Without one, a question goes to the settler
   (`questionRoute` in `src/work/requester.ts`) and the settler's own is refused, so it decides and acts; a dropped call is
   logged. The digest says each line once and leaves out a line whose subject (`connection:<name>[:<need>]`) a delivered alert

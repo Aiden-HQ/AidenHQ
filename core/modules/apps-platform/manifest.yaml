@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.13.0
 name: apps-platform
 title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
@@ -72,6 +72,8 @@ ticks:
   # People (src/people.ts): links each source's users to people where the sources give the same email, hourly.
   people:
     schedule: "7 * * * *"
+# People matching reads only the users of each account, never its messages; the apps read their auto-deploying branches and the commit emails behind people matching.
+feeds: [telegram_account.users, whatsapp_account.users, github.feed, github.branch, github.emails]
 subscribes:
   github?:
     handler: on_github
@@ -109,9 +111,9 @@ agents:
   app-maintainer:
     name: Iris
     title: Deploys and runs apps; fixes outages.
-    description: "Builds and runs the fleet's apps: new apps (a mockup from the UI/UX Designer, the code from an Engineer, then created and deployed here), deploys, restarts, rollbacks, outages, one-off commands and shared-source ingest health."
+    description: "Builds and runs the fleet's apps: new apps (a mockup from the UI/UX Designer, the code from the code agent, then created and deployed here), deploys, restarts, rollbacks, outages, one-off commands and shared-source ingest health."
     reports_to: chief-of-staff
-    skills: [apps-platform.app-requests, apps-platform.app-code-changes, apps-platform.new-app, apps-platform.design-system, engineering.supply-chain, engineering.engineering-standards, engineering.write-code]
+    skills: [apps-platform.app-requests, apps-platform.app-code-changes, apps-platform.new-app, apps-platform.design-system, tasks.supply-chain, tasks.engineering-standards, tasks.write-code]
     max_parallel: 2
     effort: high
     connections:

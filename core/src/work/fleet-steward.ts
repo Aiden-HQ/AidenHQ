@@ -5,6 +5,7 @@ import { DAY, HOUR } from "./fleet-detector.ts";
 import { fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { errText, AGENT_ENDED, AGENT_FAILED, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
+import { FAILURE_KEY } from "./failure-key.ts";
 
 // The settler's own reads beyond `fleet_status`: the cards that reached the owner, the review due list and record, and the owner-task recheck.
 // Code decides who is due and what to recheck; judging stays with the agent.
@@ -155,7 +156,7 @@ async function healthFlags(tx: Tx, ws: string, since: Date): Promise<{ agentId: 
      union all
      select x.agent_id, 'repeat:#' || t.number, max(x.ended_at) from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
        where x.workspace_id = $1 and ${AGENT_FAILED("x")} and x.ended_at > $2
-         and exists (select 1 from core.attempts y where y.workspace_id = x.workspace_id and y.task_id = x.task_id and ${AGENT_FAILED("y")} and y.why is not distinct from x.why
+         and exists (select 1 from core.attempts y where y.workspace_id = x.workspace_id and y.task_id = x.task_id and ${AGENT_FAILED("y")} and ${FAILURE_KEY("y")} is not distinct from ${FAILURE_KEY("x")}
                        and y.ended_at between x.ended_at - interval '30 minutes' and x.ended_at
                      having count(*) >= 3)
        group by x.agent_id, t.number`,

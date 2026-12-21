@@ -29,6 +29,8 @@ export function onceEvery(ms: number, clock: () => number = Date.now): () => boo
 /** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
 export const RECORD_DAYS = 62;
 /** The catalog's sections, as `fleet_catalog` takes them. */
+/** The key `code_agent` (the agent that takes code work) holds until the owner sets another: the setting's default, and what the fleet catalog names before that. */
+export const CODE_AGENT_DEFAULT = "engineer";
 export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
 // `filed`: task references (an identifier, a number with or without its hash).
 export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
@@ -400,6 +402,8 @@ const holds = (t: z.infer<typeof Test>, a: AgentView): boolean[] => [
   ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a.fields[f] != null && a.fields[f] !== false : a.fields[f] === v)),
 ];
 export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a).every(Boolean) && !holds(p.unless ?? {}, a).some(Boolean);
+/** The prompts whose selectors hold for the agent: the only ones its context renders or ranks its tools by. */
+export const selectPrompts = <P extends { applies: PromptApplies }>(prompts: readonly P[], a: AgentView): P[] => prompts.filter((p) => applies(p.applies, a));
 
 // HTML comments are invisible on the Board, so text hidden in them never reaches the model as if a person had shown it.
 export const stripHidden = (text: string) => text.replace(/<!--[\s\S]*?-->/g, "");

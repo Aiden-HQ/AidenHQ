@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { isPassCut, z, type HostApi } from "@aidenhq/core-sdk";
 import { APPROVE, ASSIGN, baseMergedOnly, carryVerify, carryWhy, DISMISS, intentBroken, intentOf, IntentSchema, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, REQUEST_REVIEW, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, type Ev } from "./events.ts";
-import { adoption, call, CLOSED_MARKER, closeFixes, due, ENGINEER, holdsWhilePaused, NOTE_WAIT, onPr, STATUS_MARKER, url, type Effect, type Query, type Reads, type Row } from "./intake.ts";
+import { adoption, call, CLOSED_MARKER, closeFixes, due, holdsWhilePaused, NOTE_WAIT, onPr, STATUS_MARKER, url, type Effect, type Query, type Reads, type Row } from "./intake.ts";
 import { repairConflict } from "./repair.ts";
 import { backoff, CAPPED_FIXES, counted, decide, HELD, PAUSED, refusedWait, statusLine, waitOf, wantedAll, type Ask, type Asked, type Book, type Decision, type Fix, type WaitCode } from "./round.ts";
 import { isStopLabel, type Cfg, type Settings } from "./settings.ts";
@@ -37,7 +37,7 @@ const WORDS: Record<Fix, string> = {
   intent: "the last merge of the base undid the pull request's own change",
 };
 
-function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fixes: Fix[], retry: number, s: Settings, f: Facts, words?: string, undone?: string | null): Extract<Effect, { kind: "create_task" }> {
+function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fixes: Fix[], retry: number, s: Settings, f: Facts, agent: string, words?: string, undone?: string | null): Extract<Effect, { kind: "create_task" }> {
   const { head } = at;
   const guard = s.protected.length ? ` Do not change these paths: ${s.protected.join(", ")}.` : "";
   // The repo's generated paths take the base side in a conflict and are made again, not merged by hand.
@@ -48,11 +48,11 @@ function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix
   return {
     position: e.position,
     kind: "create_task",
-    agent: ENGINEER,
+    agent,
     title: `Ship: fix ${fixes.join(" and ")} on ${e.repo}#${n}`,
     // Everything blocking at this moment is one task, so one push carries it. After Ship's own repair, the words say what it
     // left (they name the generated files too).
-    body: `Ship works ${url(e.repo, n)} (head ${head}): ${parts.join(" Also, ")}${fixes.includes("review") && f.threads.length ? ` Review threads still open (root comment ids): ${f.threads.map((t) => t.comment).join(", ")}. Reply on each; Ship resolves them after your push.` : ""}${again} Check the branch out and publish to that same branch with \`aidenhq publish\`; do not open a new PR. Follow your ship skill.${guard}`,
+    body: `Ship works ${url(e.repo, n)} (head ${head}): ${parts.join(" Also, ")}${fixes.includes("review") && f.threads.length ? ` Review threads still open (root comment ids): ${f.threads.map((t) => t.comment).join(", ")}. Reply on each; Ship resolves them after your push.` : ""}${again} Check the head out with \`aidenhq ship checkout ${url(e.repo, n)} ${head}\` (it lands on \`ship-pr-${n}\`), then \`git checkout -B ${f.headRef} ship-pr-${n}\` (a resumed task whose workspace already has \`${f.headRef}\` containing that head keeps it, with its unpublished commits: switch to it with \`git checkout ${f.headRef}\` instead of resetting it); make the change, commit, and publish to that same branch with \`aidenhq publish ${e.repo} ${f.headRef}\`. Never open a new PR or publish another branch. A publish refused as \`branch_moved\` means the PR's head moved: take the new head with \`aidenhq ship checkout\`, \`git merge ship-pr-${n}\` and publish again.${guard}`,
     markers: [markerOf(e.repo, n, at, fixes, retry)],
   };
 }
@@ -346,7 +346,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // A marker is unique per filing of the same fix set at this head, whatever the retry count the decision read (the wanted kinds move).
     const same = markerOf(e.repo, n, at, d.fixes, 0);
     const filed = Number((await q("select count(*)::int as n from fixes where marker = $1 or starts_with(marker, $2)", [same, `${same}:r%`])).rows[0]?.n ?? 0);
-    const task = fixTask(e, n, at, d.fixes, Math.max(d.retry, filed), s, f, d.fixes.includes("conflicts") ? leftover : undefined, r.intent_broken);
+    const task = fixTask(e, n, at, d.fixes, Math.max(d.retry, filed), s, f, cfg.codeAgent, d.fixes.includes("conflicts") ? leftover : undefined, r.intent_broken);
     // A conflict fix carries the PR's own change as it stands now (what its merge must keep); a fix of a merge that undid it carries
     // the change from before that merge.
     const intent = d.fixes.includes("conflicts") ? await intentOf(ctx, e.repo, n) : d.fixes.includes("intent") ? r.intent : null;

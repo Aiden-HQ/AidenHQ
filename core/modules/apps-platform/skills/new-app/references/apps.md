@@ -5,7 +5,7 @@ for one on its own.
 
 - **Built on the app starter and the design system.** shadcn/ui + Tailwind from the product's app starter
   (`core/modules/apps-platform/starter/`; `/opt/aidenhq/app-starter` in an agent computer), with its `tokens.css` and `shadcn.css` kept unchanged (the design system's rules:
-  `core/modules/apps-platform/design-system/`; `/opt/aidenhq/design-system`). A new repository the Engineer's repo-creation tool makes holds only a README; the app's own work (the starter, and the CI template while the ci module is on, as its first change) is committed on it; an existing app repo copies the starter in. An app still on the old plain-CSS kit or server-rendered pages
+  `core/modules/apps-platform/design-system/`; `/opt/aidenhq/design-system`). A new repository the code agent's repo-creation tool makes holds only a README; the app's own work (the starter, and the CI template while the ci module is on, as its first change) is committed on it; an existing app repo copies the starter in. An app still on the old plain-CSS kit or server-rendered pages
   moves to the starter when its UI is next changed (the design-system README's migration guide). How to build the UI:
   skill `design-system`.
 - **Data through the starter's helpers.** An app's own tables live in `migrations/*.sql` (applied once each by `ready()` in
@@ -28,7 +28,7 @@ for one on its own.
   every operation (reads with their query parameters, writes with their payload shapes), generated from the types its
   parser uses. Agents read it instead of guessing, and call a write path only with a real payload.
 - **Ask, actions and feedback through the agent.** A page talks to the app's owning agent only through the starter's `src/lib/agent.ts` (same-origin `POST /.aidenhq/ask`): `ask(text)`, `act(name, inputs)` for a shortcut the registry's `actions` declares (`name`, `inputs`, `does`), `reply(id)` for the answer, `feedback()` once the server stored what people sent into the app's own intake (the agent wakes and reads it through the app). An app's read API is its `api.reads` prefixes (GET only, any agent through `app_query`), served with `GET <path>/schema`.
-- **Its own CI files.** `REVIEW.md` and the data-app migration and security-fix rules in the skill's "App repositories" section. All jobs run on `[self-hosted, aidenhq]`; never add a GitHub-hosted runner to a private app repo (the app CI template's runner rule).
+- **Its own CI files.** `REVIEW.md` and the data-app migration and security-fix rules in "App repositories" below. All jobs run on `[self-hosted, aidenhq]`; never add a GitHub-hosted runner to a private app repo (the app CI template's runner rule).
 - **Connections through `src/server/tools.ts`.** An app that reads or writes GitHub, Slack, Jira or Google lists the tools
   in its registry entry's `calls:` and calls them with the starter's `call()` (never a vendor token or SDK in the app). Each
   write passes an idempotency key derived from what it does (the same click retried sends the same key), handles

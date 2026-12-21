@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.12.0
+core: ^3.13.0
 name: maintainer
 title: Maintainer
 description: "Looks after the GitHub repositories you list: checks each issue labelled for a fix, hands it to an engineer and follows it to a merged pull request. Only what needs your authority waits for your answer."
@@ -21,7 +21,7 @@ connections:
         - maintainer_brief_fix
       destructive: []
     sends:
-      maintainer_brief_fix: { none: "files an Engineer's task in the workspace; nothing leaves it" }
+      maintainer_brief_fix: { none: "files a code agent's task in the workspace; nothing leaves it" }
 migrations: true
 retention:
   - { table: deliveries, time_column: at, days: 21 }
@@ -49,7 +49,7 @@ agents:
   maintainer:
     name: Mia
     title: Validates issues labelled for a fix on the maintained repos, hands the fixes over, sees each through to its merge and what follows, and waits only on decisions that need the owner's authority.
-    description: Validates issues labelled for a fix on the maintained repositories, hands the fixes to Engineers, follows each through its merge, labels owner-authority decisions needs-decision and carries out a trusted collaborator's decision.
+    description: Validates issues labelled for a fix on the maintained repositories, hands the fixes to the code agent, follows each through its merge, labels owner-authority decisions needs-decision and carries out a trusted collaborator's decision.
     reports_to: chief-of-staff
     skills:
       - maintainer.report-product-bug
@@ -126,6 +126,8 @@ events:
   kinds: [maintainer.brief, maintainer.due]
 # Every repo's issue events reach the handler, which keeps the repos `maintainer_repos` lists (the runtime binds no setting
 # to a selector yet; the handler reads the github module's setting and parses it with the SDK's `parseRepos`). The handlers do database work only; what needs GitHub is the work pass's (`maintainer.due`).
+# The change feed covers the repos this module's settings list while it is loaded (`feed_repos` on those settings).
+feeds: [github.feed]
 subscribes:
   github:
     handler: on_github
@@ -141,7 +143,7 @@ subscribes:
         - issue_comment.created
         - github.resync
       resource: "*"
-  # The Engineer tasks the Maintainer filed for a fix: their end re-reads the issue. A settled deploy
+  # The code agent tasks the Maintainer filed for a fix: their end re-reads the issue. A settled deploy
   # (`deploy.settled`, once per release) rechecks the open issues this install's fleet filed.
   core:
     handler: on_core

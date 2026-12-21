@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, close, comment, connectionGrants, createTask, enqueue, fleetStatus, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
+import { agentReview, checkOwnerCall, close, comment, connectionGrants, createTask, enqueue, fleetStatus, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { boardHost, external, world, type Delivered, type World } from "../fixture.ts";
@@ -1513,3 +1513,91 @@ test("fleet_status lists an enabled vendor-MCP connection no agent holds, and co
   expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "intake"))).toMatchObject({ agents: [], note: expect.stringContaining("no agent holds") });
   expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "nope"))).toEqual({ unknown: ["clickhouse", "grafana", "intake"] });
 }, 60_000);
+
+test("a product-bug link alert from the Steward passes the owner gate only when the fleet cannot file the bug", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const filer = await l.agent("filer");
+  const helper = await l.agent("helper");
+  const intern = await l.agent("intern");
+  await l.q("update core.agents set internal = true where id = $1", [intern]);
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q(
+    `insert into core.connections (workspace_id, name, module, transport, status) values
+       ($1, 'github', 'conn', '{}', 'connected'), ($1, 'github_report_link', 'conn', '{}', 'connected')`,
+    [l.ws],
+  );
+  await l.tool(steward, "github_report_link", "github_issue_link");
+  await l.tool(filer, "github", "github_product_issue", { access: "write" });
+  await l.tool(helper, "github_report_link", "github_issue_link");
+  await l.tool(helper, "github", "github_product_issue", { access: "write" });
+  await l.tool(intern, "github", "github_product_issue", { access: "write" });
+  const link = (id: string, extra: Record<string, unknown> = {}) =>
+    call(id, "core__notify", { kind: "alert", text: "AidenHQ restarts on boot.", dedupe_key: "product-bug:boot-loop", owner: { class: "product_bug" }, ...extra });
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        link("p1"),
+        link("p2", { kind: "decision" }),
+        link("p3", { actions: ["Open GitHub"] }),
+        link("p4", { kind: "info" }),
+        call("p5", "core__task_create", { title: "File the product bug", assignee: "owner", owner: { class: "product_bug" } }),
+      ),
+    },
+    { events: answer("Logged.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  const said = texts(l, steward);
+  // GitHub is connected and the filer can file it: the report goes to the filer, not the owner.
+  expect(said[0]).toContain("not_owner_only");
+  expect(said[0]).toContain("filer holds github.github_product_issue");
+  // A decision, one-tap answers, an info notice and a task are not the alert the call is for.
+  expect(said[1]).toContain("alert_only");
+  expect(said[2]).toContain("alert_only");
+  expect(said[3]).toContain("alert_only");
+  expect(said[4]).toContain("alert_only");
+  expect((await l.events("notice.owner")).length).toBe(0);
+
+  const route = (agent: AgentId | undefined) => l!.tx((w) => checkOwnerCall(w.tx, w.ws, { class: "product_bug" }, agent));
+  // An agent with both grants files it itself, one without the link grant cannot use the class, and no agent at all is refused.
+  expect(await route(helper)).toMatchObject({ kind: "refused", code: "not_owner_only", why: expect.stringContaining("you hold `github_product_issue`") });
+  expect(await route(intern)).toMatchObject({ kind: "refused", code: "not_owner_only", why: expect.stringContaining("holding `github_issue_link`") });
+  expect(await route(undefined)).toMatchObject({ kind: "refused", code: "not_owner_only" });
+  // With GitHub not connected nothing can be filed: the owner may get the link though a filer holds the tool.
+  await l.q("update core.connections set status = 'needs_connect' where workspace_id = $1 and name = 'github'", [l.ws]);
+  expect(await route(steward)).toBeUndefined();
+  // With GitHub connected and only the module's internal identity holding the filing tool, the owner may get the link.
+  await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'github'", [l.ws]);
+  await l.q("update core.agents set enabled = false where id = $1", [filer]);
+  await l.q("update core.agents set enabled = false where id = $1", [helper]);
+  expect(await route(steward)).toBeUndefined();
+}, 30_000);
+
+test("the Steward's product-bug link alert reaches the owner when GitHub isn't connected", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q(
+    `insert into core.connections (workspace_id, name, module, transport, status) values
+       ($1, 'github', 'conn', '{}', 'needs_connect'), ($1, 'github_report_link', 'conn', '{}', 'connected')`,
+    [l.ws],
+  );
+  await l.tool(steward, "github_report_link", "github_issue_link");
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        call("b1", "core__notify", { kind: "alert", text: "AidenHQ restarts on boot: https://github.com/aiden-hq/aidenhq/issues/new", dedupe_key: "product-bug:boot-loop", owner: { class: "product_bug" } }),
+      ),
+    },
+    { events: answer("Sent.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  expect(texts(l, steward)[0]).toContain("queued for the owner");
+  const notices = await l.events("notice.owner");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.body).toMatchObject({ kind: "alert", dedupe_key: "product-bug:boot-loop" });
+}, 30_000);

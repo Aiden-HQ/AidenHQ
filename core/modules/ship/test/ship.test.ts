@@ -323,6 +323,26 @@ test("a Dependabot bump row is filed, so its task keeps the PR busy after the ta
   expect(tasks(await feed(h, event("check_run.completed", { head: "h2", prs: [27] })))).toEqual([]);
 });
 
+test("fix and Dependabot tasks go to the selected code agent, read each pass; the default is the Engineer", async () => {
+  h = await fresh();
+  const repo = "acme/api";
+  await h.setting("ship", { defaults: "cautious", repos: { [repo]: { dependabot: "all" } } });
+  await h.setting("code_agent", "coder");
+  try {
+    await h.facts({ author: "dependabot[bot]", head: "h1" });
+    const bump = tasks(await feed(h, event("pull_request.opened", { number: 61, head: "h1" }, { author: "dependabot[bot]", bot: true })));
+    expect(bump).toEqual([expect.objectContaining({ agent: "coder", body: expect.stringContaining("aidenhq ship checkout") })]);
+    expect(bump[0]?.body).toContain("Do not open a new PR");
+    await h.facts({ checks: { state: "red", failing: 2 } });
+    await feed(h, event("pull_request.labeled", { number: 62, label: "ship", actor: "maya" }));
+    await pastGrace(h);
+    const fix = tasks(await feed(h, event("check_run.completed", { head: "h1", prs: [62] })));
+    expect(fix).toEqual([expect.objectContaining({ agent: "coder", body: expect.stringContaining("aidenhq publish") })]);
+  } finally {
+    await h.setting("code_agent", "engineer");
+  }
+});
+
 test("a fix row whose task is not linked yet still keeps the PR busy", async () => {
   h = await fresh();
   await h.setting("ship", ship);

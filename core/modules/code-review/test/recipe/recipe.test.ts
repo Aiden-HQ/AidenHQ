@@ -455,7 +455,10 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.equal(prose?.incomplete, undefined, "prose that mentions a location is not an unreadable finding");
   assert.equal(prose?.findings.length, 1);
   await withBin("claude", transcript("I could not read the target."), {}, async () => {
-    assert.match(String((await runEngine("claude-code", input(r0))).cause), /gave no findings in its output format/);
+    const r = await runEngine("claude-code", input(r0));
+    assert.equal(r.cause, undefined, "an answer in no readable shape is an incomplete review, never a failed run");
+    assert.deepEqual(r.findings, []);
+    assert.match(String(r.incomplete), /was not in its output format \(it said: I could not read the target\.\)/);
   });
 });
 

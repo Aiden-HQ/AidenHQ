@@ -1,14 +1,13 @@
 import { createHash } from "node:crypto";
-import { fence } from "@aidenhq/core-sdk/fence";
 import { z } from "zod";
 import { maskVendorTokens, refuse, type AgentId, type Refusal, type WorkspaceId, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
 import { lockMemory, type Tx } from "../store/index.ts";
 
 // Agent memory as rows, with the checks and limits of kernel/src/memory.ts. The view is what a work item's context
-// shows, fenced as data; `note`, `forget` and `rewrite` are the agent's only writes, each once per effect key. Memory holds
-// MEMORY_MAX characters of lines: a note past it is refused, and the agent compacts with `rewrite`.
-export const MEMORY_MAX = 4096;
+// shows, fenced as data; `note` (which may correct one fact in place) and `forget` are the agent's only writes, each once per
+// effect key. Storage has no ceiling: the context shows the newest lines within PROMPT_MEMORY characters, `memory_read` all of them.
+export const PROMPT_MEMORY = 4096;
 const FACT_MAX = 500;
 const SOURCE_MAX = 300;
 
@@ -88,19 +87,14 @@ async function namedTask(tx: Tx, ws: WorkspaceId, texts: string[]): Promise<z.in
 type Line = { day: string; src: string; fact: string; ends: string | null };
 const lineOf = (m: Line) => `- (${m.day}, src: ${m.src}${m.ends === null ? "" : `, ends ${ENDS_TASK.test(m.ends) ? `when ${m.ends} closes` : m.ends}`}) ${m.fact}`;
 const sizeOf = (lines: Line[]) => lines.reduce((n, m, i) => n + lineOf(m).length + (i ? 1 : 0), 0);
-// What a full memory answers: how far over, and every line by its size (oldest first) so the agent picks what to drop or merge. The
-// lines are remembered text, so they come fenced like memory_read's.
-const fullWhy = (lines: Line[], over: number, doing: string) =>
-  `${doing} is ${over} characters over the ${MEMORY_MAX} limit. Free at least ${over} by dropping or shortening lines:\n` +
-  fence(lines.map((m, i) => `${i + 1}. ${lineOf(m).length} chars: ${m.fact.slice(0, 70)}${m.fact.length > 70 ? "…" : ""}`).join("\n"), "memory");
 
-// One agent's memory changes one at a time, so two runs never both pass the size or digest check: a transaction lock of its
+// One agent's memory changes one at a time, so two runs never both pass the duplicate check: a transaction lock of its
 // own (the agent's row is share-locked by the authority check, and upgrading that lock would deadlock two writers).
 
 const LiveRow = z.object({ id: z.string(), fact: z.string(), src: z.string(), day: z.string(), ends_at: z.date().nullable(), ends_number: z.coerce.number().nullable() });
 /**
  * The agent's memory: its facts not forgotten whose condition still holds at `now` (no instant passed, no task closed), oldest
- * first. The one place that decides what is memory: a fact past its condition is not in context, the size or the duplicate check,
+ * first. The one place that decides what is memory: a fact past its condition is not in context, memory_read or the duplicate check,
  * and it is not forgotten either (no tombstone), so the same condition can be noted again.
  */
 async function live(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date): Promise<(Line & { id: string })[]> {
@@ -121,18 +115,18 @@ const digestOf = (lines: Line[]) => createHash("sha256").update(JSON.stringify(l
 
 type Fact = { date: string; src: string; fact: string; ends: string };
 const factOf = (m: Line): Fact => ({ date: m.day, src: m.src, fact: m.fact, ends: m.ends ?? ENDS_NEVER });
-type Page = { facts: Fact[]; size: number; max: number; digest: string; next?: number };
+type Page = { facts: Fact[]; size: number; digest: string; next?: number };
 /**
- * The agent's memory, oldest first, with its size and the digest `rewrite` checks. From line `from`, as
- * many whole lines as keep the serialized reply within `page` characters; a later page names the digest the first one gave,
- * and a memory that changed in between is refused, so no page skips a line a rewrite would then drop.
+ * The agent's memory, oldest first, with its size and digest. From line `from`, as many whole lines as keep the serialized reply
+ * within `page` characters; a later page names the digest the first one gave, and a memory that changed in between is refused,
+ * so no page skips or repeats a line.
  */
 export async function read(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date, o: { from?: number; digest?: string; page?: number } = {}): Promise<Page | Refusal> {
   const lines = await live(tx, ws, agent, now);
   const digest = digestOf(lines);
   const from = o.from ?? 0;
   if (from > 0 && o.digest !== digest) return refuse("memory_changed", "memory changed since your first page: memory_read again from the start");
-  const page: Page = { facts: [], size: sizeOf(lines), max: MEMORY_MAX, digest };
+  const page: Page = { facts: [], size: sizeOf(lines), digest };
   for (const m of lines.slice(from)) {
     const more = { ...page, facts: [...page.facts, factOf(m)], next: lines.length };
     if (o.page !== undefined && JSON.stringify(more).length > o.page && page.facts.length) break;
@@ -142,17 +136,25 @@ export async function read(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date, o
   return next < lines.length ? { ...page, next } : page;
 }
 
-/** The agent's live facts, newest first, one line each, cut at MEMORY_MAX characters on a whole line. */
+const olderLine = (n: number) => `(${n} older fact${n === 1 ? "" : "s"} not shown: memory_read lists them all.)`;
+/**
+ * The agent's live facts, newest first, one line each, cut on a whole line so the block stays within PROMPT_MEMORY characters,
+ * a last line counting the facts left out included.
+ */
 export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date): Promise<string> {
+  const all = (await live(tx, ws, agent, now)).reverse().map(lineOf);
+  if (all.join("\n").length <= PROMPT_MEMORY) return all.join("\n");
   const lines: string[] = [];
   let size = 0;
-  for (const m of (await live(tx, ws, agent, now)).reverse()) {
-    const line = lineOf(m);
+  for (const line of all) {
+    const left = all.length - lines.length - 1;
+    // Room for this line and, while older ones remain, the line that counts them.
+    if (size + line.length + (lines.length ? 1 : 0) + (left ? olderLine(left).length + 1 : 0) > PROMPT_MEMORY) break;
     size += line.length + (lines.length ? 1 : 0);
-    if (size > MEMORY_MAX) break;
     lines.push(line);
   }
-  return lines.join("\n");
+  const older = all.length - lines.length;
+  return [...lines, ...(older ? [olderLine(older)] : [])].join("\n");
 }
 
 /** The agent's live facts, newest first, each with its day, source and condition, and when its memory last changed (a note or a forget). */
@@ -218,25 +220,27 @@ async function endsFor(tx: Tx, ws: WorkspaceId, ends: string, fact: string, now:
   return { cond: "kind" in cond ? refuse(cond.code, `the fact names task ${given}: ${cond.why}; say what is still true without it (leave the task number out of the text; the source may cite it), or name a time`) : cond, given };
 }
 
-/** Notes one fact for the agent, under the checks; secrets are redacted, a duplicate or forgotten fact refused. */
-export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string; day: string; ends: string; drop?: string[] | undefined }, w: Write): Promise<{ ok: true } | Refusal> {
+/**
+ * Notes one fact for the agent, under the checks; secrets are redacted, a duplicate or forgotten fact refused. With `replaces` (a
+ * quote of one live fact, matched as `forget` matches) it corrects that fact in place: its text, source and end change, it keeps
+ * its date and counts as current, and only text that changed is tombstoned (an unchanged text never is).
+ */
+export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string; day: string; ends: string; replaces?: string | undefined }, w: Write): Promise<{ ok: true } | Refusal> {
   const c = await claim(tx, ws, w);
   if (!c.fresh) return Answer.parse(c.result);
   await lockMemory(tx, ws, agent);
   const { cond: ends, given } = await endsFor(tx, ws, endsIn(n.ends), n.fact, w.now);
   const lines = await live(tx, ws, agent, w.now);
-  const line = { day: n.day, src: redactLine(srcIn(n.src)), fact: redactLine(n.fact), ends: "kind" in ends ? null : shown(ends, given) };
-  // `drop` frees room in the same call: the facts it names are forgotten once the note itself passes its checks.
-  const gone = n.drop?.length ? picks(lines, n.drop) : [];
-  const dropped = Array.isArray(gone) ? gone : [];
-  const over = sizeOf([...lines.filter((m) => !dropped.includes(m)), line]) - MEMORY_MAX;
-  // A drop that frees too little forgets nothing: the answer lists every line, so a retry repeats it and adds more.
-  const short = dropped.length ? ` Your drop frees ${sizeOf(lines) - sizeOf(lines.filter((m) => !dropped.includes(m)))} but forgot nothing: repeat it and add more.` : "";
-  const full = over > 0 ? refuse("memory_full", `${fullWhy(lines, sizeOf([...lines, line]) - MEMORY_MAX, "this note")}${short}\nCall memory_note again with \`drop\`: facts to forget, each quoted from a line above.`) : undefined;
-  const answer = ("kind" in ends ? ends : undefined) ?? (await check(tx, ws, agent, line, lines)) ?? (Array.isArray(gone) ? undefined : gone) ?? full;
+  const old = n.replaces === undefined ? undefined : pick(lines, n.replaces, "replace");
+  const replaced = old && !("kind" in old) ? old : undefined;
+  const line = { day: replaced?.day ?? n.day, src: redactLine(srcIn(n.src)), fact: redactLine(n.fact), ends: "kind" in ends ? null : shown(ends, given) };
+  const answer = ("kind" in ends ? ends : undefined) ?? (old && "kind" in old ? old : undefined) ?? (await check(tx, ws, agent, line, lines.filter((m) => m !== replaced), replaced));
   if (!answer && !("kind" in ends)) {
-    for (const g of dropped) await dropFact(tx, ws, agent, g);
-    await remember(tx, ws, agent, { fact: line.fact, src: line.src, day: n.day, ends_at: ends.ends_at, ends_task: ends.ends_task });
+    if (!replaced) await remember(tx, ws, agent, { fact: line.fact, src: line.src, day: n.day, ends_at: ends.ends_at, ends_task: ends.ends_task });
+    else {
+      await tx.query("update core.memory set fact = $3, src = $4, ends_at = $5, ends_task = $6, at = now() where workspace_id = $1 and id = $2", [ws, replaced.id, line.fact, line.src, ends.ends_at, ends.ends_task]);
+      if (norm(replaced.fact) !== norm(line.fact)) await tombstone(tx, ws, agent, mark(replaced.fact));
+    }
   }
   const result = answer ?? { ok: true as const };
   await record(tx, ws, w, result);
@@ -256,33 +260,26 @@ function lineRefusal(fact: string, src: string): Refusal | undefined {
   return undefined;
 }
 
-async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, l: { fact: string; src: string }, lines: Line[]): Promise<Refusal | undefined> {
+// `replaced`: the live line a correction replaces, whose own text is never refused as forgotten.
+async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, l: { fact: string; src: string }, lines: Line[], replaced?: Line): Promise<Refusal | undefined> {
   const bad = lineRefusal(l.fact, l.src);
   if (bad) return bad;
-  if (await forgotten(tx, ws, agent, l.fact)) return refuse("forgotten", "that fact was forgotten and stays forgotten");
+  if (!(replaced && norm(replaced.fact) === norm(l.fact)) && (await forgotten(tx, ws, agent, l.fact))) return refuse("forgotten", "that fact was forgotten and stays forgotten");
   if (lines.some((m) => norm(m.fact) === norm(l.fact))) return refuse("duplicate", "that fact is already in memory");
   return undefined;
 }
 
 /** The one live line whose fact contains `match` (normalised): the fact quoted in full wins, so a short fact inside a longer one can
- *  still be forgotten. A match that names several is refused, since a forgotten fact is never noted again. */
-function pick<T extends Line>(lines: T[], match: string): T | Refusal {
+ *  still be forgotten or corrected. A quote under 3 characters must be a whole fact; one that names several is refused. */
+function pick<T extends Line>(lines: T[], match: string, doing: "forget" | "replace"): T | Refusal {
   const m = norm(match);
+  const exact = lines.filter((r) => norm(r.fact) === m);
+  if (m.length < 3 && !exact.length) return refuse("bad_fact", `quote at least 3 characters of the fact to ${doing}, or the whole fact`);
   const matches = lines.filter((r) => norm(r.fact).includes(m));
-  const exact = matches.filter((r) => norm(r.fact) === m);
   const gone = exact.length ? exact : matches;
-  if (gone.length > 1) return refuse("ambiguous", `"${m.slice(0, 60)}" matches ${gone.length} facts: quote more of the one to forget`);
+  if (gone.length > 1) return refuse("ambiguous", `"${m.slice(0, 60)}" matches ${gone.length} facts: quote more of the one you mean`);
   return gone[0] ?? refuse("not_found", `no fact in memory matches "${m.slice(0, 60)}"`);
 }
-const picks = <T extends Line>(lines: T[], matches: string[]): T[] | Refusal => {
-  const out: T[] = [];
-  for (const q of matches) {
-    const one = norm(q).length >= 3 ? pick(lines, q) : refuse("bad_fact", "quote at least 3 characters of the fact to drop");
-    if ("kind" in one) return one;
-    if (!out.includes(one)) out.push(one);
-  }
-  return out;
-};
 const dropFact = async (tx: Tx, ws: WorkspaceId, agent: AgentId, m: Line & { id: string }) => {
   await tx.query("update core.memory set forgotten_at = now() where workspace_id = $1 and id = $2", [ws, m.id]);
   await tombstone(tx, ws, agent, mark(m.fact));
@@ -294,69 +291,9 @@ export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: str
   const Forgot = z.union([z.object({ ok: z.literal(true), forgotten: z.number() }), Refused]);
   if (!c.fresh) return Forgot.parse(c.result);
   await lockMemory(tx, ws, agent);
-  const m = norm(match);
-  let result: { ok: true; forgotten: number } | Refusal = m.length >= 3 ? { ok: true, forgotten: 0 } : refuse("bad_fact", "quote at least 3 characters of the fact to forget");
-  if ("ok" in result) {
-    const one = pick(await live(tx, ws, agent, w.now), m);
-    if ("kind" in one) result = one;
-    else {
-      await dropFact(tx, ws, agent, one);
-      result = { ok: true, forgotten: 1 };
-    }
-  }
+  const one = pick(await live(tx, ws, agent, w.now), match, "forget");
+  if (!("kind" in one)) await dropFact(tx, ws, agent, one);
+  const result: { ok: true; forgotten: number } | Refusal = "kind" in one ? one : { ok: true, forgotten: 1 };
   await record(tx, ws, w, result);
   return result;
 }
-
-/**
- * Replaces the agent's memory with `facts` to compact it: a line kept unchanged (its date, source, fact
- * and condition) stays as it is, a new or changed line passes a note's checks and keeps its date, and every line left out is
- * forgotten for good. `digest` is the one `read` returned: a memory that changed since is refused, so a rewrite never drops a
- * line it did not see.
- */
-export async function rewrite(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: Fact[]; digest: string }, w: Write): Promise<{ ok: true; size: number; lines?: number | undefined; before?: number | undefined } | Refusal> {
-  const c = await claim(tx, ws, w);
-  // A receipt saved before the counts were exact has only its size: a retry still reads it.
-  const Rewrote = z.union([z.object({ ok: z.literal(true), size: z.number(), lines: z.number().optional(), before: z.number().optional() }), Refused]);
-  if (!c.fresh) return Rewrote.parse(c.result);
-  await lockMemory(tx, ws, agent);
-  const result = await rewriteOnce(tx, ws, agent, r, w.now);
-  await record(tx, ws, w, result);
-  return result;
-}
-
-async function rewriteOnce(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: Fact[]; digest: string }, now: Date): Promise<{ ok: true; size: number; lines: number; before: number } | Refusal> {
-  const lines = await live(tx, ws, agent, now);
-  if (r.digest !== digestOf(lines)) return refuse("memory_changed", "memory changed since you read it: memory_read again, then rewrite");
-  const next: (Line & { id?: string; cond?: Ends })[] = [];
-  for (const [n, raw] of r.facts.entries()) {
-    const asked = endsIn(raw.ends);
-    const ends = asked === ENDS_NEVER ? null : asked;
-    const kept = lines.find((m) => m.day === raw.date && (m.src === raw.src || m.src === srcIn(raw.src)) && m.fact === raw.fact && m.ends === ends);
-    if (kept) {
-      if (next.some((x) => norm(x.fact) === norm(kept.fact))) return refuse("duplicate", `facts[${n}] repeats an earlier line`);
-      next.push(kept);
-      continue;
-    }
-    const l = { day: raw.date, src: redactLine(srcIn(raw.src)), fact: redactLine(raw.fact), ends };
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(l.day) || Number.isNaN(Date.parse(l.day)) || new Date(`${l.day}T00:00:00Z`).toISOString().slice(0, 10) !== l.day) return refuse("bad_date", `facts[${n}] needs its date as YYYY-MM-DD`);
-    const bad = lineRefusal(l.fact, l.src);
-    if (bad) return refuse(bad.code, `facts[${n}]: ${bad.why}`);
-    const { cond, given } = await endsFor(tx, ws, asked, l.fact, now);
-    if ("kind" in cond) return refuse(cond.code, `facts[${n}]: ${cond.why}`);
-    if (await forgotten(tx, ws, agent, l.fact)) return refuse("forgotten", `facts[${n}] was forgotten and stays forgotten`);
-    if (next.some((x) => norm(x.fact) === norm(l.fact))) return refuse("duplicate", `facts[${n}] repeats an earlier line`);
-    next.push({ ...l, ends: shown(cond, given), cond });
-  }
-  if (sizeOf(next) > MEMORY_MAX) return refuse("memory_full", fullWhy(next, sizeOf(next) - MEMORY_MAX, "the rewrite"));
-  const dropped = lines.filter((m) => !next.some((x) => x.id === m.id));
-  for (const m of dropped) {
-    await tx.query("update core.memory set forgotten_at = now() where workspace_id = $1 and id = $2", [ws, m.id]);
-    // A line merged into a new one is not forgotten as a fact: only a fact no line carries any more stays out.
-    if (!next.some((x) => norm(x.fact) === norm(m.fact))) await tombstone(tx, ws, agent, mark(m.fact));
-  }
-  for (const l of next) if (l.cond) await remember(tx, ws, agent, { ...l, ends_at: l.cond.ends_at, ends_task: l.cond.ends_task });
-  // The count is of the lines memory holds now and held before, never of lines whose text changed (a reworded line is not a dropped one).
-  return { ok: true, size: sizeOf(next), lines: next.length, before: lines.length };
-}
-

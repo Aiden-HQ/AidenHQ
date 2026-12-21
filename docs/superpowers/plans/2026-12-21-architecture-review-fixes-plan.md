@@ -107,7 +107,7 @@ After each merge, the next lane merges main in and reruns its touched tests.
 - [ ] Dev build on the EX44 (`aidenhq-updater update --build <sha>`) and a live check: Stop a task with a pending fact,
       reassign a task with owed input, a routine missing two mornings, install the Review Chaser starter as
       third-party.
-- [ ] Update `docs/` and handbooks that still name "the Engineer" (fleet-steward, intake, tasks `delegate-work`) to "the
+- [x] Update `docs/` and handbooks that still name "the Engineer" (fleet-steward, intake, tasks `delegate-work`) to "the
       code agent" in one follow-up commit.
 - [ ] Remove the worktrees and branches.
 

@@ -9,6 +9,9 @@
         "@better-auth/cimd": "1.7.30",
         "@better-auth/oauth-provider": "1.7.30",
         "@modelcontextprotocol/sdk": "1.32.2",
+        "@sigstore/bundle": "5.0.1",
+        "@sigstore/protobuf-specs": "0.5.2",
+        "@sigstore/verify": "4.1.5",
         "absurd-sdk": "0.5.1",
         "better-auth": "1.7.30",
         "croner": "11.1.0",
@@ -75,7 +78,7 @@
     },
     "sdk": {
       "name": "@aidenhq/core-sdk",
-      "version": "3.11.0",
+      "version": "3.13.0",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.2",
         "canonicalize": "5.1.0",
@@ -134,6 +137,14 @@
     "@prebuilt-tdlib/types": ["@prebuilt-tdlib/types@0.1008071.0", "", {}, "sha512-vv0aqr0qOfRBs56Tr5btQv9HvqTG0p3M8wQphT50A+MSZ7C+xoeYohTnLG7IO/emEY296JgVewbcgUhM3VMf7Q=="],
 
     "@prebuilt-tdlib/win32-x64": ["@prebuilt-tdlib/win32-x64@0.1008071.0", "", { "os": "win32", "cpu": "x64" }, "sha512-B9d0mfRUaF/SnotZO7O5QSd+BjOiGj21yledOirk4AT2FTwPH0ech28lwXnepvLSfc/EQpCbMUdisqJNhjgPDA=="],
+
+    "@sigstore/bundle": ["@sigstore/bundle@5.0.1", "", { "dependencies": { "@sigstore/protobuf-specs": "^0.5.2" } }, "sha512-7q8DOObFzN+/eQrvL2O0cylDp95ssgBCAomQxSYfGAMO9+q4xceRbg0L3L0G2/8NyideoYCs7HuVxWKCdn/maQ=="],
+
+    "@sigstore/core": ["@sigstore/core@4.0.2", "", {}, "sha512-wf6WUZeztW4jUqCqFoofr9kcIKbDjhgIU1nddbb8H7Iwug36vOJkcvS5/6inmjjlLqgsHiHkfYh0ty0WQNBVTA=="],
+
+    "@sigstore/protobuf-specs": ["@sigstore/protobuf-specs@0.5.2", "", {}, "sha512-SQqvFMt4V78fdjcDdYX6HbiVSOR4QK3ZgwCa2KOsopAgPIHy1rU5UDUmzLl02r5oyyaYcYHR1hpwDRk/yUe+Mw=="],
+
+    "@sigstore/verify": ["@sigstore/verify@4.1.5", "", { "dependencies": { "@sigstore/bundle": "^5.0.1", "@sigstore/core": "^4.0.2", "@sigstore/protobuf-specs": "^0.5.2" } }, "sha512-GssxV7495zrTbCud6fGqrhODBndKNpN/pgDzzvJYkPmoBQSpHGID1G3kcqNnXkstV8jlvrU9aPIZ/Ht/6YSM9A=="],
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 

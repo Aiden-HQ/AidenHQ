@@ -51,7 +51,7 @@ export const serialised = (run: Exec): Exec => async (argv, o) => {
     await lock.end();
   }
 };
-export const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
+export const hostFor = (run: Exec = exec): Host & { restoreRoles(o?: { generation?: string }): Promise<void> } =>
   dockerHost({
     packages: async () => undefined,
     paths: { ...Paths, dumps },
