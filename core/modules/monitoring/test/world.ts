@@ -12,8 +12,8 @@ export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; aler
 export type MonitoringWorld = HostWorld & { fakes: Fakes; stop(): void };
 
 /** `initial`: Prometheus's state before the kernel's start-up poll, for a test of the worker's own startup. */
-export async function monitoringWorld(initial: Partial<Pick<Fakes, "healthy" | "alerts">> = {}): Promise<MonitoringWorld> {
-  const fakes: Fakes = { alerts: initial.alerts ?? [], asked: [], healthy: initial.healthy ?? true, alertsDown: false, failNext: 0, evalAgeMs: 0, staleFromMs: 0, freshSinceMs: 0 };
+export async function monitoringWorld(initial: Partial<Pick<Fakes, "healthy" | "alerts" | "alertsDown">> = {}): Promise<MonitoringWorld> {
+  const fakes: Fakes = { alerts: initial.alerts ?? [], asked: [], healthy: initial.healthy ?? true, alertsDown: initial.alertsDown ?? false, failNext: 0, evalAgeMs: 0, staleFromMs: 0, freshSinceMs: 0 };
   const server = Bun.serve({
     port: 0,
     fetch(req) {

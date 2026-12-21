@@ -12,7 +12,7 @@ const FRESH_S = 120;
 /** A node-exporter textfile older than this is stale (the updater rewrites them every 30 s): what reads it says nothing. */
 const TEXTFILE_S = 180;
 const PIPELINE = "monitoring:pipeline";
-/** A rollout restarts Prometheus with the worker: let the scrape freshness window and Prometheus's own start pass before raising the pipeline incident. */
+/** A rollout restarts Prometheus with the worker: defer the pipeline incident for the scrape freshness window plus a minute for Prometheus to start. */
 const STARTUP_MS = (FRESH_S + 60) * 1000;
 /** A poll's prometheus may still be starting: its calls share this grace rather than each waiting it out. */
 const GRACE_MS = 10_000;
@@ -137,10 +137,11 @@ async function settle(ctx: HostApi, at: number): Promise<ParsedAlerts | Error> {
     const t = taskFor(a);
     await raise(ctx, { cause: cause(a.fingerprint), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts: { alertname: a.alertname.slice(0, 500) } });
   }
-  const why = unvouchedBy ?? (read instanceof Error ? read.message : read.skipped > 0 ? `${read.skipped} entr${read.skipped === 1 ? "y" : "ies"} of Prometheus's alert list could not be read` : undefined);
+  const why = unvouchedBy ?? (read instanceof Error ? read.message || "Prometheus's alert list could not be read" : read.skipped > 0 ? `${read.skipped} entr${read.skipped === 1 ? "y" : "ies"} of Prometheus's alert list could not be read` : undefined);
   const pipeline = open.find((o) => o.cause === PIPELINE);
   if (why) {
-    if (!pipeline && !duringStartup(at)) await raise(ctx, { cause: PIPELINE, episode: String(now), title: "Monitoring cannot vouch for the host's alerts", body: `Prometheus cannot tell whether an alert that went away has cleared: ${why}. No alert is closed until it can. Find why (the monitoring services, their scrape targets, node-exporter's textfiles) and fix it.` });
+    const startup = duringStartup(at);
+    if (!pipeline && !startup) await raise(ctx, { cause: PIPELINE, episode: String(now), title: "Monitoring cannot vouch for the host's alerts", body: `Prometheus cannot tell whether an alert that went away has cleared: ${why}. No alert is closed until it can. Find why (the monitoring services, their scrape targets, node-exporter's textfiles) and fix it.` });
     return read;
   }
   startupPassed = true;
@@ -159,6 +160,8 @@ async function settle(ctx: HostApi, at: number): Promise<ParsedAlerts | Error> {
 async function fetchAlerts(ctx: HostApi, at: number) {
   const now = new Date().toISOString();
   const read = await settle(ctx, at);
+  // A startup poll that could not read the list still has to stay on its cadence, or the source's failure backoff would delay raising past the deadline.
+  if (read instanceof Error && duringStartup(at)) return { page: { items: [], done: true, unread: true, next: { kind: "time", high: now } } };
   if (read instanceof Error) throw read;
   const alerts = read.firing;
   const items: Record<string, unknown>[] = alerts.map((a) => ({ at: now, table: "alert", row: row(a) }));

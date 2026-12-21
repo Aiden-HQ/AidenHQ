@@ -176,6 +176,16 @@ test("the first failing polls after the worker starts defer the pipeline inciden
   expect(await tasks(h, causeOf("G2"))).toEqual([{ status: "done", agent: "chief-of-staff" }]);
 });
 
+test("a startup poll that cannot read Prometheus's alert list stays on cadence and still raises the pipeline incident at the deadline", async () => {
+  h = await monitoringWorld({ alertsDown: true });
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  const t0 = Date.now();
+  await poll(h, new Date(t0 + 1_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  await expect(poll(h, new Date(t0 + 5 * 60_000).toISOString())).rejects.toThrow(/prometheus answered 500/);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
 test("an alert that dropped back to pending stays open; a list with a malformed entry closes nothing", async () => {
   h = await monitoringWorld();
   h.fakes.alerts = [pAlert("Q1", "warning"), pAlert("Q2", "warning")];
