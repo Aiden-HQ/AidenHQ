@@ -27,13 +27,14 @@ const held = () => world({ reopen: { whenOpen: () => new Promise<void>(() => und
 
 /** A run of `agent` on `task` with its own times (minutes ago), outside the scheduler. */
 let item = 0;
-const run = async (x: World, agent: AgentId, task: TaskId, o: { state: "done" | "failed" | "running"; started: number; ended?: number; why?: string }) => {
+const run = async (x: World, agent: AgentId, task: TaskId, o: { state: "done" | "failed" | "running"; started: number; ended?: number; why?: string; code?: string }) => {
   const wi = `test:${++item}`;
   await x.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, wi, agent, task]);
   await x.q(
-    `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence, started_at, ended_at, why)
-     values ($1, $2, $3, $4, $2, $5, 'owner', $6, 1, now() - make_interval(mins => $7::int), case when $8::int is null then null else now() - make_interval(mins => $8::int) end, $9)`,
-    [x.ws, crypto.randomUUID(), agent, task, wi, o.state, o.started, o.state === "running" ? null : (o.ended ?? o.started), o.why ?? null],
+    `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence, started_at, ended_at, why, outcome)
+     values ($1, $2, $3, $4, $2, $5, 'owner', $6, 1, now() - make_interval(mins => $7::int), case when $8::int is null then null else now() - make_interval(mins => $8::int) end, $9,
+       case when $10::text is null then null else jsonb_build_object('kind', 'failed', 'why', $9::text, 'code', $10::text) end)`,
+    [x.ws, crypto.randomUUID(), agent, task, wi, o.state, o.started, o.state === "running" ? null : (o.ended ?? o.started), o.why ?? null, o.code ?? null],
   );
 };
 /** A task for `agent` whose own scheduled run is moved three days back, so only the runs a test adds are recent. */
@@ -258,6 +259,37 @@ test("fleet_status lists the detector's rules from the core's rows: shared failu
   expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).long_runs.items).toEqual([]);
   expect(s.unanswered_chats.items).toEqual([expect.objectContaining({ task: await num(w, silent), agent: "a" })]);
 }, 90_000);
+
+test("fleet detectors group failures by a specific end code, not the variable reason text", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  const steward = await w.agent("steward", true);
+  const leak = (n: number) => `wrote a tool call as text instead of making it (provider chatgpt, model other/model, effort low): <｜DSML｜ calls id="${n}">`;
+  // One task leaking different text three times is one repeated failure, and three tasks leaking is one shared failure.
+  const repeated = await quiet(w, a, "markup repeat");
+  for (const m of [55, 45, 35]) await run(w, a, repeated, { state: "failed", started: m + 1, ended: m, why: leak(m), code: "text_as_call" });
+  const shared = [await quiet(w, b, "markup shared 1"), await quiet(w, b, "markup shared 2"), await quiet(w, b, "markup shared 3")];
+  for (const [i, t] of shared.entries()) await run(w, b, t, { state: "failed", started: 6 + i, ended: 5 + i, why: leak(10 + i), code: "text_as_call" });
+  // Generic codes keep grouping by their words: different reasons on one task or across tasks stay apart, equal ones still repeat.
+  const generic = await quiet(w, a, "generic repeat");
+  for (const m of [40, 30, 20]) await run(w, a, generic, { state: "failed", started: m + 1, ended: m, why: `different failure ${m}`, code: "failed" });
+  const genericSame = await quiet(w, a, "generic same");
+  for (const m of [45, 35, 25]) await run(w, a, genericSame, { state: "failed", started: m + 1, ended: m, why: "same words", code: "failed" });
+  const other = [await quiet(w, b, "generic 1"), await quiet(w, b, "generic 2"), await quiet(w, b, "generic 3")];
+  for (const [i, t] of other.entries()) await run(w, b, t, { state: "failed", started: 6 + i, ended: 5 + i, why: ["disk full", "permission denied", "network down"][i] ?? "other", code: "failed" });
+
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(s.repeat_failures.items).toHaveLength(2);
+  expect(s.repeat_failures.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ task: await num(w, repeated), agent: "a", ending: leak(35), runs: 3 }),
+    expect.objectContaining({ task: await num(w, genericSame), agent: "a", ending: "same words", runs: 3 }),
+  ]));
+  expect(s.shared_failures.items).toEqual([expect.objectContaining({ why: expect.stringContaining("wrote a tool call as text"), count: 3, tasks: await Promise.all(shared.map((t) => num(w!, t))) })]);
+  const due = await w.tx((x) => coachDue(x.tx, x.ws, steward, new Date()));
+  expect(due.due.find((d) => d.agent_key === "a")?.reasons.join(" ")).toContain(`repeat:#${await num(w, repeated)}`);
+  expect(due.due.find((d) => d.agent_key === "b")?.reasons.join(" ")).not.toContain("repeat:#");
+}, 60_000);
 
 test("fleet_status's dead_events (poison until replayed, refused effects and items) and routine_lag", async () => {
   w = await world();
