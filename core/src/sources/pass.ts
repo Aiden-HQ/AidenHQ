@@ -7,7 +7,7 @@ import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, Work
 import { keyedSerial, within } from "../proc/index.ts";
 import { scopesEmpty, sourceEmpty, type RowsQuery, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
-import { accountLimit, emitsEvents, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
+import { accountLimit, emitsEvents, fedOf, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -39,7 +39,8 @@ export type SourceCalls = {
 // feature modules, and the sources enabled apps declare (3b binds them).
 export type SourceNeeds = {
   bulkIngest(tx: Tx, ws: WorkspaceId, connection: string): Promise<boolean>;
-  enabled(tx: Tx, ws: WorkspaceId): Promise<{ features: string[]; appSources: string[] }>;
+  // `fed`: the `<connection>.<stream>` entries loaded, enabled modules declare in `feeds` and can read (absent: none).
+  enabled(tx: Tx, ws: WorkspaceId): Promise<{ features: string[]; appSources: string[]; fed?: string[] }>;
 };
 
 export type SourcesDeps = {
@@ -235,10 +236,10 @@ async function eligible(tx: Tx, ws: WorkspaceId, src: LoadedSource, account: str
 // only, and an app reading the source does not widen an item's own rule).
 export async function writesOf(deps: Pick<SourcesDeps, "needs">, tx: Tx, ws: WorkspaceId, src: LoadedSource): Promise<(table: string, requiredBy?: readonly string[]) => boolean> {
   const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
-  const { features, appSources } = await deps.needs.enabled(tx, ws);
-  const o = { bulk, features: new Set(features), appSource: appSources.includes(src.decl.name) };
-  const byName = new Map(src.decl.tables.map((t) => [t.name, required(t.requiredBy, o)]));
-  return (t, requiredBy) => (requiredBy === undefined ? byName.get(t) === true : required(requiredBy, { ...o, appSource: false }));
+  const { features, appSources, fed } = await deps.needs.enabled(tx, ws);
+  const o = { bulk, features: new Set(features), appSource: appSources.includes(src.decl.name), fed: fedOf(fed, src.connection) };
+  const byName = new Map(src.decl.tables.map((t) => [t.name, required(t.requiredBy, o, t.name)]));
+  return (t, requiredBy) => (requiredBy === undefined ? byName.get(t) === true : required(requiredBy, { ...o, appSource: false }, t));
 }
 
 // A pass's claim on its scope: `live_run` names it and `heartbeat` renews its `live_until`.
@@ -839,9 +840,9 @@ async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "n
     // A disconnect commits with its scopes' retirement: one that fails leaves the account connected, so the sync's retry finds it again.
     if (o.disconnect) await tx.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
     const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
-    const { features, appSources } = await deps.needs.enabled(tx, ws);
-    const rule = { bulk, features: new Set(features), appSource: appSources.includes(source) };
-    const kept = declared.filter((d) => required(d.requiredBy, rule));
+    const { features, appSources, fed } = await deps.needs.enabled(tx, ws);
+    const rule = { bulk, features: new Set(features), appSource: appSources.includes(source), fed: fedOf(fed, src.connection) };
+    const kept = declared.filter((d) => required(d.requiredBy, rule, d.scope.split(":")[0]));
     const keptNames = new Set(kept.map((d) => d.scope));
     const declaredNames = new Set(declared.map((d) => d.scope));
     const now = deps.now();

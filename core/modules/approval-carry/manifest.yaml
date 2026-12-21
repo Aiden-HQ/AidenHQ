@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.13.0
 name: approval-carry
 title: Approval carry-forward
 description: "Keeps a person's approval in force across the pushes that follow it (conflicts, renumbers, CI fixes, required threads) when an independent checker rates them as the same intent. Off until you enable a repository."
@@ -88,6 +88,8 @@ ticks:
 # The event handlers (on_github, on_core, on_own) only record, in the database: what is owed is marked due and one
 # `approval_carry.due` is emitted. The due pass (on_due, the module's own events) is the one that reads GitHub, starts the judge
 # and owes the check runs.
+# The change feed covers the repos this module's settings list while it is loaded (`feed_repos` on those settings).
+feeds: [github.feed]
 subscribes:
   github:
     handler: on_github

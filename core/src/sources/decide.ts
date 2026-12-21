@@ -53,10 +53,18 @@ export function deriveEvent(table: Table, row: Row, at: string, up: Up): SourceE
   };
 }
 
-// A stream is written with bulk ingest off only when an enabled feature needs it, or an enabled app declares its source.
-export function required(requiredBy: readonly string[] | undefined, o: { bulk: boolean; features: ReadonlySet<string>; appSource: boolean }): boolean {
-  return o.bulk || o.appSource || (requiredBy ?? []).some((f) => o.features.has(f));
+/** The reserved `requiredBy` entry that follows consumers' declared demand (a manifest's `feeds`): `feeds` is the item's own stream (a table name, or a scope's name before `:`), `feeds:<stream>` a named one. */
+export const FEEDS = "feeds";
+
+// A stream is written with bulk ingest off only when an enabled feature needs it, an enabled app declares its source, or a loaded
+// module's `feeds` names it (`fed`: the stream names of this source's connection; `stream`: the item's own).
+export function required(requiredBy: readonly string[] | undefined, o: { bulk: boolean; features: ReadonlySet<string>; appSource: boolean; fed?: ReadonlySet<string> | undefined }, stream?: string): boolean {
+  const demanded = (f: string) => (f === FEEDS ? stream !== undefined && o.fed?.has(stream) === true : f.startsWith(`${FEEDS}:`) ? o.fed?.has(f.slice(FEEDS.length + 1)) === true : o.features.has(f));
+  return o.bulk || o.appSource || (requiredBy ?? []).some(demanded);
 }
+
+/** The streams of `connection` that `fed` (`<connection>.<stream>` entries) names. */
+export const fedOf = (fed: readonly string[] | undefined, connection: string): Set<string> => new Set((fed ?? []).filter((f) => f.startsWith(`${connection}.`)).map((f) => f.slice(connection.length + 1)));
 
 /** The shortest wait after a rate limit, whatever the vendor said. */
 export const RATE_LIMIT_MIN_MS = 1000;

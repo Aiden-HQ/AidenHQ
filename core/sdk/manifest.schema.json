@@ -2014,6 +2014,10 @@
             "type": "string",
             "minLength": 1
           },
+          "feed_repos": {
+            "type": "string",
+            "pattern": "^(\\/[^/]*)*$"
+          },
           "when": {
             "type": "object",
             "propertyNames": {
@@ -2476,6 +2480,13 @@
         "kinds"
       ],
       "additionalProperties": false
+    },
+    "feeds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$"
+      }
     },
     "calls": {
       "type": "object",
@@ -4453,5 +4464,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.10.0)"
+  "title": "AidenHQ module manifest (module API 3.13.0)"
 }

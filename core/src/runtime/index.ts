@@ -23,7 +23,7 @@ import { sourceReplayOps, sourceReplayToolRow, SOURCE_REPLAY } from "./source-re
 import { zoneOr } from "../schedule/index.ts";
 import { fallbackReplyAllowed, isSummonReply, reactions, reactTarget, replyChainFor, settleSummon, spawnSettle, startRouter, summonReplyTo } from "../conversation/index.ts";
 import { z } from "zod";
-import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { fedEntries, applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -149,16 +149,24 @@ export const LEASE_SECONDS = 120;
 const packagedMigrations = new URL("../../migrations/", import.meta.url);
 const DAY = 86_400;
 const SOURCES_RECONCILE_MS = 3_600_000;
-const loadedModules: SourceNeeds = {
-  async bulkIngest(tx, ws, connection) {
-    const { rows } = await tx.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
-    return rows[0]?.bulk_ingest === true;
-  },
-  async enabled(tx, ws) {
-    const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
-    return { features: rows.map((r) => String(r.name)), appSources: await appSources(tx, ws) };
-  },
-};
+// Which modules are loaded decides the features; the loaded, enabled modules' `feeds` (`fedEntries`) the consumer-declared streams.
+function loadedModules(host: ModuleHost | undefined, sources: () => LoadedSource[]): SourceNeeds {
+  return {
+    async bulkIngest(tx, ws, connection) {
+      const { rows } = await tx.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
+      return rows[0]?.bulk_ingest === true;
+    },
+    async enabled(tx, ws) {
+      const { rows } = await tx.query("select name, enabled from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
+      const on = new Set(rows.filter((r) => r.enabled === true).map((r) => String(r.name)));
+      const demands = [...(host?.registry.modules.values() ?? [])]
+        .filter((m) => on.has(m.name) && (m.manifest.feeds?.length ?? 0) > 0)
+        .map((m) => ({ module: m.name, feeds: m.manifest.feeds ?? [], subscribes: Object.keys(m.manifest.subscribes ?? {}).map((k) => k.replace(/\?$/, "")) }));
+      const isOpen = (connection: string, stream: string) => sources().some((x) => x.connection === connection && x.decl.tables.some((t) => t.name === stream && t.open === true));
+      return { features: rows.map((r) => String(r.name)), appSources: await appSources(tx, ws), fed: await fedEntries(tx, ws, demands, isOpen) };
+    },
+  };
+}
 const unwired: Executor = { execute: async () => ({ outcome: "failed", error: "no executor is wired in this build" }) };
 const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "no reviewer is wired in this build" });
 
@@ -441,7 +449,7 @@ export async function startCore(
   const sd: SourcesDeps | undefined = srcCfg && {
     store,
     calls: srcCfg.calls,
-    needs: deps.sourceNeeds ?? loadedModules,
+    needs: deps.sourceNeeds ?? loadedModules(host, () => [...sourceList.values()]),
     now,
     attests,
     source: (n) => sourceList.get(n),

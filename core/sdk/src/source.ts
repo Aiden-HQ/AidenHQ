@@ -35,7 +35,8 @@ export const Table = z.strictObject({
   search: z.array(Ident).optional(),
   // One derived event per news row: `kind`, and the column whose value names the event's resource.
   announce: z.strictObject({ kind: z.string().min(1), resource: Ident }).optional(),
-  // The feature modules whose enablement needs this table written even with bulk ingest off.
+  // The feature modules whose enablement needs this table written even with bulk ingest off. The reserved entry `feeds` follows consumers'
+  // declared demand instead: written while a loaded module lists `<connection>.<this table>` in its manifest's `feeds`.
   requiredBy: z.array(z.string().min(1)).optional(),
   // A history write never revives a row whose `deleted` column is true, nor overwrites one whose `edited` time is newer.
   deleted: Ident.optional(),
@@ -96,6 +97,7 @@ export const ScopeDecl = z.strictObject({
   retire: z.enum(["keep", "purge"]),
   historyDays: z.number().int().min(HISTORY_ALL_DAYS).optional(),
   everyMs: z.number().int().min(0).optional(),
+  // As a table's `requiredBy`; a scope's own stream is its name before `:`, and `feeds:<stream>` names another stream.
   requiredBy: z.array(z.string().min(1)).optional(),
   // When the vendor created the conversation, where it says: a scope created after the account's activation (a DM opened
   // during a gap) is read from then; one without it, or older, starts silent at now.

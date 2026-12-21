@@ -43,6 +43,8 @@ export const HostFns = {
   // Settings, incidents, waits and the owner's words.
   "settings.read": fn(z.strictObject({ keys: z.array(z.string().min(1)).max(100) })),
   // `base`: the revision the tool computed its value from, so a change made since is refused rather than overwritten.
+  // The repositories the loaded modules' settings list for a feed (`feed_repos`), for the settings that name the caller in `read_by`.
+  "settings.feed_repos": fn(none, z.array(z.string())),
   "settings.save": fn(z.strictObject({ changes: z.array(z.strictObject({ key: z.string().min(1), value: z.unknown(), base: z.number().int().min(0).optional() })).min(1).max(50) })),
   "incident.raise": fn(
     z.strictObject({

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.13.0
 name: apps-platform
 title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
@@ -72,6 +72,8 @@ ticks:
   # People (src/people.ts): links each source's users to people where the sources give the same email, hourly.
   people:
     schedule: "7 * * * *"
+# People matching reads only the users of each account, never its messages.
+feeds: [telegram_account.users, whatsapp_account.users]
 subscribes:
   github?:
     handler: on_github

@@ -16,9 +16,8 @@ import { velocityFetch } from "./velocity.ts";
 //   branch:<repo>@<branch>  an auto-deploying app's branch (the kernel's `codehost.deploy_branches`): its moves, as `push`
 // Mapping only: the host owns the store, cursors, backoff and history. `config` says what to cover; `http` is the host's.
 
-// The feature modules whose enablement needs the feed: code review (repos listed for review), Ship, the Maintainer, approval
-// carry-forward, and the chief of staff (its github_wait ends on the feed). Everything else ingests only with the connection's bulk toggle on.
-const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer", "approval-carry", "chief-of-staff"];
+// The feed runs for the loaded modules that declare `feeds: [github.feed]`, over the repos their settings list (`feed_repos`); everything
+// else ingests only with the connection's bulk toggle on.
 const FEED_EVERY_MS = 30_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -51,7 +50,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       // A few listing pages per account, read like a tool's: holding them off would drop the account's scopes for the pass.
       const gh = client(deps, rates, "call");
       const out: ScopeDecl[] = [];
-      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
+      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["feeds"] });
       // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
       // the apps platform takes a commit once). A lookup that fails costs only these scopes this time (`keep` holds their tips).
       try {
