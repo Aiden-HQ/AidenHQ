@@ -41,7 +41,7 @@ and one sentence of `evidence`:
 - `user_visible`: it reverses a decision the owner recorded about what users see or do, cited as `decision_ref`;
 - `large_impact`: the fix itself would change a fleet-wide or install-wide default (the default or role models, review presets,
   spend limits, autonomy defaults, what every install ships with). Give `decision` instead of a fix brief and say in the issue
-  what the fix would change; a fix that keeps those defaults stays `real`.
+  what the fix would change. A fix that keeps those defaults is not `large_impact`; the other criteria still decide its verdict.
 
 **A bundle** (a bug plus a change that needs the owner): the owner part gets `decision` with `bundle: true` (the bug part keeps
 the fix label), and the bug part is `real`: its brief names the bug part only and passes `refs: true` to `maintainer_brief_fix`,
