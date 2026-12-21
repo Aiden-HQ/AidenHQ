@@ -98,8 +98,10 @@ export function migrationsDir(env: Env): URL {
   const extra = env.AIDENHQ_MIGRATIONS_EXTRA;
   if (!extra) return packaged;
   const merged = mkdtempSync(join(tmpdir(), "aidenhq-migrations-"));
+  const migrations = new Set([...readdirSync(packaged), ...readdirSync(extra)].filter((n) => MIGRATION_FILE.test(n)));
   for (const [from, files] of [[packaged.pathname, readdirSync(packaged)], [extra, readdirSync(extra)]] as const) {
-    for (const f of files.filter((n) => MIGRATION_FILE.test(n))) copyFileSync(join(from, f), join(merged, f));
+    const copy = (n: string) => migrations.has(n) || (n.endsWith(".accepted") && migrations.has(n.slice(0, -".accepted".length)));
+    for (const f of files.filter(copy)) copyFileSync(join(from, f), join(merged, f));
   }
   return new URL(`file://${merged}/`);
 }

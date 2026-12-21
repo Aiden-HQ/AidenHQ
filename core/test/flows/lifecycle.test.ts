@@ -134,7 +134,22 @@ test("the packaged schema is the migration count, with no database", async () =>
   const extra = new URL("../restart/migrations-extra/", import.meta.url);
   const merged = migrationsDir({ AIDENHQ_MIGRATIONS_EXTRA: extra.pathname });
   expect(packagedSchema(merged)).toBe(count + 1);
-  expect(readdirSync(merged).length).toBe(readdirSync(dir).filter((f) => f.endsWith(".sql")).length + 1);
+  const isMigration = (f: string) => f.endsWith(".sql") || (f.endsWith(".accepted") && f.slice(0, -".accepted".length).endsWith(".sql"));
+  expect(readdirSync(merged).sort()).toEqual([...readdirSync(dir).filter(isMigration), ...readdirSync(extra).filter(isMigration)].sort());
+  for (const sidecar of readdirSync(dir).filter((f) => f.endsWith(".sql.accepted"))) {
+    expect(readFileSync(new URL(sidecar, merged), "utf8")).toBe(readFileSync(new URL(sidecar, dir), "utf8"));
+  }
+  const extraOnly = mkdtempSync(join(tmpdir(), "aidenhq-migrations-extra-"));
+  try {
+    const files = readdirSync(dir);
+    const base = files.find((f) => f.endsWith(".sql") && !files.includes(`${f}.accepted`))!;
+    const sidecar = `${base}.accepted`;
+    writeFileSync(join(extraOnly, sidecar), `${"a".repeat(64)}\n${"b".repeat(64)}\n`);
+    const withSidecar = migrationsDir({ AIDENHQ_MIGRATIONS_EXTRA: extraOnly });
+    expect(readFileSync(new URL(sidecar, withSidecar), "utf8")).toBe(`${"a".repeat(64)}\n${"b".repeat(64)}\n`);
+  } finally {
+    rmSync(extraOnly, { recursive: true, force: true });
+  }
   expect(readFileSync(new URL("0100_upgrade_probe.sql", merged), "utf8")).toContain("upgrade_probe");
 });
 

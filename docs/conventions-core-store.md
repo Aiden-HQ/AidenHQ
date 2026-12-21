@@ -68,7 +68,9 @@ cite them) for any change under `core/` that touches them; the other areas are `
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
   `core/test/flows/settings-authority.test.ts` (and `settings-authority-2`), `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
 - **[R:core.migration-order]** MUST: the migrator applies every unapplied migration in file-name order, even one that sorts below the
-  newest applied (lanes merge in parallel), and refuses one whose applied file was edited. New migrations are  files in `core/migrations/` named `YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
+  newest applied (lanes merge in parallel), and refuses one whose applied file was edited unless `<file>.accepted` lists the
+  current file's sha first and the applied ledger sha after it. New migrations are  files in `core/migrations/` named
+  `YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
   the one `NNNN_baseline.sql`, the squash of a stop's files (ADR 0031, ADR 0042), sorts first. A migration that needs
   another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
   `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`, `core/test/updater/ledger.test.ts`.

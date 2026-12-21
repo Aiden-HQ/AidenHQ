@@ -84,3 +84,15 @@ test("a fresh install applies the baseline and the files after it", async () => 
   const db = await built(newChain);
   expect((await ledger(db)).map((r) => r.name)).toEqual([BASELINE_MIGRATION, "202601010200_c.sql"]);
 });
+
+test("an accepted migration edit normalizes its ledger hash so the next squash still takes the install", async () => {
+  const db = await built(oldChain);
+  const edited = `${B}\n`;
+  const sidecar = "202601010100_b.sql.accepted";
+  expect((await migrate(db.store, dirOf({ ...oldChain, "202601010100_b.sql": edited, [sidecar]: `${sha(edited)}\n${sha(B)}\n` }))).applied).toEqual([]);
+  expect(await ledger(db)).toContainEqual({ name: "202601010100_b.sql", sha256: sha(edited) });
+  const reshaped = { ...oldChain, "202601010100_b.sql": edited };
+  const nextSquash = { [BASELINE_MIGRATION]: squashed(ledgerOf(reshaped)), "202601010200_c.sql": C };
+  expect((await migrate(db.store, dirOf(nextSquash))).applied).toEqual(["202601010200_c.sql"]);
+  expect((await ledger(db)).map((r) => r.name)).toEqual([BASELINE_MIGRATION, "202601010200_c.sql"]);
+});

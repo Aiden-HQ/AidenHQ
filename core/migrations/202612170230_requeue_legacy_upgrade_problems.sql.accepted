@@ -1,0 +1,4 @@
+# This file's sha, then the sha a host that already ran the original migration has in core_meta.migrations.
+# This update accepts that predecessor only while this file is at the sha above.
+f8a48478cd1196096b5a4dc01ac69d01e01cb401a6589c0dc7f23fee6c5d6f4d
+31c6184b7d940df9b12b2990ceba8d0862a3ce0a6c7d1359321b65b66ec3f7ba

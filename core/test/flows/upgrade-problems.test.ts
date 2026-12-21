@@ -1586,11 +1586,16 @@ test("a delivered outcome outranks a later legacy spend-limit refusal, and a leg
   expect(await noticeEvents()).toHaveLength(1);
 }, 90_000);
 
-test("the legacy spend-limit migration requeues only stuck claims without a later delivery", async () => {
+const legacyMigrationWorld = async (shape: "0014" | "0018") => {
   const g = await githubWorld();
-  close = g.close;
   const w = g.h;
   const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  if (shape === "0014") {
+    await owner('drop table "mod_github".upgrade_problems');
+    await owner(
+      'create table "mod_github".upgrade_problems (position text primary key, fingerprint text not null, args jsonb not null, sent text, at timestamptz not null default now())',
+    );
+  }
   const problem = async (fingerprint: string, sent: string) => {
     const e = await w.core.store.tx((tx) => append(tx, w.ws, { source: "core", sourceId: `migration:${fingerprint}`, kind: "upgrade.problem", actor: { kind: "system" }, body: { fingerprint, module: "kit", title: "Upgrade: kit", text: "after updating", reproduction: "r", log: "l", product: PRODUCT } }));
     if ("duplicate" in e) throw new Error("duplicate upgrade.problem");
@@ -1611,14 +1616,38 @@ test("the legacy spend-limit migration requeues only stuck claims without a late
   await outcome("delivered-ok", "other-pass", delivered, { outcome: "delivered" });
   await outcome("coded", "pass-coded", coded, { outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached" });
   await outcome("unrelated", "pass-unrelated", unrelated, { outcome: "refused", why: "nope" });
+  return { g, w, owner, stuck, delivered, coded, unrelated };
+};
+
+const requeueLegacyMigration = async (w: HostWorld) => {
   const sql = readFileSync(new URL("../../migrations/202612170230_requeue_legacy_upgrade_problems.sql", import.meta.url), "utf8");
   await w.db.owner.pool.query(sql);
   await w.db.owner.pool.query(sql);
+};
+
+test("the legacy spend-limit migration requeues only stuck claims without a later delivery", async () => {
+  const { g, w, owner, stuck, delivered, coded, unrelated } = await legacyMigrationWorld("0018");
+  close = g.close;
+  await requeueLegacyMigration(w);
   const sent = async (fingerprint: string) => (await owner('select sent, retry_at <= now() as due from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint]))[0];
   expect(await sent(stuck)).toEqual({ sent: null, due: true });
   expect(await sent(delivered)).toMatchObject({ sent: "pass-delivered" });
   expect(await sent(coded)).toMatchObject({ sent: "pass-coded" });
   expect(await sent(unrelated)).toMatchObject({ sent: "pass-unrelated" });
+}, 90_000);
+
+test("the legacy spend-limit migration requeues only stuck claims on the 0014 module shape", async () => {
+  const { g, w, owner, stuck, delivered, coded, unrelated } = await legacyMigrationWorld("0014");
+  close = g.close;
+  expect(
+    await owner("select 1 from pg_attribute where attrelid = 'mod_github.upgrade_problems'::regclass and attname = 'retry_at' and attnum > 0 and not attisdropped"),
+  ).toEqual([]);
+  await requeueLegacyMigration(w);
+  const sent = async (fingerprint: string) => (await owner('select sent from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint]))[0];
+  expect(await sent(stuck)).toEqual({ sent: null });
+  expect(await sent(delivered)).toEqual({ sent: "pass-delivered" });
+  expect(await sent(coded)).toEqual({ sent: "pass-coded" });
+  expect(await sent(unrelated)).toEqual({ sent: "pass-unrelated" });
 }, 90_000);
 
 test("the legacy spend-limit migration fails when the role cannot update the module table", async () => {
