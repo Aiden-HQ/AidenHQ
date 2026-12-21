@@ -76,6 +76,8 @@ test("a delivered settle needs this run's own successful read, on the write's co
     expect((await stateOf(s.write)).state).toBe("unknown");
   };
   await refused("no_readback");
+  // A quote of only spaces shows none of the write's words.
+  await refused("bad_args", "          ");
   // A write call, an errored call, another connection, another attempt's box, a call before the write became unknown and
   // another account all show the quote, and none counts.
   await journal(ref.attempt, { text: msg(SENT), access: "write" });
@@ -137,6 +139,12 @@ test("a read-back is bound to the write's own thread, its own text and a message
   no(await settle(ref, s.write, "delivered", SENT), "readback_not_fresh");
   // A different message in the same thread, and the vendor's reformatted text, are not this write's words.
   no(await settle(ref, s.write, "delivered", "a later reply"), "quote_not_sent");
+  // A message dated before the write was claimed for sending (its intent waited on review meanwhile) is not this write.
+  const claimed = (await w.q("select sending_at from core.writes where id = $1", [s.write]))[0]?.sending_at;
+  await w.q("update core.writes set sending_at = now() + interval '1 hour' where id = $1", [s.write]);
+  await journal(ref.attempt, { text: JSON.stringify({ messages: [{ ts: nowTs(), thread_ts: "1700000000.0001", text: SENT }] }) });
+  no(await settle(ref, s.write, "delivered", SENT), "readback_not_fresh");
+  await w.q("update core.writes set sending_at = $2 where id = $1", [s.write, claimed]);
   // The exact read-back: the thread and the quote in one record, sent after the write.
   await journal(ref.attempt, { text: JSON.stringify({ channel: "C123", messages: [{ ts: later, thread_ts: "1700000000.0001", text: `*${SENT}*` }] }) });
   ok(await settle(ref, s.write, "delivered", SENT));
@@ -146,7 +154,8 @@ test("a read-back is bound to the write's own thread, its own text and a message
 test("a top-level send settles on its channel; a short numeric thread needs its channel too; a key naming nothing goes to the owner", async () => {
   const top = await settling({ destination: conversationKey("chat", "default", "C123") });
   const ref = await until("the settling run", async () => top.held[0]);
-  await journal(ref.attempt, { text: JSON.stringify({ channel: "C999", messages: [{ ts: nowTs(), text: SENT }] }) });
+  // Another channel's message quoting the text and naming C123 in its words is not on target: prose names no conversation.
+  await journal(ref.attempt, { text: JSON.stringify({ channel: "C999", messages: [{ ts: nowTs(), text: `${SENT} (also in C123)` }] }) });
   expect(await settle(ref, top.write, "delivered", SENT)).toMatchObject({ kind: "refused", code: "readback_off_target" });
   await journal(ref.attempt, { text: JSON.stringify({ channel: "C123", messages: [{ ts: nowTs(), text: SENT }] }) });
   expect(await settle(ref, top.write, "delivered", SENT)).toEqual({ outcome: "delivered" });

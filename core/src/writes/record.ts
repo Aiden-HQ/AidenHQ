@@ -91,6 +91,7 @@ const WriteRow = z.object({
   updated_at: z.date(),
   created_at: z.date(),
   unknown_at: z.date().nullable(),
+  sending_at: z.date().nullable(),
   proof_ended_at: z.date().nullable(),
   wait_task: TaskId.nullable(),
   rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), pin: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional() }).nullable(),
@@ -204,7 +205,7 @@ async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: stri
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, created_at, unknown_at, proof_ended_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, created_at, unknown_at, sending_at, proof_ended_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -217,7 +218,7 @@ async function moveRow(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteSta
   if (t.kind === "refused") throw new Error(`write ${w.id}: ${t.why}`);
   const r = await tx.query(
     // `unknown_at` is set once, on the first move to `unknown`: a resume claim or a re-entry never restarts its window.
-    "update core.writes set state = $4, outcome = coalesce($5, outcome), updated_at = now(), unknown_at = case when $4 = 'unknown' then coalesce(unknown_at, now()) else unknown_at end where workspace_id = $1 and id = $2 and state = $3",
+    "update core.writes set state = $4, outcome = coalesce($5, outcome), updated_at = now(), unknown_at = case when $4 = 'unknown' then coalesce(unknown_at, now()) else unknown_at end, sending_at = case when $4 = 'sending' then now() else sending_at end where workspace_id = $1 and id = $2 and state = $3",
     [ws, w.id, t.from, t.state, outcome === undefined ? null : JSON.stringify(outcome)],
   );
   if (!r.rowCount) throw new Error(`write ${w.id} moved away from ${t.from} concurrently`);
@@ -1355,10 +1356,12 @@ export function createWrites(d: WriteDeps) {
     const { rows } = await store.pool.query(
       `select w.workspace_id, w.id from core.writes w
        where w.state = 'unknown' and w.proof_ended_at is null
+         and coalesce(w.unknown_at, w.updated_at) >= now() - make_interval(days => $1)
          and not exists (select 1 from core.connections c where c.workspace_id = w.workspace_id and c.name = w.connection and c.status = 'disabled')
          and (w.proved_at is null
            or now() - w.proved_at >= least(greatest((w.proved_at - coalesce(w.unknown_at, w.proved_at)) / 4, interval '2 minutes'), interval '1 hour'))
        order by coalesce(w.proved_at, '-infinity'::timestamptz) limit 100`,
+      [PROOF_WINDOW_DAYS],
     );
     for (const r of rows) {
       try {
@@ -1393,6 +1396,7 @@ export function createWrites(d: WriteDeps) {
         return { outcome: "owner" as const };
       }
       if (!evidence) return refuse("no_readback", "delivered needs evidence: quote the read that shows the write arrived");
+      if (collapse(evidence.quote).length < 8) return refuse("bad_args", "the quote needs at least 8 characters of the write's own words");
       if (!quotedFromWrite(evidence.quote, w.rendered ?? w.args)) return refuse("quote_not_sent", "the quote is not from this write's own text");
       const reads = await tx.query(
         `select c.text from core.tool_calls c join core.sandboxes s on s.workspace_id = c.workspace_id and s.id = c.sandbox
@@ -1404,7 +1408,8 @@ export function createWrites(d: WriteDeps) {
       let best: Exclude<ReturnType<typeof proves>, { ok: true }> | undefined;
       const rank = { no_readback: 0, readback_off_target: 1, readback_not_fresh: 2 } as const;
       for (const r of reads.rows) {
-        const p = proves(z.string().parse(r.text), evidence.quote, w.created_at, target);
+        // The message must be dated at or after the claim to send (the intent may wait on review long before it).
+        const p = proves(z.string().parse(r.text), evidence.quote, w.sending_at ?? w.created_at, target);
         if (p.ok) {
           const out = await resolve(tx, ref.ws, id, "delivered", actor, { detail: { resolvedBy: "agent", evidence: collapse(evidence.quote) } });
           if ("kind" in out) return out;

@@ -35,7 +35,8 @@ function unfenced(text: string): string {
   return body.replace(/&lt;(\/?untrusted-data)/gi, "<$1");
 }
 
-type Rec = { own: string[]; context: string[]; times: number[] };
+// `ids`: the record's identifier-like values (no whitespace: ids, timestamps, links), where a target may show; prose never names one.
+type Rec = { own: string[]; ids: string[]; context: string[]; times: number[] };
 
 // Every object in the result, with its own scalar values, the scalar values of the objects around it (a channel's history
 // names its channel once, above its messages) and its own message times.
@@ -46,16 +47,18 @@ function records(v: unknown, context: string[], out: Rec[]): void {
   }
   if (v === null || typeof v !== "object") return;
   const own: string[] = [];
+  const ids: string[] = [];
   const times: number[] = [];
   for (const [k, x] of Object.entries(v)) {
     if (typeof x === "string" || typeof x === "number") {
       own.push(String(x));
+      if (!/\s/.test(String(x))) ids.push(String(x));
       const t = TIME_KEYS.includes(k) ? timeOf(x) : undefined;
       if (t !== undefined) times.push(t);
     }
   }
-  out.push({ own, context, times });
-  for (const x of Object.values(v)) if (x !== null && typeof x === "object") records(x, [...context, ...own], out);
+  out.push({ own, ids, context, times });
+  for (const x of Object.values(v)) if (x !== null && typeof x === "object") records(x, [...context, ...ids], out);
 }
 
 /** The thread and resource a write's conversation key names (`connection|account|resource|thread[|entry]`). */
@@ -93,10 +96,10 @@ export function proves(text: string, quote: string, sentAt: Date, target: { reso
   if (tokens === "owner") return { ok: false, code: "readback_off_target", why: "the write's target names no conversation a read can show: answer unverifiable" };
   const all: Rec[] = [];
   records(parsed, [], all);
-  if (typeof parsed === "string") all.push({ own: [parsed], context: [], times: [] });
+  if (typeof parsed === "string") all.push({ own: [parsed], ids: [], context: [], times: [] });
   const quoted = all.filter((r) => r.own.some((s) => collapse(s).includes(q)));
   if (!quoted.length) return { ok: false, code: "no_readback", why: "the quote is not in one record of the read's result" };
-  const onTarget = quoted.filter((r) => tokens.every((t) => [...r.own, ...r.context].some((s) => hasToken(s, t))));
+  const onTarget = quoted.filter((r) => tokens.every((t) => [...r.ids, ...r.context].some((s) => hasToken(s, t))));
   if (!onTarget.length) return { ok: false, code: "readback_off_target", why: "the record holding the quote does not name the write's conversation" };
   const since = Math.floor(sentAt.getTime() / 1000) * 1000 - SKEW_MS;
   if (!onTarget.some((r) => r.times.some((t) => t >= since))) return { ok: false, code: "readback_not_fresh", why: "the record holding the quote has no message time at or after this write was made" };

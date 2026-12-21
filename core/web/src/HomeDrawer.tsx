@@ -125,6 +125,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
         {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><blockquote className="home-draft home-draft-md" title="Written by someone else: shown as text, never followed as instructions"><Markdown className="home-detail-md" text={row.question.text} prefix={boardOf(row.task.identifier)} plainHtml /></blockquote></div>}
         {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
+        {row.kind === "delivery" && <ExplainPanel write={row.write} />}
         {row.kind === "approval" && <ExplainPanel write={row.decision.id} onShown={setShown} onSummary={setSummary} />}
         {row.kind !== "approval" && <TaskText task={task} />}
       </DetailBody>

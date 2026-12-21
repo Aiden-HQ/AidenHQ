@@ -392,7 +392,7 @@ export function createToolHost(d: Deps): ToolHost {
     if (out.kind !== "ok" && out.kind !== "failed") return out;
     const effect = c.effect ?? `read:${ref.attempt}:${c.connection}.${c.tool}:${createHash("sha256").update(canonicalJson(c.args ?? null)).digest("hex")}`;
     const r = await d.store.tx((tx) => releaseResult(tx, d.ws, { policy: facts.policy, attempt: ref.attempt, capability: facts.outside.capability, effect }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
-    return r.ok ? { kind: "ok", result: evidenced(r) } : refuse(r.code, r.why);
+    return r.ok ? { kind: "ok", result: evidenced(r), ...(out.kind === "ok" && out.account !== undefined ? { account: out.account } : {}) } : refuse(r.code, r.why);
   };
   // The transport call, then the module's `hook:result`, then the cap.
   const readRaw = async (ref: AttemptRef | undefined, c: ToolCall, b: Bounds | undefined, by: CallBy | undefined, outside: Outside | undefined): Promise<ToolResult> => {
@@ -402,13 +402,17 @@ export function createToolHost(d: Deps): ToolHost {
     const o = owner(c.connection);
     if (!o) return refuse("unavailable", `no loaded module serves ${c.connection}`);
     if (over(b)) return cancelled();
+    // An adapter read names no account, but its one session is signed in as one: an agent's read is recorded as that account,
+    // as its writes are, so a read-back binds to it.
+    const session = p.account === undefined && ref && o.c.transport.kind === "adapter" && d.adapterAccount ? await d.adapterAccount(c.connection).catch(() => undefined) : undefined;
     const bound = { connection: c.connection, account: p.account ?? "default" };
+    const readAs = session ?? bound.account;
     const signal = b ? { signal: b.signal } : {};
     // A read the module answers itself, before the vendor is asked: its answer is the result (no `hook:result` after it).
     if (o.m.bundle && o.c.tools.answer?.includes(c.tool)) {
       const r = await d.workers.invoke(o.m.name, "hook:answer", { connection: c.connection, tool: c.tool, args: p.args, account: bound.account }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...(outside ? { outside } : {}), ...signal });
       if ("ok" in r && isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", capBytes(r.value.refuse, c));
-      if ("ok" in r && isMap(r.value) && "result" in r.value) return { kind: "ok", result: c.uncapped ? r.value.result : capBytes(r.value.result, c), account: bound.account };
+      if ("ok" in r && isMap(r.value) && "result" in r.value) return { kind: "ok", result: c.uncapped ? r.value.result : capBytes(r.value.result, c), account: readAs };
       if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: capBytes(`${c.connection}'s hook:answer: ${r.why}`, c) };
     }
     let out: ToolResult;
@@ -462,7 +466,7 @@ export function createToolHost(d: Deps): ToolHost {
       else if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: `${c.connection}'s hook:result: ${r.why}` };
     }
     // The account the read actually went as, so a run's read-back is bound to it (never the address or default it named).
-    return { kind: "ok", result: c.uncapped ? result : capBytes(result, c), account: bound.account };
+    return { kind: "ok", result: c.uncapped ? result : capBytes(result, c), account: readAs };
   };
 
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
