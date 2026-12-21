@@ -314,8 +314,10 @@ async function ownWork(q: Query, ctx: HostApi, position: string, o: { tick: bool
   // Rows handed to this position before (a retried batch) go again; then the rows that are due, claimed.
   let full = false;
   if (room()) {
+    // A claim is one attempt; only a claim that expired without a judgment is a failed ask.
+    const failedAsk = "case when claim is not null and claim_until < now() then 1 else 0 end";
     const claimed = await q(
-      `update obligations set claim = $1, claim_until = now() + make_interval(mins => ${LEASE_MIN}), fails = fails + 1, next_at = now() + make_interval(mins => greatest(${LEASE_MIN}, least(power(2, least(fails, 6))::int, 60)))
+      `update obligations set claim = $1, claim_until = now() + make_interval(mins => ${LEASE_MIN}), fails = fails + ${failedAsk}, next_at = now() + make_interval(mins => greatest(${LEASE_MIN}, least(power(2, least(fails + ${failedAsk}, 6))::int, 60)))
        where task_id in (select task_id from obligations where closed_at is null and decision is null and next_at <= now() and (claim is null or claim_until < now())
          order by next_at limit ${PASS_ROWS} for update skip locked) returning task_id`,
       [position],

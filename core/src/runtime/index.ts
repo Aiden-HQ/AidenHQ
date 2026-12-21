@@ -44,6 +44,7 @@ export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources } from "./sources.ts";
 export { workerSourceCalls } from "./sources.ts"; // test seam: the source-ops wire-contract test needs the host's calls without a connected module account
 export { consumerPorts } from "./routing.ts"; // test seam: the delivery flow test drives the real routing boundary over a fake host's workers.invoke
+export { consumerGate } from "./routing.ts"; // test seam: the Open Loops worklist flow reads fleet status with the host's real module gate
 export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
 export { proofResults, providerConnected, proveRelease, startBoxProof } from "./box-proof.ts";
 

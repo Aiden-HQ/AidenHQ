@@ -6,10 +6,9 @@ import { readFileSync } from "node:fs";
 import { PassCut, type HostApi } from "@aidenhq/core-sdk";
 import { append } from "../../../src/events/index.ts";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
-import { consumerGate } from "../../../src/runtime/routing.ts";
+import { consumerGate } from "../../../src/runtime/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
-import { close, comment, createTask, fleetStatus, reopen } from "../../../src/work/index.ts";
-import { attachFiling, attachFilingToTask } from "../../../src/work/tasks.ts";
+import { attachFiling, attachFilingToTask, close, comment, createTask, fleetStatus, reopen } from "../../../src/work/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { moduleDb, strictModuleApi } from "../../../test/module-strict.ts";
 import { until } from "../../../test/until.ts";
@@ -102,7 +101,8 @@ test("a claimed loop waits for its lease before becoming owed again, and the det
   const claim = await handOff(x, "test:claim", "claim-1");
   const row = await obligation(x, "test:claim");
   expect(row.claim).toBe(claim);
-  expect(Number(row.fails)).toBe(1);
+  // A live attempt is not a failed ask: the claim leaves the counter at zero.
+  expect(Number(row.fails)).toBe(0);
   const claimUntil = Date.parse(String(row.claim_until));
   expect(Date.parse(String(row.next_at))).toBeGreaterThanOrEqual(claimUntil);
   const stale = async (now: Date) =>
@@ -121,6 +121,26 @@ test("the stale worklist flags a loop after five failed asks even while its next
   await rows(x, "update mod_open_loops.obligations set fails = 5, next_at = now() + interval '1 hour', claim = null, claim_until = null where key = $1", ["test:failing"]);
   const item = (await x.tx((w) => fleetStatus(w.tx, w.ws, new Date(), 0, { gate: consumerGate(x.host) }))).stale_worklist.items.find((i) => i.module === "open-loops");
   expect(item).toMatchObject({ module: "open-loops", table: "obligations", owed: 0, failing: 1 });
+}, 180_000);
+
+test("the worklist counts an ask as failed only after its claim has expired, not while the attempt is live", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "fifth", { origin: futureOrigin(), counterparty: { name: "Sam", address: "u-sam" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:fifth")));
+  // Four earlier attempts expired without a judgment; the fifth is due to be claimed now.
+  await rows(x, "update mod_open_loops.obligations set fails = 4, next_at = now(), claim = null, claim_until = null where key = $1", ["test:fifth"]);
+  await tick(x, "five-1");
+  await settled(x, "the fifth attempt is claimed", async () => Boolean((await obligation(x, "test:fifth"))?.claim));
+  expect(Number((await obligation(x, "test:fifth")).fails)).toBe(4);
+  const stale = async () => (await x.tx((w) => fleetStatus(w.tx, w.ws, new Date(), 0, { gate: consumerGate(x.host) }))).stale_worklist.items.find((i) => i.module === "open-loops");
+  // While the fifth attempt runs, the loop is not owed (its next check is the lease) and not failing: it may still succeed.
+  expect(await stale()).toBeUndefined();
+  // The claim expires without a judgment: the next claim counts that failed ask.
+  await rows(x, "update mod_open_loops.obligations set claim_until = now() - interval '1 minute', next_at = now() where key = $1", ["test:fifth"]);
+  await tick(x, "five-2");
+  await settled(x, "the expired attempt is counted when the row is claimed again", async () => Number((await obligation(x, "test:fifth")).fails) === 5);
+  expect(await stale()).toMatchObject({ module: "open-loops", table: "obligations", owed: 0, failing: 1 });
 }, 180_000);
 
 test("reopening a closed loop resets its failures, while refiling an open loop keeps them", async () => {
