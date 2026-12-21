@@ -23,8 +23,9 @@ export type CallBy = { module: string; agent: string; app?: string };
 export const OWNER_CALL = "@owner";
 // `read`: the op is a tool call authorized as a read.
 // `dbOnly`: a module's event delivery: only a host function marked `db` may be called, and the first other call fails the whole invoke.
+// `deferDeadline`: the deadline and timer start when the invoke frame is written to a connected worker, not while it waits in the queue.
 // `outside`: the host-derived request facts of a call that answers someone other than the owner, passed to the worker as is.
-type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; outside?: Outside; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean; dbOnly?: boolean };
+type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; outside?: Outside; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean; dbOnly?: boolean; deferDeadline?: boolean };
 const readIn = (m: LoadedModule, op: string) => {
   const [conn = "", tool = ""] = op.startsWith("tool:") ? op.slice(5).split(".") : [];
   const c = m.manifest.connections?.[conn];
@@ -112,7 +113,7 @@ type Worker = {
   sup?: Supervised;
   server: Server;
   conn: Socket | undefined;
-  // Frames waiting for the worker to connect, each with the request id it carries; an invoke renders its frame when sent.
+  // Frames waiting for the worker to connect, each with the request id it carries; a deferred invoke renders its frame when sent.
   queue: { send: () => string | undefined; rpc?: number }[];
   // Requests the kernel sent on this connection, by JSON-RPC id.
   waiting: Map<number, (r: z.infer<typeof Response>) => void>;
@@ -444,6 +445,8 @@ export function startWorkers(d: WorkersDeps): Workers {
       // A caller that has already ended never starts a call: no frame is sent and no timer is left behind.
       if (o.signal?.aborted) return Promise.resolve({ error: "cancelled", why: "its caller ended" });
       const id = CallId.parse(randomUUID());
+      const defer = o.deferDeadline === true;
+      const deadline = defer ? 0 : Date.now() + deadlineMs;
       return new Promise<InvokeResult>((resolve) => {
         const c: LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> } = {
           id,
@@ -451,7 +454,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           gen: w.gen,
           module: m,
           op,
-          deadline: 0,
+          deadline,
           ...(o.ref ? { ref: o.ref } : {}),
           ...(o.by ? { by: o.by } : {}),
           ...(o.bound ? { bound: o.bound } : {}),
@@ -474,6 +477,7 @@ export function startWorkers(d: WorkersDeps): Workers {
             end(id, { error: "timeout", why: "no answer before the call's deadline" });
           }, Math.max(0, c.deadline - Date.now()));
         };
+        if (!defer) arm();
         if (o.signal) {
           const cancel = () => {
             write(w, { jsonrpc: "2.0", method: "cancel", params: { call: id } });
@@ -497,11 +501,13 @@ export function startWorkers(d: WorkersDeps): Workers {
           }, r.everyMs);
         }
         const rpc = w.next++;
-        // An invoke's deadline starts when its frame is written to a connected worker, not while it waits in the queue.
+        // A deferred invoke's deadline and timer start when its frame is written to a connected worker.
         const frame = () => {
           if (c.ended) return undefined;
-          c.deadline = Date.now() + deadlineMs;
-          arm();
+          if (defer) {
+            c.deadline = Date.now() + deadlineMs;
+            arm();
+          }
           const params = { call: id, deadline: c.deadline, module, op, input, ...(o.ref ? { ref: o.ref } : {}), ...(o.bound ? { bound: o.bound } : {}), ...(o.outside ? { outside: o.outside } : {}), ...(o.execute ? { execute: o.execute } : {}) };
           return encode({ jsonrpc: "2.0", id: rpc, method: "invoke", params });
         };

@@ -175,9 +175,9 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   expect(outage.outage_since?.toISOString()).toBe(new Date(secondFailure).toISOString());
 }, 90_000);
 
-// A call made while the slot's worker is down (restarting or reconnecting) waits in the queue; its budget starts when the
-// frame is written to the connected worker, not when the caller submitted it.
-test("an invoke queued while its worker is disconnected gets its full deadline when the frame is sent", async () => {
+// A deferred call made while the slot's worker is down (restarting or reconnecting) waits in the queue; its budget starts
+// when the frame is written to the connected worker, not when the caller submitted it. Other invokes keep their submission time.
+test("a deferred invoke queued while its worker is disconnected gets its full deadline when the frame is sent, and a plain invoke keeps its own", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-gate-"));
   const gate = join(dir, "start");
   writeFileSync(gate, "");
@@ -208,7 +208,10 @@ test("an invoke queued while its worker is disconnected gets its full deadline w
   rmSync(gate);
   process.kill(w.host.workers.pid("official")!, "SIGKILL");
   await until("the worker to be down", async () => w.host.workers.pid("official") === undefined, 8_000);
-  const queued = probe(w, [{ fn: "db.query", args: { sql: "select 1 as one" } }], { deadlineMs: 200 });
+  const queued = w.host.workers.invoke("probe", "tool:probe.run", { steps: [{ fn: "db.query", args: { sql: "select 1 as one" } }] }, 200, { bound: { connection: "probe", account: "default" }, deferDeadline: true });
+  // A plain invoke keeps its submission-time budget: it times out while queued rather than waiting for the worker.
+  const plain = w.host.workers.invoke("probe", "tool:probe.run", { steps: [] }, 200, { bound: { connection: "probe", account: "default" } });
+  expect(await plain).toMatchObject({ error: "timeout" });
   writeFileSync(gate, "");
   expect(await queued).toEqual({ ok: true, value: [{ ok: { rows: [{ one: 1 }], rowCount: 1 } }] });
 }, 60_000);

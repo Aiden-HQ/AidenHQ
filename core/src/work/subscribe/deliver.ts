@@ -703,6 +703,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       }
       const poisoned = await failed(done.error);
       if (done.breach) {
+        // Every overrun counts toward the incident's quiet time, whether or not this timeout opens one.
+        if (done.breach.reason === "timeout") lastBreach.set(s.module, deps.now());
         // A timeout opens the module's incident only when confirmed: a second overrun of its delivery within RECENT_MS, or an
         // attempt that sets the event aside. db_only is deterministic and opens it at once.
         const confirmed = done.breach.reason !== "timeout" || poisoned || confirmTimeout(s.module);

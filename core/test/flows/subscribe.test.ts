@@ -786,6 +786,39 @@ test("a timeout that sets the event aside opens the module's incident even as it
     expect(open?.body).toContain("on_chat ran past its 5 s budget");
   }));
 
+test("an unconfirmed timeout while an incident is open keeps it open for ten quiet minutes after the timeout", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const now = Date.now();
+    s.w.clock.frozenAt = now;
+    let broken = true;
+    s.ref.handle = async (events) => {
+      if (broken) throw new Error("down");
+      if (events.length > 1) throw new HandlerBreach("timeout: no answer before the call's deadline", "timeout");
+      return [];
+    };
+    await s.send({ id: "p1" });
+    await drained(s, sub);
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    broken = false;
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("p1"), s.w.owner)).toBeUndefined();
+    // Two minutes in, one delivery overruns its budget and retries in budget: a single, unconfirmed timeout while the
+    // incident is open.
+    s.w.clock.frozenAt = now + 2 * 60_000;
+    await s.send({ id: "t1" }, { id: "t2" });
+    await drained(s, sub);
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    // Eleven minutes after the incident opened, only nine since the timeout: it stays open.
+    s.w.clock.frozenAt = now + 11 * 60_000;
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    // Ten quiet minutes after the timeout, it closes.
+    s.w.clock.frozenAt = now + 12 * 60_000 + 1;
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(0);
+  }));
+
 // A module on API 2.1: an event delivery (`on_chat`) does database work only; its work pass (`on_due`) may call.
 const workPass = (s: S) =>
   s.subscribe("watcher", [
@@ -868,8 +901,10 @@ test("a worker restart keeps the event owed with no try or poison, and the repla
   const clock = spyOn(performance, "now").mockImplementation(() => realNow() + monotonic);
   let restarting = true;
   let calls = 0;
-  const invoke: WorkerInvoke = async () => {
+  const seen: Parameters<WorkerInvoke>[4][] = [];
+  const invoke: WorkerInvoke = async (_module, _op, _input, _deadlineMs, o) => {
     calls++;
+    seen.push(o);
     return restarting ? { error: "worker_restarted", why: "the worker restarted: no answer for two liveness intervals" } : { ok: true, value: [] };
   };
   try {
@@ -890,6 +925,7 @@ test("a worker restart keeps the event owed with no try or poison, and the repla
           monotonic += 31_000;
         }
         expect(await incidentOf(s, "watcher")).toEqual([]);
+        expect(seen[0]).toMatchObject({ deferDeadline: true, dbOnly: true });
         // The replacement worker answers: the event is delivered once and the cursor moves past it.
         restarting = false;
         await s.w.core.pass();
