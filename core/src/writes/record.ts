@@ -1318,11 +1318,11 @@ export function createWrites(d: WriteDeps) {
 
   // The owner is asked, once, about an exhausted write no agent still owes (a run that ended without settling it, a Stop, a
   // reassignment, a closed task, a disabled agent, an input left unread past UNRESOLVED_IDLE_MS). An input a live run claimed
-  // stays owed whatever its age. A system receipt is never the owner's.
+  // stays owed whatever its age. A system receipt is never the owner's, nor a write closed unverified.
   async function askOwner(): Promise<void> {
     const { rows } = await store.pool.query(
       `update core.writes w set owner_needed_at = now()
-       where w.state = 'unknown' and w.proof_ended_at is not null and w.owner_needed_at is null and w.origin->>'kind' is distinct from 'system'
+       where w.state = 'unknown' and w.proof_ended_at is not null and w.owner_needed_at is null and w.origin->>'kind' is distinct from 'system' and w.closed_at is null
          and not exists (
            select 1 from core.tasks t
              join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id and g.enabled

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { indexTask } from "../../src/search/index.ts";
@@ -761,6 +762,36 @@ test("an unknown write no agent settled is in Needs you, put off by its write an
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "delivered" } })).body).toMatchObject({ id: write });
   expect((await x.q("select state from core.writes where id = $1", [write]))[0].state).toBe("delivered");
   expect((await rows()).map((r) => r.id)).not.toContain(write);
+});
+
+test("a write already unknown before the upgrade closes quietly; one that went unknown since still reaches the owner", async () => {
+  const w = await open();
+  // The proof-window migration took this install 10 days ago; the closing migration runs now, as an upgrade's next file.
+  await w.db.owner.tx((tx) => tx.query("update core_meta.migrations set applied_at = now() - interval '10 days' where name = '202612220200_write_proof_ended.sql'"));
+  const write = async (unknownDaysAgo: number, asked: boolean) => {
+    const id = WriteId.parse(randomUUID());
+    await w.q(
+      `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, unknown_at, proof_ended_at, owner_needed_at)
+       values ($1, $2, $3, 'chat', 'send', '{}', 'd', $4, 'owner', 'unknown', now() - make_interval(days => $5), $6::timestamptz, $6::timestamptz)`,
+      [w.ws, id, JSON.stringify({ kind: "owner", user: w.ownerId }), `k-${id}`, unknownDaysAgo, asked ? new Date() : null],
+    );
+    return id;
+  };
+  // Before the cutoff: one the owner was already asked about (as the first pass of the proof checks left them) and one never checked.
+  const asked = await write(12, true);
+  const unchecked = await write(11, false);
+  // After the cutoff, past its 7-day window: the new path ends its checks and asks the owner.
+  const since = await write(8, false);
+  await w.db.owner.tx((tx) => tx.query(readFileSync(new URL("../../migrations/202612220600_settle_pre_upgrade_unknown_writes.sql", import.meta.url), "utf8")));
+  await w.core.writes.proveUnknowns();
+  const row = (id: string) => w.q("select state, closed_why, proof_ended_at is not null as ended, owner_needed_at is not null as asked from core.writes where id = $1", [id]);
+  for (const id of [asked, unchecked]) expect(await row(id)).toEqual([{ state: "unknown", closed_why: "pre-upgrade", ended: true, asked: false }]);
+  expect(await row(since)).toEqual([{ state: "unknown", closed_why: null, ended: true, asked: true }]);
+  const home = z.object({ needs: z.object({ rows: z.array(z.looseObject({ kind: z.string(), id: z.string() })) }) }).parse((await w.call("GET", "/api/home")).body);
+  expect(home.needs.rows.filter((r) => r.kind === "delivery").map((r) => r.id)).toEqual([since]);
+  const told = (await w.q("select source_id from events.log where kind = 'write.unresolved'")).map((r) => r.source_id);
+  expect(told.sort()).toEqual([`write.unresolved:${since}`, `write.unresolved:${since}:owner`].sort());
+  expect(await w.q("select 1 from core.inputs where body->>'kind' = 'write.unresolved'")).toEqual([]);
 });
 
 test("task mutations: create, comment, close, reopen, attach, retry, chat; only the owner", async () => {
