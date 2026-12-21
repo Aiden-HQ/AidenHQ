@@ -293,6 +293,18 @@ test("a healthy episode ends the window even when runtimeinfo is down, and a lat
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
+test("an open pipeline incident needs no fallback window when runtimeinfo is down, so the failed poll still fails", async () => {
+  h = await monitoringWorld();
+  h.fakes.healthy = false;
+  await poll(h);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  h.fakes.runtimeInfoDown = true;
+  h.fakes.alertsDown = true;
+  await expect(poll(h)).rejects.toThrow(/prometheus answered 500/);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  expect(await scopeState(h)).toMatchObject({ startup: { passed: true } });
+});
+
 test("an alert that dropped back to pending stays open; a list with a malformed entry closes nothing", async () => {
   h = await monitoringWorld();
   h.fakes.alerts = [pAlert("Q1", "warning"), pAlert("Q2", "warning")];

@@ -151,8 +151,10 @@ async function settle(ctx: HostApi, at: number, kept: StartupState | undefined):
   if (why) {
     let startup = kept;
     if (startup === undefined || startup.passed) {
-      // An open window is never renewed; a new failing episode anchors to Prometheus's own start, or to this poll when it cannot answer.
-      startup = started !== undefined && started === startup?.at ? { at: started, passed: true } : { at: started ?? at, passed: false };
+      // An open window is never renewed. A new episode opens one anchored to Prometheus's own start; unable to answer, only while the
+      // pipeline is not already raised, since a failed poll commits no state and an open incident needs no deferral.
+      if (started !== undefined && started === startup?.at) startup = { at: started, passed: true };
+      else if (started !== undefined || !pipeline) startup = { at: started ?? at, passed: false };
     }
     if (!pipeline && !duringStartup(startup, at)) await raise(ctx, { cause: PIPELINE, episode: String(now), title: "Monitoring cannot vouch for the host's alerts", body: `Prometheus cannot tell whether an alert that went away has cleared: ${why}. No alert is closed until it can. Find why (the monitoring services, their scrape targets, node-exporter's textfiles) and fix it.` });
     return { read, startup };
