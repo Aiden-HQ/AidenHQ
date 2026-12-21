@@ -237,6 +237,9 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
   for (const c of await stalledRows(store.pool, new Date(now.getTime() - STALL_MS))) {
     await store.tx(async (tx) => {
       const w: W = { ...deps, tx, ws: c.workspace_id };
+      // Bounded like the rest of the pass: a lock a killed run left aborts this task's turn instead of holding the minute.
+      await tx.query("set local statement_timeout = '30000 ms'");
+      await tx.query("set local lock_timeout = '10000 ms'");
       await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [c.workspace_id, c.id]);
       // Rechecked under the lock: it may have moved, been reassigned or closed since the scan.
       const now2 = deps.now();
@@ -267,7 +270,6 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
         else await comment(w, task, { body: text, by: { kind: "system" }, wake: true });
         moved++;
       } else if (!held.includes(move)) {
-        if (!(await mark(move))) return;
         const had = [...new Set(held.map((k) => k.split(":")[2]).filter((x): x is string => !!x))];
         const next = await tx.query(
           `select id from core.agents where workspace_id = $1 and enabled and (settler or key = $2) and id::text <> all($3::text[])
@@ -277,7 +279,7 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
         const agent = next.rows[0] ? AgentId.parse(next.rows[0].id) : undefined;
         const owner = agent ? undefined : await ownerId(w.tx, w.ws);
         const to = agent ? { agent } : owner ? { user: owner } : undefined;
-        if (!to) return;
+        if (!to || !(await mark(move))) return;
         await notice(w, task, { body: "Still no progress after another hour, so this moves to the next in line.", by: { kind: "system" }, effectKey: `${move}|note`, item: move });
         await assign(w, task, { to, by: { kind: "system" }, authority: "external" });
         // The owner is the end of the line: the Board lists an owner task labelled needs-response among what needs them.
