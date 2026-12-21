@@ -69,7 +69,8 @@ export const NOTIFY_HANDLERS = {
         const asks = kind === "decision" || notice.questions !== undefined;
         if (asks || kind === "alert" || unscheduled || p.owner !== undefined) {
           // Both the run's own task and the one the notice names: naming another task of yours never leaves fleet work.
-          const bad = (await ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks })) ?? (task === a.task ? undefined : await ownerGate(tx, ws, { task, call: p.owner, asks }));
+          const isAlert = kind === "alert" && !asks;
+          const bad = (await ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks, alert: isAlert })) ?? (task === a.task ? undefined : await ownerGate(tx, ws, { task, agent: a.agent, call: p.owner, asks, alert: isAlert }));
           if (bad) return { code: bad.code, why: bad.why };
         }
         const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind, hasQuestions: notice.questions !== undefined, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });

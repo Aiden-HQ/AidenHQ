@@ -14,12 +14,15 @@ import { lockSigninPage, lockSpendPage, type Store, type Tx } from "../store/ind
 //   limit: `task_usd` raised for a named task, which must really be at its cap (the day and month limits page the owner from the core).
 //   grant: "no agent can do this", checked against the grants and always answered with the way that is not the owner's
 //     hands: the agents that hold the tool, a grant proposed through core.change_authority, or a product gap to file.
+//   product_bug: a product-bug link the fleet cannot file itself, checked live: the caller holds `github_issue_link` and
+//     not `github_product_issue`, and GitHub is not connected or no enabled agent holds `github_product_issue`.
 //   security: a secret exposed or an agent outside its grants: an alert only, never a question. Lost data is the fleet's to
 //     restore, and disk, host, merge and restore work belongs to the agents that hold those tools.
 export const OwnerCall = z.discriminatedUnion("class", [
   z.strictObject({ class: z.literal("access"), connection: z.string().min(1).max(100), need: z.string().min(1).max(200).optional(), write: z.uuid().optional() }),
   z.strictObject({ class: z.literal("limit"), setting: z.enum(["spend_day_usd", "spend_month_usd", "task_usd"]), task: z.number().int().positive().optional() }),
   z.strictObject({ class: z.literal("grant"), connection: z.string().min(1).max(100), tool: z.string().min(1).max(200) }),
+  z.strictObject({ class: z.literal("product_bug") }),
   z.strictObject({ class: z.literal("security"), signal: z.enum(["secret_exposed", "outside_grants"]) }),
 ]);
 export type OwnerCall = z.infer<typeof OwnerCall>;
@@ -212,7 +215,7 @@ export function spendLimitReview(store: Store, ws: WorkspaceId, limits: LimitsOf
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =
-  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, the `need` is a module-declared owner-only action, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core) or `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, how to get it, or the owner when the module declares an owner-only action on it), or on an alert with no answers `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides";
+  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, the `need` is a module-declared owner-only action, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core), `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, how to get it, or the owner when the module declares an owner-only action on it), or on an alert with no answers `{class: product_bug}` (a product-bug link the fleet cannot file: the sender holds `github_issue_link` and not `github_product_issue`, and GitHub is not connected or no enabled agent holds `github_product_issue`) or `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides";
 
 const HEADROOM_USD = 1;
 const DAY_MS = 86_400_000;
@@ -223,14 +226,32 @@ const Failed = z.object({ tool: z.string(), repo: z.string().nullable(), at: z.d
 export const notOwners = (why = "the owner hears from the fleet only what they alone can do (`owner` names it)") => refuse("not_owner_only", `${why}. Decide it yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can`);
 
 /** Checks an owner call against live state: undefined when it holds, else why not (logged: the notice is never sent). */
-export async function checkOwnerCall(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal | undefined> {
-  const r = await check(tx, ws, call);
+export async function checkOwnerCall(tx: Tx, ws: WorkspaceId, call: OwnerCall, agent?: AgentId): Promise<Refusal | undefined> {
+  const r = await check(tx, ws, call, agent);
   if (r) log("error", "work", `owner call dropped (${JSON.stringify(call)}): ${r.why}`);
   return r;
 }
 
-async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal | undefined> {
+async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall, agent?: AgentId): Promise<Refusal | undefined> {
   if (call.class === "security") return undefined;
+  if (call.class === "product_bug") {
+    if (!agent) return notOwners("a product-bug link needs the caller's grants: send it from the run that holds `github_issue_link`");
+    const link = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'github_report_link' and tool = 'github_issue_link'", [ws, agent]);
+    if (!link.rowCount) return notOwners("only an agent holding `github_issue_link` sends the owner a product-bug link: hand the report to the Maintainer, or log it on Fleet issues");
+    // Nothing can be filed while GitHub is not connected: the owner's link is the only way to file.
+    const status = z.object({ status: z.string() }).nullable().parse((await tx.query("select status from core.connections where workspace_id = $1 and name = 'github'", [ws])).rows[0] ?? null)?.status;
+    if (status !== "connected") return undefined;
+    const files = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'github' and tool = 'github_product_issue'", [ws, agent]);
+    if (files.rowCount) return notOwners("you hold `github_product_issue`: file the report yourself");
+    // A connected GitHub with an enabled agent holding the filing tool goes to that agent, not the owner's hands.
+    const filer = z.object({ key: z.string() }).nullable().parse((await tx.query(
+      `select a.key from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+        where g.workspace_id = $1 and g.connection = 'github' and g.tool = 'github_product_issue' and a.enabled and not a.internal
+        order by a.key limit 1`,
+      [ws],
+    )).rows[0] ?? null);
+    return filer ? notOwners(`${filer.key} holds github.github_product_issue: hand the report to it with task_create`) : undefined;
+  }
   if (call.class === "grant") {
     // Never the owner's to act on by hand: a tool someone holds goes to them, one nobody holds is proposed with
     // core.change_authority (its review brings the owner what is theirs), and a missing one is a product gap.
@@ -325,22 +346,26 @@ export async function fleetWork(tx: Tx, ws: WorkspaceId, task: TaskId, agent?: A
   return rowCount === 1;
 }
 
-/** A security signal is an alert (`notify`), never a question, decision or task: the refusal for a call that says otherwise. */
+/** A security signal or a product-bug link is an alert (`notify`), never a question, decision or task: the refusal for a call that says otherwise. */
 export const alertOnly = (call: OwnerCall | undefined, how: string): Refusal | undefined =>
-  call?.class === "security" ? refuse("alert_only", `a security signal is an alert with no answers: ${how}`) : undefined;
+  call?.class === "security" ? refuse("alert_only", `a security signal is an alert with no answers: ${how}`)
+  : call?.class === "product_bug" ? refuse("alert_only", `a product-bug link is an alert with no answers: ${how}`)
+  : undefined;
 
 /**
  * The one gate an agent's word to the owner passes from fleet work (fleetWork): `notify`'s decision or alert, a question
  * (questionRoute) that would reach them, and a task filed on the owner's board. `asks`: the notice wants an answer (a decision,
  * or one-tap answers whatever its kind). `noCall`: the one filing the security policy itself sends to the owner's board, where
  * the policy's words replace an owner call; a supplied call is still checked. Outside fleet work it passes: the owner's own
- * tasks and chats, and agents' work the Steward has no part in.
+ * tasks and chats, and agents' work the Steward has no part in. `alert`: the call is a `notify` alert with no answers, the
+ * only surface a `product_bug` call is valid on.
  */
-export async function ownerGate(tx: Tx, ws: WorkspaceId, o: { task: TaskId; agent?: AgentId; call: OwnerCall | undefined; asks: boolean; noCall?: "security-filing" }): Promise<Refusal | undefined> {
+export async function ownerGate(tx: Tx, ws: WorkspaceId, o: { task: TaskId; agent?: AgentId; call: OwnerCall | undefined; asks: boolean; noCall?: "security-filing"; alert?: boolean }): Promise<Refusal | undefined> {
   if (!(await fleetWork(tx, ws, o.task, o.agent))) return undefined;
   const alert = o.asks ? alertOnly(o.call, "send it as `kind: alert` with no `questions` or `actions`, never as a decision") : undefined;
   if (alert) return alert;
+  if (o.call?.class === "product_bug" && o.alert !== true) return refuse("alert_only", "a product-bug link is an alert with no answers: send it with `notify` (`kind: alert`)");
   if (!o.call && o.noCall === "security-filing") return undefined;
   if (!o.call) return notOwners();
-  return checkOwnerCall(tx, ws, o.call);
+  return checkOwnerCall(tx, ws, o.call, o.agent);
 }
