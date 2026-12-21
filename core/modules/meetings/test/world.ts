@@ -148,6 +148,10 @@ export default { tools: { google_workspace: {
     if (a.id === "doc-notes") return { file: file("doc-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Notes: the beta ships on Monday. Sam Owner sends the budget to finance by Friday.", truncated: false };
     if (a.id === "doc-inflight") return { file: file("doc-inflight", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T, truncated: false };
     if (a.id === "doc-undated") return { file: file("doc-undated", "Coffee chat - Notes by Gemini"), revision: "r1", text: "Coffee chat notes. Sam Owner will send the budget to finance.", truncated: false };
+    if (a.id === "doc-meet-code") return { file: file("doc-meet-code", "Coffee chat - Notes by Gemini"), revision: "r1", text: "Coffee chat notes. Join abc-defg-hij.", truncated: false };
+    if (a.id === "doc-weak-overlap") return { file: file("doc-weak-overlap", "Launch budget planning (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Launch budget planning notes. Dana Example agreed the rollout plan.", truncated: false };
+    if (a.id === "doc-boundary-review") return { file: file("doc-boundary-review", "Launch planning (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Launch planning notes: the rollout plan is agreed.", truncated: false };
+    if (a.id === "doc-off-calendar-dated") return { file: { ...file("doc-off-calendar-dated", "Budget planning (2026-12-08 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-08T06:50:00.000Z" }, revision: "r1", text: "Budget planning notes. Sam Owner will send the budget to finance.", truncated: false };
     if (a.id === "doc-running-fix") {
       runningFixReads++;
       return { file: { ...file("doc-running-fix", "Cascade session (2026-11-30 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: runningFixReads === 1 ? "2026-12-07T06:50:00Z" : "2026-12-07T06:55:00Z" }, revision: "r" + runningFixReads, text: runningFixReads === 1 ? "Cascade session notes. Dana Example will send the budget." : "Cascade session notes, corrected. Dana Example will send the budget." };

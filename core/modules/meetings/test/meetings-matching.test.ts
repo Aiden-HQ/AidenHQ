@@ -150,7 +150,8 @@ test("a revision that cannot be matched stays owed with a growing backoff and is
   expect(await store(h, "select status, fails from mod_meetings.sources where id = '" + id + "'")).toEqual([{ status: "matched", fails: 0 }]);
   // A document with no text that cannot match owes nothing: a changed file would be a new revision.
   const [empty] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-empty" } }]);
-  await run(h, [{ tool: "meeting_match", args: { source_id: String(empty?.source_id), calendar_status: "ok", events: [] } }]);
+  const [emptyMatch] = await run(h, [{ tool: "meeting_match", args: { source_id: String(empty?.source_id), calendar_status: "ok", events: [] } }]);
+  expect(emptyMatch).toMatchObject({ status: "ignored", next_step: "none (write nothing for this source)" });
   expect(await store(h, "select status, next_at from mod_meetings.sources where id = '" + String(empty?.source_id) + "'")).toEqual([{ status: "ignored", next_at: null }]);
 }, 60_000);
 
@@ -377,7 +378,8 @@ test("a later revision of a document without a title date still carries within t
   const [v1] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-undated-rev" } }]);
   const first = String(v1?.source_id);
   const [m1] = await run(h, [{ tool: "meeting_match", args: { source_id: first, calendar_status: "ok", events: [EVENT] } }]);
-  expect(m1).toMatchObject({ status: "needs_review" });
+  // A 45-point temporal-only candidate is below review and uncorroborated: unmatched, not an owner question.
+  expect(m1).toMatchObject({ status: "unmatched" });
   const [picked] = await run(h, [{ tool: "meeting_resolve", args: { source_id: first, choice: "pick 1" } }]);
   expect(picked).toMatchObject({ status: "matched", event_id: "evt-1" });
   const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-undated-rev" } }]);
@@ -386,6 +388,124 @@ test("a later revision of a document without a title date still carries within t
   // v2 was edited 09:30, within the 48-hour carry window though outside the meeting's 90-minute window.
   const [m2] = await run(h, [{ tool: "meeting_match", args: { source_id: second, calendar_status: "ok", events: [] } }]);
   expect(m2).toMatchObject({ status: "matched", event_id: "evt-1" });
+}, 60_000);
+
+test("a temporal-only candidate near review is unmatched, even when two close candidates share a weak title word", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-weak-overlap" } }]);
+  const id = String(reg?.source_id);
+  const review = cal({ id: "evt-launch-review", title: "Launch review", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [] });
+  const roadmap = cal({ id: "evt-launch-roadmap", title: "Launch roadmap", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [] });
+  const [single] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [review] } }]);
+  expect(single).toMatchObject({ status: "unmatched" });
+  expect(Number(single?.score)).toBeGreaterThanOrEqual(55);
+  expect(Number(single?.score)).toBeLessThan(75);
+  const [pair] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [review, roadmap] } }]);
+  expect(pair).toMatchObject({ status: "unmatched" });
+  expect(Number(pair?.score)).toBeGreaterThanOrEqual(55);
+  // A corroborated second candidate near an uncorroborated top is genuinely ambiguous.
+  const danaCall = cal({ id: "evt-dana-call", title: "Something else", start: "2026-12-07T06:08:00Z", end: "2026-12-07T06:48:00Z", attendees: [dana] });
+  const [corroboratedSecond] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [review, danaCall] } }]);
+  expect(corroboratedSecond).toMatchObject({ status: "needs_review" });
+}, 60_000);
+
+test("a corroborated candidate in the review range still goes to the owner", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-boundary-review" } }]);
+  const id = String(reg?.source_id);
+  const event = cal({ id: "evt-launch-review", title: "Launch review", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [] });
+  const [review] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [event] } }]);
+  expect(review).toMatchObject({ status: "needs_review", score: 60 });
+  expect(review?.event_id).toBeUndefined();
+}, 60_000);
+
+test("a corroborated candidate with strong temporal proximity stays in review below the score threshold", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-meet-code" } }]);
+  const id = String(reg?.source_id);
+  const event = { ...EVENT, id: "evt-meet-code", title: "Launch review", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [], meet_link: "https://meet.google.com/abc-defg-hij", attachments: [] };
+  const [review] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [event] } }]);
+  expect(review).toMatchObject({ status: "needs_review", score: 50 });
+  expect(review?.event_id).toBeUndefined();
+}, 60_000);
+
+test("two corroborated candidates within the ambiguity margin stay in review", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-undated" } }]);
+  const id = String(reg?.source_id);
+  const a = cal({ id: "evt-coffee-a", title: "Coffee chat", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [] });
+  const b = cal({ id: "evt-coffee-b", title: "Coffee chat", start: "2026-12-07T06:05:00Z", end: "2026-12-07T06:50:00Z", attendees: [] });
+  const [review] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [a, b] } }]);
+  expect(review).toMatchObject({ status: "needs_review" });
+  expect(review?.event_id).toBeUndefined();
+  expect(((review?.candidates ?? []) as Dict[]).map((c) => c.event_id).sort()).toEqual(["evt-coffee-a", "evt-coffee-b"]);
+}, 60_000);
+
+test("an agent resolves a document matching no calendar event off-calendar under its document title", async () => {
+  h = await fresh();
+  const [dated, undated] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-off-calendar-dated" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-undated" } },
+  ]);
+  const datedId = String(dated?.source_id);
+  const undatedId = String(undated?.source_id);
+  const [pending] = await run(h, [{ tool: "meeting_resolve", args: { source_id: datedId, choice: "off_calendar" } }]);
+  expect(String(pending?.refused)).toMatch(/pending/);
+  const [m1, m2] = await run(h, [
+    { tool: "meeting_match", args: { source_id: datedId, calendar_status: "ok", events: [] } },
+    { tool: "meeting_match", args: { source_id: undatedId, calendar_status: "ok", events: [] } },
+  ]);
+  expect(m1).toMatchObject({ status: "unmatched" });
+  expect(m2).toMatchObject({ status: "unmatched" });
+  const [resolvedDated, resolvedUndated] = await run(h, [
+    { tool: "meeting_resolve", args: { source_id: datedId, choice: "off_calendar" } },
+    { tool: "meeting_resolve", args: { source_id: undatedId, choice: "off_calendar" } },
+  ]);
+  expect(resolvedDated).toMatchObject({ status: "matched", event_id: `unscheduled:${datedId}`, unscheduled: true });
+  expect(resolvedUndated).toMatchObject({ status: "matched", event_id: `unscheduled:${undatedId}`, unscheduled: true });
+  expect(String(resolvedDated?.next_step)).toMatch(/meeting_publish/);
+  expect(await store(h, `select title, to_char(start_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as start_at, dated from mod_meetings.meetings where id = 'unscheduled:${datedId}'`)).toEqual([
+    { title: "Budget planning", start_at: "2026-12-08T06:00:00.000Z", dated: true },
+  ]);
+  expect(await store(h, `select title, to_char(start_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as start_at, dated from mod_meetings.meetings where id = 'unscheduled:${undatedId}'`)).toEqual([
+    { title: "Coffee chat", start_at: "2026-12-07T06:20:00.000Z", dated: false },
+  ]);
+  expect(await store(h, `select user_note from mod_meetings.sources where id = '${datedId}'`)).toEqual([{ user_note: null }]);
+  expect(await store(h, `select status, event_id, decided_by from mod_meetings.decisions where source_id = '${datedId}'`)).toEqual([
+    { status: "matched", event_id: `unscheduled:${datedId}`, decided_by: "agent" },
+  ]);
+  const [pub] = await run(h, [{ tool: "meeting_publish", args: { source_id: datedId, extraction: EXTRACTION } }]);
+  expect(pub).toMatchObject({ meeting_id: `unscheduled:${datedId}`, title: "Budget planning", state: "published" });
+  expect(await store(h, `select user_note from mod_meetings.sources where id = '${datedId}'`)).toEqual([{ user_note: null }]);
+  const [processed] = await run(h, [{ tool: "meeting_resolve", args: { source_id: datedId, choice: "off_calendar" } }]);
+  expect(String(processed?.refused)).toMatch(/processed/);
+}, 60_000);
+
+test("off_calendar refuses a source that is not unmatched", async () => {
+  h = await fresh();
+  const [review] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-boundary-review" } }]);
+  const reviewId = String(review?.source_id);
+  const event = cal({ id: "evt-launch-review", title: "Launch review", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [] });
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: reviewId, calendar_status: "ok", events: [event] } },
+  ]);
+  const [fromReview] = await run(h, [{ tool: "meeting_resolve", args: { source_id: reviewId, choice: "off_calendar" } }]);
+  expect(String(fromReview?.refused)).toMatch(/needs_review/);
+
+  const [ignored] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-off-calendar-dated" } }]);
+  const ignoredId = String(ignored?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: ignoredId, calendar_status: "ok", events: [] } },
+    { tool: "source_set_aside", args: { source_id: ignoredId, reason: "no note needed" } },
+  ]);
+  const [fromIgnored] = await run(h, [{ tool: "meeting_resolve", args: { source_id: ignoredId, choice: "off_calendar" } }]);
+  expect(String(fromIgnored?.refused)).toMatch(/ignored/);
+
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const firstId = String(first?.source_id);
+  await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const [fromSuperseded] = await run(h, [{ tool: "meeting_resolve", args: { source_id: firstId, choice: "off_calendar" } }]);
+  expect(String(fromSuperseded?.refused)).toMatch(/replaced/);
 }, 60_000);
 
 test("a stale owner review with no candidates refreshes when the calendar comes back", async () => {

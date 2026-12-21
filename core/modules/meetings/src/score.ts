@@ -194,6 +194,12 @@ function describe(c: ScoredCandidate, tz: string): string {
   return `"${c.title}" ${p.date} ${p.time} score ${c.score} (time ${k.temporal}, title ${k.title}, people ${k.attendees}, filename ${k.filename}, link ${k.link})`;
 }
 
+/** Whether a candidate has a signal beyond temporal proximity: a link, a substantive title match, a filename match or a named attendee. */
+function corroborated(c: ScoredCandidate): boolean {
+  const k = c.components;
+  return k.link > 0 || k.filename > 0 || k.title >= WEIGHTS.title / 2 || k.attendees >= WEIGHTS.attendees / 2;
+}
+
 export function decide(candidates: ScoredCandidate[], cfg: MatchConfig): MatchDecision {
   const [top, second] = candidates;
   if (!top) return { status: "unmatched", score: 0, candidates, explanation: "No calendar candidates in the window." };
@@ -210,17 +216,40 @@ export function decide(candidates: ScoredCandidate[], cfg: MatchConfig): MatchDe
   }
 
   const summary = candidates.slice(0, 3).map((c) => describe(c, cfg.timezone)).join("; ");
-  if (top.score < REVIEW && top.components.temporal < REVIEW_MIN_TEMPORAL) {
-    return { status: "unmatched", score: top.score, candidates, explanation: `Best score below review threshold. ${summary}` };
-  }
-  const ambiguous = second !== undefined && second.score >= REVIEW && top.score - second.score < AMBIGUITY_MARGIN;
+  const strong = corroborated(top);
+  // Two temporal-only candidates are not genuinely ambiguous: neither has a signal beyond proximity.
+  const ambiguous = second !== undefined && second.score >= REVIEW && top.score - second.score < AMBIGUITY_MARGIN && (strong || corroborated(second));
   if (top.score >= AUTO_MATCH && !ambiguous) {
     return { status: "matched", score: top.score, chosen: top, candidates, explanation: `Auto-matched ${describe(top, cfg.timezone)}.` };
+  }
+  if (ambiguous) {
+    return {
+      status: "needs_review",
+      score: top.score,
+      candidates,
+      explanation: `Ambiguous: top candidates within ${AMBIGUITY_MARGIN} points. ${summary}`,
+    };
+  }
+  if (!strong) {
+    return {
+      status: "unmatched",
+      score: top.score,
+      candidates,
+      explanation: `No link, title, filename or attendee corroboration beyond temporal proximity. ${summary}`,
+    };
+  }
+  if (top.score < REVIEW && top.components.temporal < REVIEW_MIN_TEMPORAL) {
+    return {
+      status: "unmatched",
+      score: top.score,
+      candidates,
+      explanation: `Best score below review threshold. ${summary}`,
+    };
   }
   return {
     status: "needs_review",
     score: top.score,
     candidates,
-    explanation: ambiguous ? `Ambiguous: top candidates within ${AMBIGUITY_MARGIN} points. ${summary}` : `Score in review range. ${summary}`,
+    explanation: `Score in review range. ${summary}`,
   };
 }
