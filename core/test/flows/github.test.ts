@@ -200,7 +200,7 @@ test("reopening an issue sends the GitHub-valid reopened reason", async () => {
   expect(await g.call("github_issue_update", { url: "acme/api#3", state: "open" })).toMatchObject({ kind: "ok" });
   const [patch] = writes(g);
   expect(`${patch?.method} ${path(patch!)}`).toBe("PATCH /repos/acme/api/issues/3");
-  expect(json(patch)).toEqual({ state: "open", state_reason: "reopened" });
+  expect(json(patch)).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
 }, 60_000);
 
 test("a product bug report has the instance's home paths taken out of its log and keeps the documentation addresses it reproduces with", async () => {
@@ -248,7 +248,7 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
   const [again, open] = writes(g).slice(-2);
   expect(path(again!)).toBe("/repos/acme/product/issues/43/comments");
   expect(`${open?.method} ${path(open!)}`).toBe("PATCH /repos/acme/product/issues/43");
-  expect(json(open)).toEqual({ state: "open", state_reason: "reopened" });
+  expect(json(open)).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
   // The report as posted carries its fingerprint; a person's issue that only mentions it, then goes on, does not.
   g.vendor.state.answer = (r) =>
     path(r) === "/search/issues"
@@ -286,7 +286,7 @@ test("a product report whose reopen GitHub definitely refused recovers the reope
   const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
   expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 43, state: "open", reopened: true } });
   expect(comments).toHaveLength(1);
-  expect(patchBodies).toEqual([{ state: "open", state_reason: "reopened" }, { state: "open", state_reason: "reopened" }]);
+  expect(patchBodies).toEqual([{ state: "open", state_reason: "reopened", status: "Backlog" }, { state: "open", state_reason: "reopened", status: "Backlog" }]);
   expect(applied).toBe(1);
   expect(issue.state).toBe("open");
   expect(await g.h.q("select state from core.writes where tool = 'github_product_issue'")).toEqual([{ state: "delivered" }]);

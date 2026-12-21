@@ -498,10 +498,11 @@ connections:
             - DELETE /repos/[^/]+/[^/]+/issues/\d+/labels/[^/]+
             - (POST|DELETE) /repos/[^/]+/[^/]+/issues/\d+/assignees
           content: { arg: body, at: /body, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
-          only: { body: [body, state, state_reason, labels, assignees] }
+          only: { body: [body, state, state_reason, status, labels, assignees] }
           allowed:
             /state: [open, closed]
             /state_reason: [completed, not_planned, reopened]
+            /status: [Backlog]
       github_pr_review:
         recheck: true
         signs: [body, "comments[].body"]
@@ -585,9 +586,11 @@ connections:
               - { at: body, route: "POST /repos/[^/]+/[^/]+/issues(?:/\\d+/comments)?" }
               - { at: state, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
               - { at: state_reason, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
+              - { at: status, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
           allowed:
             /state: [open]
             /state_reason: [reopened]
+            /status: [Backlog]
       github_issue_label:
         none: changes an issue's labels; it carries no text
         verify:
@@ -604,10 +607,11 @@ connections:
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
             - PATCH /repos/[^/]+/[^/]+/issues/\d+
           content: { arg: note, at: /body, route: "POST /repos/[^/]+/[^/]+/issues/\\d+/comments" }
-          only: { body: [body, state, state_reason] }
+          only: { body: [body, state, state_reason, status] }
           allowed:
             /state: [open, closed]
             /state_reason: [completed, not_planned, reopened]
+            /status: [Backlog]
       # The Maintainer's verdict: a comment the code composes (citation line, explanation, marker), and the labels and close the
       # repo's settings call for. A sweep verdict's eligibility is read from GitHub again right before sending.
       github_issue_verdict:

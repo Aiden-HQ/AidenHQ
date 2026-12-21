@@ -207,7 +207,7 @@ function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string
   if (!commentPath || !reopenPath || !commentPath.startsWith(base) || !commentPath.endsWith("/comments")) return undefined;
   const issue = reopenPath.startsWith(base) ? reopenPath.slice(base.length) : "";
   if (!/^\d+$/.test(issue) || commentPath !== `${base}${issue}/comments`) return undefined;
-  if (!isMap(reopen.body) || reopen.body.state !== REOPEN.state || reopen.body.state_reason !== REOPEN.state_reason) return undefined;
+  if (!isMap(reopen.body) || reopen.body.state !== REOPEN.state || reopen.body.state_reason !== REOPEN.state_reason || reopen.body.status !== REOPEN.status) return undefined;
   return 1;
 }
 

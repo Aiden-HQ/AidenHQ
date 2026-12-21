@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { carriesFingerprint, filedReport, EVIDENCE as evidenceSchema, normaliseFingerprint, productWrites } from "../src/product.ts";
+import { carriesFingerprint, filedReport, EVIDENCE as evidenceSchema, normaliseFingerprint, productWrites, proveProductIssue } from "../src/product.ts";
 import type { Ctx } from "../src/tool.ts";
 
 // The product-issue report's own rules, without a host: the fingerprint as it is filed and the text the reviewer sees
@@ -148,6 +148,30 @@ test("the plan opens the issue with the scrubbed title and body and the normalis
   expect(req?.body.body).toContain("\n\nproduct-bug:runner-rebase-asks");
 });
 
+test("a stored reopen plan resumes only when its body carries the current reopen status", async () => {
+  const body = "Report.\n\n<!-- Report-Mark: 0123456789abcdef0123456789abcdef -->\nOrigin: instance=aaaaaaaaaaaa agent=bbbbbbbbbbbb\n\nproduct-bug:boot-loop\n\nSent by assistant from [AidenHQ](https://aidenhq.ai)";
+  const args = { fingerprint: "product-bug:boot-loop", body };
+  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const gh = {
+    get: async (path: string) => {
+      if (path === "/repos/upstream-org/product/issues/41") return issue;
+      if (path === "/repos/upstream-org/product/issues/41/comments") return [{ body, created_at: "2026-12-16T19:00:00Z" }];
+      throw new Error(`unexpected read ${path}`);
+    },
+  };
+  const c = { gh: gh as never, ctx: {} as never };
+  const plan = (reopen: unknown) => ({
+    requests: [
+      { method: "POST", path: "/repos/upstream-org/product/issues/41/comments", body: { body } },
+      { method: "PATCH", path: "/repos/upstream-org/product/issues/41", body: reopen },
+    ],
+    report: { deduplicated: true, number: 41, state: "open", reopened: true, url: issue.html_url },
+  });
+  // A pre-fix plan (no status) would replay the PATCH GitHub refused, so it is not offered for resume.
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c)).toBeUndefined();
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c)).toEqual({ state: "resume", from: 1 });
+});
+
 test("the answer says where the report went: a new issue, or an existing one it commented on (deduplicated, with its state), or comments_on", async () => {
   const args = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE }, ctxOf({ terms: [] }), false);
   const { ctx } = ctxOf({ terms: [] });
@@ -167,7 +191,7 @@ test("the answer says where the report went: a new issue, or an existing one it 
     ["POST", "/repos/upstream-org/product/issues/41/comments"],
     ["PATCH", "/repos/upstream-org/product/issues/41"],
   ]);
-  expect(completed.requests[1]?.body).toEqual({ state: "open", state_reason: "reopened" });
+  expect(completed.requests[1]?.body).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
   expect(completed.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
   // A deliberate not_planned or duplicate closure (or one with no reason) is left closed: the comment alone.
   for (const state_reason of ["not_planned", "duplicate", null]) {

@@ -90,7 +90,7 @@ test("reopening an issue sends the GitHub-valid reopened reason", async () => {
   g.vendor.state.answer = (r, n) => (path(r) === "/repos/acme/api/issues/7" && r.method === "PATCH" ? { status: 200, body: { ...closed, state: "open", state_reason: "reopened" } } : answer(r, n));
   expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
   const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
-  expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened" });
+  expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
 });
 
 test("a pull request without the fix label refuses the issue-only label and state writes, while a comment still goes through", async () => {
