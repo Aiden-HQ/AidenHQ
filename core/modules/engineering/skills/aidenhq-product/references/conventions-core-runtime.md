@@ -30,7 +30,8 @@ cite them) for any change under `core/` that touches them; the other areas are `
   the owning module's proof (`hook:status`), by the owning agent (`delivered` only) citing a read-back its own run made after the
   write became unknown on the write's connection and account, one result record holding the write's own text, its target and a
   message time at or after the write, or by the owner. Checks follow the write's own backoff from `unknown_at` until proof,
-  `unsupported` or 7 days; background checks of an attempt's write only observe. The proof may resume only the approved suffix of the stored plan once it
+  `unsupported` or 7 days; background checks of an attempt's write only observe. A write already `unknown` when its install took
+  those checks is closed unverified at the upgrade (`closed_at`), asking no agent and no owner. The proof may resume only the approved suffix of the stored plan once it
   identifies the landed prefix and the recorded send shows that suffix had no effect (never sent, or definitely refused), and
   settles delivered only after fresh proof; a resumed suffix that may have taken effect is not sent again. Sending a new attempt is a
   new write. A write that has not settled outlives retention, with the attempt that resolving it reads. An attempt's write

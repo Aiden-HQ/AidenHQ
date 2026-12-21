@@ -55,11 +55,12 @@ const NEEDS_BODY = `with n as (
       left join lateral (select coalesce(a.ended_at, a.started_at) as at, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.state = 'failed' order by a.started_at desc limit 1) f on true
     where p.workspace_id = $1 and ${FAILED("p")} and t.status = 'open' and t.created_by->>'kind' = 'user' and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
-    -- An unknown write the owner was asked about, or one whose checks ended with no open task an agent holds. A system receipt is never the owner's.
+    -- An unknown write the owner was asked about, or one whose checks ended with no open task an agent holds. A system receipt
+    -- is never the owner's, nor a write closed unverified.
     select 'delivery', x.id::text, coalesce(x.owner_needed_at, x.proof_ended_at), t.id, t.number, t.title, g.key, g.name, x.id::text, x.connection || '.' || x.tool
     from core.writes x left join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
       left join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
-    where x.workspace_id = $1 and x.state = 'unknown' and x.origin->>'kind' is distinct from 'system'
+    where x.workspace_id = $1 and x.state = 'unknown' and x.origin->>'kind' is distinct from 'system' and x.closed_at is null
       and (x.owner_needed_at is not null or (x.proof_ended_at is not null and not (t.assignee_agent_id is not null and ${OPEN_TASK("t")})))
       and ${awake("'write:' || x.id")}
   )`;

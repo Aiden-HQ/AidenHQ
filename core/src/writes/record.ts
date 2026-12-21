@@ -93,6 +93,7 @@ const WriteRow = z.object({
   unknown_at: z.date().nullable(),
   sending_at: z.date().nullable(),
   proof_ended_at: z.date().nullable(),
+  closed_at: z.date().nullable(),
   wait_task: TaskId.nullable(),
   rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), pin: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional() }).nullable(),
   unreached: z.boolean(),
@@ -205,7 +206,7 @@ async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: stri
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, created_at, unknown_at, sending_at, proof_ended_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, created_at, unknown_at, sending_at, proof_ended_at, closed_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -1280,6 +1281,9 @@ export function createWrites(d: WriteDeps) {
   async function proveUnknown(ws: WorkspaceId, id: WriteId, appLive?: (tx: Tx) => Promise<Refusal | undefined>, background = false): Promise<"delivered" | "failed" | "unknown" | "unsupported"> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state !== "unknown") return w.state === "delivered" || w.state === "failed" ? w.state : "unknown";
+    // A write closed unverified at an upgrade is never checked again, a retry's or a resume's proof included: nothing can prove
+    // it, so nothing waits on it.
+    if (w.closed_at) return "unsupported";
     const s = await statusOf(ws, w, appLive, background && w.origin === null).catch((err: unknown) => (log("error", "writes", `proving ${id} failed`, err), { status: "unknown" as const }));
     if (s.status === "unknown" || s.status === "unsupported") {
       // Tried and nothing proven: the next check follows the write's backoff. A module with no way to prove it ends the checks.
@@ -1318,11 +1322,11 @@ export function createWrites(d: WriteDeps) {
 
   // The owner is asked, once, about an exhausted write no agent still owes (a run that ended without settling it, a Stop, a
   // reassignment, a closed task, a disabled agent, an input left unread past UNRESOLVED_IDLE_MS). An input a live run claimed
-  // stays owed whatever its age. A system receipt is never the owner's.
+  // stays owed whatever its age. A system receipt is never the owner's, nor a write closed unverified.
   async function askOwner(): Promise<void> {
     const { rows } = await store.pool.query(
       `update core.writes w set owner_needed_at = now()
-       where w.state = 'unknown' and w.proof_ended_at is not null and w.owner_needed_at is null and w.origin->>'kind' is distinct from 'system'
+       where w.state = 'unknown' and w.proof_ended_at is not null and w.owner_needed_at is null and w.origin->>'kind' is distinct from 'system' and w.closed_at is null
          and not exists (
            select 1 from core.tasks t
              join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id and g.enabled
@@ -1388,6 +1392,7 @@ export function createWrites(d: WriteDeps) {
       const w = await loadWrite(tx, ref.ws, id);
       if (w.state !== "unknown") return refuse("not_unknown", "the write's delivery is not unknown");
       if (!w.proof_ended_at) return refuse("not_exhausted", "the write is still being checked automatically: leave it to its checks");
+      if (w.closed_at) return refuse("closed", "this write was closed unverified at an upgrade: nothing is left to settle");
       if (w.claimed_by?.startsWith("resume:") && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write's missing request is being resumed");
       const actor: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
       if (outcome === "unverifiable") {
