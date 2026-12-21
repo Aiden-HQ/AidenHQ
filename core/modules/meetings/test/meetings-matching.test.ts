@@ -132,6 +132,10 @@ test("a review lists at most three candidates, so the owner's question with its 
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: many } }]);
   expect(m?.status).toBe("needs_review");
   expect((m?.candidates as Dict[]).length).toBe(3);
+  // A review waits for the owner's answer: the agent cannot set it aside.
+  const [aside] = await run(h, [{ tool: "source_set_aside", args: { source_id: String(d?.source_id), reason: "no note needed" } }]);
+  expect(String(aside?.refused)).toMatch(/needs_review/);
+  expect(await store(h, `select status from mod_meetings.sources where id = '${String(d?.source_id)}'`)).toEqual([{ status: "needs_review" }]);
 }, 60_000);
 
 test("a revision that cannot be matched stays owed with a growing backoff and is matched once the calendar has the meeting; an empty one owes nothing", async () => {
@@ -174,14 +178,44 @@ test("an unmatched revision set aside is never handed again, keeps the agent's r
   expect((scan?.work as Dict[]).some((w) => w.source_id === id)).toBe(false);
 }, 60_000);
 
-test("setting aside a revision that is still pending is refused", async () => {
+test("a pending revision can be set aside on the agent's decision and is no longer listed", async () => {
   h = await fresh();
   const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   const id = String(d?.source_id);
-  const [aside] = await run(h, [{ tool: "source_set_aside", args: { source_id: id, reason: "no note needed" } }]);
-  expect(String(aside?.refused)).toMatch(/pending/);
-  expect(await store(h, "select status, next_at is not null as owed from mod_meetings.sources where id = '" + id + "'")).toEqual([{ status: "pending", owed: true }]);
+  const [aside] = await run(h, [{ tool: "source_set_aside", args: { source_id: id, reason: "historical resync older than the last processed meeting" } }]);
+  expect(aside).toMatchObject({ source_id: id, status: "ignored" });
+  expect(await store(h, "select status, next_at from mod_meetings.sources where id = '" + id + "'")).toEqual([{ status: "ignored", next_at: null }]);
+  const [decided] = await store(h, "select decided_by, explanation from mod_meetings.decisions where source_id = '" + id + "'");
+  expect(decided).toMatchObject({ decided_by: "agent" });
+  expect(String(decided?.explanation)).toContain("historical resync older than the last processed meeting");
+  const [scan] = await run(h, [{ tool: "meetings_scan", args: { claim: "pending-aside" } }]);
+  expect((scan?.work as Dict[]).some((w) => w.source_id === id)).toBe(false);
 }, 60_000);
+
+test("setting aside a matched revision unlinks it without tombstoning a published meeting held by another source", async () => {
+  h = await fresh();
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const firstId = String(first?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: firstId, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: firstId, extraction: EXTRACTION } },
+  ]);
+  const [other] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-notes" } }]);
+  const otherId = String(other?.source_id);
+  const [matched] = await run(h, [{ tool: "meeting_match", args: { source_id: otherId, calendar_status: "ok", events: [EVENT] } }]);
+  expect(matched).toMatchObject({ status: "matched", event_id: "evt-1" });
+  const [aside] = await run(h, [{ tool: "source_set_aside", args: { source_id: otherId, reason: "historical resync older than the last processed meeting" } }]);
+  expect(aside).toMatchObject({ source_id: otherId, status: "ignored" });
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${otherId}'`)).toEqual([]);
+  expect(await store(h, `select count(*)::int as n from mod_meetings.meeting_sources where meeting_id = 'evt-1' and source_id = '${firstId}'`)).toEqual([{ n: 1 }]);
+  expect(await store(h, "select deleted from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ deleted: false }]);
+  const [decided] = await store(h, `select decided_by, explanation from mod_meetings.decisions where source_id = '${otherId}'`);
+  expect(decided).toMatchObject({ decided_by: "agent" });
+  expect(String(decided?.explanation)).toContain("historical resync older than the last processed meeting");
+  // The published revision stays settled.
+  const [processed] = await run(h, [{ tool: "source_set_aside", args: { source_id: firstId, reason: "set aside again" } }]);
+  expect(String(processed?.refused)).toMatch(/processed/);
+}, 90_000);
 
 test("a changed revision of a set-aside document is still processed", async () => {
   h = await fresh();

@@ -398,9 +398,9 @@ async function scan(input: unknown, ctx: HostApi): Promise<Dict> {
     work.push(item);
     last = s.seq;
   }
-  // The Drive documents a dispatch handed this run (register each with source_register_drive_document).
+  // The Drive documents a dispatch handed this run (register with source_register_drive_document, or set aside with source_set_aside_file).
   const claim = isMap(input) && typeof input.claim === "string" ? input.claim : "";
-  const files = claim && after === 0 ? (await q("select file_id, account, title from files where claim = $1 and (read_revision is null or (listed_revision is not null and revision_newer(listed_revision, read_revision))) order by file_id", [claim])).rows.map((r) => ({ file_id: String(r.file_id), account: r.account ?? null, title: r.title ?? "" })) : [];
+  const files = claim && after === 0 ? (await q("select file_id, account, title, listed_revision from files where claim = $1 and (read_revision is null or (listed_revision is not null and revision_newer(listed_revision, read_revision))) order by file_id", [claim])).rows.map((r) => ({ file_id: String(r.file_id), account: r.account ?? null, title: r.title ?? "", listed_revision: str(r.listed_revision) ?? null })) : [];
   return { ...(files.length ? { files } : {}), work, ...(cut ? { next: last, more: "call meetings_scan again with after set to next" } : {}) };
 }
 
@@ -1146,7 +1146,7 @@ async function markFailed(input: unknown, ctx: HostApi): Promise<Dict> {
   return { source_id: s.id, status: "failed" };
 }
 
-/** Leaves an unmatched revision without a note for good: it is never handed again, while a changed revision of its file still is. */
+/** Leaves a due source revision deliberately without a note: it is never handed again, while a changed revision of its file still is. */
 async function setAside(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ source_id: string; reason: string }>(input);
   const reason = inline(a.reason).slice(0, 500);
@@ -1156,7 +1156,9 @@ async function setAside(input: unknown, ctx: HostApi): Promise<Dict> {
     await lockRevs(q);
     const s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
-    if (s.status !== "unmatched") refuse(`this source revision is ${s.status}: only an unmatched revision can be set aside`);
+    if (s.status !== "pending" && s.status !== "matched" && s.status !== "unmatched") {
+      refuse(`this source revision is ${s.status}: only pending, matched or unmatched revisions can be set aside`);
+    }
     const d = await decision(q, s.id);
     await saveDecision(q, {
       source_id: s.id,
@@ -1166,8 +1168,29 @@ async function setAside(input: unknown, ctx: HostApi): Promise<Dict> {
       explanation: `Set aside by the agent${by ? ` ${by}` : ""}: ${reason}`,
       decided_by: "agent",
     });
+    if (s.status === "matched") await unlink(q, s.id);
     await setStatus(q, s.id, "ignored", reason);
     return { source_id: s.id, status: "ignored" };
+  });
+}
+
+/** Settles an announced Drive file deliberately left without a note at the revision the scan listed, without reading it. */
+async function setAsideFile(input: unknown, ctx: HostApi): Promise<Dict> {
+  const a = checked<{ file_id: string; listed_revision: string | null; reason: string }>(input);
+  const reason = inline(a.reason).slice(0, 500);
+  if (!reason) refuse("give a short reason for setting this file aside");
+  return ctx.db.tx(async ({ query: q }) => {
+    await lockFile(q, a.file_id);
+    const { rows } = await q("select listed_revision from files where file_id = $1 for update", [a.file_id]);
+    const row = rows[0];
+    if (!row) refuse(`no announced file ${a.file_id}`);
+    const listed = str(row.listed_revision) ?? null;
+    if (listed !== a.listed_revision) refuse("the file changed since it was scanned; scan again");
+    await q(
+      "update files set read_revision = listed_revision, read_at = coalesce(read_at, now()), next_at = null, claim = null, claim_until = null, fails = 0, why = $2 where file_id = $1",
+      [a.file_id, reason],
+    );
+    return { file_id: a.file_id, status: "set_aside" };
   });
 }
 
@@ -1229,6 +1252,7 @@ export const meetingsTools = {
   meeting_note_correct: answering(correct),
   source_mark_failed: answering(markFailed),
   source_set_aside: answering(setAside),
+  source_set_aside_file: answering(setAsideFile),
   meeting_notes_search: answering(search),
   meeting_note_read: answering(noteRead),
   meeting_actions: answering(actions),
