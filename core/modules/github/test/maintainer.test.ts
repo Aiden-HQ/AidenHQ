@@ -12,9 +12,9 @@ let g: GithubWorld | undefined;
 const pool = sharedGithub();
 
 const APP = { id: "12345", login: "acme-automation[bot]" };
-const mint = (o: { identity?: { id: string; login: string }; fail?: Error } = {}) => (api: string): AppMint => ({
+const mint = (o: { identity?: { id: string; login: string }; fail?: Error; installed?: boolean } = {}) => (api: string): AppMint => ({
   api,
-  token: async () => undefined,
+  token: async () => (o.installed ? { token: "app-token", app: "12345" } : undefined),
   forget() {},
   identity: async () => {
     if (o.fail) throw o.fail;
@@ -81,16 +81,65 @@ test("the App's bot login with no performed_via_github_app is trusted, so commen
   ]);
 });
 
-test("reopening an issue sends the GitHub-valid reopened reason", async () => {
+test("reopening a closed issue replaces its Done status when the actor can choose one", async () => {
   g = await pool("wea158f", { app: mint() });
   await maintained();
-  const closed = { ...issue(), state: "closed", state_reason: "completed" };
+  const closed = { ...issue(), state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" } };
+  serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
+  const answer = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => {
+    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true } } } } };
+    return path(r) === "/repos/acme/api/issues/7" && r.method === "PATCH" ? { status: 200, body: { ...closed, state: "open", state_reason: "reopened" } } : answer(r, n);
+  };
+  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
+  const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
+  expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
+});
+
+test("an issue author without triage reopens without choosing a status", async () => {
+  g = await pool("wea158f", { app: mint() });
+  await maintained();
+  const closed = { ...issue(), state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" } };
+  serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
+  const answer = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => {
+    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false } } } } };
+    return path(r) === "/repos/acme/api/issues/7" && r.method === "PATCH" ? { status: 200, body: { ...closed, state: "open", state_reason: "reopened" } } : answer(r, n);
+  };
+  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
+  const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
+  expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened" });
+});
+
+test("a write the App covers replaces the status without asking the sign-in", async () => {
+  g = await pool("wea158f-app", { app: mint({ installed: true }) });
+  await maintained();
+  const closed = { ...issue(), state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" } };
   serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
   const answer = g.vendor.state.answer;
   g.vendor.state.answer = (r, n) => (path(r) === "/repos/acme/api/issues/7" && r.method === "PATCH" ? { status: 200, body: { ...closed, state: "open", state_reason: "reopened" } } : answer(r, n));
   expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
+  expect(writes(g).some((r) => path(r) === "/graphql")).toBe(false);
   const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
   expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
+  expect(patch?.headers.authorization).toBe("Bearer app-token");
+});
+
+test("a repo whose writes go as the sign-in asks the sign-in's triage even when the App reads it", async () => {
+  g = await pool("wea158f-app", { app: mint({ installed: true }) });
+  await maintained();
+  await g.setting("github_human_repos", ["acme/api"]);
+  const closed = { ...issue(), state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" } };
+  serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
+  const answer = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => {
+    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false } } } } };
+    return path(r) === "/repos/acme/api/issues/7" && r.method === "PATCH" ? { status: 200, body: { ...closed, state: "open", state_reason: "reopened" } } : answer(r, n);
+  };
+  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
+  const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
+  expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened" });
+  expect(patch?.headers.authorization).toBe("Bearer token-gh");
 });
 
 test("a pull request without the fix label refuses the issue-only label and state writes, while a comment still goes through", async () => {

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { isMap, numberedRef, z, type HostApi } from "@aidenhq/core-sdk";
 import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
-import { NAME, Refused, REOPEN, request, type GitHub } from "./client.ts";
+import { ISSUE_STATUS, NAME, rawOf, Refused, REOPEN, reopenFor, reopenMatches, request, type GitHub, type IssueStatus, type Reopen } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
@@ -161,7 +161,7 @@ const ProofPlan = z.looseObject({
   report: ProofReport.optional(),
 });
 const ProofArgs = z.looseObject({ fingerprint: z.string().min(1), body: z.string().min(1) });
-const ProofIssue = z.looseObject({ number: z.number().int().positive(), html_url: z.string(), state: z.string(), state_reason: z.string().nullable().optional(), closed_at: z.string().nullable().optional(), body: z.string().nullable().optional() });
+const ProofIssue = z.looseObject({ number: z.number().int().positive(), html_url: z.string(), state: z.string(), state_reason: z.string().nullable().optional(), status: ISSUE_STATUS, closed_at: z.string().nullable().optional(), body: z.string().nullable().optional() });
 type ProofHit = z.infer<typeof ProofIssue>;
 
 const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").trim();
@@ -195,8 +195,8 @@ function planTarget(plan: z.infer<typeof ProofPlan>): { owner: string; name: str
   return undefined;
 }
 
-/** The remaining reopen request in an approved comment-then-reopen plan, or undefined for any other shape. */
-function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string): number | undefined {
+/** The remaining reopen request in an approved comment-then-reopen plan: its issue number and body, or undefined for any other shape. */
+function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string): { number: number; body: unknown } | undefined {
   const requests = plan.requests ?? [];
   if (plan.report?.reopened !== true || requests.length !== 2) return undefined;
   const [comment, reopen] = requests;
@@ -207,8 +207,15 @@ function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string
   if (!commentPath || !reopenPath || !commentPath.startsWith(base) || !commentPath.endsWith("/comments")) return undefined;
   const issue = reopenPath.startsWith(base) ? reopenPath.slice(base.length) : "";
   if (!/^\d+$/.test(issue) || commentPath !== `${base}${issue}/comments`) return undefined;
-  if (!isMap(reopen.body) || reopen.body.state !== REOPEN.state || reopen.body.state_reason !== REOPEN.state_reason || reopen.body.status !== REOPEN.status) return undefined;
-  return 1;
+  if (!isMap(reopen.body) || reopen.body.state !== REOPEN.state || reopen.body.state_reason !== REOPEN.state_reason) return undefined;
+  return { number: Number(issue), body: reopen.body };
+}
+
+/** An issue as proof reads it: the REST answer and the App that sent it. */
+async function proofIssue(gh: GitHub, owner: string, name: string, number: number): Promise<{ issue: ProofHit; app?: string } | undefined> {
+  const got = await rawOf(gh, `/repos/${owner}/${name}/issues/${number}`);
+  const issue = ProofIssue.safeParse(got.body);
+  return issue.success ? { issue: issue.data, ...(got.app !== undefined ? { app: got.app } : {}) } : undefined;
 }
 
 /** This write's mark from the paragraph just above the composed origin and fingerprint (never from text inside the report). */
@@ -258,7 +265,6 @@ export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx
   if (!target) return undefined;
   const { owner, name } = target;
   const report = p.data.report;
-  const resume = reopenFrom(p.data, owner, name);
   const result = (issue: ProofHit): ProductResult => ({
     deduplicated: report.deduplicated,
     number: report.number ?? issue.number,
@@ -267,30 +273,32 @@ export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx
     ...(report.reopened === true ? { reopened: true as const } : {}),
     ...(report.via === "comments_on" ? { via: "comments_on" as const } : {}),
   });
-  const proven = async (issue: ProofHit, number: number): Promise<ProductProof | undefined> => {
+  const proven = async (issue: ProofHit, app: string | undefined, number: number): Promise<ProductProof | undefined> => {
     if (report.reopened === true) {
       const comments = await commentsMatch(c.gh, owner, name, number, matches);
       if (comments?.matched !== true) return undefined;
       if (issue.state === "open") return { state: "delivered", result: result(issue) };
-      if (issue.state !== "closed" || issue.state_reason !== "completed" || resume === undefined) return undefined;
+      const reopen = reopenFrom(p.data, owner, name);
+      if (issue.state !== "closed" || issue.state_reason !== "completed" || reopen === undefined || reopen.number !== number) return undefined;
+      // A status-less pre-fix plan would replay the 422, while a status-less plan for an author without triage is the right one.
+      if (!reopenMatches(reopen.body, await reopenFor(c.gh, c.ctx, { owner, name, number, status: issue.status, app }))) return undefined;
       // An issue closed at or after this comment may have been reopened by our PATCH and closed again.
       const commentAt = typeof comments.created_at === "string" ? Date.parse(comments.created_at) : NaN;
       const closedAt = typeof issue.closed_at === "string" ? Date.parse(issue.closed_at) : NaN;
-      return !Number.isNaN(commentAt) && !Number.isNaN(closedAt) && closedAt < commentAt ? { state: "resume", from: resume } : undefined;
+      return !Number.isNaN(commentAt) && !Number.isNaN(closedAt) && closedAt < commentAt ? { state: "resume", from: 1 } : undefined;
     }
     const there = matches(issue.body) || (await commentsMatch(c.gh, owner, name, number, matches))?.matched === true;
     return there ? { state: "delivered", result: result(issue) } : undefined;
   };
   const number = report.number ?? target.number;
   if (number !== undefined) {
-    const issue = ProofIssue.safeParse(await c.gh.get(`/repos/${owner}/${name}/issues/${number}`));
-    if (!issue.success) return undefined;
-    return proven(issue.data, number);
+    const got = await proofIssue(c.gh, owner, name, number);
+    return got ? proven(got.issue, got.app, number) : undefined;
   }
   for (const hit of await searchByFingerprint(c.gh, owner, name, fingerprint)) {
-    const issue = ProofIssue.safeParse(await c.gh.get(`/repos/${owner}/${name}/issues/${hit.number}`));
-    if (!issue.success) continue;
-    const proof = await proven(issue.data, hit.number);
+    const got = await proofIssue(c.gh, owner, name, hit.number);
+    if (!got) continue;
+    const proof = await proven(got.issue, got.app, hit.number);
     if (proof) return proof;
   }
   return undefined;
@@ -372,9 +380,16 @@ export const productWrites: Record<string, Write> = {
       // Reopen a completed closure after its comment (a failed comment leaves it closed); other closures stay closed.
       const reopen = hit !== undefined && hit.state === "closed" && hit.state_reason === "completed";
       const base = hit === undefined ? "" : `/repos/${owner}/${name}/issues/${hit.number}`;
+      let reopenBody: Reopen["body"] = REOPEN;
+      if (reopen && hit) {
+        const read = await rawOf(gh, base);
+        // as: GitHub's documented issue answer.
+        const current = read.body as { status?: IssueStatus };
+        reopenBody = (await reopenFor(gh, ctx, { owner, name, number: hit.number, status: current.status, app: read.app })).body;
+      }
       return {
         requests: hit
-          ? [request("POST", `${base}/comments`, { body: a.body }), ...(reopen ? [request("PATCH", base, REOPEN)] : [])]
+          ? [request("POST", `${base}/comments`, { body: a.body }), ...(reopen ? [request("PATCH", base, reopenBody)] : [])]
           : [request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })],
         // Where it went: a hit's issue and state (a reopened issue's answer is its PATCH, else its new comment), or a new issue (its own number).
         report: hit ? { deduplicated: true, number: hit.number, state: reopen ? "open" : hit.state, ...(reopen ? { reopened: true } : {}), url: hit.html_url } : { deduplicated: false },

@@ -1,5 +1,6 @@
 import { z, isMap, numberedRef, repoName, REPO_EXAMPLE, Refused, type HostApi, type HttpRequest, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
 import { watched } from "./needs.ts";
+import { parse } from "./json.ts";
 import { HEADERS, RateLimitedRead, transport, type Rates } from "./rate.ts";
 
 // GitHub as module code reaches it: reads through the kernel's `http.fetch` with the connection's credential (the kernel
@@ -23,8 +24,62 @@ export const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^
 export const encodeRef = (b: string) => b.split("/").map(encodeURIComponent).join("/");
 /** The author associations GitHub gives a repository's own people. */
 export const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-/** GitHub's issue reopen body: a closed issue's Done/Not planned/Duplicate status must be replaced by an open-category status in the same PATCH; repositories without issue statuses ignore `status` and still reopen from `state`/`state_reason`. */
-export const REOPEN = { state: "open", state_reason: "reopened", status: "Backlog" } as const;
+/** GitHub's issue reopen body: `state: "open"` with `state_reason: "reopened"`. A closed issue whose status is
+ *  Done/Not planned/Duplicate needs an open-category status chosen in the same PATCH (`REOPEN_STATUS`); an issue's author
+ *  without triage can still reopen it without choosing a status, and GitHub sets the default open status. Repositories
+ *  without issue statuses ignore `status` and reopen from `state`/`state_reason`. */
+export const REOPEN = { state: "open", state_reason: "reopened" } as const;
+const REOPEN_STATUS = { ...REOPEN, status: "Backlog" } as const;
+
+/** An issue's status as GitHub's issue answer carries it: `category` is stable (completed, not_planned, duplicate,
+ *  backlog, planned, started); null where the repository has no issue statuses or the issue has none. */
+export const ISSUE_STATUS = z.looseObject({ name: z.string().nullish(), category: z.string().nullish() }).nullish();
+export type IssueStatus = z.infer<typeof ISSUE_STATUS>;
+const OPEN_STATUS = new Set(["backlog", "planned", "started"]);
+
+/** A REST read's parsed body and the App that sent it, with GitHub's refusal thrown as `get` does. */
+export async function rawOf(gh: GitHub, path: string, query?: Record<string, string | number>): Promise<{ body: unknown; app?: string }> {
+  const r = await gh.raw(path, query);
+  if (r.status >= 300) throw new HttpError(r.status, `GitHub ${r.status} for GET ${path}${r.status === 404 ? " (not found, or the account has no access)" : ""}: ${errorDetail(parse(r.body))}`);
+  return { body: parse(r.body), ...(r.app !== undefined ? { app: r.app } : {}) };
+}
+
+/** Where and for whom a reopen is planned: the issue, its current status, and the App that sent the read (if any). */
+type ReopenAt = { owner: string; name: string; number: number; status: IssueStatus; app?: string | undefined };
+
+/** Whether the actor that will send this reopen may choose an issue's status: the install's App (when the read went as
+ *  it and the repository isn't one whose writes go as the owner's sign-in), else the sign-in's triage access. */
+async function canChooseStatus(gh: GitHub, ctx: HostApi, at: ReopenAt): Promise<boolean> {
+  if (at.app !== undefined) {
+    const s = z.object({ github_human_repos: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["github_human_repos"] }));
+    const listed = Array.isArray(s.github_human_repos?.value) && s.github_human_repos.value.some((r) => typeof r === "string" && r.toLowerCase() === `${at.owner}/${at.name}`.toLowerCase());
+    if (!listed) return true;
+  }
+  const d = z.object({ repository: z.object({ issue: z.object({ viewerCanSetStatus: z.boolean() }).nullable() }).nullable() }).parse(await gh.graphql("issue_status", { owner: at.owner, name: at.name, number: at.number }));
+  return d.repository?.issue?.viewerCanSetStatus === true;
+}
+
+/** What a reopen PATCH may carry: `ignore` when no closed-category status needs replacing, `backlog` when the actor can
+ *  choose a status and must replace it, `absent` when the actor cannot choose one (an issue's author without triage
+ *  reopens without a status; GitHub sets the default open status). */
+export type Reopen = { body: typeof REOPEN | typeof REOPEN_STATUS; rule: "ignore" | "absent" | "backlog" };
+
+/** The reopen body for an issue. */
+export async function reopenFor(gh: GitHub, ctx: HostApi, at: ReopenAt): Promise<Reopen> {
+  const needs = at.status?.category != null && !OPEN_STATUS.has(at.status.category);
+  if (!needs) return { body: REOPEN, rule: "ignore" };
+  return (await canChooseStatus(gh, ctx, at)) ? { body: REOPEN_STATUS, rule: "backlog" } : { body: REOPEN, rule: "absent" };
+}
+
+/** Whether a stored reopen body can be sent now: a status only where the actor may choose one, and it is required where
+ *  a closed-category status must be replaced (a pre-fix status-less plan would replay the 422). */
+export function reopenMatches(stored: unknown, now: Reopen): boolean {
+  if (!isMap(stored) || stored.state !== REOPEN.state || stored.state_reason !== REOPEN.state_reason) return false;
+  if (stored.status !== undefined && stored.status !== REOPEN_STATUS.status) return false;
+  if (now.rule === "backlog") return stored.status === REOPEN_STATUS.status;
+  if (now.rule === "absent") return stored.status === undefined;
+  return true;
+}
 
 export type Ref = { owner: string; repo: string; number: number };
 

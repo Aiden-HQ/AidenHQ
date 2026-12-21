@@ -148,18 +148,22 @@ test("the plan opens the issue with the scrubbed title and body and the normalis
   expect(req?.body.body).toContain("\n\nproduct-bug:runner-rebase-asks");
 });
 
-test("a stored reopen plan resumes only when its body carries the current reopen status", async () => {
+test("a stored reopen plan resumes only when its body can be sent by the actor now", async () => {
   const body = "Report.\n\n<!-- Report-Mark: 0123456789abcdef0123456789abcdef -->\nOrigin: instance=aaaaaaaaaaaa agent=bbbbbbbbbbbb\n\nproduct-bug:boot-loop\n\nSent by assistant from [AidenHQ](https://aidenhq.ai)";
   const args = { fingerprint: "product-bug:boot-loop", body };
-  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
-  const gh = {
+  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const gh = (canSet: boolean) => ({
+    raw: async (path: string) => {
+      if (path === "/repos/upstream-org/product/issues/41") return { status: 200, headers: {}, body: JSON.stringify(issue) };
+      throw new Error(`unexpected read ${path}`);
+    },
     get: async (path: string) => {
-      if (path === "/repos/upstream-org/product/issues/41") return issue;
       if (path === "/repos/upstream-org/product/issues/41/comments") return [{ body, created_at: "2026-12-16T19:00:00Z" }];
       throw new Error(`unexpected read ${path}`);
     },
-  };
-  const c = { gh: gh as never, ctx: {} as never };
+    graphql: async () => ({ repository: { issue: { viewerCanSetStatus: canSet } } }),
+  });
+  const c = (canSet: boolean) => ({ gh: gh(canSet) as never, ctx: ctxOf({ terms: [] }).ctx });
   const plan = (reopen: unknown) => ({
     requests: [
       { method: "POST", path: "/repos/upstream-org/product/issues/41/comments", body: { body } },
@@ -167,9 +171,12 @@ test("a stored reopen plan resumes only when its body carries the current reopen
     ],
     report: { deduplicated: true, number: 41, state: "open", reopened: true, url: issue.html_url },
   });
-  // A pre-fix plan (no status) would replay the PATCH GitHub refused, so it is not offered for resume.
-  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c)).toBeUndefined();
-  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c)).toEqual({ state: "resume", from: 1 });
+  // An actor who can choose a status: a pre-fix status-less plan would replay the 422, so it is not offered for resume.
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c(true))).toBeUndefined();
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c(true))).toEqual({ state: "resume", from: 1 });
+  // An issue author without triage reopens without choosing a status; a status plan would be refused.
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c(false))).toEqual({ state: "resume", from: 1 });
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c(false))).toBeUndefined();
 });
 
 test("the answer says where the report went: a new issue, or an existing one it commented on (deduplicated, with its state), or comments_on", async () => {
@@ -186,13 +193,25 @@ test("the answer says where the report went: a new issue, or an existing one it 
   expect(hit.requests[0]?.path).toBe("/repos/upstream-org/product/issues/41/comments");
   expect(hit.report).toEqual({ deduplicated: true, number: 41, state: "closed", url: closed.html_url });
   // A completed closure is reopened after the comment, so the report reaches the work again.
-  const completed = await planned({ get: async () => ({ items: [{ ...closed, state_reason: "completed" }] }) });
+  const completedIssue = { ...closed, state_reason: "completed", status: { name: "Done", category: "completed" } };
+  const reopened = (canSet: boolean) => ({
+    get: async () => ({ items: [completedIssue] }),
+    raw: async () => ({ status: 200, headers: {}, body: JSON.stringify(completedIssue) }),
+    graphql: async (doc: string, vars: unknown) => {
+      expect([doc, vars]).toEqual(["issue_status", { owner: "upstream-org", name: "product", number: 41 }]);
+      return { repository: { issue: { viewerCanSetStatus: canSet } } };
+    },
+  });
+  const completed = await planned(reopened(true));
   expect(completed.requests.map((r) => [r.method, r.path])).toEqual([
     ["POST", "/repos/upstream-org/product/issues/41/comments"],
     ["PATCH", "/repos/upstream-org/product/issues/41"],
   ]);
   expect(completed.requests[1]?.body).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
   expect(completed.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
+  // An issue's author without triage reopens without choosing a status.
+  const author = await planned(reopened(false));
+  expect(author.requests[1]?.body).toEqual({ state: "open", state_reason: "reopened" });
   // A deliberate not_planned or duplicate closure (or one with no reason) is left closed: the comment alone.
   for (const state_reason of ["not_planned", "duplicate", null]) {
     const left = await planned({ get: async () => ({ items: [{ ...closed, state_reason }] }) });
