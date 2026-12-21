@@ -86,9 +86,9 @@ test("a run that lists its tools, has its self-read released and finishes passes
   await quiet(l, p.task);
 });
 
-// A run that never makes the proof's call fails as a skipped call, once.
+// A run that never makes the proof's call goes again once on a fresh thread, and fails as a skipped call when that one skips too.
 const skipped: { title: string; turns: ReturnType<typeof answer>[] }[] = [
-  { title: "a run that answers without the call fails as a skipped call, once: no second turn, no settle task, no owner alert", turns: [answer("ok")] },
+  { title: "a run that answers without the call, twice, fails as a skipped call: one retry, no settle task, no owner alert", turns: [answer("ok"), answer("ok")] },
   // `task_get` without its number reads this task, but the proof asks for the explicit argument.
   { title: "a self-read of another task is not the proof's call", turns: [answer("", { items: [call("c1", "core__task_get", {})] }), answer("ok")] },
 ];
@@ -98,13 +98,26 @@ for (const row of skipped) {
     l.replyAs(agent, ...row.turns.map((events) => ({ events })));
     const p = await proveOne(l);
     await l.settled(p.task);
-    expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call" });
+    expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true });
     expect(await status(l, p.task)).toBe("cancelled");
-    expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(1);
+    expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(2);
     expect((await incidents(l)).map((i) => i.cause)).toEqual([proofCause(route())]);
     await quiet(l, p.task);
   });
 }
+
+test("a run that skipped its call passes on its retry, which starts a fresh thread, and the verdict records the retry", async () => {
+  const { l, agent } = await world();
+  const n = await nextNumber(l);
+  l.replyAs(agent, { events: answer("ok") }, { events: answer("", { items: [call("c1", "core__task_get", { task: n })] }) }, { events: answer("ok") });
+  const p = await proveOne(l);
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called", retried: true });
+  expect(await status(l, p.task)).toBe("done");
+  expect((await l.q("select spec->>'fresh' as fresh from core.sandboxes where task_id = $1 order by created_at", [p.task])).map((r) => r.fresh)).toEqual(["true", "true"]);
+  expect((await incidents(l)).filter((i) => i.cause.startsWith("box:"))).toEqual([]);
+  await quiet(l, p.task);
+});
 
 // The verdict is read from the box's record, never the model's words: each row is a proof whose box the test ends by hand.
 type Ended = { exit?: string; why?: string | null; unreachable?: true; stop?: string; gen?: number; readGen?: number; catalog?: boolean; called?: boolean; open?: boolean; outcomes?: string[] };
@@ -129,23 +142,28 @@ for (const row of verdicts) {
     const n = await nextNumber(l);
     const p = await proveOne(l);
     const e = row.end;
-    const sbx = await until("the proof's box waits", async () => (await l.q("select id, wait from core.sandboxes where task_id = $1", [p.task]))[0]);
     const gen = e.gen ?? 1;
     const released = e.called === false ? [] : [{ tool: "core__task_get", args: { task: n }, gen: e.readGen ?? gen }];
-    await l.tx(async (t) => {
-      const spec = e.catalog === false ? {} : { toolCatalogGen: gen };
-      const ended = await t.tx.query(
-        "update core.sandboxes set state = 'exited', result = $2, run_state = $3, stop_reason = $4, gen = $5, spec = spec || $6::jsonb, ended_at = now() where id = $1 returning envelope::text as envelope",
-        [sbx.id, JSON.stringify({ exit: e.exit ?? "done", final: "ok", ...(e.why ? { why: e.why } : {}), ...(e.unreachable ? { unreachable: true } : {}), harnessSession: "t" }), JSON.stringify({ released }), e.stop ?? null, gen, JSON.stringify(spec)],
-      );
-      const envelope = String(ended.rows[0]?.envelope);
-      for (const [i, outcome] of (e.outcomes ?? []).entries())
-        await t.tx.query("insert into core.spend (workspace_id, effect_key, step, status, parent_id, outcome, at) values ($1, $2, 'call', 'settled', $3, $4, now() + $5 * interval '1 second')", [l.ws, `k${i}`, envelope, outcome, i]);
-      if (!e.open) await closeEnvelope(t.tx, { ws: t.ws, id: envelope });
-      await resumeWait(t, String(sbx.wait), { exited: true });
-    });
+    // A skipped call's retry ends as its first turn did; nothing else goes again.
+    const boxes = row.detail === "model_skipped_call" ? 2 : 1;
+    for (let box = 1; box <= boxes; box++) {
+      const sbx = await until("the proof's box waits", async () => (await l.q("select s.id, s.wait from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.state <> 'exited'", [p.task]))[0]);
+      await l.tx(async (t) => {
+        const spec = e.catalog === false ? {} : { toolCatalogGen: gen };
+        const ended = await t.tx.query(
+          "update core.sandboxes set state = 'exited', result = $2, run_state = $3, stop_reason = $4, gen = $5, spec = spec || $6::jsonb, ended_at = now() where id = $1 returning envelope::text as envelope",
+          [sbx.id, JSON.stringify({ exit: e.exit ?? "done", final: "ok", ...(e.why ? { why: e.why } : {}), ...(e.unreachable ? { unreachable: true } : {}), harnessSession: "t" }), JSON.stringify({ released }), e.stop ?? null, gen, JSON.stringify(spec)],
+        );
+        const envelope = String(ended.rows[0]?.envelope);
+        for (const [i, outcome] of (e.outcomes ?? []).entries())
+          await t.tx.query("insert into core.spend (workspace_id, effect_key, step, status, parent_id, outcome, at) values ($1, $2, 'call', 'settled', $3, $4, now() + $5 * interval '1 second')", [l.ws, `k${box}-${i}`, envelope, outcome, i]);
+        if (!e.open) await closeEnvelope(t.tx, { ws: t.ws, id: envelope });
+        await resumeWait(t, String(sbx.wait), { exited: true });
+      });
+    }
     await l.settled(p.task);
-    expect(await verdictOf(l, p.task)).toMatchObject({ verdict: row.verdict, detail: row.detail });
+    expect(await verdictOf(l, p.task)).toMatchObject({ verdict: row.verdict, detail: row.detail, retried: boxes === 2 });
+    expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(boxes);
   }, 30_000);
 }
 

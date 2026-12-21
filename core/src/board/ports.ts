@@ -75,7 +75,7 @@ export type BoxProofPort = {
   ask(): Promise<{ notConfigured: boolean; proofs: BoxProofRow[] }>;
   results(): Promise<BoxProofRow[]>;
 };
-export type BoxProofRow = { cause: string; task: string; number: number; verdict?: "pass" | "failed" | "inconclusive" | undefined; detail?: string | undefined };
+export type BoxProofRow = { cause: string; task: string; number: number; verdict?: "pass" | "failed" | "inconclusive" | undefined; detail?: string | undefined; retried?: boolean | undefined };
 type BoardPorts = { boxProof: BoxProofPort; skills: SkillsPort; today: TodayPort; taskLines: TaskLinesPort; flowChurn: FlowChurnPort; status: StatusPort; sources: SourcesPort; pages: PageKeysPort; search: SearchPorts; afterSetup: AfterSetupPort; modules: RegistryPort; models: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */

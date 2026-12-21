@@ -26,7 +26,7 @@ import { isOwner } from "../identity/index.ts";
 const noOwner = refuse("not_owner", "sign in as the owner");
 // A session route's caller: the gate proved the user.
 type Owned = { ws: WorkspaceId; user: UserId };
-const proofRow = (r: BoxProofRow) => ({ cause: r.cause, task: r.task, number: r.number, verdict: r.verdict ?? null, detail: r.detail ?? null });
+const proofRow = (r: BoxProofRow) => ({ cause: r.cause, task: r.task, number: r.number, verdict: r.verdict ?? null, detail: r.detail ?? null, retried: r.retried ?? false });
 const notFound = (what: string) => refuse("not_found", `no such ${what}`);
 
 /** A Costs read's window: the last `days` (30 by default), or a custom `from` to `to` (at most now). Never wider than spend is kept; the series is hourly up to a week. */

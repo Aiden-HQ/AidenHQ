@@ -953,7 +953,7 @@ const BoxProofQuery = z.strictObject({ release: z.string().min(1).max(200) });
 const BoxProofs = z.object({
   release: z.string(),
   notConfigured: z.boolean(),
-  routes: z.array(z.object({ cause: z.string(), task: z.string(), number: z.number(), verdict: z.enum(["pass", "failed", "inconclusive"]).nullable(), detail: z.string().nullable() })),
+  routes: z.array(z.object({ cause: z.string(), task: z.string(), number: z.number(), verdict: z.enum(["pass", "failed", "inconclusive"]).nullable(), detail: z.string().nullable(), retried: z.boolean() })),
 });
 
 const ModelCatalog = z.object({
