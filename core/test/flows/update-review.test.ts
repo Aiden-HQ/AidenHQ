@@ -210,6 +210,9 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
       "update rows set state = (null::\"MyEnum\")::text where id = 24;",
       "update rows set flag = cast(null as boolean) where id = 25;",
       "update rows set flag = cast(null as double precision) where id = 26;",
+      "update rows set state = null -- clear it",
+      "  where id = 27;",
+      "update rows set state = null /* clear it */ where id = 28;",
     ]),
     addedMigration("core/migrations/0005_cte.sql", [
       "with cleared as (",
@@ -270,6 +273,8 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
   expect(section).toContain("- update rows set state = (null::\"MyEnum\")::text where id = 24;");
   expect(section).toContain("- update rows set flag = cast(null as boolean) where id = 25;");
   expect(section).toContain("- update rows set flag = cast(null as double precision) where id = 26;");
+  expect(section).toContain("- update rows set state = null where id = 27;");
+  expect(section).toContain("- update rows set state = null where id = 28;");
   expect(section).toContain("core/migrations/0005_cte.sql");
   expect(section).toContain("- with cleared as ( update cte_rows set a = null returning id ) select count(*) from cleared;");
   expect(section).toContain("- with first as ( update cte_rows set a = 1 returning id ), second as ( update cte_rows set b = null returning id ) select count(*) from first, second;");
