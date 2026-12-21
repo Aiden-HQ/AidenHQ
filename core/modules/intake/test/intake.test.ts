@@ -104,7 +104,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
     logged("google_workspace", "label_added", { resource: "owner@example.com", id: "a:t9:label:5", object: "owner@example.com:t9", thread: "t9", data: { label: "Aiden" } }),
     logged("slack", "message", { resource: "C1", id: "C1:1765000000.000100", author: "U2", text: "deploy?" }),
   ];
-  const [m1, m2, m3, lab, sl] = events.map((e) => e.position) as [string, string, string, string, string];
+  const [, , , lab, sl] = events.map((e) => e.position) as [string, string, string, string, string];
   const first = await batch(h, events);
   // A crash before the checkpoint re-runs the batch: the same effects, and no second row.
   expect(await batch(h, events)).toEqual(first);
@@ -115,16 +115,9 @@ test("a batch settles in code: rows written once, effects bound to positions and
     { object: "google_workspace:owner@example.com:m3", action: "drop" },
     { object: "slack:C1:1765000000.000100", action: "judge" },
   ]);
-  // What waits for judgment and what is owed are the dispatcher's: each item's event only wakes it.
+  // What waits for judgment and what is owed are the dispatcher's: one wake for the batch, carried on its last inserted event.
   const due = { kind: "emit", event: "intake.due", body: {} };
-  expect(first).toEqual([
-    { position: m1, ...due },
-    // A message in a conversation with an open task posts no bare "someone wrote" on it: it is judged with that task named.
-    { position: m2, ...due },
-    { position: m3, ...due },
-    { position: lab, ...due },
-    { position: sl, ...due },
-  ]);
+  expect(first).toEqual([{ position: sl, ...due }]);
   // Each item to judge waits in the queue (the dispatcher the work pass ran claimed them for the agent).
   expect(await sql(h, "select id from intake.items where state = 'queued' order by id")).toEqual([{ id: "google_workspace:owner@example.com:m1" }, { id: "google_workspace:owner@example.com:m2" }, { id: "slack:C1:1765000000.000100" }]);
   // The label routes to the owner under the route's own filing key, from the event that labelled it.
@@ -831,4 +824,245 @@ test("a revision retires the original's queued inbox row so a page cut cannot di
   const wake = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
   await batch(h, [wake], "work");
   expect(await sql(h, "select id from intake.items where ev->>'id' = $1 order by id", [msg.body.id])).toEqual([{ id: `google_workspace:${msg.body.id}:rev:2026-12-06T10:05:00.000Z` }]);
+}, 60_000);
+
+test("a burst page settles set-based: one intake.due per batch, one marker read per work page and non-wake work events acked together", async () => {
+  h = await fresh();
+  const events = Array.from({ length: 50 }, (_, i) => mail(`burst${i}`, { thread: `burst-thread-${i}` }));
+  const last = events[events.length - 1];
+  if (!last) throw new Error("no events in the page");
+  // The 50-event page settles in one pass and wakes Intake once, carried on its last inserted event.
+  const first = await handle("batch", { events }, strictModuleApi(h, "intake", 5_000).ctx);
+  expect(first).toEqual([{ position: last.position, kind: "emit", event: "intake.due", body: {} }]);
+  expect(await sql(h, "select count(*)::int as n from intake.inbox")).toEqual([{ n: 50 }]);
+
+  // The work page settles all 50 inbox rows with one tasks.find for their conversations and one transaction for the chunk.
+  const db = moduleDb(h, "intake");
+  let txs = 0;
+  let markerReads = 0;
+  let markerCount = 0;
+  let ackInserts = 0;
+  const query: HostApi["db"]["query"] = (sql, params) => {
+    if (/insert into deliveries.*unnest/.test(sql)) ackInserts++;
+    return db.query(sql, params);
+  };
+  const ctx = {
+    call: { id: "burst-work", signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: {
+      query,
+      tx: (fn: Parameters<HostApi["db"]["tx"]>[0]) => {
+        txs++;
+        return db.tx((tx) =>
+          fn({
+            query: (sql, params) => {
+              if (/insert into deliveries.*unnest/.test(sql)) ackInserts++;
+              return tx.query(sql, params);
+            },
+          }),
+        );
+      },
+    },
+    host: async (fn: string, args: Record<string, unknown>) => {
+      if (fn === "points.read" || fn === "agents.directory") return [];
+      if (fn === "tasks.find" && Array.isArray(args.markers)) {
+        markerReads++;
+        markerCount = args.markers.length;
+        return { tasks: [] };
+      }
+      throw new Error(`unexpected host call ${fn}`);
+    },
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  const wake = { position: "990001", source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} };
+  const page = await handle("work", { events: [wake] }, ctx);
+  const enq = page.find((e) => e.kind === "enqueue");
+  if (!enq || enq.kind !== "enqueue") throw new Error("the page's judgment was not dispatched");
+  expect(enq).toMatchObject({ position: "990001", agent: "inbox-agent", routine: "intake.intake-work" });
+  expect([...(enq.of ?? [])].sort()).toEqual(events.map((e) => e.position).sort());
+  expect(page.find((e) => e.kind === "emit")).toEqual({ position: "990001", kind: "emit", event: "intake.due", body: {} });
+  expect(await sql(h, "select count(*)::int as n from intake.processed where action = 'judge'")).toEqual([{ n: 50 }]);
+  expect(await sql(h, "select count(*)::int as n from intake.inbox")).toEqual([{ n: 0 }]);
+  expect(markerReads).toBe(1);
+  expect(markerCount).toBe(50);
+  expect(txs).toBe(2);
+
+  // A work batch's fresh non-wake events are acknowledged in one statement, not one transaction each.
+  const others = Array.from({ length: 20 }, () => logged("intake", "intake.tick", {}, { actor: { kind: "system" } }));
+  const wake2 = { position: "990002", source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} };
+  await handle("work", { events: [wake2, ...others] }, ctx);
+  expect(ackInserts).toBe(1);
+  expect(await sql(h, "select count(*)::int as n from intake.deliveries where position = any($1::text[]) and effects = '[]'::jsonb", [others.map((e) => `work|${e.position}`)])).toEqual([{ n: 20 }]);
+}, 60_000);
+
+test("a multi-hundred-event backlog drains in bounded pages: one wake per batch page, never one per event", async () => {
+  h = await fresh();
+  const total = 250;
+  const queue = Array.from({ length: total }, (_, i) => mail(`backlog${i}`, { thread: `backlog-thread-${i}` }));
+  let wakes = 0;
+  let cycles = 0;
+  // Drive Intake the way the kernel's serial lane does: a page of 50 events, then the work pass its single wake asks for.
+  for (let i = 0; i < queue.length; i += 50) {
+    cycles++;
+    const out = await batch(h, queue.slice(i, i + 50), "batch", { work: false });
+    const due = out.filter((e) => e.kind === "emit" && e.event === "intake.due");
+    expect(due).toHaveLength(1);
+    wakes += due.length;
+    const wake = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
+    const worked = await batch(h, [wake], "work");
+    if (worked.some((e) => e.kind === "emit" && e.event === "intake.due")) {
+      const next = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
+      await batch(h, [next], "work");
+    }
+  }
+  expect(cycles).toBe(Math.ceil(total / 50));
+  expect(wakes).toBe(Math.ceil(total / 50));
+  expect(await sql(h, "select count(*)::int as n from intake.processed where action = 'judge'")).toEqual([{ n: total }]);
+  expect(await sql(h, "select count(*)::int as n from intake.inbox")).toEqual([{ n: 0 }]);
+}, 60_000);
+
+test("a work pass cut mid-page commits the rows it reached and leaves the rest unclaimed for the next pass", async () => {
+  h = await fresh();
+  await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, 'route:owner', null, 'test:route')", [JSON.stringify({ connection: "slack", author: ["U_ROUTE"] })]);
+  const rows = [
+    logged("slack", "message", { resource: "C1", id: "C1:1", thread: "1", author: "U1", text: "hi" }),
+    logged("slack", "message", { resource: "C1", id: "C1:2", thread: "2", author: "U2", text: "hi" }),
+    logged("slack", "message", { resource: "C9", id: "C9:3", author: "U_ROUTE", text: "route me" }),
+  ];
+  for (const e of rows) await sql(h, "insert into intake.inbox (position, handler, event) values ($1, 'batch', $2)", [e.position, JSON.stringify(e)]);
+  const db = moduleDb(h, "intake");
+  let cut = true;
+  const host = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "points.read" || fn === "agents.directory") return [];
+    if (fn === "tasks.find") {
+      if (cut && Array.isArray(args.markers) && args.markers.some((m) => String(m).startsWith("chat:"))) throw new PassCut("the page cut");
+      return { tasks: [] };
+    }
+    throw new Error(`unexpected host call ${fn}`);
+  };
+  const ctx = {
+    call: { id: "cut-page", signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db,
+    host,
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  const wake = (position: string) => ({ position, source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} });
+  const first = await handle("work", { events: [wake("992001")] }, ctx);
+  expect(first).toContainEqual({ position: "992001", kind: "emit", event: "intake.due", body: {} });
+  // Two rows settled and committed; the third stays in the inbox with its claim released.
+  expect(await sql(h, "select count(*)::int as n from intake.processed where action = 'judge'")).toEqual([{ n: 2 }]);
+  expect(await sql(h, "select position, claim, claim_until from intake.inbox")).toEqual([{ position: rows[2]?.position, claim: null, claim_until: null }]);
+  // The next pass, with room, settles the rest.
+  cut = false;
+  await handle("work", { events: [wake("992002")] }, ctx);
+  expect(await sql(h, "select count(*)::int as n from intake.processed")).toEqual([{ n: 3 }]);
+  expect(await sql(h, "select action from intake.processed where action = 'route'")).toEqual([{ action: "route" }]);
+  expect(await sql(h, "select 1 from intake.inbox")).toEqual([]);
+}, 60_000);
+
+test("a task carrying an extra conversation marker is found on every conversation it names", async () => {
+  h = await fresh();
+  // Intake's filing evidence names gmail:tA, while the task also carries source:gmail:tB (as an agent's own task can).
+  await coreTask(h, { markers: ["source:gmail:tA", "source:gmail:tB"], key: "intake:conv:tA", evidence: { conv: "gmail:tA" } });
+  const added = (thread: string, n: number) => logged("google_workspace", "label_added", { resource: "owner@example.com", id: `a:${thread}:label:${n}`, object: `owner@example.com:${thread}`, thread, data: { label: "Aiden" } });
+  await batch(h, [added("tA", 1), added("tB", 2)]);
+  // Both labels find the open task, so neither routes a second one.
+  expect(await sql(h, "select object, action from intake.processed order by object")).toEqual([
+    { object: "google_workspace:a:tA:label:1", action: "leave" },
+    { object: "google_workspace:a:tB:label:2", action: "leave" },
+  ]);
+  expect(await sql(h, "select 1 from intake.items where id like 'route:%'")).toEqual([]);
+}, 60_000);
+
+test("a task chunk commits the rows it resolved before a later task lookup cuts the pass", async () => {
+  h = await fresh();
+  const reply = (id: string, n: number) => ({
+    position: String(900001 + n),
+    source: "core",
+    kind: "task.owner_replied",
+    taskId: id,
+    actor: { kind: "user", user: h.ownerId },
+    body: { module: "intake", number: 40 + n, comment: "Done" },
+  });
+  const events = [reply("t-chunk-1", 0), reply("t-chunk-2", 1), reply("t-chunk-3", 2)];
+  for (const e of events) await sql(h, "insert into intake.inbox (position, handler, event) values ($1, 'on_task', $2)", [e.position, JSON.stringify(e)]);
+  let cut = true;
+  const host = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "points.read" || fn === "agents.directory") return [];
+    if (fn === "tasks.find") {
+      const id = String(args["task"] ?? "");
+      if (id === "t-chunk-3" && cut) throw new PassCut("the chunk cut");
+      const n = events.findIndex((e) => e.taskId === id);
+      if (n < 0) return { tasks: [] };
+      return { tasks: [{ task: id, number: 40 + n, title: "Reply to Dana", status: "open", created_at: T0, assignee: null, filings: [] }] };
+    }
+    throw new Error(`unexpected host call ${fn}`);
+  };
+  const ctx = {
+    call: { id: "task-chunk-cut", signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: moduleDb(h, "intake"),
+    host,
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  const wake = (position: string) => handle("work", { events: [{ position, source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} }] }, ctx);
+  const first = await wake("910001");
+  // The two rows resolved before the cut committed; the third stayed queued and the pass asked for the rest.
+  expect(first.filter((e) => e.kind === "enqueue").map((e) => e.of)).toEqual([["900001"], ["900002"]]);
+  expect(first).toContainEqual({ position: "910001", kind: "emit", event: "intake.due", body: {} });
+  expect(await sql(h, "select position, claim from intake.inbox")).toEqual([{ position: "900003", claim: null }]);
+  // With room the next pass settles the remaining row.
+  cut = false;
+  const second = await wake("910002");
+  expect(second.filter((e) => e.kind === "enqueue").map((e) => e.of)).toEqual([["900003"]]);
+  expect(await sql(h, "select 1 from intake.inbox")).toEqual([]);
+}, 60_000);
+
+test("the dispatcher reads filing keys in bounded groups and commits what it dispatched when a later lookup cuts", async () => {
+  h = await fresh();
+  const total = 25;
+  for (let i = 0; i < total; i++) {
+    const op = { op: "create", key: `intake:route:disp${i}`, position: String(950000 + i), owner: true, title: `Item ${i}`, body: "", markers: [], evidence: {} };
+    await sql(h, "insert into intake.items (id, conv, ev, state, outcome, filings, next_at) values ($1, $2, $3, 'decided', 'owner', $4, now())", [
+      `route:disp${i}`,
+      `gmail:disp${i}`,
+      JSON.stringify({ connection: "google_workspace", resource: "owner@example.com", id: `disp${i}`, kind: "message", thread: `disp${i}`, author: "dana@acme.com", at: T0 }),
+      JSON.stringify([op]),
+    ]);
+  }
+  let calls = 0;
+  let cut = true;
+  const host = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "points.read" || fn === "agents.directory") return [];
+    if (fn === "tasks.find") {
+      expect(Array.isArray(args["keys"])).toBe(true);
+      calls++;
+      if (calls === 2 && cut) throw new PassCut("the dispatcher lookup cut");
+      return { tasks: [] };
+    }
+    throw new Error(`unexpected host call ${fn}`);
+  };
+  const ctx = {
+    call: { id: "dispatch-cut", signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: moduleDb(h, "intake"),
+    host,
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  const wake = (position: string) => handle("work", { events: [{ position, source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} }] }, ctx);
+  const first = await wake("960001");
+  const dispatched = first.filter((e) => e.kind === "create_task");
+  expect(dispatched.length).toBeGreaterThan(0);
+  expect(dispatched.length).toBeLessThan(total);
+  expect(first).toContainEqual({ position: "960001", kind: "emit", event: "intake.due", body: {} });
+  expect(await sql(h, "select count(*)::int as n from intake.items where fails > 0")).toEqual([{ n: dispatched.length }]);
+  // The rest are still due and the next pass dispatches them.
+  cut = false;
+  await wake("960002");
+  expect(await sql(h, "select count(*)::int as n from intake.items where fails > 0")).toEqual([{ n: total }]);
 }, 60_000);

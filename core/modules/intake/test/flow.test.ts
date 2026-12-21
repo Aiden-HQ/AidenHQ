@@ -521,3 +521,29 @@ test("a triage note carries its message's staged file and omission reasons to th
   expect(comments).toContain("Here is the requested screenshot.");
   expect(comments).toContain("big.mov: over 10 MB, the most a task can hold");
 }, 120_000);
+
+test("a multi-hundred-event burst drains through batched pages: one intake.due per page, not one per event", async () => {
+  h = await intakeWorld();
+  const x = h;
+  // A leave rule for Drive files keeps the burst on delivery and Intake's own passes (no agent runs needed).
+  await rows(x, "insert into intake.rules (origin, match, action, source) values ('owner', $1, 'leave', 'test:drive-leave')", [JSON.stringify({ connection: "google_workspace", kind: ["drive_file"] })]);
+  const total = 250;
+  // The burst lands in one transaction, as a history backfill page does, so Intake's pages are full.
+  await x.tx(async (w) => {
+    for (let i = 0; i < total; i++) {
+      await append(w.tx, w.ws, { source: "google_workspace", sourceId: `google_workspace:owner@example.com:burst${i}`, kind: "drive_file", actor: sender("google_workspace", "dana@acme.com"), body: { connection: "google_workspace", resource: "owner@example.com", id: `owner@example.com:burst${i}`, thread: `burst-t${i}`, author: "dana@acme.com", text: "Q4 doc" } });
+    }
+  });
+  const pages = Math.ceil(total / 50);
+  const settled = async () => (await rows(x, "select count(*)::int as n from intake.processed where object like 'google_workspace:owner@example.com:burst%'"))[0]?.n === total;
+  // A bounded number of consumer passes drains the whole backlog.
+  let passes = 0;
+  for (; passes < pages * 2 + 2 && !(await settled()); passes++) await x.core.pass();
+  expect(await settled()).toBe(true);
+  expect(passes).toBeLessThan(pages * 2 + 2);
+  expect(await rows(x, "select count(*)::int as n from intake.inbox")).toEqual([{ n: 0 }]);
+  // One wake per batch page plus the dispatcher's continuation wake, never one per event.
+  const dues = Number((await x.q("select count(*)::int as n from events.log where workspace_id = $1 and source = 'intake' and kind = 'intake.due'", [x.ws]))[0]?.n);
+  expect(dues).toBeGreaterThan(0);
+  expect(dues).toBeLessThanOrEqual(pages * 2);
+}, 120_000);
