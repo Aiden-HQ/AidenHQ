@@ -200,10 +200,10 @@ export async function markRead(w: W, user: UserId, task: TaskId): Promise<{ ok: 
   return { ok: true };
 }
 
-const Ref = /^(task|decision):[0-9a-f-]{36}$/;
+const Ref = /^(task|decision|write):[0-9a-f-]{36}$/;
 // `until: null` wakes it again at once.
 export async function snooze(w: W, user: UserId, ref: string, until: Date | null): Promise<{ ok: true } | Refusal> {
-  if (!Ref.test(ref)) return refuse("bad_ref", "a snooze names task:<id> or decision:<id>");
+  if (!Ref.test(ref)) return refuse("bad_ref", "a snooze names task:<id>, decision:<id> or write:<id>");
   if (until && !(until.getTime() > w.now().getTime())) return refuse("bad_until", "a snooze ends in the future");
   if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
   if (!until) await w.tx.query("delete from core.snoozes where workspace_id = $1 and user_id = $2 and ref = $3", [w.ws, user, ref]);

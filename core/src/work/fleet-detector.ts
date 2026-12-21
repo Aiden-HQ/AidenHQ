@@ -202,11 +202,14 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
       scanState = page.length > WAITING_SCAN ? "cut" : "complete";
       const read = page.length > WAITING_SCAN ? page.slice(0, WAITING_SCAN) : page;
       for (const c of read) if (cutSince === null || c.available < cutSince) cutSince = c.available;
-      // Delivery's released-copy gate: only a hand-back the router marked `released` reaches module code.
-      const routes = await routesOf(tx, wsId, read.filter((c) => c.event.source.startsWith(RELEASE)).map((c) => c.event));
+      // Delivery's route gates: only a hand-back the router marked `released` reaches module code, and no withheld or
+      // same-ask duplicate event does.
+      const routes = await routesOf(tx, wsId, read.map((c) => c.event));
       for (const c of read) {
         const e = c.event;
-        if (e.source.startsWith(RELEASE) && routes.get(e.position) !== "released") continue;
+        const route = routes.get(e.position);
+        if (e.source.startsWith(RELEASE) && route !== "released") continue;
+        if (route === "withheld" || route === "duplicate") continue;
         const picked = moduleSelects(e, s.filter, s.module);
         if (picked === undefined) continue;
         if (!(await moduleOwnsEvent(tx, wsId, s.module, e))) continue;
@@ -633,17 +636,17 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
 
   // Events no reader acts on, one row per subject and outcome (count, the oldest, the newest words; newest occurrence first): a
   // poisoned event (three failures, the subscription moved past it, until Replay delivers it), a retention gap not resynced, a
-  // refused effect, and a source item the kernel refused (its events never reached the log). Failed work is never dropped: it parks
-  // and is reported once.
+  // refused effect, a source item the kernel refused (its events never reached the log), and the router's withheld events (one
+  // row per held connection, until a replay drains it). Failed work is never dropped: it parks and is reported once.
   const dead = (
     await tx.query(
       `select subject, reader, outcome, count, since, why from (
-         select d.subject, coalesce(s.module || '.' || s.handler, s.routine) as reader, d.outcome, count(*)::int as count, min(d.at) as since,
+         select d.subject, coalesce(s.module || '.' || s.handler, s.routine, case when s.owner_kind = 'router' then 'router' end) as reader, d.outcome, count(*)::int as count, min(d.at) as since,
                 max(d.at) as newest, left((array_agg(d.why order by d.at desc))[1], 300) as why
          from core.dispositions d left join core.subscriptions s on s.workspace_id = d.workspace_id and d.subject = 'subscription:' || s.id::text
          where d.workspace_id = $1 and d.resolved_at is null
-           and (d.outcome in ('poison', 'window_expired') or (d.outcome in ('refused', 'invalid_item', 'too_large') and d.at > $2))
-         group by 1, 2, 3
+           and (d.outcome in ('poison', 'window_expired', 'withheld') or (d.outcome in ('refused', 'invalid_item', 'too_large') and d.at > $2))
+         group by 1, 2, 3, case when d.outcome = 'withheld' then d.detail->>'queue' end
        ) x order by newest desc, since desc, subject, outcome, reader limit ${LIMIT + 1}`,
       [ws, before(DROPPED_MS)],
     )
