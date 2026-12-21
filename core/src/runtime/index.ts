@@ -881,7 +881,7 @@ export async function startCore(
         : {}),
     });
     const cports = { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()], tapDeps: (ws) => (writes ? { decide: writes.decide, covers: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)) } : undefined) }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) };
-    const consumer = startConsumer(store, work, { route: router.pass, ports: cports });
+    const consumer = startConsumer(store, work, { route: router.pass, replayRoute: router.replay, ports: cports });
     const health = cports.workspace ? startDeliveryHealth(store, work, { ws: cports.workspace, gate: consumerGate(host), delivery: consumer.delivery, ready: scheduler.booted }) : undefined;
     // Owner notices send like every other writer: only once the kernel is open.
     notices?.start();

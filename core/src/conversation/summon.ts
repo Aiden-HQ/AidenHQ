@@ -1,18 +1,20 @@
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, read, type Logged } from "../events/index.ts";
-import { Actor, AgentId, TaskId, WorkspaceId, type Principal, type Provenance, OPEN_TASK } from "../kinds/index.ts";
+import { Actor, AgentId, TaskId, WorkspaceId, errText, log, refuse, type Principal, type Provenance, type Refusal, OPEN_TASK } from "../kinds/index.ts";
 import { admitClaim, admitLine, askKeyOf, freshAsk, isOutsiderMessage, policyFor, recordAsk, type AdmitDecision, type ClaimRef } from "../policy/index.ts";
 import type { LoadedSource, SourceCalls, Summon } from "../sources/index.ts";
 import { workspaces, type Store, type Tx, lockSummon } from "../store/index.ts";
-import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
+import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, originalsOf, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { matchSummons, ownerAddressed, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import { backoff } from "@aidenhq/core-sdk";
 
 // The router: one system subscription per workspace that reads the log in position order and, in one transaction per
 // batch, applies each event's route (claims, holds, dispositions), writes `core.event_routes` and advances its position.
-// Every other subscription reads only up to its position, so a held event is never delivered first.
+// Every other subscription reads only up to its position, so a held event is never delivered first. An event the router keeps
+// failing on is withheld, and holds its connection's queue until a replay drains it ([R:core.routed-before-delivered]: a withheld
+// event reaches no one; its replay copy is routed and delivered instead).
 
 type RouterDeps = WorkDeps & {
   store: Store;
@@ -213,7 +215,7 @@ async function eventDisposition(tx: Tx, ws: WorkspaceId, e: Logged, outcome: str
   ]);
 }
 
-const setRoute = (tx: Tx, ws: WorkspaceId, position: bigint, r: "held" | "pending" | "released", task?: string) =>
+const setRoute = (tx: Tx, ws: WorkspaceId, position: bigint, r: "held" | "pending" | "released" | "withheld" | "duplicate", task?: string) =>
   tx.query("insert into core.event_routes (workspace_id, position, route, task_id) values ($1, $2, $3, $4) on conflict (workspace_id, position) do update set route = excluded.route, task_id = excluded.task_id", [ws, position.toString(), r, task ?? null]);
 
 // Whether an owner's line in a conversation that came in without an entry point addresses this agent: by its name, or by the
@@ -249,7 +251,8 @@ const connectionChanged = (e: Pick<Logged, "kind" | "source" | "actor">): boolea
 // Whether routeOne does nothing with this event: no route row, no disposition, no side effect. The router's bulk skip
 // reads the same classifier, so the fast path cannot drift from what routing does.
 const noRouting = (attests: (connection: string) => boolean, e: Logged): boolean => {
-  if (releaseCopy(e) || connectionChanged(e)) return false;
+  // A replay's copy always takes the single path, which resolves its original and drains its queue.
+  if (releaseCopy(e) || connectionChanged(e) || REPLAY_COPY.test(e.sourceId)) return false;
   if (e.actor.kind !== "connector" || e.source === "core") return true;
   // A connector's non-message event reaches only the deliver branch: it writes nothing unless it strips unattested owner
   // fields (a disposition) or holds a message an attested address already took.
@@ -358,7 +361,8 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     const a = await recordAsk(tx, ws, { key, position: e.position, principal: principalOfSubject(subject), conversation: own, message: f.id, at: e.at });
     // A revision or day-0 history names its message's ask (recorded here if it came first); only a fresh copy is another door's.
     if (!a.first && freshAsk(f) && (await freshFirst(tx, ws, a.id, { position: e.position, principal: principalOfSubject(subject), conversation: own, message: f.id }))) {
-      await setRoute(tx, ws, e.position, "held");
+      // No reader takes it: a module that reads both doors would otherwise act on the ask twice.
+      await setRoute(tx, ws, e.position, "duplicate");
       await eventDisposition(tx, ws, e, "held", "held: same ask (this message already came in by another door)", { ask: a.id });
       return;
     }
@@ -581,92 +585,269 @@ const claimConversation = (f: Fields, ns: string, connection: string, entry: str
   return under ? under.conversation : conversationKey(connection, ns, resource, f.thread, entry);
 };
 
+// How many times the router tries one event before it withholds it. In memory: a restart costs at most this many more tries.
+const ROUTE_TRIES = 3;
+// A replay's copy names its original and the copy's ordinal: `<original source id>#r<position>.<n>`.
+const REPLAY_COPY = /#r\d+\.\d+$/;
+// A failure that says nothing about the event (a serialization failure or deadlock, a lost connection, a shutdown) is
+// retried without counting.
+const transient = (err: unknown): boolean => {
+  const c = z.object({ code: z.string() }).safeParse(err);
+  return c.success && /^(40|08|57P)/.test(c.data.code);
+};
+// The connection whose queue a withheld event holds: a connector's own, a release copy's, or a connection change's body
+// names. Any other event holds nothing but itself.
+const queueOf = (e: Logged): string | null => {
+  if (releaseCopy(e)) return e.source.slice(RELEASE.length);
+  if (connectionChanged(e)) return z.object({ connection: z.string() }).safeParse(e.body).data?.connection ?? null;
+  return e.actor.kind === "connector" && e.source !== "core" ? e.actor.connection : null;
+};
+// What a withheld event's replay copies: the event as logged, and for a release copy the sender and time readers take it as
+// (its original message's) and the release row its copy gets.
+const Snapshot = z.object({
+  source: z.string(),
+  sourceId: z.string(),
+  kind: z.string(),
+  actor: Actor,
+  taskId: TaskId.nullable(),
+  body: z.unknown(),
+  sender: z.object({ actor: Actor, at: z.coerce.date() }).optional(),
+  release: z.object({ claim: z.uuid(), original: z.coerce.bigint() }).optional(),
+});
+async function snapshotOf(tx: Tx, ws: WorkspaceId, e: Logged): Promise<Record<string, unknown>> {
+  const event = { source: e.source, sourceId: e.sourceId, kind: e.kind, actor: e.actor, taskId: e.taskId, body: e.body };
+  if (!releaseCopy(e)) return event;
+  const sender = (await originalsOf(tx, ws, [e])).get(e.position) ?? { actor: e.actor, at: e.at };
+  const rel = await tx.query("select claim_id, original_position from core.summon_releases where workspace_id = $1 and copy_position = $2", [ws, e.position.toString()]);
+  const release = rel.rows[0] ? { claim: z.uuid().parse(rel.rows[0].claim_id), original: String(rel.rows[0].original_position) } : undefined;
+  return { ...event, sender: { actor: sender.actor, at: sender.at.toISOString() }, ...(release ? { release } : {}) };
+}
+const routerSubject = (id: string) => `subscription:${id}`;
+const ReplayLink = z.object({ original_position: z.coerce.bigint(), queue: z.string().nullable() });
+const replayLink = async (tx: Tx, ws: WorkspaceId, position: bigint) =>
+  ReplayLink.optional().parse((await tx.query("select original_position, queue from core.event_replays where workspace_id = $1 and copy_position = $2", [ws, position.toString()])).rows[0]);
+const queueHeld = async (tx: Tx, ws: WorkspaceId, queue: string) =>
+  ((await tx.query("select 1 from core.dispositions where workspace_id = $1 and outcome = 'withheld' and resolved_at is null and detail->>'queue' = $2 limit 1", [ws, queue])).rowCount ?? 0) > 0;
+
+// Withholds one event: no reader takes it. An original stays open in its queue (holding the connection) with the snapshot its
+// replay copies; a replay copy that failed again is resolved at once, so its original stays the queue's head.
+async function withhold(tx: Tx, ws: WorkspaceId, router: string, e: Logged, why: string, copyOf?: bigint): Promise<void> {
+  const queue = copyOf === undefined ? queueOf(e) : ((await replayLink(tx, ws, e.position))?.queue ?? null);
+  await setRoute(tx, ws, e.position, "withheld");
+  const detail = copyOf === undefined ? { queue, event: await snapshotOf(tx, ws, e) } : { queue, copy_of: copyOf.toString() };
+  await tx.query(
+    "insert into core.dispositions (workspace_id, subject_kind, subject, position, source_id, outcome, why, detail, resolved_at) values ($1, 'subscription', $2, $3, $4, 'withheld', $5, $6, $7)",
+    [ws, routerSubject(router), e.position.toString(), e.sourceId, why.slice(0, 300), JSON.stringify(detail), copyOf === undefined ? null : new Date()],
+  );
+}
+
+// Appends a copy of a queue's oldest open withheld event (with `original`, that one event: a withheld event that holds no
+// queue), linked to it in `core.event_replays`. False when nothing is open.
+async function copyHead(tx: Tx, ws: WorkspaceId, router: string, queue: string | null, original?: bigint): Promise<boolean> {
+  const { rows } = await tx.query(
+    `select position, detail->'event' as event from core.dispositions
+     where workspace_id = $1 and subject = $2 and outcome = 'withheld' and resolved_at is null and detail ? 'event'
+       and ${queue === null ? "detail->>'queue' is null and position = $3" : "detail->>'queue' = $3"}
+     order by position limit 1`,
+    [ws, routerSubject(router), queue ?? original?.toString() ?? null],
+  );
+  const row = rows[0];
+  if (!row) return false;
+  const at = z.coerce.bigint().parse(row.position);
+  const snap = Snapshot.parse(row.event);
+  const n = z.number().parse((await tx.query("select count(*)::int as n from core.event_replays where workspace_id = $1 and original_position = $2", [ws, at.toString()])).rows[0]?.n) + 1;
+  // A release copy's copy is its original message's sender at its time, so readers see the real sender even once that message is pruned.
+  const sender = releaseCopy(snap) ? snap.sender : undefined;
+  const r = await append(tx, ws, {
+    source: snap.source,
+    sourceId: `${snap.sourceId}#r${at}.${n}`,
+    kind: snap.kind,
+    actor: sender?.actor ?? snap.actor,
+    ...(snap.taskId ? { taskId: snap.taskId } : {}),
+    body: snap.body,
+    ...(sender ? { at: sender.at } : {}),
+  });
+  if (!("position" in r)) throw new Error(`the replay copy of event ${at} was already logged`);
+  await tx.query("insert into core.event_replays (workspace_id, original_position, copy_position, queue) values ($1, $2, $3, $4)", [ws, at.toString(), r.position.toString(), queue]);
+  // Rule 0 marks the copy released only through the host's release row; it names the owner's real message, never the withheld copy.
+  if (sender && snap.release) await tx.query("insert into core.summon_releases (workspace_id, claim_id, original_position, copy_position) values ($1, $2, $3, $4)", [ws, snap.release.claim, snap.release.original.toString(), r.position.toString()]);
+  return true;
+}
+
+// Routes the next routable event: a copy is routed and resolves its original, then copies the queue's next row (one copy in
+// flight per queue, in original order); an event whose connection is held joins that queue without being routed.
+async function routeNext(d: RouterDeps, w: W, router: string, e: Logged): Promise<void> {
+  const { tx, ws } = w;
+  // Only an event named as a copy can be one: every other event skips the lookup.
+  const link = REPLAY_COPY.test(e.sourceId) ? await replayLink(tx, ws, e.position) : undefined;
+  if (!link) {
+    const queue = queueOf(e);
+    if (queue !== null && (await queueHeld(tx, ws, queue))) {
+      await withhold(tx, ws, router, e, `withheld (${queue}): the connection is held behind an event the router could not route; a replay delivers its events in order`);
+      return;
+    }
+  }
+  await routeOne(d, w, e);
+  if (!link) return;
+  const original = link.original_position.toString();
+  await tx.query("update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and outcome = 'withheld' and position = $3 and resolved_at is null", [ws, routerSubject(router), original]);
+  await tx.query(
+    "insert into core.dispositions (workspace_id, subject_kind, subject, position, outcome, why, detail, resolved_at) values ($1, 'subscription', $2, $3, 'replayed', $4, $5, now())",
+    [ws, routerSubject(router), original, `replayed: its copy at ${e.position} was routed`, JSON.stringify({ copy: e.position.toString(), queue: link.queue, resolved: true })],
+  );
+  if (link.queue !== null) await copyHead(tx, ws, router, link.queue);
+}
+
+const advanceRouter = (tx: Tx, ws: WorkspaceId, after: bigint, to: bigint, now: Date) =>
+  tx.query(
+    `with up as (
+       update core.subscriptions set position = $2
+       where workspace_id = $1 and owner_kind = 'router' and position = $3
+       returning position
+     )
+     insert into core.event_reach (workspace_id, after_position, through_position, reached_at)
+     select $1, $3, up.position, $4 from up
+     on conflict (workspace_id, through_position) do nothing`,
+    [ws, to.toString(), after.toString(), now],
+  );
+
 export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?: number; budgetMs?: number } = {}) {
   const maxEvents = o.maxEvents ?? ROUTE_PASS_EVENTS;
   const budgetMs = o.budgetMs ?? ROUTE_PASS_MS;
-  const passWs = async (ws: WorkspaceId, skipLimit: number): Promise<{ skipped: number; routed: number }> =>
-    d.store.tx(async (tx) => {
-      const locked = await tx.query("select position from core.subscriptions where workspace_id = $1 and owner_kind = 'router' for update skip locked", [ws]);
-      if (!locked.rowCount) return { skipped: 0, routed: 0 };
-      const after = z.coerce.bigint().parse(locked.rows[0]?.position);
-      // The router routes what retention left: a gap is behind every reader too, and each reader records its own.
-      // Peek first: an event that needs routing is read alone, because a comment takes its task's lock before the event
-      // head's, so a transaction that already holds the head (from an earlier event's comment) must not go on to lock
-      // another event's task. A run routeOne does nothing with is then read in one bounded batch and the checkpoint
-      // advances over the whole prefix in bulk.
-      const peek = await read(tx, ws, after, { limit: 1 });
-      const first = peek.rows[0];
-      const w: W = { ...d, tx, ws };
-      let skipped = 0;
-      let routed = 0;
-      let to: bigint | undefined;
-      if (first && !noRouting(d.attests, first)) {
-        await routeOne(d, w, first);
-        routed = 1;
-        to = first.position;
-      } else if (first) {
-        skipped = 1;
-        to = first.position;
-        let cursor = first.position;
-        // Grow the lookahead from a small page so a short run does not materialize the rest of the batch. Each page is
-        // bounded by payload bytes too, and a byte-limited page keeps the next read at the same small size.
-        let page = ROUTE_SKIP_LOOKAHEAD;
-        while (skipped < skipLimit) {
-          const limit = Math.min(skipLimit - skipped, page);
-          const bulk = await readSkipPage(tx, ws, cursor, limit);
-          if (bulk.rows.length === 0) break;
-          let complete = true;
-          for (const event of bulk.rows) {
-            if (!noRouting(d.attests, event)) {
-              complete = false;
-              break;
+  // Counted failures per `ws:position`.
+  const tries = new Map<string, number>();
+  const passWs = async (ws: WorkspaceId, skipLimit: number): Promise<{ skipped: number; routed: number }> => {
+    // The event this pass routes one by one, and the checkpoint it read: what a failure counts against.
+    const trying: { e?: Logged; after?: bigint } = {};
+    try {
+      const out = await d.store.tx(async (tx) => {
+        const locked = await tx.query("select id, position from core.subscriptions where workspace_id = $1 and owner_kind = 'router' for update skip locked", [ws]);
+        if (!locked.rowCount) return { skipped: 0, routed: 0 };
+        const router = z.string().parse(locked.rows[0]?.id);
+        const after = z.coerce.bigint().parse(locked.rows[0]?.position);
+        // The router routes what retention left: a gap is behind every reader too, and each reader records its own.
+        // Peek first: an event that needs routing is read alone, because a comment takes its task's lock before the event
+        // head's, so a transaction that already holds the head (from an earlier event's comment) must not go on to lock
+        // another event's task. A run routeOne does nothing with is then read in one bounded batch and the checkpoint
+        // advances over the whole prefix in bulk.
+        const peek = await read(tx, ws, after, { limit: 1 });
+        const first = peek.rows[0];
+        const w: W = { ...d, tx, ws };
+        let skipped = 0;
+        let routed = 0;
+        let to: bigint | undefined;
+        if (first && !noRouting(d.attests, first)) {
+          trying.e = first;
+          trying.after = after;
+          await routeNext(d, w, router, first);
+          routed = 1;
+          to = first.position;
+        } else if (first) {
+          skipped = 1;
+          to = first.position;
+          let cursor = first.position;
+          // Grow the lookahead from a small page so a short run does not materialize the rest of the batch. Each page is
+          // bounded by payload bytes too, and a byte-limited page keeps the next read at the same small size.
+          let page = ROUTE_SKIP_LOOKAHEAD;
+          while (skipped < skipLimit) {
+            const limit = Math.min(skipLimit - skipped, page);
+            const bulk = await readSkipPage(tx, ws, cursor, limit);
+            if (bulk.rows.length === 0) break;
+            let complete = true;
+            for (const event of bulk.rows) {
+              if (!noRouting(d.attests, event)) {
+                complete = false;
+                break;
+              }
+              skipped++;
+              to = event.position;
+              cursor = event.position;
             }
-            skipped++;
-            to = event.position;
-            cursor = event.position;
+            if (!complete || skipped >= skipLimit) break;
+            if (bulk.byteLimited) page = Math.max(1, bulk.rows.length);
+            else if (bulk.rows.length < limit) break;
+            else page *= 4;
           }
-          if (!complete || skipped >= skipLimit) break;
-          if (bulk.byteLimited) page = Math.max(1, bulk.rows.length);
-          else if (bulk.rows.length < limit) break;
-          else page *= 4;
         }
+        // A backlog retention removed whole still moves the router to the watermark, so readers see their gap.
+        if (to === undefined && peek.prunedThrough > after) to = peek.prunedThrough;
+        if (to !== undefined && to > after) await advanceRouter(tx, ws, after, to, d.now());
+        return { skipped, routed };
+      });
+      if (trying.e) tries.delete(`${ws}:${trying.e.position}`);
+      return out;
+    } catch (err) {
+      const e = trying.e;
+      const after = trying.after;
+      if (!e || after === undefined || transient(err)) throw err;
+      const key = `${ws}:${e.position}`;
+      const n = (tries.get(key) ?? 0) + 1;
+      if (n < ROUTE_TRIES) {
+        tries.set(key, n);
+        throw err;
       }
-      // A backlog retention removed whole still moves the router to the watermark, so readers see their gap.
-      if (to === undefined && peek.prunedThrough > after) to = peek.prunedThrough;
-      if (to !== undefined && to > after)
-        await tx.query(
-          `with up as (
-             update core.subscriptions set position = $2
-             where workspace_id = $1 and owner_kind = 'router' and position = $3
-             returning position
-           )
-           insert into core.event_reach (workspace_id, after_position, through_position, reached_at)
-           select $1, $3, up.position, $4 from up
-           on conflict (workspace_id, through_position) do nothing`,
-          [ws, to.toString(), after.toString(), d.now()],
-        );
-      return { skipped, routed };
-    });
+      tries.delete(key);
+      // Set aside, so routing and delivery go on: the event and every later one of its connection wait for a replay.
+      const moved = await d.store.tx(async (tx) => {
+        const locked = await tx.query("select id, position from core.subscriptions where workspace_id = $1 and owner_kind = 'router' for update", [ws]);
+        if (!locked.rowCount || z.coerce.bigint().parse(locked.rows[0]?.position) !== after) return false;
+        const link = await replayLink(tx, ws, e.position);
+        await withhold(tx, ws, z.string().parse(locked.rows[0]?.id), e, `withheld (${link?.queue ?? queueOf(e) ?? "no connection"}): routing failed ${n} times: ${errText(err)}`, link?.original_position);
+        await advanceRouter(tx, ws, after, e.position, d.now());
+        return true;
+      });
+      log("error", "consumer", `event ${e.position} failed routing ${n} times${moved ? " and is withheld; its connection waits for a replay" : ""}`, err);
+      return { skipped: 0, routed: moved ? 1 : 0 };
+    }
+  };
   const pass = async () => {
     const deadline = performance.now() + budgetMs;
     for (const ws of await workspaces(d.store)) {
-      // The router is at the log's head: one plain read ends the workspace's pass, with no transaction (a hint only: a pass that
-      // goes on takes the router's lock and reads again).
-      if ((await d.store.pool.query("select 1 from core.subscriptions s join events.heads h on h.workspace_id = s.workspace_id where s.workspace_id = $1 and s.owner_kind = 'router' and s.position >= h.position", [ws])).rowCount) continue;
-      await d.store.pool.query("insert into core.subscriptions (workspace_id, owner_kind) values ($1, 'router') on conflict (workspace_id) where owner_kind = 'router' do nothing", [ws]);
-      let routed = 0;
-      let skipped = 0;
-      // At least one transaction always runs: setup must not use the whole budget and leave a pending event untouched.
-      for (;;) {
-        if (routed + skipped > 0 && (routed >= maxEvents || skipped >= ROUTE_PASS_SKIPPED || performance.now() >= deadline)) return;
-        const n = await passWs(ws, Math.min(ROUTE_SKIP_BATCH, ROUTE_PASS_SKIPPED - skipped));
-        if (n.skipped + n.routed === 0) break;
-        routed += n.routed;
-        skipped += n.skipped;
+      // One workspace's failure is logged and the others are routed.
+      try {
+        // The router is at the log's head: one plain read ends the workspace's pass, with no transaction (a hint only: a pass that
+        // goes on takes the router's lock and reads again).
+        if ((await d.store.pool.query("select 1 from core.subscriptions s join events.heads h on h.workspace_id = s.workspace_id where s.workspace_id = $1 and s.owner_kind = 'router' and s.position >= h.position", [ws])).rowCount) continue;
+        await d.store.pool.query("insert into core.subscriptions (workspace_id, owner_kind) values ($1, 'router') on conflict (workspace_id) where owner_kind = 'router' do nothing", [ws]);
+        let routed = 0;
+        let skipped = 0;
+        // At least one transaction always runs: setup must not use the whole budget and leave a pending event untouched.
+        for (;;) {
+          if (routed + skipped > 0 && (routed >= maxEvents || skipped >= ROUTE_PASS_SKIPPED || performance.now() >= deadline)) return;
+          const n = await passWs(ws, Math.min(ROUTE_SKIP_BATCH, ROUTE_PASS_SKIPPED - skipped));
+          if (n.skipped + n.routed === 0) break;
+          routed += n.routed;
+          skipped += n.skipped;
+        }
+      } catch (err) {
+        log("error", "consumer", `routing workspace ${ws} failed`, err);
       }
     }
   };
-  return { pass };
+  // Replay of a withheld event (the Board's Replay on the router's subscription, or the Fleet Steward's op): drains its queue.
+  // Under the router's row lock, the queue's oldest open event is copied when no copy of the queue is unrouted yet; otherwise
+  // nothing happens, so a second request, concurrent or later, is harmless. Each routed copy copies the next.
+  const replay = (ws: WorkspaceId, at: bigint, by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>): Promise<void | Refusal> =>
+    d.store.tx(async (tx) => {
+      const locked = await tx.query("select id, position from core.subscriptions where workspace_id = $1 and owner_kind = 'router' for update", [ws]);
+      if (!locked.rowCount) return refuse("unknown_subscription", "no router in this workspace");
+      const router = z.string().parse(locked.rows[0]?.id);
+      const position = z.coerce.bigint().parse(locked.rows[0]?.position);
+      const held = await tx.query("select detail->>'queue' as queue, detail->>'copy_of' as copy_of from core.dispositions where workspace_id = $1 and subject = $2 and outcome = 'withheld' and position = $3 limit 1", [ws, routerSubject(router), at.toString()]);
+      const row = z.object({ queue: z.string().nullable(), copy_of: z.coerce.bigint().nullable() }).optional().parse(held.rows[0]);
+      if (!row) return refuse("not_withheld", "the router withheld no event at that position");
+      const gone = await still?.(tx);
+      if (gone) return gone;
+      const original = row.copy_of ?? at;
+      const flight = row.queue === null
+        ? await tx.query("select 1 from core.event_replays where workspace_id = $1 and original_position = $2 and copy_position > $3 limit 1", [ws, original.toString(), position.toString()])
+        : await tx.query("select 1 from core.event_replays where workspace_id = $1 and queue = $2 and copy_position > $3 limit 1", [ws, row.queue, position.toString()]);
+      if (flight.rowCount) return undefined;
+      if (!(await copyHead(tx, ws, router, row.queue, original))) return refuse("settled", "the withheld event was already replayed");
+      log("info", "consumer", `replay by ${by.kind} drains ${row.queue ?? `event ${original}`}`);
+      return undefined;
+    });
+  return { pass, replay };
 }
 
 const ClaimRow = z.object({

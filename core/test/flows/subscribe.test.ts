@@ -2864,3 +2864,75 @@ test("a closing consumer kicks no lane from its running pass and admits no repla
     expect(replayed).toMatchObject({ code: "unavailable" });
     expect(delivered.flat()).toHaveLength(5);
   }));
+
+// A quiet consumer pass costs the same whatever the number of caught-up readers: two module listings and one agent listing,
+// with no lock or ceiling read for a subscription that has nothing routed past it.
+async function quiet(h: Held, n: number) {
+  const agent = await h.w.agent("reader");
+  for (let i = 0; i < n; i++) {
+    const task = await h.w.task(agent, { title: `standing ${i}` });
+    await h.w.q("insert into core.subscriptions (workspace_id, agent_id, task_id) values ($1, $2, $3)", [h.w.ws, agent, task]);
+  }
+  for (let i = 0; i < n; i++) await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, `mod${i}`, [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+  const head = String((await h.w.q("select position from events.heads"))[0]?.position);
+  await h.w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', $2)", [h.w.ws, head]);
+  await h.w.q("update core.subscriptions set position = $1 where owner_kind <> 'router'", [head]);
+  return agent;
+}
+const quietConsumer = (h: Held, handle: Handle = async () => []) =>
+  startConsumer(h.w.core.store, h.w.core.work, { backstopMs: 60_000, ports: { workspace: h.w.ws, subscribers: { handle: async (_m, hd, events) => handle(events, hd) }, callsOf: () => ({ tools: {} }) } });
+
+for (const n of [3, 30])
+  test(`an idle consumer pass issues three commands with ${n} caught-up agent subscriptions and module groups`, () =>
+    held(async (h) => {
+      await quiet(h, n);
+      const consumer = quietConsumer(h);
+      try {
+        await consumer.pass();
+        const store = h.w.core.store;
+        const queries = spyOn(store.pool, "query");
+        const txs = spyOn(store, "tx");
+        try {
+          await consumer.pass();
+          expect(queries.mock.calls.length).toBe(3);
+          expect(txs.mock.calls.length).toBe(0);
+        } finally {
+          queries.mockRestore();
+          txs.mockRestore();
+        }
+      } finally {
+        await consumer.close();
+      }
+    }));
+
+test("an event whose notification was missed is delivered on the backstop pass, and only the lagging subscription is locked", () =>
+  held(async (h) => {
+    const agent = await quiet(h, 5);
+    const store = h.w.core.store;
+    // Nothing is ever notified: only the backstop pass runs.
+    const listen = spyOn(store, "listen").mockImplementation(async () => ({ close: async () => undefined }));
+    const router = h.router();
+    const consumer = startConsumer(store, h.w.core.work, { backstopMs: 200, route: router.pass });
+    const locks: string[] = [];
+    const tx = store.tx.bind(store);
+    const txs = spyOn(store, "tx").mockImplementation((async (fn: (t: Tx) => Promise<unknown>) =>
+      tx(async (t) => {
+        const query = t.query.bind(t);
+        Object.defineProperty(t, "query", { configurable: true, writable: true, value: async (...a: Parameters<typeof query>) => (String(a[0]).includes("for update of s") && locks.push(String(a[1]?.[1])), query(...a)) });
+        return fn(t);
+      })) as never);
+    try {
+      // One subscription falls behind: a new message for it, which the router routes on the backstop pass.
+      const lagging = z.string().parse((await h.w.q("select id from core.subscriptions where agent_id = $1 order by id limit 1", [agent]))[0]?.id);
+      await h.w.q("update core.subscriptions set sources = $2 where id = $1", [lagging, [CONN]]);
+      await h.w.tx((x) => append(x.tx, x.ws, message({ id: "missed", text: "hello", resource: "dm" })));
+      // Every other reader has already passed it.
+      await h.w.q("update core.subscriptions set position = (select position from events.heads) where owner_kind <> 'router' and id <> $1", [lagging]);
+      await until("the backstop pass delivers it", async () => (await h.w.q("select 1 from core.inputs where key like 'event:%'")).length === 1);
+      expect([...new Set(locks)]).toEqual([lagging]);
+    } finally {
+      txs.mockRestore();
+      listen.mockRestore();
+      await consumer.close();
+    }
+  }));

@@ -172,8 +172,9 @@ export async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise
 }
 
 // A released copy reaches a reader as its original's sender, with the authority that sender has.
-// It carries the original's time too: the message arrived then, not when its summons was released.
-async function originalsOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, { actor: Actor; at: Date }>> {
+// It carries the original's time too: the message arrived then, not when its summons was released. A copy whose original
+// retention pruned reads as its own actor and time (a replayed copy is appended as its original's sender, at its time).
+export async function originalsOf(tx: Pick<Tx, "query">, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, { actor: Actor; at: Date }>> {
   const copies = rows.filter((e) => e.source.startsWith(RELEASE));
   if (!copies.length) return new Map();
   const { rows: r } = await tx.query(
@@ -181,8 +182,14 @@ async function originalsOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map
      where r.workspace_id = $1 and r.copy_position = any($2::bigint[])`,
     [ws, copies.map((e) => e.position.toString())],
   );
-  return new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), { actor: Actor.parse(x.actor), at: z.date().parse(x.at) }]));
+  const found = new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), { actor: Actor.parse(x.actor), at: z.date().parse(x.at) }]));
+  for (const e of copies) if (!found.has(e.position)) found.set(e.position, { actor: e.actor, at: e.at });
+  return found;
 }
+
+// Routes no reader takes: an event the router withheld (its replay copy is delivered instead), and a same-ask copy that came in
+// by another door (the ask's first arrival is delivered).
+const UNREAD = new Set(["withheld", "duplicate"]);
 
 
 // A held routine keeps its checkpoint while the replay window covers it. What the floor passes is recorded with the move:
@@ -365,7 +372,8 @@ const replaySettled = async (tx: Tx, ws: WorkspaceId, sub: string, at: bigint): 
   return rows.rows.length > 0 && rows.rows.every((r) => r.resolved_at !== null);
 };
 
-export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: number; ports?: ConsumerPorts; route?: () => Promise<void> } = {}) {
+// `replayRoute`: the router's replay of an event it withheld (the router's own subscription's Replay).
+export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: number; ports?: ConsumerPorts; route?: () => Promise<void>; replayRoute?: (ws: WorkspaceId, at: bigint, by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>) => Promise<void | Refusal> } = {}) {
   const ports = o.ports ?? {};
 
   const agentPass = async (listed: { workspace_id: WorkspaceId; id: string }) => {
@@ -445,7 +453,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (s.routine !== null && !s.history && z.object({ day0: z.literal(true) }).safeParse(e.body).success) continue;
       const route = routes.get(e.position);
       // A summoned conversation's messages are its task's: routines never see them, only the hand-back.
-      if (route === "held" || route === "pending") continue;
+      if (route === "held" || route === "pending" || (route !== undefined && UNREAD.has(route))) continue;
       const connection = connectionOf(e);
       // A selector reads a source by its connection; a module's emitted events, or the kernel's public task lifecycle,
       // only by naming that module or `core`.
@@ -517,6 +525,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // that copy like any other event of its connection, flagged `released`. Only the host's release row makes a copy.
       const copy = e.source.startsWith(RELEASE);
       if (copy && routes.get(e.position) !== "released") continue;
+      const routed = routes.get(e.position);
+      if (routed !== undefined && UNREAD.has(routed)) continue;
       const selectedEvent = moduleSelects(e, s.filter, s.module);
       if (!selectedEvent) continue;
       if (!(await moduleOwnsEvent(tx, ws, s.module, e))) continue;
@@ -776,13 +786,26 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     // never holds work that is already routed, and the second kick picks up what the route just routed.
     const kickLanes = async () => {
       if (!ports.workspace) return;
-      const listed = await store.pool.query("select distinct module from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1", [ports.workspace]);
+      // Only modules with a subscription behind the router's checkpoint: a caught-up lane has nothing to read (a parked or
+      // shrunk one is still behind, so it is still kicked).
+      const listed = await store.pool.query(
+        `select distinct module from (
+           select s.module from core.subscriptions s join core.subscriptions r on r.workspace_id = s.workspace_id and r.owner_kind = 'router'
+           where s.owner_kind = 'module' and s.state = 'active' and s.workspace_id = $1 and s.position < r.position
+         ) behind`,
+        [ports.workspace],
+      );
       for (const r of listed.rows.map((x) => z.object({ module: z.string() }).parse(x))) if (!closed) laneOf(ports.workspace, r.module).kick();
     };
     await kickLanes();
-    if (o.route) await o.route();
+    // A routing failure never stops delivery of what is already routed.
+    if (o.route) await o.route().catch((err: unknown) => log("error", "consumer", "the router's pass failed", err));
     const t1 = performance.now();
-    const agents = await store.pool.query("select s.workspace_id, s.id from core.subscriptions s where (s.task_id is not null or s.routine is not null) and s.owner_kind = 'agent' and s.state = 'active'");
+    // Only subscriptions behind the router's checkpoint: every branch of an agent pass needs something routed past its cursor.
+    const agents = await store.pool.query(
+      `select s.workspace_id, s.id from core.subscriptions s join core.subscriptions r on r.workspace_id = s.workspace_id and r.owner_kind = 'router'
+       where (s.task_id is not null or s.routine is not null) and s.owner_kind = 'agent' and s.state = 'active' and s.position < r.position`,
+    );
     // One subscription's failure is logged and the rest go on.
     const each = async <T extends { id: string }>(list: T[], fn: (s: T) => Promise<void>) => {
       for (const s of list) await fn(s).catch((err: unknown) => log("error", "consumer", `subscription ${s.id} failed`, err));
@@ -845,7 +868,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const [by, still] = rest;
       const row = await store.pool.query("select s.* from core.subscriptions s where s.workspace_id = $1 and s.id = $2", [ws, sub]);
       const kind = z.enum(["agent", "module", "router"]).safeParse(row.rows[0]?.owner_kind);
-      if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
+      if (!kind.success) return refuse("unknown_subscription", "no such subscription");
+      // The router's Replay drains the withheld event's connection, in its own order.
+      if (kind.data === "router") {
+        if (closed) return refuse("unavailable", "the consumer is shutting down");
+        return o.replayRoute ? o.replayRoute(ws, at, by, still) : refuse("not_wired", "no router replay in this build");
+      }
       if (at > z.coerce.bigint().parse(row.rows[0]?.position)) return refuse("not_reached", "the subscription has not reached that event yet");
       // Each replay request gets its own key, so two concurrent requests are two deliveries, each recorded once.
       const k = randomUUID();
