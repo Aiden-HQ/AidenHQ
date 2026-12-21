@@ -1,5 +1,5 @@
 // The owner MCP's apps tools. `apps` lists the apps and the builds under way, read through the apps platform's own page tool
-// (the owner's Board route, so the module's grants and checks apply). `build_guide` serves the process the owner's own Claude
+// (the owner's Board route, so the module's grants and checks apply). `build_guide` serves the process the owner's own coding agent
 // follows to build an app or a teammate: the product's text, in pages, then this instance's facts. The files hold every rule
 // (the guide is assembled from them, never copied), so it always matches the version that runs.
 import { existsSync, readFileSync } from "node:fs";
@@ -32,8 +32,8 @@ type Source = { title: string; file: string; heading?: string };
 const MATERIAL: Record<"app" | "teammate", Source[]> = {
   app: [
     { title: "tasks/skills/look-first/SKILL.md", file: "tasks/skills/look-first/SKILL.md" },
-    { title: "apps-platform/agents/app-maintainer/AGENTS.md#A new app", file: "apps-platform/agents/app-maintainer/AGENTS.md", heading: "A new app" },
-    { title: "engineering/skills/write-code/references/apps.md", file: "engineering/skills/write-code/references/apps.md" },
+    { title: "apps-platform/skills/new-app/SKILL.md#A new app", file: "apps-platform/skills/new-app/SKILL.md", heading: "A new app" },
+    { title: "apps-platform/skills/new-app/references/apps.md", file: "apps-platform/skills/new-app/references/apps.md" },
     { title: "apps-platform/design-system/guidelines.md", file: "apps-platform/design-system/guidelines.md" },
     { title: "apps-platform/design-system/review-checklist.md", file: "apps-platform/design-system/review-checklist.md" },
   ],
@@ -76,7 +76,7 @@ function paged(text: string, size = GUIDE_PAGE): string[] {
 }
 
 /** The guide's text for a kind: its process, then each piece of material under its source path. A file the product lacks is named, never skipped. */
-function guideText(root: string, kind: "app" | "teammate"): { text: string } | { missing: string[] } {
+export function guideText(root: string, kind: "app" | "teammate"): { text: string } | { missing: string[] } {
   const file = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : undefined);
   const guide = file(GUIDE);
   const material = MATERIAL[kind].map((s) => ({ s, text: file(s.file) }));

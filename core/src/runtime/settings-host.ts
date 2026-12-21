@@ -9,7 +9,8 @@ import { manifestFacts, type ModuleFacts, type Settings, type SettingsPorts } fr
 // answers in) and `settings.save` (a writer tool's change, `moduleSave`'s rules; or its own subscriber's, `moduleCodeSave`'s).
 
 // How times read to the owner: any module may read these, settings of its own or none.
-const TIME_CORE: readonly string[] = ["timezone", "time_format"];
+// `code_agent` is the delegation key: the agent that takes code work, which any module that files such work reads.
+const TIME_CORE: readonly string[] = ["timezone", "time_format", "code_agent"];
 // Who the owner is: an official or local module's, never a third-party one's.
 const OWNER_CORE: readonly string[] = ["owner_name", "owner_email", "agent_signature"];
 

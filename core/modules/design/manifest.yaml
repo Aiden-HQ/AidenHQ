@@ -113,9 +113,9 @@ agents:
     skills:
       - design.ui-design-work
       - apps-platform.design-system
-      - engineering.supply-chain
-      - engineering.engineering-standards
-      - engineering.write-code
+      - tasks.supply-chain
+      - tasks.engineering-standards
+      - tasks.write-code
       - tasks.delegate-work
     connections:
       apps?:
@@ -143,8 +143,8 @@ agents:
     skills:
       - design.ui-review
       - apps-platform.design-system
-      - engineering.engineering-standards
-      - engineering.write-code
+      - tasks.engineering-standards
+      - tasks.write-code
       - tasks.delegate-work
     connections:
       core?: [fleet_catalog]

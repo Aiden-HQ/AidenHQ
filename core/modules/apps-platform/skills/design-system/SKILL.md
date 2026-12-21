@@ -13,7 +13,7 @@ Two folders hold the rules; read them:
   `review-checklist.md` (what blocks a UI PR, and the Self-review), `README.md` (re-theming, updating, and moving an
   existing app to the starter when its UI is next touched).
 
-**The look** (owner's taste): Stripe's polish and Linear's crispness, with more colour. Buttons, inputs and cards use
+**The look** (the default; change it when the owner states another preference, their saved preference wins): Stripe's polish and Linear's crispness, with more colour. Buttons, inputs and cards use
 moderate corner radius; badges, avatars and switches may be round. Dense but calm, little wasted space. Fluid from a phone to 2560.
 
 **A new app:** copy the starter into the app's repo as its `README.md` says (it names what to leave out and adds the

@@ -24,7 +24,7 @@ package is missing (it goes into the agent computer image by a PR). You have no 
 
 ## How you build
 
-- Code, tests and PRs follow `write-code` (`references/apps.md` for app standards); UI follows `design-system`.
+- Code, tests and PRs follow `write-code` (the `new-app` skill's `references/apps.md` for app standards); UI follows `design-system`.
 - Routes and navigation follow skill `design-system` (every page at its own URL, the starter's `src/lib/navigation.tsx`, `PAGES`). The header brand is `Link href="/"`; every clickable element visibly acts.
 - Keep `feature-map.json` current (pages plus a few stateful URLs, each with what should be visible); `ui-review` reads it.
   Before publishing, run `bun run build`, then:
