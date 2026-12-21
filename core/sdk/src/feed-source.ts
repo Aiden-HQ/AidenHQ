@@ -26,8 +26,10 @@ export function feedSource<U, S = undefined>(o: {
   connection: string;
   service: string;
   decl: SourceDecl;
+  /** The features the one scope serves, by name (kept for modules written before `streams`). */
+  requiredBy?: string[];
   /** The streams of `decl` the one scope serves: it runs while a module declares any of them in `feeds`. */
-  streams: string[];
+  streams?: string[];
   now: () => Date;
   /** The shape of one update of the feed. */
   update: z.ZodType<U>;
@@ -65,7 +67,7 @@ export function feedSource<U, S = undefined>(o: {
   return {
     decl: o.decl,
     async scopes() {
-      return [{ scope: "chats", retire: "keep", requiredBy: o.streams.map((s) => `feeds:${s}`) }];
+      return [{ scope: "chats", retire: "keep", requiredBy: o.streams ? o.streams.map((s) => `feeds:${s}`) : (o.requiredBy ?? []) }];
     },
     // The whole queue is the live walk: what it holds from before the connect is older than the connect time, so it is stored as baseline and
     // never posted. A dead cursor restarts from the queue's start, the same token.

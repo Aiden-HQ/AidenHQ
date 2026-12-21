@@ -1106,7 +1106,7 @@ export const Manifest = z.strictObject({
   events: z.strictObject({ kinds: z.array(text) }).optional(),
   // The streams this module needs ingested while it is loaded and enabled, as `<connection>.<stream>` (a source's table name, or a
   // scope's name before its `:`), even with bulk ingest off. Counts only where the module's agents or subscriptions can read the connection.
-  feeds: z.array(z.string().regex(/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/, "a connection and a stream, such as github.feed")).optional(),
+  feeds: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[A-Za-z_][A-Za-z0-9_]*$/, "a connection and a stream, such as github.feed")).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
   worker: z.strictObject({ entry: text }).optional(),

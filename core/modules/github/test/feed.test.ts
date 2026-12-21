@@ -1,6 +1,7 @@
 import { z, type HostApi, type HttpRequest, type HttpResponse, type Page } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { reposAt } from "../../../src/settings/index.ts";
 import { client } from "../src/api.ts";
 import { Rates } from "../src/rate.ts";
 import { sourceOp } from "../src/source-op.ts";
@@ -289,11 +290,14 @@ test("merge queue: a group commit is announced once with every entry up to it, a
 // The feeds a connection's settings name, through the module's own source op (what to watch comes from settings.read; a setting
 // whose module is not installed is refused to this one and reads as nothing).
 type Scope = { scope: string; requiredBy?: string[] | undefined };
+const FEED_REPOS = { github_product_repo: "", maintainer_repos: "/repos", code_review: "/repos", ship: "/repos" };
 async function scopesOf(settings: Record<string, unknown>, o: { refuse?: string; gh?: ReturnType<typeof fakeGithub> } = {}): Promise<Scope[]> {
   const ctx = {
     http: { fetch: (o.gh ?? fakeGithub()).http },
     host: async (fn: string, a: { keys: string[] }) => {
       if (fn === "codehost.deploy_branches") return [];
+      // What the host answers: the repos each consumer's setting lists, where its manifest's `feed_repos` points.
+      if (fn === "settings.feed_repos") return [...new Set(Object.entries(FEED_REPOS).flatMap(([key, at]) => reposAt(settings[key], at)))];
       if (o.refuse && a.keys.includes(o.refuse)) throw new Error(`module github reads only its own settings, not ${o.refuse}`);
       return Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? (k === "github_fleet_org" ? "" : k.startsWith("github_") || k === "ship_fleet" ? [] : undefined), rev: 0 }]));
     },
@@ -305,12 +309,11 @@ const feeds = (scopes: Scope[]) => scopes.map((s) => s.scope).filter((s) => s.st
 test("the feed also reads the repos approval-carry enabled, so the module receives their events", async () => {
   const scopes = await scopesOf({ github_repos: ["o/r"], approval_carry: { repos: { "o/enabled": { enabled: true, mode: "observe" }, "o/off": { enabled: false } } } });
   expect(feeds(scopes)).toEqual(["feed:o/enabled", "feed:o/r"]);
-  expect(scopes.every((s) => s.requiredBy?.includes("approval-carry"))).toBe(true);
-  // The chief of staff's github_wait ends on the feed, so the feed runs while it is on.
-  expect(scopes.every((s) => s.requiredBy?.includes("chief-of-staff"))).toBe(true);
+  // Any consumer's `feeds` runs the feed: no module is named.
+  expect(scopes.every((s) => s.requiredBy?.join() === "feeds")).toBe(true);
 });
 
-test("with no github_repos, the feed reads the repos code review, Ship and the Maintainer list and the product repo, as legacy watched them", async () => {
+test("with no github_repos, the feed reads the repos the consumers list and the product repo, as legacy watched them", async () => {
   // A migrated install: its features carry their repo lists, github_repos is unset.
   const scopes = await scopesOf(
     {

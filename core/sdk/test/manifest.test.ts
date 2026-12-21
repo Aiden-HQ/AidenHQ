@@ -563,7 +563,7 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.10.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.11.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.13.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.14.0" })).join()).toContain("core:");
   });
 });
