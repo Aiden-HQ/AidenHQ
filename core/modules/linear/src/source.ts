@@ -81,6 +81,7 @@ type Call = (tool: string, args: Record<string, unknown>) => Promise<Record<stri
 // Linear's hosted MCP serves some sessions the snake_case tools and others a PascalCase set. A read refused because the
 // old name is unavailable (drift, unknown tool, not offered) is tried under the PascalCase name; an auth failure, rate
 // limit or unreadable answer is not availability and still throws.
+const CURSOR_REFUSED = /(invalid|expired|unknown|malformed)[^.]{0,30}cursor|cursor[^.]{0,30}(invalid|expired|not found|malformed)/i;
 const UNAVAILABLE = /gone upstream|is not offered|unknown tool|no such tool|not found|not granted/i;
 const PASCAL: Record<string, { tool: string; args?: () => Record<string, unknown> }[]> = {
   get_user: [{ tool: "GetUser" }, { tool: "GetCurrentUser", args: () => ({}) }],
@@ -93,7 +94,7 @@ const PASCAL: Record<string, { tool: string; args?: () => Record<string, unknown
 };
 
 const unavailable = (err: unknown): boolean =>
-  err instanceof Error && !(err instanceof ShapeError) && authNeedOf(err) === undefined && retryAtOf(err) === undefined && UNAVAILABLE.test(err.message);
+  err instanceof Error && !(err instanceof ShapeError) && authNeedOf(err) === undefined && retryAtOf(err) === undefined && !CURSOR_REFUSED.test(err.message) && UNAVAILABLE.test(err.message);
 
 const caller = (ctx: HostApi): Call => async (tool, args) => {
   const attempts = [{ tool, args }, ...(PASCAL[tool] ?? []).map((x) => ({ tool: x.tool, args: x.args ? x.args() : args }))];
@@ -159,7 +160,6 @@ const issueRows = (call: Call, args: Record<string, unknown>, limit: number, cur
   call("list_issues", { ...args, fields: ISSUE_FIELDS, limit, ...cursorArg(cursor) }).then((j) => page("list_issues", j, "issues", (x, i) => issue("list_issues", x, i)));
 
 // A cursor Linear no longer accepts ("Invalid cursor ...", "cursor expired") is a dead page token: the walk restarts from its checkpoint.
-const CURSOR_REFUSED = /(invalid|expired|unknown|malformed)[^.]{0,30}cursor|cursor[^.]{0,30}(invalid|expired|not found|malformed)/i;
 const walkRows: typeof issueRows = async (call, args, limit, cursor) => {
   try {
     return await issueRows(call, args, limit, cursor);

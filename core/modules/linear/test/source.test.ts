@@ -197,3 +197,24 @@ test("auth failures, rate limits and shape errors are not treated as missing too
   expect(String(shape.err)).toContain("no users list in the answer");
   expect(shape.seen).not.toContain("ListUsers");
 });
+
+test("a refused page cursor is not mistaken for a missing tool", async () => {
+  const vendor = linearVendor();
+  const iso = (ms: number) => new Date(T0.getTime() + ms).toISOString();
+  const calls: string[] = [];
+  const host = {
+    tools: {
+      call: async (_c: string, tool: string, args: Record<string, unknown>) => {
+        calls.push(tool);
+        if (tool === "list_issues") return { kind: "failed", error: "cursor not found" };
+        if (tool === "ListIssues") return { kind: "failed", error: "tool ListIssues is not offered" };
+        return { kind: "ok", result: vendor.answer(tool, args) };
+      },
+    },
+    host: async () => ({ rows: [] }),
+  } as never;
+  const impl = linear(() => new Date(iso(60 * MIN)));
+  const err = await impl.fetch({ scope: "issues", account: "a" } as never, { since: iso(-120 * MIN), page: "p1" }, "live", {}, host).then(() => undefined, (e: unknown) => e);
+  expect(String(err)).toContain("Linear no longer accepts the page cursor");
+  expect(calls).not.toContain("ListIssues");
+});
