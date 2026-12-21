@@ -42,6 +42,7 @@ afterAll(async () => void (await db?.drop()), 60_000);
 
 const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-terra-latest", "amazon/ergo-1.0", "~moonshotai/kimi-pro-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
 const DEEPSEEK = "~deepseek/deepseek-flash-latest";
+const GLM = "~z-ai/glm-flash-latest";
 
 function setup(o: { models?: unknown; modelsMs?: number; streamIdleMs?: number; picks?: Partial<ReturnType<Provider["picks"]>> } = {}) {
   const or = fakeServer({ models: o.models ?? MODELS, ...(o.modelsMs ? { modelsMs: o.modelsMs } : {}) });
@@ -523,7 +524,7 @@ const setting = (key: string, value: unknown, base: number): Change => ({ subjec
 // The kernel's wiring: the live settings view picks the provider, the connection row says whether it can take a call.
 async function providerWorld() {
   const w = await settingsWorld();
-  const or = fakeServer({ models: { data: [listed(DEEPSEEK), listed("custom/or-pick")] } });
+  const or = fakeServer({ models: { data: [listed(GLM), listed(DEEPSEEK), listed("custom/or-pick")] } });
   const codex = fakeServer({ prefix: "/backend-api/codex", tokenFails: { status: 400, body: { error: "invalid_grant" } }, models: { models: [{ slug: "gpt-6-luna", priority: 1 }, { slug: "gpt-6.2-sol", priority: 2 }] } });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'models', 'official', 'd', 'loaded')", [w.ws]);
@@ -570,8 +571,8 @@ test("model calls follow the chosen provider through settings changes, with no r
   await x.connect("connected");
   await x.models.refresh();
   // Nothing chosen: today's default, OpenRouter.
-  expect(x.models.resolve("role:default").model).toBe(DEEPSEEK);
-  await x.turn(DEEPSEEK);
+  expect(x.models.resolve("role:default").model).toBe(GLM);
+  await x.turn(GLM);
   expect(x.or.requests.filter((r) => r.path === "/responses" || r.path === "/chat/completions").length).toBeGreaterThan(0);
   const orSent = x.or.requests.length;
 
