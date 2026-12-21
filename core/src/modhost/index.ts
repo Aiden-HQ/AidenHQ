@@ -988,7 +988,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         if (got.access.refused) return got.access.refused;
         const why = await save();
         if (why !== undefined) return why;
-        await convergeBody();
+        // The pin is saved: a convergence failure is retried by the listener, never reported as a refused pin.
+        await convergeBody().catch((err: unknown) => log("error", "modhost", "the pinned module did not converge yet; it is tried again", err));
         return undefined;
       }),
     settingsChanged,
