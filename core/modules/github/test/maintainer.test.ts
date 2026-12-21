@@ -12,7 +12,8 @@ let g: GithubWorld | undefined;
 const pool = sharedGithub();
 
 const APP = { id: "12345", login: "acme-automation[bot]" };
-const mint = (o: { identity?: { id: string; login: string }; fail?: Error } = {}): AppMint => ({
+const mint = (o: { identity?: { id: string; login: string }; fail?: Error } = {}) => (api: string): AppMint => ({
+  api,
   token: async () => undefined,
   forget() {},
   identity: async () => {
@@ -57,7 +58,7 @@ const maintained = async () => {
 };
 
 test("a pull request takes no label here", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serve(g, { timeline: [], issue: issue({ pr: true, labels: [] }) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "agent-fix" })).toMatchObject({ kind: "refused", why: expect.stringContaining("is a pull request") });
@@ -66,7 +67,7 @@ test("a pull request takes no label here", async () => {
 });
 
 test("the App's bot login with no performed_via_github_app is trusted, so comment, label removal and state go through", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serve(g, { timeline: [labeled("agent-fix", APP.login)] });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, app_id: null, trusted: true }] } });
@@ -81,7 +82,7 @@ test("the App's bot login with no performed_via_github_app is trusted, so commen
 });
 
 test("reopening an issue sends the GitHub-valid reopened reason", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   const closed = { ...issue(), state: "closed", state_reason: "completed" };
   serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
@@ -93,7 +94,7 @@ test("reopening an issue sends the GitHub-valid reopened reason", async () => {
 });
 
 test("a pull request without the fix label refuses the issue-only label and state writes, while a comment still goes through", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serve(g, { timeline: [], issue: issue({ pr: true, labels: [] }) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("pull request") });
@@ -103,7 +104,7 @@ test("a pull request without the fix label refuses the issue-only label and stat
 });
 
 test("the same bot login on a pull request is untrusted, so every write refuses", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: issue({ pr: true }) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
@@ -123,7 +124,7 @@ const TRUST: { name: string; timeline: unknown[]; issue?: ReturnType<typeof issu
   { name: "the App's bot login matches case-insensitively; another bot's label stays untrusted", timeline: [labeled("agent-fix", "ACME-AUTOMATION[BOT]"), labeled("agent-fix", "other-app[bot]", { id: 999, slug: "other-app" })], events: [{ actor: "ACME-AUTOMATION[BOT]", trusted: true }, { actor: "other-app[bot]", trusted: false }] },
 ];
 test.each(TRUST)("label trust: $name", async ({ timeline, issue: on, label, events, refusesComment }) => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serve(g, { timeline, ...(on ? { issue: on } : {}) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7, ...(label ? { label } : {}) })).toMatchObject({ kind: "ok", result: { events } });
@@ -131,7 +132,7 @@ test.each(TRUST)("label trust: $name", async ({ timeline, issue: on, label, even
 });
 
 test("github_label_events says whether the number is a pull request's", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serve(g, { timeline: [], issue: issue({ pr: true, labels: [] }) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { pull_request: true, events: [] } });
@@ -144,7 +145,7 @@ test("github_label_events says whether the number is a pull request's", async ()
 
 // An App identity that can't be read is an error, never trust or distrust; agent-build and pull requests decide without asking it.
 test("a failed App identity read throws; a label that is untrusted whatever the App is never asks it", async () => {
-  g = await pool("w06d95d", { app: () => mint({ fail: new Error("couldn't read the App") }) });
+  g = await pool("w06d95d", { app: mint({ fail: new Error("couldn't read the App") }) });
   await maintained();
   serve(g, { timeline: [labeled("agent-fix", APP.login)] });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "failed", error: expect.stringContaining("couldn't read the App") });
@@ -172,7 +173,7 @@ const posted = (w: GithubWorld) => writes(w).map((r) => `${r.method} ${path(r)}`
 const firstBody = (w: GithubWorld) => String((JSON.parse(writes(w)[0]?.body.toString("utf8") ?? "{}") as { body?: string }).body ?? "");
 
 test("a duplicate verdict takes the repo's action: the citation line and marker, the verdict label, the fix label off; a protected label turns a close into the label", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serveVerdict(g, { labels: ["agent-fix"], timeline: [labeled("agent-fix", "owner")] });
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "duplicate", duplicate_of: "acme/api#3", text: "Same crash as the earlier report." })).toMatchObject({ kind: "ok" });
@@ -181,7 +182,7 @@ test("a duplicate verdict takes the repo's action: the citation line and marker,
   // Asked without its citation, it is refused before anything is sent.
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "duplicate", text: "Same." })).toMatchObject({ kind: "refused", why: expect.stringContaining("duplicate_of") });
 
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api", actions: { duplicate: "close", invalid: "close", fixed: "close" } }] });
   serveVerdict(g, { labels: ["wip"] });
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "invalid", reason: "the path it names does not exist", text: "Checked at the head." })).toMatchObject({ kind: "ok" });
@@ -192,7 +193,7 @@ test("a duplicate verdict takes the repo's action: the citation line and marker,
 });
 
 test("a decision verdict needs its authority; it puts needs-decision on and the fix label off", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serveVerdict(g, { labels: ["agent-fix"], timeline: [labeled("agent-fix", "owner")] });
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "decision", text: "Pick one." })).toMatchObject({ kind: "refused", why: expect.stringContaining("authority") });
@@ -203,7 +204,7 @@ test("a decision verdict needs its authority; it puts needs-decision on and the 
 const decide = (g: GithubWorld, extra: Record<string, unknown> = {}) => g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "decision", text: "Two options.", authority: "user_visible", evidence: "It changes what the Tasks view lists.", ...extra });
 
 test("a user_visible escalation on the install's own repo needs the recorded owner decision it reverses", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serveVerdict(g, { labels: [] });
   // No citation: refused with what to do instead; nothing is sent.
@@ -226,13 +227,13 @@ test("a user_visible escalation on the install's own repo needs the recorded own
 });
 
 test("the label tool takes the same gate, and a repo outside the install's own orgs is never the owner's: ask its maintainers on the issue", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serveVerdict(g, { labels: [] });
   const add = (extra: Record<string, unknown> = {}) => g!.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "user_visible", evidence: "It changes what the Tasks view lists.", ...extra });
   expect(await add()).toMatchObject({ kind: "refused", why: expect.stringContaining("builder's call") });
   expect(await add({ decision_ref: "memory: owner decided the All view lists every task" })).toMatchObject({ kind: "ok" });
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await g.setting("maintainer_repos", { repos: ["acme/api"] });
   await g.setting("github_fleet_org", "someone-else");
   serveVerdict(g, { labels: [] });
@@ -243,7 +244,7 @@ test("the label tool takes the same gate, and a repo outside the install's own o
 });
 
 test("the gate runs without a signed-in GitHub user: the fleet org still names the install's own repo", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   // An App that covers the repo has no user: `/user` answers the installation's 403, and the gate must not depend on it.
   serveVerdict(g, { labels: [], user: { status: 403, body: { message: "Resource not accessible by integration" } } });
@@ -252,7 +253,7 @@ test("the gate runs without a signed-in GitHub user: the fleet org still names t
 });
 
 test("a question the owner already answered on the issue is not asked again: the refusal links the answer", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serveVerdict(g, { labels: [], timeline: [labeled("needs-decision", APP.login), { ...labeled("needs-decision", "owner"), event: "unlabeled", created_at: "2026-12-09T10:00:00Z" }], comments: [{ user: { login: "owner" }, created_at: "2026-12-09T09:55:00Z", html_url: "https://github.com/acme/api/issues/7#issuecomment-99" }] });
   expect(await decide(g, { decision_ref: "docs/DECISIONS-ours.md O-14" })).toMatchObject({ kind: "refused", why: expect.stringContaining("https://github.com/acme/api/issues/7#issuecomment-99") });
@@ -260,7 +261,7 @@ test("a question the owner already answered on the issue is not asked again: the
 });
 
 test("a no-reply close goes only where the Maintainer's own request is the last word, old enough, and needs-decision never touched the issue", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api", no_reply_days: 3 }] });
   const ask = { user: { login: APP.login }, body: "Which version?\n\n<!-- aidenhq:maintainer:ask -->", created_at: OLD };
   // A stranger can write the marker, but it is not the install's own account.
@@ -286,14 +287,14 @@ test("a no-reply close goes only where the Maintainer's own request is the last 
 });
 
 test("a timeline too long to read answers unreadable instead of failing the read", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serveVerdict(g, { longTimeline: true });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [], unreadable: expect.stringContaining("longer than") } });
 });
 
 test("a merged bundle fix cites the merge and takes the fix label off the issue it leaves open", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serveVerdict(g, { labels: ["agent-fix", "needs-decision"], timeline: [labeled("agent-fix", "owner")] });
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "merged", pr: "acme/api#50", merge_sha: "b".repeat(40) })).toMatchObject({ kind: "ok" });
@@ -302,7 +303,7 @@ test("a merged bundle fix cites the merge and takes the fix label off the issue 
 });
 
 test("an open issue is fleet-filed only when it is a product-bug report this install's account opened and whose Origin names this install", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   const report = (instance: string) => `It broke.\n\nOrigin: instance=${instance} agent=ba9876543210\n\nproduct-bug:runner-rebase\n\n— Mia, AidenHQ agent`;
   const listed = (number: number, body: string, login = APP.login) => ({ ...issue({ labels: [] }), number, body, user: { login }, author_association: "NONE", created_at: "2026-12-01T00:00:00Z" });
@@ -318,7 +319,7 @@ test("an open issue is fleet-filed only when it is a product-bug report this ins
 });
 
 test("a cited thread's member word is found past the first 100 comments and in a submitted review of a pull request", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   serveVerdict(g, { labels: [] });
   const plain = g.vendor.state.answer;
@@ -342,7 +343,7 @@ test("a cited thread's member word is found past the first 100 comments and in a
 });
 
 test("a review is rechecked right before it is sent: a pull request retargeted or moved after preparation gets nothing posted", async () => {
-  g = await pool("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: mint() });
   await maintained();
   const OLD = "a".repeat(40);
   // The first read (preparation) matches; every later one (the send-time recheck) says the PR has moved on.

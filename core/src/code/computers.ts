@@ -74,15 +74,15 @@ export function repoSettings(get: (key: string) => unknown): { agentsOrgs(): str
 }
 
 /**
- * The repositories the loaded official modules list: each setting that declares
+ * The repositories the loaded modules list: each setting that declares
  * `repos`, a JSON pointer into its value, where an array holds `owner/name` strings or `{ repo }` objects and an object is keyed by
- * `owner/name`. Only an official module's declaration counts: a repository joins the fleet's reach by the owner's own listing.
+ * `owner/name`. A repository joins the fleet's reach by the owner's own listing, whatever module declares the setting.
  */
 export function listedRepos(host: Pick<ModuleHost, "registry" | "loaded">, value: (key: string) => unknown): string[] {
   const out = new Map<string, string>();
   const loaded = new Set(host.loaded());
   for (const [name, m] of host.registry.modules) {
-    if (m.tier !== "official" || !loaded.has(name)) continue;
+    if (!loaded.has(name)) continue;
     for (const [key, decl] of Object.entries(m.manifest.settings ?? {})) {
       if (decl.repos === undefined || (decl.repos_while !== undefined && !loaded.has(decl.repos_while))) continue;
       let at: unknown = value(key);

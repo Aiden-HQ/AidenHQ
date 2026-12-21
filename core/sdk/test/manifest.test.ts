@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { manifestSchema, SCHEMA_FILE } from "../../scripts/manifest-schema.ts";
-import { coreCovers, MODULE_API, PRODUCT_ONLY, parseManifest, toolsOf, type Tier } from "../src/index.ts";
+import { coreCovers, MODULE_API, OWNER_IDENTITY_ONLY, parseManifest, toolsOf, type Tier } from "../src/index.ts";
 
 const conn = (over: Record<string, unknown> = {}) => ({
   transport: { kind: "worker" },
@@ -194,7 +194,7 @@ describe("manifest", () => {
   test("third-party may not attest", () => {
     const raw = base({ connections: { demo: conn({ attests: true }) } });
     expect(errorsOf(raw, "official")).toEqual([]);
-    expect(errorsOf(raw, "third-party").join("\n")).toContain("attests: true is on the product-only list");
+    expect(errorsOf(raw, "third-party").join("\n")).toContain("attests: true speaks as the owner (OWNER_IDENTITY_ONLY)");
   });
 
   test("the legacy shape is refused with protocol 2 missing", () => {
@@ -217,49 +217,69 @@ describe("manifest", () => {
     expect(errorsOf(base({ tier: "official" })).join("\n")).toContain("tier is set by the loader");
   });
 
-  test("tier powers are one list", () => {
-    // One manifest fragment per key of the list: a new key needs its own row here.
-    const productOnly: Record<(typeof PRODUCT_ONLY)[number], [string, Record<string, unknown>]> = {
-      "connections.<name>.tools.review: none | owner": ["tools.review", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
-      "connections.<name>.tools.gated": ["tools.gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
-      "connections.<name>.tools.owner_actions": ["tools.owner_actions", { connections: { demo: conn({ tools: { read: [], write: ["post"], destructive: [], owner_actions: { post: ["pinned"] } } }) } }],
+  test("tier powers are read from TIER: owner identity is official-only, isolation keys are refused for third-party only, the rest is open", () => {
+    const svc = (over: Record<string, unknown>) => ({ image: `ghcr.io/x/y@sha256:${"a".repeat(64)}`, port: 8080, limits: { memory: "256m", cpus: 1 }, ...over });
+    // One manifest fragment per owner-identity key: a new key needs its own row here.
+    const identity: Record<(typeof OWNER_IDENTITY_ONLY)[number], [string, Record<string, unknown>]> = {
       "connections.<name>.returns: trusted": ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
       "connections.<name>.channel": ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       "connections.<name>.attests: true": ["attests: true", { connections: { demo: conn({ attests: true }) } }],
-      "connections.<name>.app": ["connections.demo.app", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, app: { target: "/repos/([^/]+/[^/]+)/.*", routes: [{ path: "/repos/[^/]+/[^/]+/issues", permission: "issues" }] } }) } }],
       "connections.<name>.identity": ["connections.demo.identity", { connections: { demo: conn({ attests: true, identity: "list" }) } }],
-      "connections.<name>.tools.egress": ["tools.egress", { connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], egress: ["list"] } }) } }],
-      provides: ["provides", { provides: ["fleet_ops"] }],
-      publish_scope: ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
-      powers: ["powers: local_repos", { powers: ["local_repos", "owner_words"] }],
-      secret_probes: ["secret_probes", { http: { hosts: ["api.example.com"] }, secret_probes: { tok: { url: "https://api.example.com/check", form: { id: "${value}" }, refuse: { field: "error", equals: "bad", message: "no such id" } } } }],
-      app_seed: ["app_seed", { app_seed: "starter" }],
-      adapter_env: ["adapter_env", { adapter_env: { X: "${settings.x}" }, settings: { x: { title: "X", type: "string" } } }],
-      "checks.<name>.images: true": ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
-      "checks.<name>.cache: true": ["checks.scan.cache: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", cache: true } } }],
-      "prompts that reach other modules' agents": ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
-      "default_grants that reach other modules' agents": ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
+      "powers: owner_words": ["powers: owner_words", { powers: ["owner_words"] }],
+      "services.<name>.share": ["services.web.share", { services: { web: svc({ share: true }) } }],
+      "services.<name>.env: settings.door_url": ["services.web.env.DOOR", { services: { web: svc({ env: { DOOR: "${settings.door_url}" } }) } }],
     };
-    for (const [key, over] of Object.values(productOnly)) {
+    for (const [key, over] of Object.values(identity)) {
       const raw = base(over);
       expect(errorsOf(raw, "official")).toEqual([]);
       for (const tier of ["local", "third-party"] as const) {
         const errors = errorsOf(raw, tier).join("\n");
         expect(errors).toContain(key);
-        expect(errors).toContain("product-only list");
+        expect(errors).toContain("OWNER_IDENTITY_ONLY");
       }
     }
+    // Isolation: what would run code or a request outside the sandbox. Open to local modules, refused for third-party ones.
+    const isolation: [string, Record<string, unknown>][] = [
+      ["adapter_env", { adapter_env: { X: "${settings.x}" }, settings: { x: { title: "X", type: "string" } } }],
+      ["secret_probes", { http: { hosts: ["api.example.com"] }, secret_probes: { tok: { url: "https://api.example.com/check", form: { id: "${value}" }, refuse: { field: "error", equals: "bad", message: "no such id" } } } }],
+      ["transport.kind: adapter", { connections: { demo: { transport: { kind: "adapter", service: "wa" }, tools: { read: ["list"], write: [], destructive: [] } } } }],
+      ["apps.web.caps", { agents: { bot: { name: "Bot" } }, apps: [{ name: "web", description: "A web app", owner: "bot", caps: ["NET_ADMIN"] }] }],
+      ["apps.web.isolation", { agents: { bot: { name: "Bot" } }, apps: [{ name: "web", description: "A web app", owner: "bot", isolation: "untrusted" }] }],
+    ];
+    for (const [key, over] of isolation) {
+      const raw = base(over);
+      expect(errorsOf(raw, "official")).toEqual([]);
+      expect(errorsOf(raw, "local")).toEqual([]);
+      const errors = errorsOf(raw, "third-party").join("\n");
+      expect(errors).toContain(key);
+      expect(errors).toContain("runs outside the sandbox");
+    }
+    // The formerly official-only keys parse for every tier.
+    const open: [string, Record<string, unknown>][] = [
+      ["review none", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
+      ["review owner", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "owner" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
+      ["gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
+      ["owner_actions", { connections: { demo: conn({ tools: { read: [], write: ["post"], destructive: [], owner_actions: { post: ["pinned"] } } }) } }],
+      ["app", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, app: { target: "/repos/([^/]+/[^/]+)/.*", routes: [{ path: "/repos/[^/]+/[^/]+/issues", permission: "issues" }] } }) } }],
+      ["egress", { connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], egress: ["list"] } }) } }],
+      ["provides", { provides: ["fleet_ops"] }],
+      ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
+      ["powers", { powers: ["hub", "apps_host", "local_repos"] }],
+      ["app_seed", { app_seed: "starter" }],
+      ["checks.images", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
+      ["checks.cache", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", cache: true } } }],
+      ["prompt for every agent", { prompts: [{ id: "p", text: "Be brief." }] }],
+      ["prompt for another module", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
+      ["default grant for every agent", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
+      ["closes_labelled", { closes_labelled: ["waiting-on"] }],
+      ["agent_skills", { agent_skills: { engineer: ["demo.review"] } }],
+      ["app owned by another module's agent", { apps: [{ name: "web", description: "A web app", owner: "engineer" }] }],
+      ["outside", { connections: { demo: conn({ outside: { list: { version: 1, max: "team", credential: "owner", release: "conversation", args: {}, releases: "what it shows", result: {} } } }) } }],
+      ["service owner settings and a connected-key when", { services: { web: svc({ env: { WHO: "${settings.owner_email}", NAME: "${settings.owner_name}" }, when: { connected_slack: "true" } }) } }],
+    ];
+    for (const [what, over] of open) for (const tier of ["official", "local", "third-party"] as const) expect([what, tier, errorsOf(base(over), tier)]).toEqual([what, tier, []]);
     expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], owner_actions: { list: ["pinned"] } } }) } })).join()).toContain("not a write or destructive tool");
     expect(errorsOf(base({ connections: { demo: conn({ tools: { read: [], write: ["post"], destructive: [], owner_actions: { post: ["pinned", "pinned"] } } }) } })).join()).toContain("repeats an action");
-    const open = base({
-      prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "demo" } } }],
-      connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "${settings.review}" } }, sends: { wipe: { none: "no outward words here" } } }) },
-    });
-    for (const tier of ["official", "local", "third-party"] as const) expect(errorsOf(open, tier)).toEqual([]);
-
-    const adapter = base({ connections: { demo: { transport: { kind: "adapter", service: "wa" }, tools: { read: ["list"], write: [], destructive: [] } } } });
-    expect(errorsOf(adapter, "local")).toEqual([]);
-    expect(errorsOf(adapter, "third-party").join("\n")).toContain("adapter");
   });
 
   test("load-time refusals", () => {
@@ -286,20 +306,6 @@ describe("manifest", () => {
     expect(refusal({ mode: { title: "Mode", apply: "host" } })).toContain("apply: host");
     expect(refusal({ mode: { title: "Mode", writers: ["demo.configure"] } })).toContain("names writer tool demo.configure");
     expect(refusal({ mode: { title: "Mode", writers: ["owner", "demo.post"] } })).toBe("");
-  });
-
-  test("official-only rules refuse a module that sets them, instead of being ignored at runtime", () => {
-    const svc = (over: Record<string, unknown>) => ({ image: `ghcr.io/x/y@sha256:${"a".repeat(64)}`, port: 8080, limits: { memory: "256m", cpus: 1 }, ...over });
-    const shared = base({ services: { web: svc({ share: true }) } });
-    const owner = base({ services: { web: svc({ env: { WHO: "${settings.owner_email}" } }) } });
-    const closes = base({ closes_labelled: ["waiting-on"] });
-    for (const m of [shared, owner, closes]) expect(errorsOf(m, "official")).toEqual([]);
-    for (const tier of ["local", "third-party"] as const) {
-      expect(errorsOf(shared, tier).join()).toContain("services.web.share");
-      expect(errorsOf(owner, tier).join()).toContain("${settings.owner_email} is the core's");
-    }
-    expect(errorsOf(closes, "local")).toEqual([]);
-    expect(errorsOf(closes, "third-party").join()).toContain("closes_labelled is not open to third-party modules");
   });
 
   test("a named tool is a read tool listed once: under named alone or in both lists, it reads the same", () => {
@@ -513,11 +519,9 @@ describe("request-policy contracts (module API 3.6)", () => {
     const two = base({ agents: { a: { name: "A", offers: { s: offer({ when: "owner_addressed" }) } }, b: { name: "B", offers: { s: offer({ when: "owner_addressed" }) } } } });
     expect(errorsOf(two).join()).toContain("one representative of the owner");
   });
-  test("outside on a third-party module is refused and on a local module loads", () => {
+  test("outside loads for every tier", () => {
     const m = withOutside({ list: capability() });
-    expect(errorsOf(m, "official")).toEqual([]);
-    expect(errorsOf(m, "local")).toEqual([]);
-    expect(errorsOf(m, "third-party").join()).toContain("connections.demo.outside is not open to third-party modules");
+    for (const tier of ["official", "local", "third-party"] as const) expect(errorsOf(m, tier)).toEqual([]);
     expect(errorsOf(withOutside({ lsit: capability() })).join()).toContain("outside.lsit must name a tool of this connection");
   });
   test("a consequential capability must be a write or destructive tool with transitions", () => {
@@ -526,25 +530,21 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(errorsOf(withOutside({ post: capability({ consequential: true }) })).join()).toContain("name the connector transitions");
     expect(errorsOf(withOutside({ post: capability({ version: 0 }) })).length).toBeGreaterThan(0);
   });
-  test("visibility workspace from a local module reads as external", () => {
+  test("visibility workspace is kept for every tier", () => {
     const m = base({ connections: { demo: conn({ sends: { post: { signs: "text", visibility: "workspace" } } }) } });
-    const visibility = (tier: Tier) => {
+    for (const tier of ["official", "local", "third-party"] as const) {
       const r = parseManifest(m, tier);
-      return r.ok ? r.manifest.connections?.demo?.sends.post?.visibility : r.errors;
-    };
-    expect(visibility("official")).toBe("workspace");
-    expect(visibility("local")).toBe("external");
-    expect(visibility("third-party")).toBe("external");
+      expect(r.ok ? r.manifest.connections?.demo?.sends.post?.visibility : r.errors).toBe("workspace");
+    }
   });
-  test("identity and tools.egress are product-only", () => {
+  test("identity is owner identity; tools.egress is open", () => {
     const m = base({ connections: { demo: conn({ attests: true, identity: "list", tools: { read: ["list"], write: ["post"], destructive: [], egress: ["list"] } }) } });
     expect(errorsOf(m, "official")).toEqual([]);
     for (const tier of ["local", "third-party"] as const) {
-      expect(errorsOf(m, tier).join()).toContain("connections.demo.identity is on the product-only list");
-      expect(errorsOf(m, tier).join()).toContain("connections.demo.tools.egress is on the product-only list");
+      expect(errorsOf(m, tier).join()).toContain("connections.demo.identity speaks as the owner");
+      expect(errorsOf(m, tier).join()).not.toContain("egress");
     }
-    expect(PRODUCT_ONLY).toContain("connections.<name>.identity");
-    expect(PRODUCT_ONLY).toContain("connections.<name>.tools.egress");
+    expect(OWNER_IDENTITY_ONLY).toContain("connections.<name>.identity");
     expect(errorsOf(base({ connections: { demo: conn({ attests: true, identity: "post" }) } })).join()).toContain("identity post must be a read tool of an attesting connection");
     expect(errorsOf(base({ connections: { demo: conn({ identity: "list" }) } })).join()).toContain("identity list must be a read tool of an attesting connection");
   });
@@ -558,12 +558,12 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.10.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.10.0");
+  test("MODULE_API is 3.11.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.11.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.10.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.11.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.11.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.12.0" })).join()).toContain("core:");
   });
 });

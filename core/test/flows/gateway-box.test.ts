@@ -269,18 +269,9 @@ test("a box's token ask for a repository outside the list is a line on the githu
   // The instance repository can never be added to the list: its refusal raises no line naming that setting.
   expect((await ask("acme/instance")).status).toBe(403);
   expect(await lines()).toHaveLength(1);
-  // A caller the GitHub gate refuses gets the same refusal and records nothing: a third-party module's run and a
-  // recipe-scoped one may name any repository, and each name would otherwise flood the connection and the owner.
-  await w.db.owner.tx(async (tx) => {
-    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'strange', 'third-party', 'd', 'loaded')", [w.ws]);
-    await tx.query("update core.agents set module = 'strange' where workspace_id = $1 and id = $2", [w.ws, w.agent]);
-  });
-  expect((await ask("other/unlisted")).status).toBe(403);
-  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
-  await w.db.owner.tx(async (tx) => {
-    await tx.query("update core.agents set module = null where workspace_id = $1 and id = $2", [w.ws, w.agent]);
-    await tx.query("update core.tasks set tools = array['gh.pr_read'] where workspace_id = $1 and id = $2", [w.ws, w.task]);
-  });
+  // A caller the GitHub gate refuses gets the same refusal and records nothing: a recipe-scoped run may name any
+  // repository, and each name would otherwise flood the connection and the owner.
+  await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = array['gh.pr_read'] where workspace_id = $1 and id = $2", [w.ws, w.task]));
   expect((await ask("other/scoped")).status).toBe(403);
   expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
   await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = null where workspace_id = $1 and id = $2", [w.ws, w.task]));
@@ -346,7 +337,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
   expect(minted).toBe(1);
 });
 
-test("a run's GitHub token is refused as legacy refused it: autonomy off, a third-party module's agent, a recipe-scoped run", async () => {
+test("a run's GitHub token is refused as legacy refused it: autonomy off, a recipe-scoped run; a third-party module's agent gets it like any agent", async () => {
   const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, isPublic: async () => false, openPulls: async () => [] };
   const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: () => true, agent: { repos: ["acme/app"] } });
   const ask = async () => (await w.post("/git-token", { repo: "acme/app" }, w.headers())).status;
@@ -360,7 +351,7 @@ test("a run's GitHub token is refused as legacy refused it: autonomy off, a thir
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'strange', 'third-party', 'd', 'loaded')", [w.ws]);
     await tx.query("update core.agents set module = 'strange' where workspace_id = $1 and id = $2", [w.ws, w.agent]);
   });
-  expect(await ask()).toBe(403);
+  expect(await ask()).toBe(200);
   await w.db.owner.tx((tx) => tx.query("update core.agents set module = null where workspace_id = $1 and id = $2", [w.ws, w.agent]));
   expect(await ask()).toBe(200);
   await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = array['gh.pr_read'] where workspace_id = $1 and id = $2", [w.ws, w.task]));

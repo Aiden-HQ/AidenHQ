@@ -162,8 +162,8 @@ function drift(c: Connection, t: { tool: string; access: string; signs: string |
 
 const SELECTOR = { type: "string", description: "Which connected account to use; the default account when left out.", "x-aidenhq": "account" };
 /** The repository one planned request targets by its connection's `app.target`, or undefined (a GraphQL step, another host). */
-const targetOf = (c: Parameters<typeof appNeed>[0], q: unknown): string | undefined =>
-  isMap(q) && typeof q.method === "string" && typeof q.path === "string" && URL.canParse(q.path) ? appNeed(c, q.method, new URL(q.path))?.target : undefined;
+const targetOf = (c: Parameters<typeof appNeed>[0], q: unknown, mints: AppMints | undefined): string | undefined =>
+  isMap(q) && typeof q.method === "string" && typeof q.path === "string" && URL.canParse(q.path) ? appNeed(c, q.method, new URL(q.path), mints)?.target : undefined;
 const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties) && isMap(schema.properties.account) && schema.properties.account["x-aidenhq"] === "account";
 
 // A deadline and a signal for one call and every stage of it: a module's own call bounds a read it makes, and ending
@@ -501,13 +501,13 @@ export function createToolHost(d: Deps): ToolHost {
       // plan needs, else the account prepare fixed. A broken App refuses the write; it is never sent as the owner instead.
       // A permission GitHub refused for this App recently falls back to the owner on a connection with a sign-in; an
       // App-only connection has none, so it refuses.
-      const need = o.c.app ? planNeed(o.c, requests) : undefined;
+      const need = o.c.app ? planNeed(o.c, requests, d.mints) : undefined;
       const mint = need ? d.mints?.[need.identity] : undefined;
       // An App-only connection has no sign-in to file as: a write its App can't send is refused.
       const only = o.c.app?.only === true;
       // A repository the owner listed to take agent work as his own: filed as his sign-in and sent unsigned (the write record
       // still names the agent that made it), never as the App. Any request on it counts (an issue with its project's GraphQL steps).
-      const listed = only || !o.c.app ? undefined : requests.map((q) => targetOf(o.c, q)).find((t) => t !== undefined && ownerListed(d.ownerRepos?.() ?? [], t));
+      const listed = only || !o.c.app ? undefined : requests.map((q) => targetOf(o.c, q, d.mints)).find((t) => t !== undefined && ownerListed(d.ownerRepos?.() ?? [], t));
       if (listed) {
         if (c.account === undefined) return refuse("owner_signin_needed", `${listed} is listed in the GitHub module's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}), so this write goes as the owner's own GitHub sign-in, and ${c.connection} is not signed in: the owner connects it, or takes the repo off that list. Nothing was filed`);
         return { rendered: { requests, ...report }, unsigned: true };

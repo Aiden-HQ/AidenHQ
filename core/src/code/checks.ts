@@ -64,17 +64,15 @@ function recipeOf(m: LoadedModule, name: string): { decl: CheckRecipe; dir: stri
 
 const declaresChecks = (m: { manifest: { checks?: unknown } }) => m.manifest.checks !== undefined;
 
-export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; listed(repo: string): boolean; git?: Pick<GitCache, "remoteTip"> }): void {
+export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; git?: Pick<GitCache, "remoteTip"> }): void {
   host.registerHostFn(
     "checks.run",
     RunArgs,
     async (call, args) => {
       const a = RunArgs.parse(args);
       const { decl, dir, hash } = recipeOf(call.module, a.check);
-      // An official module may check any repo the code host reaches; any other only
-      // the install's own repos.
-      const listed = call.module.tier === "official" ? () => true : d.listed;
-      if (!(await repoScope(a.repo, { codeHost: d.codeHost, listed }))) throw new HostRefused(`${a.repo} is not a repository this install's checks may read`);
+      // Every module may check any repo the code host reaches: the owner's grants decide who calls it.
+      if (!(await repoScope(a.repo, { codeHost: d.codeHost, listed: () => true }))) throw new HostRefused(`${a.repo} is not a repository this install's checks may read`);
       const spec = a.spec ?? {};
       // An input field names a file this module uploaded with `checks.input` (another module's, or none, refuses the run).
       for (const [k, kind] of Object.entries(decl.spec ?? {})) {
@@ -104,7 +102,6 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
     HeadsArgs,
     async (call, args) => {
       const { repos } = HeadsArgs.parse(args);
-      const listed = call.module.tier === "official" ? () => true : d.listed;
       const git = d.git;
       if (!git) throw new HostRefused("this install has no code host cache to read heads from");
       // Duplicate heads (several apps on one repo/branch) share one remote lookup; each reply still has its own HEAD_MS bound.
@@ -129,7 +126,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       };
       const headOf = async (repo: string, branch: string | undefined): Promise<{ repo: string; sha?: string; error?: string }> => {
         try {
-          if (!(await repoScope(repo, { codeHost: d.codeHost, listed }))) return { repo, error: `${repo} is not a repository this install's checks may read` };
+          if (!(await repoScope(repo, { codeHost: d.codeHost, listed: () => true }))) return { repo, error: `${repo} is not a repository this install's checks may read` };
           const branchName = branch ?? (await defaultBranchOf(repo));
           const sha = await tipOf(repo, branchName);
           return sha ? { repo, sha } : { repo, error: `${repo} has no branch ${branchName}` };
@@ -148,20 +145,18 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
     },
     declaresChecks,
   );
-  // The repositories the install's apps build from (an app with none, or one the module's checks may not read, is left out), for a module that checks every one of them.
+  // The repositories the install's apps build from (an app with none is left out), for a module that checks every one of them.
   host.registerHostFn(
     "checks.app_repos",
     HostFns["checks.app_repos"].args,
-    async (call) => {
-      // As `checks.heads`: a module that is not official sees only the repos this install's checks may read, never the whole app catalog.
-      const listed = call.module.tier === "official" ? () => true : d.listed;
+    async () => {
       const { rows } = await d.store.pool.query(
         `select a.name, coalesce(a.decl->>'own_repo', a.decl->>'repo') as repo, coalesce(a.decl->>'branch', 'main') as branch from core.apps a
            join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
          where a.workspace_id = $1 and a.enabled order by a.name`,
         [d.ws],
       );
-      return rows.flatMap((r) => (typeof r.repo === "string" && Repo.safeParse(r.repo).success && listed(r.repo) ? [{ app: String(r.name), repo: r.repo, ...(typeof r.branch === "string" && r.branch ? { branch: r.branch } : {}) }] : []));
+      return rows.flatMap((r) => (typeof r.repo === "string" && Repo.safeParse(r.repo).success ? [{ app: String(r.name), repo: r.repo, ...(typeof r.branch === "string" && r.branch ? { branch: r.branch } : {}) }] : []));
     },
     declaresChecks,
   );

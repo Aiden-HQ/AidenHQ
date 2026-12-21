@@ -189,13 +189,12 @@ test("a module that doesn't list the gated repair under its calls can't make it"
   expect(x.reviews()).toBe(0);
 }, 120_000);
 
-test("a module from outside the product can't make the gated repair with no review, even listing it", async () => {
+test("a local module that lists the gated repair makes it like an official one: the same check, no review", async () => {
   const r = fixture();
   const x = await repairFrom(r, { key: "local", local: true, pr: () => ({ head: r.head }) });
   expect(x.w.h.host.registry.modules.get("repairer")?.tier).toBe("local");
-  await Bun.sleep(1_000);
-  // Refused before its check ran: GitHub was never even read.
-  expect(x.reads()).toBe(0);
-  expect(sent(x.w)).toHaveLength(0);
-  expect(await x.w.h.q("select 1 from core.writes where tool = 'pr_apply_repair' and state = 'delivered'")).toEqual([]);
+  await until("the branch to move", async () => (sent(x.w).some((q) => q.method === "PATCH") ? true : undefined), 30_000);
+  expect(x.reads()).toBeGreaterThan(0);
+  expect(x.reviews()).toBe(0);
+  await until("the write to be delivered", async () => ((await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' order by created_at desc"))[0]?.state === "delivered" ? true : undefined), 20_000);
 }, 120_000);

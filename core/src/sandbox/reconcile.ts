@@ -411,7 +411,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
     const out = await launch_(r, gen, {
       kind: "check", image: d.image(), command, timeoutMs, readOnly, repo: spec.repo, head: spec.sha,
-      ...(judge ? { judge: "judge" } : {}), ...(images ? { images } : {}), ...(cache ? { cache: true as const } : {}), ...(scope?.scanProduct ? { scanProduct: true as const } : {}), ...(scope?.productRepo ? { productRepo: true as const } : {}), ...(model ? { token: d.mint(r.id, gen) } : {}), ...(cwd && cwd !== "." ? { cwd } : {}),
+      ...(judge ? { judge: "judge" } : {}), ...(images ? { images } : {}), ...(cache ? { cache: spec.module } : {}), ...(scope?.scanProduct ? { scanProduct: true as const } : {}), ...(scope?.productRepo ? { productRepo: true as const } : {}), ...(model ? { token: d.mint(r.id, gen) } : {}), ...(cwd && cwd !== "." ? { cwd } : {}),
     });
     if (out !== false) contexted.delete(key);
     return out;

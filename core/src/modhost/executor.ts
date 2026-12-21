@@ -386,7 +386,7 @@ export function createExecutor(d: Deps): Executor {
     let signedIn: Sent | undefined;
     // A write filed as the App goes as the App or not at all: no answer here, nor GitHub's refusal later, sends it as the owner.
     const filedAs = appOf(r.account);
-    const app = filedAs !== undefined ? planNeed(c, rendered.data.requests) : undefined;
+    const app = filedAs !== undefined ? planNeed(c, rendered.data.requests, d.mints) : undefined;
     // An App-only connection's write is always filed as its App.
     if (c.app?.only && filedAs === undefined) return failed(`${r.connection} is its App's alone, and this write was not filed as it, so nothing was sent`);
     if (filedAs !== undefined) {

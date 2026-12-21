@@ -300,9 +300,9 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
   expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: false, detail: expect.stringContaining("no enabled app dash") });
   expect(a.fake.starts).toEqual([]);
-  // The apps_host power is product-only.
+  // The apps_host power is open to every tier: the owner's install decides.
   const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "m", title: "M", description: "A module.", powers: ["apps_host"] }, "local");
-  expect(r.ok ? [] : r.errors).toEqual(["powers: apps_host is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
+  expect(r.ok ? [] : r.errors).toEqual([]);
 }, 60_000);
 
 test("the owner turns a running app's module off: the app stops at once, not at the next minute's check", async () => {
