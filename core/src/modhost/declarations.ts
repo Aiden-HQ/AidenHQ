@@ -34,6 +34,9 @@ export type DeclOpts = {
   // The install's time zone, for routines that name none or `${settings.timezone}`.
   timezone: string;
   now(): Date;
+  // The install preview's run (access.ts), rolled back by its caller: no owner notice and no routine subscription sync,
+  // so it never takes the event head.
+  preview?: true;
 };
 
 /** The cap `AGENT_SCHEMA.rules` holds (`settings/kinds.ts`); `seedDefault` writes without parsing, so it holds here too. */
@@ -250,7 +253,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   // (6) Every module agent's grants, (7) the skills this module's agents list can reach their tools, (8) routines, whose
   // recipe tools resolve against their agent's grants.
   await seedGrants(c, o.seed, m);
-  await writeOffers(c, m, agents);
+  await writeOffers(c, m, agents, o.preview === true);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
   await writeTicks(c, m, o);
@@ -484,7 +487,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   const events = Object.entries(man.routines ?? {}).filter(([, r]) => r.event !== undefined).map(([rkey]) => `${m.name}.${rkey}`);
   await stampStandingModule(tx, ws, m.name);
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
-  await retractRoutineSubscriptions(tx, ws, m.name, events);
+  if (!o.preview) await retractRoutineSubscriptions(tx, ws, m.name, events);
   const needs = await recipeNeeds(c, man);
   for (const [rkey, r] of Object.entries(man.routines ?? {})) {
     const at = `routine ${rkey}`;
@@ -529,7 +532,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
           first ? (r.after_connect ?? null) : null, first && r.after_setup === true, first && r.trial === true, paused],
       );
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
-      if (first && event) {
+      if (first && event && !o.preview) {
         await syncRoutineSubscription(tx, ws, { routine: key, agent: AgentId.parse(agentId), filter: event.filter, schedule: row.id, now: o.now(), ...(event.history ? { history: true } : {}) });
       }
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
@@ -1049,7 +1052,7 @@ function checkOffers(c: Pick<Load, "admitted">, m: LoadedModule, key: string, a:
  * introduced on the install (settleOffers: the first start with an offer), every offer opens with its module's defaults. After
  * it, a new offer starts off and a wider audience, wider cell or new capability keeps its old value, and one `info` line says so.
  */
-async function writeOffers(c: Load, m: LoadedModule, agents: [string, AgentDecl][]): Promise<void> {
+async function writeOffers(c: Load, m: LoadedModule, agents: [string, AgentDecl][], preview: boolean): Promise<void> {
   const { tx, ws } = c;
   const opened = await introduced(tx, ws);
   const ids = new Map((await tx.query("select id, key, name from core.agents where workspace_id = $1 and module = $2 and template is null", [ws, m.name])).rows.map((r) => [String(r.key), { id: AgentId.parse(r.id), name: String(r.name) }]));
@@ -1099,7 +1102,7 @@ async function writeOffers(c: Load, m: LoadedModule, agents: [string, AgentDecl]
   }
   // An agent this revision no longer declares gives nothing.
   await tx.query("delete from core.offers where workspace_id = $1 and module = $2 and agent_id not in (select id from core.agents where workspace_id = $1 and module = $2 and key = any($3))", [ws, m.name, declared.map((d) => d.key)]);
-  if ((fresh.length || held.length) && TIER[m.tier].ownerNotices) {
+  if ((fresh.length || held.length) && TIER[m.tier].ownerNotices && !preview) {
     const text = [
       fresh.length ? `${fresh.length === 1 ? "A new service your agents could offer people outside your team is" : "New services your agents could offer people outside your team are"} off until you turn ${fresh.length === 1 ? "it" : "them"} on: ${fresh.join("; ")}.` : "",
       held.length ? `A module widened who may use ${held.join("; ")}: it stays as you had it until you widen it.` : "",

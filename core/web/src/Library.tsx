@@ -3,7 +3,7 @@
 // `?entry=<name>` opens that listing's dialog (Aiden's suggestions link there).
 import { useEffect, useRef, useState } from "react";
 import { HttpStatusError } from "./kernel";
-import { modulesApi, type Listing, type MarketplaceRow } from "./kernel-modules";
+import { modulesApi, type ConsentShown, type Listing, type MarketplaceRow } from "./kernel-modules";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
@@ -45,14 +45,36 @@ export function LibraryView({ entry }: { entry?: string }) {
   const [moved, setMoved] = useState(false);
   // The listing (and commit) the owner ticked for: a refreshed library that pins another one asks again.
   const [understood, setUnderstood] = useState("");
+  // What installing the open listing hands out on this server (its install run and rolled back), for the pin it was read at.
+  const [access, setAccess] = useState<{ key: string; got: ConsentShown } | null>(null);
+  const [checking, setChecking] = useState("");
   useEffect(() => setOpen(entry ?? null), [entry]);
-  useEffect(() => (setMoved(false), setUnderstood(""), setProblem("")), [open]);
+  useEffect(() => (setMoved(false), setUnderstood(""), setProblem(""), setAccess(null)), [open]);
+  const check = async (l: Listing) => {
+    setChecking(pinKey(l));
+    setProblem("");
+    try {
+      setAccess({ key: pinKey(l), got: await modulesApi.installConsent(l.marketplace, l.name, pinOf(l)) });
+    } catch (e) {
+      if (e instanceof HttpStatusError && e.code === "moved") (setMoved(true), setUnderstood(""), await q.reload());
+      else setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
+    } finally {
+      setChecking("");
+    }
+  };
   const header = <PageHeader title="Library" sub="Modules your marketplaces list. Each is added at the commit its marketplace pins, and you connect what it needs afterwards." />;
+  // The open listing's consent is asked once per pin it is read at (a moved listing is a new pin, asked again).
+  const opened = open ? q.data?.library.find((l) => isEntry(l, open)) : undefined;
+  const openedKey = opened ? pinKey(opened) : "";
+  useEffect(() => {
+    if (opened) void check(opened);
+  }, [openedKey]);
   const install = async (l: Listing) => {
     setInstalling(true);
     setProblem("");
     try {
-      const r = await modulesApi.install(l.marketplace, l.name, pinOf(l));
+      if (access?.key !== pinKey(l)) return;
+      const r = await modulesApi.install(l.marketplace, l.name, pinOf(l), access.got.effective);
       live.adopt(r.revision);
       setOpen(null);
       await q.reload();
@@ -81,8 +103,10 @@ export function LibraryView({ entry }: { entry?: string }) {
             {l.description}
           </Tile>
         );
+        // The dialog's consent is the one this server computed for the listing's pin; until it arrives, Install waits.
+        const effective = target && access?.key === pinKey(target) ? access.got.consent : undefined;
         // A marketplace is a source the owner added, so nothing in it is AidenHQ's own: the serious things it can do are acknowledged.
-        const needsBox = !!target && target.consent.lines.some((l) => l.class === "serious");
+        const needsBox = !!effective && effective.lines.some((l) => l.class === "serious");
         return (
           <>
             {problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
@@ -108,7 +132,7 @@ export function LibraryView({ entry }: { entry?: string }) {
               actions={target && (
                 <>
                   <Button variant="quiet" onClick={() => setOpen(null)}>Cancel</Button>
-                  <Button variant="primary" disabled={installing || (needsBox && understood !== pinKey(target))} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
+                  <Button variant="primary" disabled={installing || !effective || (needsBox && understood !== pinKey(target))} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
                 </>
               )}
             >
@@ -122,15 +146,21 @@ export function LibraryView({ entry }: { entry?: string }) {
                 {target.consent.sample && <blockquote className="lib-sample">{target.consent.sample}</blockquote>}
                 <section aria-label="What it can do">
                   <h3 className="lib-h">What it can do</h3>
-                  <ul className="lib-plan">
-                    {target.consent.lines.map((l, i) => (
-                      <li key={i} className={`lib-line ${l.class}`}>
-                        <span className="lib-line-text">{l.text}</span>
-                        <span className="lib-line-class">{CLASS_WORD[l.class]}</span>
-                      </li>
-                    ))}
-                    {!target.consent.lines.length && <li className="lib-line plain"><span className="lib-line-text">Nothing beyond its own settings.</span></li>}
-                  </ul>
+                  {effective ? (
+                    <ul className="lib-plan">
+                      {effective.lines.map((l, i) => (
+                        <li key={i} className={`lib-line ${l.class}`}>
+                          <span className="lib-line-text">{l.text}</span>
+                          <span className="lib-line-class">{CLASS_WORD[l.class]}</span>
+                        </li>
+                      ))}
+                      {!effective.lines.length && <li className="lib-line plain"><span className="lib-line-text">Nothing beyond its own settings.</span></li>}
+                    </ul>
+                  ) : problem ? (
+                    <Button size="sm" onClick={() => void check(target)}>Check again</Button>
+                  ) : (
+                    <p className="mod-none" role="status">Checking what it gets on this server…</p>
+                  )}
                 </section>
                 <div className="lib-facts">
                     {target.consent.needs.length > 0 && (

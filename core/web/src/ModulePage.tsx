@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { HttpStatusError } from "./kernel";
 import { displayName } from "./connection-groups";
 import { actionOf } from "./Connections";
-import { modulesApi, type ModuleContents } from "./kernel-modules";
+import { modulesApi, type ConsentShown, type ModuleContents } from "./kernel-modules";
 import { cronText } from "./settings-format";
 import { ModuleSettings } from "./module-settings";
 import { ModuleShare } from "./ModuleShare";
@@ -13,9 +13,13 @@ import { SavedReceipt, type useLiveSave } from "./live-save";
 import { QUERIES, moduleContentsQuery, moduleRevisionsQuery, settingsQuery } from "./queries";
 import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
-import { Banner, Button, Disclosure, EmptyState, Monogram, PageHeader, Section, StatusDot, Tabs, hueClass, type StatusTone } from "./ui";
+import { Banner, Button, Dialog, Disclosure, EmptyState, Tag, Monogram, PageHeader, Section, StatusDot, Tabs, hueClass, type StatusTone } from "./ui";
 import { ago, errText, isRecord } from "./util";
 import "./modules.css";
+
+type Pin = { url: string; path: string; sha: string };
+/** The marketplace pin a module runs at, when it has one. */
+const PinOf = (v: unknown): Pin | undefined => (isRecord(v) && typeof v.url === "string" && typeof v.path === "string" && typeof v.sha === "string" ? { url: v.url, path: v.path, sha: v.sha } : undefined);
 
 export type ModuleTab = "overview" | "contents" | "settings" | "changes";
 const TABS = [["overview", "Overview"], ["contents", "Contents"], ["settings", "Settings"], ["changes", "Changes"]] as const;
@@ -35,6 +39,8 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
   const conns = useQuery(QUERIES.connections);
   const [updating, setUpdating] = useState(false);
   const [problem, setProblem] = useState("");
+  // The update (or a review of access at the running pin) the owner is reading: its pin, and what it hands out on this server.
+  const [review, setReview] = useState<{ pin: Pin; got?: ConsentShown } | null>(null);
   const m = q.data?.modules.find((x) => x.name === name);
   if (!q.data)
     return (
@@ -53,13 +59,26 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
   const need = [...(conns.data?.tiles ?? []), ...(conns.data?.added ?? [])].find((t) => t.module === m.name && t.view.action && t.view.state !== "connected" && t.view.state !== "disabled");
   const mine = pages.filter((p) => p.module === m.name);
   const pin = pinned(m);
-  // Moves the module to the pin the banner showed; a listing that moved since is read again, never installed unseen.
+  const current = PinOf(m.source);
+  // Opens the update's consent: the pin run as an install here and rolled back, with the lines new against the running pin.
+  const read = async (pin: Pin) => {
+    setReview({ pin });
+    setProblem("");
+    try {
+      setReview({ pin, got: await modulesApi.updateConsent(m.name, pin) });
+    } catch (e) {
+      setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
+      if (e instanceof HttpStatusError && e.code === "moved") await q.reload();
+    }
+  };
+  // Moves the module to the pin the dialog showed, with what it showed; a listing that moved since is read again, never installed unseen.
   const update = async () => {
-    if (!m.newer) return;
+    if (!review?.got) return;
     setUpdating(true);
     setProblem("");
     try {
-      sw.live.adopt((await modulesApi.update(m.name, m.newer)).revision);
+      sw.live.adopt((await modulesApi.update(m.name, review.pin, review.got.effective)).revision);
+      setReview(null);
       await q.reload();
     } catch (e) {
       {
@@ -81,14 +100,33 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
         actions={<>{m.on && need && actionOf(need, true)}<span className="mod-switch">{m.on ? "On" : "Off"}{sw.switchFor(m)}</span></>}
       />
       {sw.dialog}
-      {m.why && <Banner tone="danger">{m.why}</Banner>}
+      {m.why && <Banner tone="danger" action={m.why.startsWith("access_changed") && current ? <Button size="sm" variant="primary" onClick={() => void read(current)}>Review access</Button> : undefined}>{m.why}</Banner>}
       {m.advisories.map((a) => <AdvisoryBanner key={a.id} m={m} a={a} />)}
       {m.newer && (
-        <Banner action={<Button size="sm" variant="primary" disabled={updating} onClick={() => void update()}>{updating ? "Updating…" : "Update"}</Button>}>
+        <Banner action={<Button size="sm" variant="primary" onClick={() => void read(m.newer!)}>Update</Button>}>
           A newer version of {m.title} is available from its marketplace, at commit <code>{m.newer.sha.slice(0, 10)}</code>. Updating keeps it {m.on ? "on" : "off"} and you can undo it for 30 seconds.
-          {problem && <span role="status"> {problem}</span>}
         </Banner>
       )}
+      <Dialog
+        open={review !== null}
+        onClose={() => setReview(null)}
+        title={`Update ${m.title}`}
+        actions={<><Button variant="quiet" onClick={() => setReview(null)}>Cancel</Button><Button variant="primary" disabled={updating || !review?.got} onClick={() => void update()}>{updating ? "Updating…" : "Update"}</Button></>}
+      >
+        <section aria-label="What it can do">
+          {review?.got ? (
+            <ul className="lib-plan">
+              {review.got.consent.lines.map((l, i) => (
+                <li key={i} className={`lib-line ${l.class}`}>
+                  <span className="lib-line-text">{l.text}</span>
+                  {review.got?.added.includes(l.text) && <Tag tone="needs">New</Tag>}
+                </li>
+              ))}
+            </ul>
+          ) : !problem && <p className="mod-none" role="status">Checking what it gets on this server…</p>}
+          {problem && <Banner tone="danger">{problem}</Banner>}
+        </section>
+      </Dialog>
       <div className="mod-saved"><SavedReceipt live={sw.live} /></div>
       <div>
         <Tabs<ModuleTab> label="Section" value={tab} tabs={TABS} href={(k) => `#/agents/modules/${m.name}${k === "overview" ? "" : `/${k}`}`} />

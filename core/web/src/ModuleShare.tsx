@@ -60,6 +60,12 @@ export function ModuleShare({ m }: { m: ModuleRow }) {
               It can't be shared until these are out of the module: {p.findings.map((f) => `${f.file ? `${f.file}: ` : ""}${f.detail}`).join("; ")}.
             </Banner>
           )}
+          {!blocked && p.consent && (
+            <div aria-label="What it can do where it lands">
+              <p className="mod-none">Installed from your share, it can:</p>
+              <ul className="lib-plan">{p.consent.lines.map((l, i) => <li key={i} className={`lib-line ${l.class}`}><span className="lib-line-text">{l.text}</span></li>)}</ul>
+            </div>
+          )}
           {!blocked && (
             <>
               <dl className="mod-facts">

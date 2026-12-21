@@ -23,7 +23,10 @@ import { catalogue, type Facts } from "./suggest.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
 import { rezoneRoutines, seedAgentRules, syncTeams, uncoveredRequiredConnection, type DeclOpts, type Seed } from "./declarations.ts";
 import { claimPass } from "./claims.ts";
-import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import type { Manifest, Tier } from "@aidenhq/core-sdk";
+import { effectiveAccess, type Access } from "./access.ts";
+import { consentOf, type Consent } from "./consent.ts";
+import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readCandidate, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
@@ -74,7 +77,9 @@ export { TIER } from "./module.ts";
 export { redirectOf, resolveRoute, signinOrigin } from "./route.ts";
 export { authOf, resolveConnections, signingSecret } from "./connection.ts";
 export { channelReceipts, KERNEL_DIGEST, notReadOnly, reservedNameClaim, seedKernelModule } from "./registry.ts";
-export { AGENT_KEY, browse, settleUnsplitCaches, fetchListed, listedAt, placeLocal, marketplacesOf, resolveRef, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
+export type { Access, AgentAccess } from "./access.ts";
+export { consentOf, type Consent } from "./consent.ts";
+export { AGENT_KEY, browse, settleUnsplitCaches, fetchListed, fetchPinned, listedAt, placeLocal, marketplacesOf, resolveRef, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
 export { READ_MAX } from "./share.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner } from "./sandbox.ts";
 export { suggestions, type Facts } from "./suggest.ts";
@@ -171,6 +176,9 @@ export type ModuleHost = {
   settingsChanged(): Promise<void>;
   // The install's timezone changed: the routines that run in it move to it.
   timezoneChanged(): Promise<void>;
+  // What a module's tree would hand out here, read as `tier` (third-party for a marketplace candidate or a share): its
+  // install run and rolled back (access.ts). Only the install, update and share dialogs ask; never a list or a page read.
+  consent(dir: string, tier: Tier): Promise<{ consent: Consent; access: Access; manifest: Manifest } | { refused: string } | { busy: string }>;
   credentials: CredentialStore;
   // The modules' pasted secrets: the owner's checked saves, an organisation's shared values, which are set (never a value).
   secrets: ModuleSecrets;
@@ -953,6 +961,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return "refused" in got ? got : { digest: got.digest };
     },
     settingsChanged,
+    consent: async (dir, tier) => {
+      const m = await readCandidate(dir, tier);
+      if ("refused" in m) return m;
+      const access = await effectiveAccess(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true, rivals: registry.modules });
+      return "busy" in access ? access : { consent: consentOf(m.manifest, access), access, manifest: m.manifest };
+    },
     timezoneChanged: () => {
       // In turn with module publishes; the saved zone is read in turn too, so the last of two quick saves wins.
       const run = publishing.then(async () => {

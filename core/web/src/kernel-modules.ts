@@ -9,6 +9,7 @@ export type PageRow = Of<typeof C.PageRow>;
 export type ModuleContents = Of<typeof C.ModuleContents>;
 export type SecretMaps = Of<typeof C.SecretMaps>;
 export type SharePreview = Of<typeof C.SharePreview>;
+export type ConsentShown = Of<typeof C.ConsentShown>;
 
 export const modulesApi = {
   list: () => api("GET /api/modules"),
@@ -24,9 +25,13 @@ export const modulesApi = {
   /** A module page's Contents: its connections, routines (with their revisions) and README. */
   contents: (name: string) => api("GET /api/modules/:name/contents", { params: { name } }),
   /** Installs a marketplace listing at its pin and turns it on: a settings revision, so Undo works. */
-  install: (marketplace: string, name: string, pin: { url: string; path: string; sha: string }) => api("POST /api/library/install", { input: { marketplace, name, pin } }),
+  install: (marketplace: string, name: string, pin: { url: string; path: string; sha: string }, consent: Record<string, string[]>) => api("POST /api/library/install", { input: { marketplace, name, pin, consent } }),
+  /** What installing the listing at `pin` hands out on this server: its install run and rolled back. Asked when the dialog opens. */
+  installConsent: (marketplace: string, name: string, pin: { url: string; path: string; sha: string }) => api("POST /api/library/consent", { input: { marketplace, name, pin } }),
+  /** What moving an installed module to `pin` hands out (the lines new against its running pin in `added`). */
+  updateConsent: (name: string, pin: { url: string; path: string; sha: string }) => api("POST /api/modules/:name/consent", { params: { name }, input: { pin } }),
   /** Moves an installed module to the commit its marketplace pins now (`ModuleRow.update`), keeping it on or off: a settings revision, so Undo works. */
-  update: (name: string, pin: { url: string; path: string; sha: string }) => api("POST /api/modules/:name/update", { params: { name }, input: { pin } }),
+  update: (name: string, pin: { url: string; path: string; sha: string }, consent: Record<string, string[]>) => api("POST /api/modules/:name/update", { params: { name }, input: { pin, consent } }),
   /** What sharing a local module would send to a public repository and where it lands; nothing is sent. */
   sharePreview: (a: In<typeof C.SharePreviewInput>) => api("POST /api/library/share/preview", { input: a }),
   /** The owner's own save of a preview (the Board's session only): the kernel reads the module again at `source` and refuses a different digest. */

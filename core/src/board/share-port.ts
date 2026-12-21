@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { SharePort } from "./modules.ts";
 import { refuse, type Refusal } from "../kinds/index.ts";
@@ -21,6 +24,21 @@ type Read = { kind: string; result?: unknown; code?: string; why?: string; error
 const said = (r: Read) => (r.kind === "refused" ? `${r.why ?? r.code ?? "refused"}` : r.error ?? r.why ?? r.kind);
 
 export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWriteOnce">): SharePort {
+  // What the share hands out where it lands, as a third-party module, read on this install (its install run and rolled back).
+  // Null when it can't be read now (busy, or refused: its findings say why).
+  const consentThere = async (files: { path: string; text: string }[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "ahq-share-"));
+    try {
+      for (const f of files) {
+        mkdirSync(dirname(join(dir, f.path)), { recursive: true });
+        writeFileSync(join(dir, f.path), f.text);
+      }
+      const got = await m.consent(dir, "third-party");
+      return "consent" in got ? got.consent : null;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
   // Only official modules may attest to the files and the destination: another module that claimed a connection's name first never does.
   const official = () => m.registry.connection("library_hub")?.module.tier === "official" && m.registry.connection("github")?.module.tier === "official";
   const exported = async (module: string): Promise<z.infer<typeof Export> | Refusal> => {
@@ -35,12 +53,12 @@ export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWriteOnce">)
       const x = await exported(a.module);
       if ("kind" in x) return x;
       const base = { module: a.module, repo: a.repo, ref: a.ref, source: x.sha };
-      if ("findings" in x) return { ...base, base: "", digest: "", files: [], removes: [], findings: x.findings, conflict: null };
+      if ("findings" in x) return { ...base, base: "", digest: "", files: [], removes: [], findings: x.findings, conflict: null, consent: null };
       const dest: Read = await m.readOwner({ connection: "github", tool: "publish_tip", args: { repo: a.repo, ref: a.ref, module: a.module, paths: x.files.map((f) => f.path), bytes: Buffer.byteLength(JSON.stringify(x.files.map((f) => ({ path: f.path, text: f.text })))) } });
       if (dest.kind !== "ok") return refuse("destination_unreadable", said(dest).slice(0, 300));
       const tip = Tip.safeParse(dest.result);
       if (!tip.success) return refuse("destination_unreadable", "GitHub's answer was not in the form expected");
-      return { ...base, base: tip.data.tip ?? "", digest: x.digest, files: x.files, removes: tip.data.removes, findings: [], conflict: tip.data.conflict };
+      return { ...base, base: tip.data.tip ?? "", digest: x.digest, files: x.files, removes: tip.data.removes, findings: [], conflict: tip.data.conflict, consent: await consentThere(x.files) };
     },
     async publish(ws, user, a) {
       const x = await exported(a.module);

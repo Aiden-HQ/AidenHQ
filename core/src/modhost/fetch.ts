@@ -319,6 +319,9 @@ function installedTree(root: string, name: string, w: Where): string | undefined
   return existsSync(other) ? other : undefined;
 }
 
+/** A listed module's tree at its pin, fetched (or read from the store) without recording anything: what the install preview reads. */
+export const fetchPinned = (f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> => fetchThirdParty(f, root, name, w);
+
 /** A third-party module at its pin, under `third-party/<name>/` or `third-party/.public/<name>/` by trust, its manifest naming it `name`. */
 async function fetchThirdParty(f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> {
   if (!NAME.test(name)) return { refused: `${JSON.stringify(name)} is not a module name` };

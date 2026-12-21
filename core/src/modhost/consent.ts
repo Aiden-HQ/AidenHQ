@@ -1,8 +1,10 @@
 import type { Manifest } from "@aidenhq/core-sdk";
+import type { Access, AgentAccess } from "./access.ts";
 
-// What installing a module hands out, read from its validated manifest (nothing run), for the Library's install dialog: each
-// line is one thing the owner consents to, the serious ones (it can change data, run code on the server) first. A
-// manifest's text is data: it is shown as plain lines and never read as instructions.
+// What installing a module hands out, for the Library: each line is one thing the owner consents to, the serious ones (it
+// can change data, run code on the server) first. A listing reads only the validated manifest; the install and update
+// dialogs pass the effective access (access.ts), so each grant line says what the install actually grants. A manifest's
+// text is data: it is shown as plain lines and never read as instructions.
 const text = (v: unknown, max: number) => (typeof v === "string" ? v : "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
 const names = (v: Record<string, unknown> | undefined, max = 200): string[] => Object.keys(v ?? {}).map((k) => text(k, 80)).filter(Boolean).slice(0, max);
 
@@ -25,20 +27,46 @@ const grantLine = (who: string, connection: string, grant: "read" | "write" | st
   return { text: `${who} can use ${c}: ${grant.map((t) => text(t, 60)).filter(Boolean).join(", ")}`, class: "serious" };
 };
 
-/** The consent a manifest asks for. */
-export function consentOf(man: Manifest): Consent {
+const connectionOf = (tool: string) => tool.slice(0, tool.indexOf("."));
+/** One agent's lines from what the install grants it: "can read and change" only where a write is granted. */
+function accessLines(a: AgentAccess): ConsentLine[] {
+  const who = text(a.name, 80) || text(a.agent, 80);
+  const lines: ConsentLine[] = [];
+  const by = new Map<string, string[]>();
+  for (const t of a.after) by.set(connectionOf(t.tool), [...(by.get(connectionOf(t.tool)) ?? []), t.access]);
+  for (const [c, accesses] of by) lines.push(accesses.some((x) => x !== "read") ? { text: `${who} can read and change ${text(c, 80)}`, class: "serious" } : { text: `${who} can read ${text(c, 80)}`, class: "notable" });
+  const held = new Set(a.after.map((t) => t.tool));
+  const off = new Map<string, string[]>();
+  for (const t of a.proposed) if (!held.has(t)) off.set(connectionOf(t), [...(off.get(connectionOf(t)) ?? []), t.slice(t.indexOf(".") + 1)]);
+  for (const [c, tools] of off) lines.push({ text: `${who} asks for ${text(c, 80)}: ${tools.map((t) => text(t, 60)).join(", ")}; your saved choice keeps it off`, class: "plain" });
+  for (const w of a.waits) lines.push({ text: `${who} waits for ${text(w.connection, 80)}: ${text(w.why, 80)}`, class: "notable" });
+  return lines;
+}
+
+/** The consent a manifest asks for; with `access`, its grant lines are the effective access the install grants. */
+export function consentOf(man: Manifest, access?: Access): Consent {
   const lines: ConsentLine[] = [];
   const recipe = man.recipe !== undefined;
-  for (const [key, a] of Object.entries(man.agents ?? {})) {
-    const who = text(a.name, 80) || text(key, 80);
-    for (const [c, g] of Object.entries(a.connections ?? {})) lines.push(grantLine(who, c, g));
+  if (access) {
+    if (access.refused) lines.push({ text: `It can't be installed as it is: ${text(access.refused, 300)}`, class: "serious" });
+    for (const a of access.agents) lines.push(...accessLines(a));
+  } else {
+    for (const [key, a] of Object.entries(man.agents ?? {})) {
+      const who = text(a.name, 80) || text(key, 80);
+      for (const [c, g] of Object.entries(a.connections ?? {})) lines.push(grantLine(who, c, g));
+    }
+    // Tools a module's grants hand to agents (its own or others'): whether each reads or writes is the connection's, so they read as serious.
+    for (const g of man.default_grants ?? []) {
+      const tools = g.tools.map((t) => text(t, 80)).filter(Boolean);
+      if (tools.length) lines.push({ text: `Agents are granted ${tools.join(", ")}`, class: "serious" });
+    }
   }
   // A recipe runs as an existing agent, held to the tools it lists.
   for (const [c, g] of Object.entries(man.recipe?.uses ?? {})) lines.push(grantLine("It", c, g));
-  // Tools a module's grants hand to agents (its own or others'): whether each reads or writes is the connection's, so they read as serious.
-  for (const g of man.default_grants ?? []) {
-    const tools = g.tools.map((t) => text(t, 80)).filter(Boolean);
-    if (tools.length) lines.push({ text: `Agents are granted ${tools.join(", ")}`, class: "serious" });
+  // Destructive tools that skip the AI reviewer: `review: none`, and gated tools (their own check, no review).
+  for (const [c, def] of Object.entries(man.connections ?? {})) {
+    const exempt = [...Object.entries(def.tools.review ?? {}).filter(([, v]) => v === "none").map(([t]) => t), ...(def.tools.gated ?? [])];
+    if (exempt.length) lines.push({ text: `Changes ${text(c, 80)} without review: ${[...new Set(exempt)].map((t) => text(t, 60)).join(", ")}`, class: "serious" });
   }
   if (man.recipe?.web_search) lines.push({ text: "It searches the public web", class: "notable" });
   if (Object.keys(man.services ?? {}).length) lines.push({ text: `Runs its own code on your server: ${names(man.services).join(", ")}`, class: "serious" });
