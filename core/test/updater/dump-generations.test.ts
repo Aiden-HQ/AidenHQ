@@ -87,7 +87,11 @@ test("a named generation restores, a bad or unknown name is refused, and the lis
   const b = make(d, KEEP, T(2), "core-2026.12.11");
   expect(generationIn(d, a)?.name).toBe(a);
   expect(() => generationIn(d, "../x")).toThrow(/not a dump generation name/);
-  expect(() => generationIn(d, "gen-20260101T000000Z-aaaaaaaa")).toThrow(/has no generation/);
+  expect(() => generationIn(d, "gen-20260101T000000Z-aaaaaaaa")).toThrow(/no retained generation/);
+  // A folder a crash left before `current` switched is not published, so it cannot be named.
+  const lost = newGeneration(d, T(9));
+  mkdirSync(lost.dump);
+  expect(() => generationIn(d, lost.name as string)).toThrow(/no retained generation/);
   expect(listGenerations(d).map((x) => x.name)).toEqual([b, a]);
   expect(listGenerations(d)[0]?.at).toMatch(/^2026-12-01T00:00:02Z$/);
 });

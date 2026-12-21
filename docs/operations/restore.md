@@ -24,7 +24,7 @@ Each dump is written to a new `gen-` folder, checked in full and fsynced. Only t
 keeps its last three pre-upgrade dumps (the file `generations` records their order; the owner's `backup` keeps one). Before a
 dump is due, the update drops the generations beyond two to make room, and, if the disk is still short, all but the current
 one; it refuses the update, with nothing stopped, only if the disk is short even then. The current generation is never
-dropped. `restore-dump --list` shows the kept generations with the release each belongs to and when it was made;
+dropped. `list-dumps` shows the kept generations with the release each belongs to and when it was made;
 `restore-dump --generation <name>` restores that one (its database, roles and release) instead of `current`. A rollback always
 uses `current`. There is no scheduled or off-host backup: `backup` is the owner's own, manual one. A dump that is cut short (a
 crash, a full disk) never replaces the good one. Its leftover folder is removed by the next dump. A backup that fails partway keeps the last good one. A backup made by an updater before this layout (`pre-upgrade.dump`,

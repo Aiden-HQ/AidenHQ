@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { type Bundle, bundleFromJSON } from "@sigstore/bundle";
 import { TrustedRoot } from "@sigstore/protobuf-specs";
 import { type VerificationPolicy, Verifier, toSignedEntity, toTrustMaterial } from "@sigstore/verify";
-import { isMap } from "../kinds/index.ts";
+import { errText, isMap } from "../kinds/index.ts";
 import { Refused } from "./refused.ts";
 import sigstoreRoot from "./sigstore-trusted-root.json" with { type: "json" };
 
@@ -17,7 +17,7 @@ export const SIGSTORE_ROOT: unknown = sigstoreRoot;
 // workflow's certificate names the called workflow, so this is sign-core.yml whoever calls it.
 export const SIGNER_SAN = /^https:\/\/github\.com\/Aiden-HQ\/aidenhq-distro\/\.github\/workflows\/sign-core\.yml@refs\/(heads\/main|tags\/core-[0-9.]+)$/;
 export const SIGNER_ISSUER = "https://token.actions.githubusercontent.com";
-export const PREDICATE_TYPE = "https://aidenhq.ai/release-manifest/v1";
+const PREDICATE_TYPE = "https://aidenhq.ai/release-manifest/v1";
 const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
 const PAYLOAD_TYPE = "application/vnd.in-toto+json";
 
@@ -34,13 +34,13 @@ export function verifySigned(bundleBytes: Uint8Array, file: string, trust: Trust
   try {
     bundle = bundleFromJSON(JSON.parse(new TextDecoder().decode(bundleBytes)));
   } catch (e) {
-    return refuse(`its signature bundle is unreadable: ${(e as Error).message}`);
+    return refuse(`its signature bundle is unreadable: ${errText(e)}`);
   }
   if (!bundle.content || bundle.content.$case !== "dsseEnvelope") return refuse("its bundle is not a signed statement");
   try {
     new Verifier(toTrustMaterial(TrustedRoot.fromJSON(trust.root))).verify(toSignedEntity(bundle), trust.policy);
   } catch (e) {
-    return refuse((e as Error).message);
+    return refuse(errText(e));
   }
   const envelope = bundle.content.dsseEnvelope;
   if (envelope.payloadType !== PAYLOAD_TYPE) return refuse("its envelope is not an in-toto statement");

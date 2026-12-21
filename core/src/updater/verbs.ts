@@ -71,16 +71,16 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
         }
         return await updateWorker(workerDeps(w, updateHost), req);
       }
+      case "list-dumps": {
+        const all = listGenerations(w.paths.dumps);
+        if (!all.length) throw new Error(`${w.paths.dumps} holds no dump generation`);
+        for (const [i, x] of all.entries()) console.log(`${x.name}  ${x.release ?? "(no release recorded)"}  ${x.at}${i === 0 ? "  (current, the default)" : ""}`);
+        return 0;
+      }
       case "restore-dump": {
-        if (args.includes("--list")) {
-          const all = listGenerations(w.paths.dumps);
-          if (!all.length) throw new Error(`${w.paths.dumps} holds no dump generation`);
-          for (const [i, x] of all.entries()) console.log(`${x.name}  ${x.release ?? "(no release recorded)"}  ${x.at}${i === 0 ? "  (current, the default)" : ""}`);
-          return 0;
-        }
-        const at = args.indexOf("--generation");
-        const wanted = at >= 0 ? args[at + 1] : undefined;
-        if (at >= 0 && !wanted) throw new Error("usage: aidenhq-updater restore-dump [--generation <name>] [--list]");
+        // Exactly `restore-dump` or `restore-dump --generation <name>`: any other argument is refused before anything is touched.
+        if (!(args.length === 0 || (args.length === 2 && args[0] === "--generation" && args[1] && !args[1].startsWith("-")))) throw new Error("usage: aidenhq-updater restore-dump [--generation <name>]  (`list-dumps` shows the names)");
+        const wanted = args[1];
         let release = "";
         let restart = "";
         await withLock(w.dir, async () => {

@@ -58,9 +58,9 @@ const inGen = (dir: string, name: string): Generation => ({ name, dump: join(dir
 export function generationIn(dir: string, name?: string): Generation | null {
   if (name !== undefined) {
     if (!GEN.test(name)) throw new Error(`"${name.slice(0, 80)}" is not a dump generation name`);
-    const g = inGen(dir, name);
-    if (!existsSync(g.dump)) throw new Error(`${dir} has no generation ${name}`);
-    return g;
+    // Only a published, retained generation: a folder a crash left before `current` switched was never committed.
+    if (!retained(dir).includes(name)) throw new Error(`${dir} has no retained generation ${name} (\`list-dumps\` shows them)`);
+    return inGen(dir, name);
   }
   const pointer = join(dir, POINTER);
   const legacy = join(dir, LEGACY.dump);
@@ -141,8 +141,9 @@ export function publish(dir: string, g: Generation, keep: number): void {
 export function sweep(dir: string, keep: number): void {
   if (!existsSync(dir)) return;
   const current = generationIn(dir);
-  const kept = retained(dir).slice(0, Math.max(1, keep));
-  if (current?.name && kept.join() !== retained(dir).join()) writeWhole(join(dir, GENERATIONS), `${kept.join("\n")}\n`, { mode: 0o600 });
+  const all = retained(dir);
+  const kept = all.slice(0, Math.max(1, keep));
+  // Folders first (what frees room on a full disk), then the list: a name whose folder is gone is dropped by `retained` anyway.
   for (const f of readdirSync(dir)) {
     const stale =
       (GEN.test(f) && !kept.includes(f)) ||
@@ -152,6 +153,7 @@ export function sweep(dir: string, keep: number): void {
       [`${LEGACY.dump}.partial`, `${LEGACY.roles}.partial`, `${LEGACY.record}.tmp`, `${POINTER}.tmp`, `${GENERATIONS}.tmp`].includes(f);
     if (stale) rmSync(join(dir, f), { recursive: true, force: true });
   }
+  if (current?.name && kept.length !== all.length) writeWhole(join(dir, GENERATIONS), `${kept.join("\n")}\n`, { mode: 0o600 });
 }
 
 /** Another folder's dump (a backup being restored), copied in as this folder's newest generation and published. `release`: the
