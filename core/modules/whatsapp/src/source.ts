@@ -8,7 +8,7 @@ import { items, Update } from "./map.ts";
 
 const CONNECTION = "whatsapp_account";
 // Written while a loaded module declares the stream in its `feeds` (as `whatsapp_account.<stream>`).
-const FEEDS = ["feeds"];
+const FEEDS = ["@feeds"];
 
 const MESSAGE: Table = {
   name: "message", key: ["chat_jid", "message_id"],

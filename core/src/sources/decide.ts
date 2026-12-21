@@ -53,8 +53,8 @@ export function deriveEvent(table: Table, row: Row, at: string, up: Up): SourceE
   };
 }
 
-/** The reserved `requiredBy` entry that follows consumers' declared demand (a manifest's `feeds`): `feeds` is the item's own stream (a table name, or a scope's name before `:`), `feeds:<stream>` a named one. */
-export const FEEDS = "feeds";
+/** The reserved `requiredBy` entry that follows consumers' declared demand (a manifest's `feeds`): `@feeds` is the item's own stream (a table name, or a scope's name before `:`), `@feeds:<stream>` a named one. */
+export const FEEDS = "@feeds";
 
 // A stream is written with bulk ingest off only when an enabled feature needs it, an enabled app declares its source, or a loaded
 // module's `feeds` names it (`fed`: the stream names of this source's connection; `stream`: the item's own).

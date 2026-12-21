@@ -64,7 +64,7 @@ test("a module the github module has never heard of gets its repos' feed, its sc
   expect(await feeds()).toEqual([]);
   await save("newcomer_repos", { repos: [{ repo: "Acme/Widgets" }, "acme/gadgets"] });
   expect(await feeds()).toEqual(["acme/gadgets", "acme/widgets"]);
-  expect((await scopes()).filter((s) => s.scope.startsWith("feed:")).every((s) => s.requiredBy?.length === 1 && s.requiredBy[0] === "feeds")).toBe(true);
+  expect((await scopes()).filter((s) => s.scope.startsWith("feed:")).every((s) => s.requiredBy?.length === 1 && s.requiredBy[0] === "@feeds")).toBe(true);
 });
 
 test("a setting that names no reader or no pointer adds nothing, and an explicit repo the account cannot see still gets its scope", async () => {
@@ -129,6 +129,6 @@ test("the official consumers declare the feed and where their settings list repo
   expect(own?.maintainer_repos).toMatchObject({ feed_repos: "/repos", read_by: expect.arrayContaining(["github"]) });
   expect(own?.github_product_repo).toMatchObject({ feed_repos: "", read_by: expect.arrayContaining(["github"]) });
   expect(manifestOf("intake").feeds).toEqual(expect.arrayContaining(["telegram_account.message", "telegram_account.chat"]));
-  expect(manifestOf("apps-platform").feeds).toEqual(["telegram_account.users", "whatsapp_account.users", "github.branch", "github.emails"]);
+  expect(manifestOf("apps-platform").feeds).toEqual(["telegram_account.users", "whatsapp_account.users", "github.feed", "github.branch", "github.emails"]);
   for (const f of ["../src/source.ts", "../../telegram/src/source.ts", "../../whatsapp/src/source.ts"]) expect(read(f)).not.toMatch(/"(intake|apps-platform|code-review|ship|maintainer|approval-carry|chief-of-staff)"/);
 });

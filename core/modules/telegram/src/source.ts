@@ -6,7 +6,7 @@ import { items, stores, Update, type Muted } from "./map.ts";
 
 const CONNECTION = "telegram_account";
 // Written while a loaded module declares the stream in its `feeds` (as `telegram_account.<stream>`).
-const FEEDS = ["feeds"];
+const FEEDS = ["@feeds"];
 
 const MESSAGE: Table = {
   name: "message", key: ["chat_id", "message_id"],

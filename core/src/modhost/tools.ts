@@ -251,7 +251,11 @@ export function createToolHost(d: Deps): ToolHost {
       }
     }
     // A tool only a second account lists (its schema is that account's) is called with that account when none is named.
-    if (account === undefined && c.account === undefined && o.c.accounts === "many" && !mapped && typeof rows[0].account === "string" && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) account = rows[0].account;
+    if (account === undefined && c.account === undefined && o.c.accounts === "many" && !mapped && typeof rows[0].account === "string" && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
+      // The bound account stands only while it is still a secondary one: made the default, it is what an unnamed call uses anyway.
+      const held = await d.creds.accounts(c.connection).catch(() => []);
+      if (held.some((a) => a.account === rows[0]?.account && !a.isDefault)) account = rows[0].account;
+    }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
     // redirect it: with none named, it is the connection's default as of this call.
     if (c.account === undefined && (account === undefined || account === "default") && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {

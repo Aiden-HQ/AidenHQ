@@ -310,7 +310,7 @@ test("the feed also reads the repos approval-carry enabled, so the module receiv
   const scopes = await scopesOf({ github_repos: ["o/r"], approval_carry: { repos: { "o/enabled": { enabled: true, mode: "observe" }, "o/off": { enabled: false } } } });
   expect(feeds(scopes)).toEqual(["feed:o/enabled", "feed:o/r"]);
   // Any consumer's `feeds` runs the feed: no module is named.
-  expect(scopes.every((s) => s.requiredBy?.join() === "feeds")).toBe(true);
+  expect(scopes.every((s) => s.requiredBy?.join() === "@feeds")).toBe(true);
 });
 
 test("with no github_repos, the feed reads the repos the consumers list and the product repo, as legacy watched them", async () => {

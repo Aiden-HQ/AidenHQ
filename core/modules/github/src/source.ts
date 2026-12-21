@@ -50,18 +50,18 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       // A few listing pages per account, read like a tool's: holding them off would drop the account's scopes for the pass.
       const gh = client(deps, rates, "call");
       const out: ScopeDecl[] = [];
-      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["feeds"] });
+      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["@feeds"] });
       // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
       // the apps platform takes a commit once). A lookup that fails costs only these scopes this time (`keep` holds their tips).
       try {
-        for (const b of (await deps.config.deployBranches?.()) ?? []) if (onGitHub(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["feeds"] });
+        for (const b of (await deps.config.deployBranches?.()) ?? []) if (onGitHub(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["@feeds"] });
       } catch (err) {
         deps.warn?.(`github: no app branch scopes this time: ${err instanceof Error ? err.message : String(err)}`);
       }
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
       for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
       // People's emails, read through the first org's commits, for the apps platform's people matching.
-      if (orgs[0] && deps.config.noEmail) out.push({ scope: `emails:${orgs[0].toLowerCase()}`, retire: "keep", historyDays: 0, requiredBy: ["feeds"] });
+      if (orgs[0] && deps.config.noEmail) out.push({ scope: `emails:${orgs[0].toLowerCase()}`, retire: "keep", historyDays: 0, requiredBy: ["@feeds"] });
       // A failed read costs only the cadence this time: every repo keeps the source's.
       const active = new Map<string, { baselined: boolean; last_at: string | null }>();
       try {

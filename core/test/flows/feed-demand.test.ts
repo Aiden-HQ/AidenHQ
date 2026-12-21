@@ -20,7 +20,7 @@ afterEach(async () => {
 const SOURCE = `import { defineModule } from "@aidenhq/core-sdk";
 const decl = {
   name: "fed",
-  tables: [{ name: "message", key: ["id"], cols: { id: "text" }, requiredBy: ["feeds"] }, { name: "users", key: ["user_id"], cols: { user_id: "text" }, open: true, requiredBy: ["feeds"] }],
+  tables: [{ name: "message", key: ["id"], cols: { id: "text" }, requiredBy: ["@feeds"] }, { name: "users", key: ["user_id"], cols: { user_id: "text" }, open: true, requiredBy: ["@feeds"] }],
   cursor: "time",
   historyDays: 0,
   everyMs: 3_600_000,
@@ -30,7 +30,7 @@ export default defineModule({
     source: (rest: string) => {
       const op = rest.slice(rest.indexOf(".") + 1);
       if (op === "decl") return { decl, listen: false };
-      if (op === "scopes") return [{ scope: "feed:o/r", retire: "keep", historyDays: 0, everyMs: 3_600_000, requiredBy: ["feeds"] }];
+      if (op === "scopes") return [{ scope: "feed:o/r", retire: "keep", historyDays: 0, everyMs: 3_600_000, requiredBy: ["@feeds"] }];
       throw new Error("no op " + op);
     },
   },
@@ -107,25 +107,26 @@ test("a feed counts through a subscription on the connection, and an open table 
 test("required(): `feeds` follows the declared streams of the source, `feeds:<stream>` a named one, other names keep working", () => {
   const base = { bulk: false, features: new Set<string>(), appSource: false };
   const fed = new Set(["feed", "users"]);
-  expect(required(["feeds"], { ...base, fed }, "feed")).toBe(true);
-  expect(required(["feeds"], { ...base, fed }, "message")).toBe(false);
-  expect(required(["feeds"], { ...base, fed: new Set() }, "feed")).toBe(false);
-  expect(required(["feeds"], base, "feed")).toBe(false);
-  expect(required(["feeds"], { ...base, fed })).toBe(false);
-  expect(required(["feeds:users", "feeds:message"], { ...base, fed }, "chats")).toBe(true);
-  expect(required(["feeds:message"], { ...base, fed }, "chats")).toBe(false);
-  expect(required(["intake", "feeds"], { ...base, features: new Set(["intake"]) }, "feed")).toBe(true);
-  expect(required(["intake", "feeds"], { ...base, fed }, "feed")).toBe(true);
-  expect(required(["feeds"], { ...base, bulk: true }, "feed")).toBe(true);
-  expect(required(["feeds"], { ...base, appSource: true }, "feed")).toBe(true);
+  expect(required(["@feeds"], { ...base, fed }, "feed")).toBe(true);
+  expect(required(["@feeds"], { ...base, fed }, "message")).toBe(false);
+  expect(required(["@feeds"], { ...base, fed: new Set() }, "feed")).toBe(false);
+  expect(required(["@feeds"], base, "feed")).toBe(false);
+  expect(required(["@feeds"], { ...base, fed })).toBe(false);
+  expect(required(["@feeds:users", "@feeds:message"], { ...base, fed }, "chats")).toBe(true);
+  expect(required(["@feeds:message"], { ...base, fed }, "chats")).toBe(false);
+  expect(required(["intake", "@feeds"], { ...base, features: new Set(["intake"]) }, "feed")).toBe(true);
+  expect(required(["intake", "@feeds"], { ...base, fed }, "feed")).toBe(true);
+  expect(required(["@feeds"], { ...base, bulk: true }, "feed")).toBe(true);
+  expect(required(["@feeds"], { ...base, appSource: true }, "feed")).toBe(true);
   expect(required([], { ...base, fed }, "feed")).toBe(false);
   expect(required(undefined, { ...base, fed }, "feed")).toBe(false);
 });
 
 test("only people tables are open: a module with no read of the connection, whatever else it may read, turns on no message or chat storage", async () => {
   const { w } = await setup();
-  const open = (connection: string, stream: string) => [["telegram_account", telegramDecl], ["whatsapp_account", whatsappDecl]].some(([c, d]) => c === connection && (d as typeof telegramDecl).tables.some((t) => t.name === stream && t.open === true));
-  for (const [c, d] of [["telegram_account", telegramDecl], ["whatsapp_account", whatsappDecl]] as const) expect(d.tables.filter((t) => t.open === true).map((t) => t.name)).toEqual(["users"]);
+  const sources = [["telegram_account", telegramDecl], ["whatsapp_account", whatsappDecl]] as const;
+  const open = (connection: string, stream: string) => sources.some(([c, d]) => c === connection && d.tables.some((t) => t.name === stream && t.open === true));
+  for (const [, d] of sources) expect(d.tables.filter((t) => t.open === true).map((t) => t.name)).toEqual(["users"]);
   // `bare` holds no subscription or agent grant on the connection (warehouse.read reaches only open tables).
   const feeds = ["telegram_account.message", "telegram_account.chat", "whatsapp_account.message", "whatsapp_account.chat", "telegram_account.users"];
   expect(await w.core.store.tx((tx) => fedEntries(tx, w.ws, [{ module: "bare", feeds, subscribes: [] }], open))).toEqual(["telegram_account.users"]);

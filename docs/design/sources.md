@@ -82,7 +82,7 @@ behind or has a gap.
 
 - **Bulk intent.** A scope a feature requires runs while bulk ingest is off; an optional one (org, velocity, a whole
   repository) runs only with bulk ingest on. A new connection starts bulk-off. A feature names itself in the source's `requiredBy`;
-  a source that should serve any module declares `requiredBy: ["feeds"]` instead, and a loaded, enabled module asks for the stream in
+  a source that should serve any module declares `requiredBy: ["@feeds"]` instead, and a loaded, enabled module asks for the stream in
   its manifest `feeds: [<connection>.<stream>]` (a table name, or a scope's name before `:`). The entry counts only where that module's
   agents or subscriptions can read the connection (an open table, like `users`, needs no read). Which repos the GitHub feed covers
   come the same way: a setting that names `github` in `read_by` and gives `feed_repos` (a JSON pointer to its list).

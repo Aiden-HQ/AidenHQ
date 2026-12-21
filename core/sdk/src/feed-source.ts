@@ -67,7 +67,7 @@ export function feedSource<U, S = undefined>(o: {
   return {
     decl: o.decl,
     async scopes() {
-      return [{ scope: "chats", retire: "keep", requiredBy: o.streams ? o.streams.map((s) => `feeds:${s}`) : (o.requiredBy ?? []) }];
+      return [{ scope: "chats", retire: "keep", requiredBy: o.streams ? o.streams.map((s) => `@feeds:${s}`) : (o.requiredBy ?? []) }];
     },
     // The whole queue is the live walk: what it holds from before the connect is older than the connect time, so it is stored as baseline and
     // never posted. A dead cursor restarts from the queue's start, the same token.

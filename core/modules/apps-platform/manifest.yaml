@@ -73,7 +73,7 @@ ticks:
   people:
     schedule: "7 * * * *"
 # People matching reads only the users of each account, never its messages; the apps read their auto-deploying branches and the commit emails behind people matching.
-feeds: [telegram_account.users, whatsapp_account.users, github.branch, github.emails]
+feeds: [telegram_account.users, whatsapp_account.users, github.feed, github.branch, github.emails]
 subscribes:
   github?:
     handler: on_github
