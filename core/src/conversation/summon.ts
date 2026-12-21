@@ -593,8 +593,8 @@ const REPLAY_COPY = /#r\d+\.\d+$/;
 // retried without counting: by SQLSTATE, or a socket's error or the driver's own lost-connection error, which carry none.
 const transient = (err: unknown): boolean => {
   const c = z.object({ code: z.string() }).safeParse(err);
-  if (c.success && (/^(40|08|57P)/.test(c.data.code) || /^E[A-Z]+$/.test(c.data.code))) return true;
-  return /connection terminated|connection (?:is )?closed|client has encountered a connection error/i.test(errText(err));
+  if (c.success) return /^(40|08|57P)/.test(c.data.code) || /^E[A-Z]+$/.test(c.data.code);
+  return /^(?:Connection terminated|Client has encountered a connection error)/.test(errText(err));
 };
 // The connection whose queue a withheld event holds: a connector's own, a release copy's, or a connection change's body
 // names. Any other event holds nothing but itself.
