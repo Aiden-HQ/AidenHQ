@@ -96,7 +96,7 @@ export async function tailOf(tools: readonly ToolView[], use: () => Promise<Read
 }
 
 /**
- * The offered tools the agent's own words name (`<connection>.<tool>` keys): its instructions (prompts, handbook, rules) write a tool
+ * The offered tools the agent's own words name (`<connection>.<tool>` keys): its instructions (the prompts selected for it, handbook, rules) write a tool
  * as `` `tool` ``, `connection__tool` or `connection.tool`. With the tools its manifest grants by name, the ranking's fallback before
  * any calls are counted (a new install, a new agent).
  */

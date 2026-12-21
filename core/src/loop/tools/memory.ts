@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { forget, note, read as memoryRead, rewrite } from "../../memory/index.ts";
+import { forget, note, read as memoryRead } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import { dayIn } from "../../schedule/index.ts";
 import { error, ok, refOf, stale, type Handlers } from "../core-kit.ts";
@@ -21,7 +21,7 @@ export const MEMORY_HANDLERS = {
     const day = dayIn(e.facts().timezone, e.now());
     const r = await read(async (tx) => {
       if (!(await holds(tx, refOf(a)))) throw stale();
-      return note(tx, ws, a.agent, { fact: p.fact, src, day, ends: p.ends, drop: p.drop }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
+      return note(tx, ws, a.agent, { fact: p.fact, src, day, ends: p.ends, replaces: p.replaces }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
     });
     return "ok" in r ? ok("noted") : error(r.code, r.why);
   },
@@ -38,16 +38,6 @@ export const MEMORY_HANDLERS = {
       return memoryRead(tx, ws, a.agent, e.now(), { from: p.from ?? 0, ...(p.digest ? { digest: p.digest } : {}), page: MEMORY_PAGE });
     });
     return "kind" in m ? error(m.code, m.why) : ok(JSON.stringify(m));
-  },
-  memory_rewrite: async ({ e, a, ws, name, read }, p) => {
-    const bare = p.facts.findIndex((f) => (f.src ?? f.source) === undefined);
-    if (bare >= 0) return error("bad_source", `facts[${bare}]: ${NO_SOURCE}`);
-    const facts = p.facts.map(({ source, src, ...f }) => ({ ...f, src: src ?? source ?? "" }));
-    const r = await read(async (tx) => {
-      if (!(await holds(tx, refOf(a)))) throw stale();
-      return rewrite(tx, ws, a.agent, { facts, digest: p.digest }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
-    });
-    return "ok" in r ? ok(r.lines === undefined ? `memory rewritten: ${r.size} characters` : `memory rewritten: ${r.lines} line(s) now (${r.before} before), ${r.size} characters`) : error(r.code, r.why);
   },
   skill_read: async ({ e, read }, p) => {
     if (!e.agentSkills.includes(p.id)) return error("not_your_skill", `${p.id.slice(0, 80)} is not one of your skills`);

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { search } from "../../src/search/index.ts";
-import { forget, note, read, rewrite } from "../../src/memory/index.ts";
+import { forget, note, read } from "../../src/memory/index.ts";
 import { recordNotice } from "../../src/events/index.ts";
 import { assign, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
@@ -513,7 +513,7 @@ test("task_create takes an assignee by key or display name, goes to the owner wi
   expect(w.calls(agent).some((c) => c.text.startsWith('error: unknown_agent: "nobody" is not an agent here'))).toBe(true);
 });
 
-test("a fact whose words name a task ends with it, and a rewrite counts the lines that remain", async () => {
+test("a fact whose words name a task ends with it, and a correction keeps the lines that remain", async () => {
   w = await fresh();
   const l = w;
   const agent = await l.agent("a");
@@ -565,9 +565,11 @@ test("a fact whose words name a task ends with it, and a rewrite counts the line
   const done = await factsNow();
   expect(done.facts.map((f) => f.fact)).toEqual(["A quirk with a closed source.", "A state tied to an open source.", "Nothing names a task here.", `See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "A lesson about a tool.", `PR #${c} documented the compatibility exception.`, `The pull request #${o} fixed it.`]);
 
-  // A rewrite that rewords every line reports the lines that remain, not the lines it changed.
-  const reworded = done.facts.map((f) => ({ ...f, fact: `${f.fact} (reworded)` }));
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: reworded, digest: done.digest }, key()))).toMatchObject({ ok: true, lines: 7, before: 7 });
+  // A correction rewords one line in place: the count and the order stay, and an old fact keeps its date.
+  expect(await l.tx((x) => note(x.tx, l.ws, agent, { fact: "Nothing names a task in this line.", src: "https://x.test/b", day: "2026-12-09", ends: "never", replaces: "Nothing names a task here." }, key()))).toEqual({ ok: true });
+  const after = await factsNow();
+  expect(after.facts.length).toBe(7);
+  expect(after.facts.find((f) => f.fact === "Nothing names a task in this line.")?.date).toBe("2026-11-01");
 });
 
 test("task_comment with `note` is a line for the record: a scheduled run's note on its own task wakes no one, a plain comment does", async () => {
