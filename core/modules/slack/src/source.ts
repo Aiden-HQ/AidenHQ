@@ -686,7 +686,9 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   // What the page has seen so far, read after its threads (they add to it): the weekly pass tombstones the rest.
   const progress = (): Record<string, Json> => ({ ...filesState(), ...(week ? { [key("seen")]: [...seen], [key("threads")]: [...threads] } : {}) });
   const todo = [...named];
-  const reply = state[key("reply")];
+  // A paused thread resumes only on the `threads` page; a restarted outer page starts its threads fresh, never reusing a
+  // reply cursor the vendor may have refused.
+  const reply = resume ? state[key("reply")] : undefined;
   const replyPhase = isObj(reply) ? str(reply.phase) : undefined;
   const priorReply: ThreadProgress | undefined = isObj(reply) && typeof reply.ts === "string" && typeof reply.fromTs === "string" && (replyPhase === "scan" || replyPhase === "emit")
     ? { ts: reply.ts, fromTs: reply.fromTs, phase: replyPhase, cursor: str(reply.cursor) ?? "", mine: reply.mine === true, ownerFirst: typeof reply.ownerFirst === "number" ? reply.ownerFirst : null, offset: typeof reply.offset === "number" ? reply.offset : 0 }

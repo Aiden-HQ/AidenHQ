@@ -1033,6 +1033,34 @@ test("a paced-out thread reply page keeps bounded progress, then scans and emits
   expect(cursors).toEqual([undefined, "r2", "r2", undefined, "r2"]);
 });
 
+test("a restarted page reads its threads fresh instead of reusing a refused reply cursor", async () => {
+  const base = homeEnv(tapeEnv());
+  const root = { type: "message", ts: "1701000300.000100", user: "U2", text: "root", reply_count: 2, latest_reply: "1701000340.000100" };
+  const first = { type: "message", ts: "1701000320.000100", user: "U2", text: "one", thread_ts: root.ts };
+  const cursors: (string | undefined)[] = [];
+  const api: Env["api"] = async (method, params = {}) => {
+    if (method === "conversations.history") return { ok: true, messages: [root], response_metadata: { next_cursor: "" } };
+    if (method === "conversations.info") return { ok: true, channel: { id: params.channel, is_channel: true, num_members: 3 } };
+    if (method !== "conversations.replies") return { ok: true, messages: [] };
+    cursors.push(params.cursor);
+    if (params.cursor === "r2") throw new SlackError(method, "invalid_cursor");
+    return { ok: true, messages: [root, first], response_metadata: { next_cursor: "r2" } };
+  };
+  const env = { ...base, api };
+  const from = { since: ISO(NOW - 3_600_000) };
+  const opened = await fetchScope(env, "C9", from, { type: ["public"] });
+  if (!("page" in opened)) throw new Error("no page");
+  expect(opened.page).toMatchObject({ done: false, next: { page: "threads" } });
+  const state = held(opened.page.state);
+  // Resuming the thread hits a refused reply cursor; the kernel clears the outer page token and restarts the page.
+  expect(await fetchScope(env, "C9", { ...from, page: "threads" }, state)).toEqual({ cursorInvalid: true });
+  const restarted = await fetchScope(env, "C9", from, state);
+  if (!("page" in restarted)) throw new Error("no page");
+  expect(restarted.page).toMatchObject({ done: false, next: { page: "threads" } });
+  // The abandoned reply cursor is not replayed: the restarted page starts the thread from its first page.
+  expect(cursors).toEqual([undefined, "r2", undefined]);
+});
+
 test("a paced-out huge thread keeps bounded progress instead of every raw reply", async () => {
   const base = homeEnv(tapeEnv());
   const root = { type: "message", ts: "1701000300.000100", user: "U2", text: "root", reply_count: 201, latest_reply: "1701000400.000100" };
