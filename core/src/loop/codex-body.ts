@@ -45,9 +45,10 @@ const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.st
 const Named = z.object({ repos: z.array(z.string()), notes: z.array(z.string()) });
 const InputKind = z.object({ kind: z.string() });
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
-// A final that wrote a tool call as text (DeepSeek's DSML markup) goes back once on the same thread, as the loop's corrective
-// turn does; its markup is never posted.
+// A final that wrote a tool call as text (DeepSeek's DSML markup) goes back up to twice on the same thread, as the loop's
+// corrective turn does; its markup is never posted.
 const MARKUP_CONTINUE = "Your last answer held tool-call markup as text, so that call was not run. Make the call through your tools now, then answer in plain words.";
+const MARKUP_RETRIES = 2;
 // A turn the provider's pause cut off goes on once the pause is over, on the same thread.
 const PAUSE_MAX_MS = 24 * 3_600_000;
 const PAUSED_CONTINUE = "The model provider paused your last turn (its usage limit or sign-in); it is back now. Continue where you left off.";
@@ -200,7 +201,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let nudged = 0;
       // What the turns sent back (for a pause, markup or a refused reply) did: the next turn's state carries it.
       let carried: Carried | undefined;
-      let markup = false;
+      let markup = 0;
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       // How often a summoned reply the conversation refused for its words went back (at most REPLY_TRIES).
       let replyTries = 0;
@@ -274,13 +275,16 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           continue;
         }
         if (end.exit === "done" && leaksMarkup(end.final)) {
-          if (!markup) {
-            markup = true;
+          if (markup < MARKUP_RETRIES) {
+            markup++;
             carried = carryOf(state, steps);
             continueWith(MARKUP_CONTINUE);
             continue;
           }
-          return await stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why: "wrote a tool call as text instead of making it", code: "text_as_call", cause: "failed" }, record: state.reported ?? state.closeNote });
+          const leaked = head(end.final, 200);
+          d.log("codex: the model wrote a tool call as text after re-prompts; the run ends", { agent: a.agent, task: a.task, attempt: a.attempt, provider: ask.provider, model: ask.model, effort: ask.effort, leaked });
+          const why = `wrote a tool call as text instead of making it (provider ${ask.provider}, model ${ask.model}, effort ${ask.effort}): ${leaked}`;
+          return await stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why, code: "text_as_call", cause: "failed" }, record: state.reported ?? state.closeNote });
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {

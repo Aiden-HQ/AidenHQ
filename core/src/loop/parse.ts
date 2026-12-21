@@ -1,4 +1,4 @@
-// Pure: what a run's final words say. A final that leaks tool-call markup is named, never repaired: it goes back once.
+// Pure: what a run's final words say. A final that leaks tool-call markup is named, never repaired: it goes back up to twice.
 // [R:core.strict-output]
 
 export const NO_REPLY = "NO_REPLY";

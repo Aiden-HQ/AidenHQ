@@ -1025,6 +1025,22 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect([...seenRuns].some((one) => one.includes("after snapshot"))).toBe(false);
 });
 
+test("fleet_status counts a Codex run's sandbox steps when it wrote no model outputs", async () => {
+  w = await world();
+  const b = await w.agent("b");
+  const t = await quiet(w, b, "codex leak");
+  await run(w, b, t, { state: "failed", started: 10, ended: 10, why: "wrote a tool call as text instead of making it" });
+  const [attempt] = (await w.q("select id, work_item from core.attempts where task_id = $1 and started_at > now() - interval '1 hour'", [t])) as { id: string; work_item: string }[];
+  for (const [i, steps] of [2, 3].entries()) {
+    await w.q(
+      "insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, result) values ($1, $2, 'session', $3, $4, $5, $6, 'collected', '{}', $7)",
+      [w.ws, `sbx-codex-${i}`, attempt!.work_item, attempt!.id, b, t, JSON.stringify({ exit: "done", steps })],
+    );
+  }
+  const review = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "", now: new Date() }));
+  expect(review?.traces[0]).toMatchObject({ why: "wrote a tool call as text instead of making it", steps: 5 });
+});
+
 test("the agent review cursor defers a trace before trimming detail that fits on its own page", async () => {
   w = await world();
   const b = await w.agent("b");
