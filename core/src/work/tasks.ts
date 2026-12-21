@@ -552,14 +552,15 @@ async function handOver(w: W, task: TaskId, from: AgentId, to: AgentId, input: I
 
 /**
  * Work under a service or representation policy belongs to the agent the policy names (`boundRule`): a reassignment that would
- * carry such owed input to another agent is refused, before anything moves, so the outsider's request is never stranded.
+ * carry such owed input, or a task filed under one (its later work falls back to it), to another agent is refused before anything
+ * moves, so the outsider's request is never stranded.
  */
 export async function boundElsewhere(w: W, task: TaskId, to: AgentId): Promise<Refusal | undefined> {
   const { rows } = await w.tx.query(
     `select 1 from core.tasks t
-     join core.pending p on p.workspace_id = t.workspace_id and p.agent_id = t.assignee_agent_id and p.task_id = t.id
-     join core.inputs i on i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id and i.revision > p.acked
-     join core.request_policies r on r.workspace_id = i.workspace_id and r.id = i.policy_id
+     join core.request_policies r on r.workspace_id = t.workspace_id and (r.id = t.policy_id or r.id in (
+       select i.policy_id from core.pending p join core.inputs i on i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id and i.revision > p.acked
+       where p.workspace_id = t.workspace_id and p.agent_id = t.assignee_agent_id and p.task_id = t.id))
      where t.workspace_id = $1 and t.id = $2 and r.kind <> 'background' and r.agent_id is distinct from $3 limit 1`,
     [w.ws, task, to],
   );
@@ -1288,12 +1289,13 @@ export async function unblock(w: W, task: TaskId): Promise<number> {
   if (gone && agent) {
     const now = w.now();
     await loadPending(w, agent, task, now);
-    // Held input is due now, wherever it sits (a later-due input after it may have set the row's time).
+    // Held input is due now, wherever it sits (a later-due input after it may have set the row's time). A stopped run's result
+    // stays held: it is news for the next run, never a run of its own.
     const held = await w.tx.query(
       `update core.inputs i set due_at = $4 from core.pending p
         where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3
           and i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id
-          and i.revision > p.acked and i.revision <= p.revision and i.due_at = $5`,
+          and i.revision > p.acked and i.revision <= p.revision and i.due_at = $5 and i.body->>'stopped' is null`,
       [w.ws, agent, task, now, NEVER_RUNS],
     );
     if (held.rowCount) await w.tx.query("update core.pending set due_at = least(due_at, $4) where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, agent, task, now]);
@@ -1338,7 +1340,9 @@ async function deliverClose(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   if (r.kind !== "agent") return undefined;
   if (by.kind === "agent" && (await attemptTask(w, by.attempt)) === r.task) return undefined;
   const words = said ?? { earlier: await saidOn(w, task) };
-  const t = z.object({ number: z.coerce.number(), created_authority: Authority }).parse((await w.tx.query("select number, created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
+  const t = z.object({ number: z.coerce.number(), created_authority: Authority, merged_into: z.coerce.number().nullable() }).parse(
+    (await w.tx.query("select t.number, t.created_authority, m.number as merged_into from core.tasks t left join core.tasks m on m.workspace_id = t.workspace_id and m.id = t.merged_into where t.workspace_id = $1 and t.id = $2", [w.ws, task])).rows[0],
+  );
   const edge = freed.find((f) => f.task === r.task);
   // Held while the requester waits on any other open task, whether or not this child was one of its blockers.
   const blocked = edge?.still || (await w.tx.query("select 1 from core.task_blockers where workspace_id = $1 and task_id = $2 limit 1", [w.ws, r.task])).rowCount;
@@ -1346,7 +1350,7 @@ async function deliverClose(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   const scopes = (await Promise.all([by, ...words.earlier.map((e) => e.by)].map((a) => scopeOfActor(w, a)))).filter((x): x is string[] => x !== null);
   const tools = scopes.length ? scopes.reduce((a, b) => a.filter((x) => b.includes(x))) : undefined;
   const closedAt = z.date().parse((await w.tx.query("select closed_at from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.closed_at);
-  const body = { kind: "child.done", child: task, number: t.number, status: as, ...(words.reply ? { reply: words.reply } : {}), ...(words.earlier.length ? { earlier: words.earlier.map((e) => e.body) } : {}) };
+  const body = { kind: "child.done", child: task, number: t.number, status: as, ...(t.merged_into !== null ? { mergedInto: t.merged_into } : {}), ...(words.reply ? { reply: words.reply } : {}), ...(words.earlier.length ? { earlier: words.earlier.map((e) => e.body) } : {}) };
   await enqueue(w, { agent: r.agent, task: r.task, key: `closed:${task}:${closedAt.toISOString()}`, ...(blocked ? { due: NEVER_RUNS } : {}), ...(tools ? { tools } : {}), input: { sender: by, authority, body } });
   return r.task;
 }

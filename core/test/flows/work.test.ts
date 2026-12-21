@@ -837,6 +837,20 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
     expect((await unblocks(a, task)).map((u) => u.status)).toEqual(["done"]);
   });
 
+  test("a child merged into a task already closed tells its requester where the work went", async () => {
+    w = await shared();
+    const f = await family();
+    const [kid] = f.kids;
+    if (!kid) throw new Error("no kid");
+    await w.settled(kid);
+    const into = await w.task(f.child);
+    await w.settled(into);
+    await w.tx((x) => close(x, into, "done", w.owner));
+    expect(await w.tx((x) => merge(x, kid, into, w.owner))).toEqual({ ok: true });
+    const intoNumber = Number((await w.q("select number from core.tasks where id = $1", [into]))[0]?.number);
+    expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind === "child.done").map((i) => [i.body.status, i.body.mergedInto])).toEqual([["cancelled", intoNumber]]);
+  });
+
   test("a merge racing the close of a dependent that shares the edge: both commit", async () => {
     w = await shared();
     const [a, b] = [await w.agent("a"), await w.agent("b")];

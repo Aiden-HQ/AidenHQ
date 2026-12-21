@@ -158,9 +158,9 @@ export async function merge(w: W, from: TaskId, into: TaskId, by: Actor): Promis
     w.tx.query("insert into core.comments (workspace_id, task_id, author, authority, body, kind) values ($1, $2, $3, $4, $5, 'notice')", [w.ws, task, JSON.stringify(by), authority, body]);
   await note(into, `Merged #${f.number} into this task: its comments and attachments are here.`);
   await note(from, `Merged into #${i.number}: its comments and attachments moved there.`);
-  // The order block() and close() take: the graph lock, the children a close expires (before the head), the head, then edges.
-  await lockBlockers(w.tx, w.ws);
+  // The children a close expires (task rows first, as every task transition takes them), the graph lock block() takes, the head, then edges.
   await lockQuestions(w, from);
+  await lockBlockers(w.tx, w.ws);
   await lockHead(w.tx, w.ws);
   // Merged before the close, so the dependents it releases hear where the work went.
   await w.tx.query("update core.tasks set merged_into = $3 where workspace_id = $1 and id = $2", [w.ws, from, into]);

@@ -728,11 +728,12 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           [w.ws, task, i.task, i.agent],
         );
         if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it, unless it is the settler's");
-        if (!(await claimEffect(w, k.key, k.item, "assign")).fresh) return null;
+        const claim = await claimEffect(w, k.key, k.item, "assign");
+        if (!claim.fresh) return RefusalRow.nullable().catch(null).parse(claim.result);
         const moved = await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority, needsRequest: true });
-        if ("kind" in moved) return moved;
-        await recordEffect(w, k.key, task);
-        return null;
+        const refused = "kind" in moved ? moved : null;
+        await recordEffect(w, k.key, task, refused);
+        return refused;
       })),
     // The step's effect is claimed and its answer recorded in the transaction that acts, so a re-run after a commit the
     // journal missed returns the first answer; the ops inside take a key of their own under it.

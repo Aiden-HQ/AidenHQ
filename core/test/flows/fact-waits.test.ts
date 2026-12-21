@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { armFactWait, assign, close, comment, endFactWaits, stop, type AttemptCtx } from "../../src/work/index.ts";
+import { armFactWait, assign, block, close, comment, endFactWaits, stop, unblock, type AttemptCtx } from "../../src/work/index.ts";
 import type { Input, TaskId } from "../../src/kinds/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { world, type World } from "../fixture.ts";
@@ -168,4 +168,30 @@ test("a wait handed over, then stopped under the new assignee, ends as held news
   await w.core.pass();
   expect(await w.attempts(task)).toHaveLength(before);
   expect(await w.q("select agent_id::text as agent, body->>'stopped' as stopped from core.inputs where task_id = $1 and body->>'kind' = 'wait.ended'", [task])).toEqual([{ agent: second, stopped: "true" }]);
+});
+
+test("dropping a task's blockers leaves a stopped run's result held: it starts no run of its own", async () => {
+  const w = await fresh();
+  const agent = await w.agent("stopped-unblock");
+  const other = await w.agent("stopped-blocker");
+  w.bodies.set(other, async () => ({}));
+  hold.p = latch();
+  const live = latch();
+  w.bodies.set(agent, async (a: AttemptCtx) => {
+    await w.tx((x) => armFactWait(x, a.task, { source: "apps-platform", key: "deploy:u", label: "deploy", item: a.item }));
+    live.resolve();
+    await hold.p.promise;
+    return {};
+  });
+  const task = await w.task(agent);
+  const blocker = await w.task(other);
+  await w.settled(blocker);
+  await live.promise;
+  expect(await w.tx((x) => block(x, task, [blocker], { actor: w.owner, authority: "owner" }))).toEqual({ ok: true });
+  await w.tx((x) => stop(x, task, w.owner));
+  hold.p.resolve();
+  await w.tx((x) => endFactWaits(x, { source: "apps-platform", key: "deploy:u", outcome: "deployed" }));
+  expect(await w.tx((x) => unblock(x, task))).toBe(1);
+  await w.core.pass();
+  expect(await w.attempts(task)).toHaveLength(1);
 });
