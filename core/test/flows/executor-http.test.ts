@@ -8,6 +8,7 @@ import { generateVAPIDKeys } from "web-push";
 import { WriteId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
+import type { AttemptCtx } from "../../src/work/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -190,9 +191,11 @@ async function setup() {
   return { w: h, v: vendor, agent };
 }
 
+// An agent woken to settle a write its checks could not confirm only looks: it never makes the call again.
+const writing = (f: (a: AttemptCtx) => Promise<object>) => async (a: AttemptCtx) => (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "write.unresolved") ? {} : f(a));
 async function call(w: HostWorld, agent: AgentId, c: { connection: string; tool: string; args: unknown }): Promise<{ result: ToolResult; task: TaskId }> {
   let result: ToolResult | undefined;
-  w.bodies.set(agent, async (a) => ((result = await a.tool(c.tool, c)), {}));
+  w.bodies.set(agent, writing(async (a) => ((result = await a.tool(c.tool, c)), {})));
   const task = await w.task(agent);
   return { result: await until(`${c.connection}.${c.tool} to answer`, async () => result, 15_000), task };
 }
@@ -275,7 +278,7 @@ test("a whole-body response reference sends the answer as JSON, whatever type it
 
 test("a request altered after intent is never sent", async () => {
   const { w, v, agent } = await setup();
-  w.bodies.set(agent, async (a) => (await a.tool("hold", { connection: "exmail", tool: "hold_mail", args: { to: "ann@example.test", body: "hi" } }), {}));
+  w.bodies.set(agent, writing(async (a) => (await a.tool("hold", { connection: "exmail", tool: "hold_mail", args: { to: "ann@example.test", body: "hi" } }), {})));
   const task = await w.task(agent);
   const dec = await until("a decision", async () => (await w.q("select * from core.decisions where task_id = $1", [task]))[0]);
   const [row] = await writesOf(w, task);
@@ -298,7 +301,7 @@ test("a two-request plan sends exactly those, and a later request uses an earlie
 test("a failure after the first request is unknown with the sent indexes, and is never resent", async () => {
   const { w, v, agent } = await setup();
   v.state.answer = (_r, n) => (n === 0 ? { status: 200, body: { spreadsheetId: "s2" } } : { status: 500, body: { error: "boom" } });
-  w.bodies.set(agent, async (a) => (await a.tool("mk", { connection: "exhttp", tool: "make_sheet", args: { title: "T", values: [] } }), {}));
+  w.bodies.set(agent, writing(async (a) => (await a.tool("mk", { connection: "exhttp", tool: "make_sheet", args: { title: "T", values: [] } }), {})));
   const task = await w.task(agent);
   await until("the write to be unknown", async () => (await writesOf(w, task))[0]?.state === "unknown");
   expect((await writesOf(w, task))[0]?.outcome).toMatchObject({ sent: [0, 1] });
@@ -306,7 +309,7 @@ test("a failure after the first request is unknown with the sent indexes, and is
   expect(v.seen).toHaveLength(2);
   // A $ref that resolves to nothing stops the write after what already left.
   v.state.answer = () => ({ status: 200, body: {} });
-  w.bodies.set(agent, async (a) => (await a.tool("mk2", { connection: "exhttp", tool: "make_sheet", args: { title: "U", values: [] } }), {}));
+  w.bodies.set(agent, writing(async (a) => (await a.tool("mk2", { connection: "exhttp", tool: "make_sheet", args: { title: "U", values: [] } }), {})));
   const task2 = await w.task(agent);
   await until("the second write to be unknown", async () => (await writesOf(w, task2))[0]?.state === "unknown");
   expect((await writesOf(w, task2))[0]?.outcome).toMatchObject({ sent: [0] });
@@ -357,7 +360,7 @@ test("delivery is classified both ways: a documented no-effect rejection of the 
   const failed = await call(w, agent, { connection: "tgbot", tool: "send_notice", args: { chat: "gone", text: "hi" } });
   expect(failed.result).toMatchObject({ kind: "failed", error: expect.stringContaining("chat not found") });
   expect(JSON.stringify(failed.result)).not.toMatch(/bot\d|SECR/);
-  w.bodies.set(agent, async (a) => (await a.tool("n", { connection: "tgbot", tool: "send_notice", args: { chat: "c1", text: "hi" } }), {}));
+  w.bodies.set(agent, writing(async (a) => (await a.tool("n", { connection: "tgbot", tool: "send_notice", args: { chat: "c1", text: "hi" } }), {})));
   const task = await w.task(agent);
   await until("the write to be unknown", async () => (await writesOf(w, task))[0]?.state === "unknown");
   expect(v.seen).toHaveLength(2);
@@ -394,14 +397,14 @@ test("any 4xx to a write's first request is failed with the vendor's reason, exc
   expect(await w.q("select id from core.tasks where title like 'Confirm whether%'")).toEqual([]);
   for (const status of [408, 409, 429]) {
     v.state.answer = () => ({ status, body: { message: "later" } });
-    w.bodies.set(agent, async (a) => (await a.tool(`n${status}`, { connection: "exhttp", tool: "post_note", args: { to: "ann", text: `t${status}` } }), {}));
+    w.bodies.set(agent, writing(async (a) => (await a.tool(`n${status}`, { connection: "exhttp", tool: "post_note", args: { to: "ann", text: `t${status}` } }), {})));
     const task = await w.task(agent);
     await until(`the ${status} write to be unknown`, async () => (await writesOf(w, task))[0]?.state === "unknown");
   }
   // A 4xx to a later request follows earlier ones that took effect: unknown, as before.
   const base = v.seen.length;
   v.state.answer = (_r, n) => (n === base ? { status: 200, body: { spreadsheetId: "s3" } } : { status: 422, body: { message: "bad values" } });
-  w.bodies.set(agent, async (a) => (await a.tool("mk3", { connection: "exhttp", tool: "make_sheet", args: { title: "T", values: [] } }), {}));
+  w.bodies.set(agent, writing(async (a) => (await a.tool("mk3", { connection: "exhttp", tool: "make_sheet", args: { title: "T", values: [] } }), {})));
   const later = await w.task(agent);
   await until("the second request's 4xx to leave the write unknown", async () => (await writesOf(w, later))[0]?.state === "unknown");
 }, 60_000);

@@ -7,7 +7,7 @@ import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, Work
 import { keyedSerial, within } from "../proc/index.ts";
 import { scopesEmpty, sourceEmpty, type RowsQuery, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
-import { accountLimit, emitsEvents, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
+import { accountLimit, emitsEvents, fedOf, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -39,7 +39,8 @@ export type SourceCalls = {
 // feature modules, and the sources enabled apps declare (3b binds them).
 export type SourceNeeds = {
   bulkIngest(tx: Tx, ws: WorkspaceId, connection: string): Promise<boolean>;
-  enabled(tx: Tx, ws: WorkspaceId): Promise<{ features: string[]; appSources: string[] }>;
+  // `fed`: the `<connection>.<stream>` entries loaded, enabled modules declare in `feeds` and can read (absent: none).
+  enabled(tx: Tx, ws: WorkspaceId): Promise<{ features: string[]; appSources: string[]; fed?: string[] }>;
 };
 
 export type SourcesDeps = {
@@ -235,10 +236,10 @@ async function eligible(tx: Tx, ws: WorkspaceId, src: LoadedSource, account: str
 // only, and an app reading the source does not widen an item's own rule).
 export async function writesOf(deps: Pick<SourcesDeps, "needs">, tx: Tx, ws: WorkspaceId, src: LoadedSource): Promise<(table: string, requiredBy?: readonly string[]) => boolean> {
   const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
-  const { features, appSources } = await deps.needs.enabled(tx, ws);
-  const o = { bulk, features: new Set(features), appSource: appSources.includes(src.decl.name) };
-  const byName = new Map(src.decl.tables.map((t) => [t.name, required(t.requiredBy, o)]));
-  return (t, requiredBy) => (requiredBy === undefined ? byName.get(t) === true : required(requiredBy, { ...o, appSource: false }));
+  const { features, appSources, fed } = await deps.needs.enabled(tx, ws);
+  const o = { bulk, features: new Set(features), appSource: appSources.includes(src.decl.name), fed: fedOf(fed, src.connection) };
+  const byName = new Map(src.decl.tables.map((t) => [t.name, required(t.requiredBy, o, t.name)]));
+  return (t, requiredBy) => (requiredBy === undefined ? byName.get(t) === true : required(requiredBy, { ...o, appSource: false }, t));
 }
 
 // A pass's claim on its scope: `live_run` names it and `heartbeat` renews its `live_until`.
@@ -754,12 +755,12 @@ async function dueSources(deps: SourcesDeps): Promise<void> {
 }
 
 // Hourly upkeep beside the due pass. Dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
-// still needs it), a subscriber's open refusal of a connection it was never granted (one per pair), and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
+// still needs it), an event the router withheld (its replay copies from it), a subscriber's open refusal of a connection it was never granted (one per pair), and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
 // again, which is what the board and the owner's resync read).
 // The ingest log keeps 14 days, bar each scope's newest row, newest pass and newest retirement; a start marker whose pass never ended ages from
 // its start and goes once any later row of its scope exists. Deleted in batches, so one hour's backlog never holds a long transaction.
 export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">, batch = RETAIN_BATCH): Promise<void> {
-  await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null) and not (outcome = 'refused' and resolved_at is null and subject_kind = 'subscription' and detail ? 'connection')", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
+  await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null) and not (outcome = 'withheld' and resolved_at is null) and not (outcome = 'refused' and resolved_at is null and subject_kind = 'subscription' and detail ? 'connection')", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
   const cutoff = new Date(deps.now().getTime() - RETAIN_INGEST_MS);
   for (;;) {
     const { rowCount } = await deps.store.pool.query(
@@ -839,9 +840,9 @@ async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "n
     // A disconnect commits with its scopes' retirement: one that fails leaves the account connected, so the sync's retry finds it again.
     if (o.disconnect) await tx.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
     const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
-    const { features, appSources } = await deps.needs.enabled(tx, ws);
-    const rule = { bulk, features: new Set(features), appSource: appSources.includes(source) };
-    const kept = declared.filter((d) => required(d.requiredBy, rule));
+    const { features, appSources, fed } = await deps.needs.enabled(tx, ws);
+    const rule = { bulk, features: new Set(features), appSource: appSources.includes(source), fed: fedOf(fed, src.connection) };
+    const kept = declared.filter((d) => required(d.requiredBy, rule, d.scope.split(":")[0]));
     const keptNames = new Set(kept.map((d) => d.scope));
     const declaredNames = new Set(declared.map((d) => d.scope));
     const now = deps.now();

@@ -23,7 +23,7 @@ import { sourceReplayOps, sourceReplayToolRow, SOURCE_REPLAY } from "./source-re
 import { zoneOr } from "../schedule/index.ts";
 import { fallbackReplyAllowed, isSummonReply, reactions, reactTarget, replyChainFor, settleSummon, spawnSettle, startRouter, summonReplyTo } from "../conversation/index.ts";
 import { z } from "zod";
-import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { fedEntries, applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -52,7 +52,7 @@ type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, 
 type CoreDeps = {
   // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
   body?: AttemptBody;
-  loop?(x: { store: Store; billing: Billing; host?: HostPorts; runs?: AgentRuns }): LoopParts;
+  loop?(x: { store: Store; billing: Billing; host?: HostPorts; runs?: AgentRuns; settleWrite?: Writes["settleByAgent"] }): LoopParts;
   secret(name: string): string;
   /** The vault's data key wrapped under the owner's password (the kernel's vault; absent in tests that open none). */
   wrapKey?: KeyWrapper;
@@ -149,16 +149,24 @@ export const LEASE_SECONDS = 120;
 const packagedMigrations = new URL("../../migrations/", import.meta.url);
 const DAY = 86_400;
 const SOURCES_RECONCILE_MS = 3_600_000;
-const loadedModules: SourceNeeds = {
-  async bulkIngest(tx, ws, connection) {
-    const { rows } = await tx.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
-    return rows[0]?.bulk_ingest === true;
-  },
-  async enabled(tx, ws) {
-    const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
-    return { features: rows.map((r) => String(r.name)), appSources: await appSources(tx, ws) };
-  },
-};
+// Which modules are loaded decides the features; the loaded, enabled modules' `feeds` (`fedEntries`) the consumer-declared streams.
+function loadedModules(host: ModuleHost | undefined, sources: () => LoadedSource[]): SourceNeeds {
+  return {
+    async bulkIngest(tx, ws, connection) {
+      const { rows } = await tx.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
+      return rows[0]?.bulk_ingest === true;
+    },
+    async enabled(tx, ws) {
+      const { rows } = await tx.query("select name, enabled from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
+      const on = new Set(rows.filter((r) => r.enabled === true).map((r) => String(r.name)));
+      const demands = [...(host?.registry.modules.values() ?? [])]
+        .filter((m) => on.has(m.name) && (m.manifest.feeds?.length ?? 0) > 0)
+        .map((m) => ({ module: m.name, feeds: m.manifest.feeds ?? [], subscribes: Object.keys(m.manifest.subscribes ?? {}).map((k) => k.replace(/\?$/, "")) }));
+      const isOpen = (connection: string, stream: string) => sources().some((x) => x.connection === connection && x.decl.tables.some((t) => t.name === stream && t.open === true));
+      return { features: rows.map((r) => String(r.name)), appSources: await appSources(tx, ws), fed: await fedEntries(tx, ws, demands, isOpen) };
+    },
+  };
+}
 const unwired: Executor = { execute: async () => ({ outcome: "failed", error: "no executor is wired in this build" }) };
 const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "no reviewer is wired in this build" });
 
@@ -420,7 +428,9 @@ export async function startCore(
   const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => log("error", "runtime", msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   // The same module-wait checker serves the unarmed sweep and the settler's fleet read.
   const waits = host ? moduleWaits(host, (msg, f) => log("error", "runtime", msg, f ?? {})) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(waits ? { waits } : {}), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
+  // The write record is built with the engine below; an agent's settle reaches it once it exists.
+  const settleWrite: Writes["settleByAgent"] = async (...a) => (writes ? writes.settleByAgent(...a) : refuse("not_wired", "the write record is not started yet"));
+  const loop = deps.loop?.({ store, billing, settleWrite, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(waits ? { waits } : {}), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const body = loop?.body ?? deps.body;
   if (!body) throw new Error("runtime: startCore needs a body or a loop");
   // A hook the caller supplies wins; otherwise the loop's own one decides.
@@ -441,7 +451,7 @@ export async function startCore(
   const sd: SourcesDeps | undefined = srcCfg && {
     store,
     calls: srcCfg.calls,
-    needs: deps.sourceNeeds ?? loadedModules,
+    needs: deps.sourceNeeds ?? loadedModules(host, () => [...sourceList.values()]),
     now,
     attests,
     source: (n) => sourceList.get(n),
@@ -881,7 +891,7 @@ export async function startCore(
         : {}),
     });
     const cports = { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()], tapDeps: (ws) => (writes ? { decide: writes.decide, covers: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)) } : undefined) }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) };
-    const consumer = startConsumer(store, work, { route: router.pass, ports: cports });
+    const consumer = startConsumer(store, work, { route: router.pass, replayRoute: router.replay, ports: cports });
     const health = cports.workspace ? startDeliveryHealth(store, work, { ws: cports.workspace, gate: consumerGate(host), delivery: consumer.delivery, ready: scheduler.booted }) : undefined;
     // Owner notices send like every other writer: only once the kernel is open.
     notices?.start();
@@ -1210,8 +1220,8 @@ function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: Worksp
   };
 }
 
-/** `computers_max` as set, else the smaller of the host's memory in GB divided by 1.5 and its usable vCPUs, within 4 to 64 (the setting's documented default). */
+/** `computers_max` as set, else the smaller of the host's memory in GB beyond one for the kernel and Postgres, divided by 1.5, and its usable vCPUs, within 1 to 64 (the setting's documented default). */
 export function computersMaxOf(v: unknown, ramBytes = totalmem(), parallelism = availableParallelism()): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
-  return Math.max(4, Math.min(64, Math.floor(ramBytes / 1024 ** 3 / 1.5), parallelism));
+  return Math.max(1, Math.min(64, Math.floor((ramBytes / 1024 ** 3 - 1) / 1.5), parallelism));
 }

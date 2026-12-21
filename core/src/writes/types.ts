@@ -28,7 +28,8 @@ export type ToolCall = { connection: string; tool: string; args: unknown; accoun
 // `answered`: the vendor answered and reported the error itself (an MCP tool result marked `isError`): the connection works.
 // `unreached`: a failed write the vendor proved could not reach its destination as this connection's identity (or one with no
 // credential at all): nothing was sent, and a routed send may try its next leg.
-export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string; unauthorized?: true; retryAt?: number; answered?: true; unreached?: true } | { kind: "unknown" };
+// `account` (a read's): the account the module host actually read as, after resolving a mailbox address or the default.
+export type ToolResult = { kind: "ok"; result: unknown; account?: string } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string; unauthorized?: true; retryAt?: number; answered?: true; unreached?: true } | { kind: "unknown" };
 // `detachDecision` (owner chat, boxes): a send the gate escalates is held by a self-task and the call returns at once, so the
 // calling task never waits on the owner.
 // `resume`: the self-task holding a detached decision sends that write after the owner approved it.
@@ -62,6 +63,8 @@ export type TaskWaits = {
   report(tx: Tx, ws: WorkspaceId, task: TaskId, o: { body: string; by: Actor; key: string }): Promise<void>;
   // A write the vendor failed for an attempt's task: tells its requester once that the action did not happen.
   writeFailed(tx: Tx, ws: WorkspaceId, write: WriteId, o: { error: string; by: Actor }): Promise<void>;
+  // A write whose automatic checks ended: its open task's agent gets one `write.unresolved` input to settle it.
+  unresolved(tx: Tx, ws: WorkspaceId, write: WriteId): Promise<void>;
 };
 // `ref` is the current, fenced attempt running the review step, not the write row's original attempt.
 /** The ask seams a write record calls (`work/asks.ts`): one reply and one action per ask, owned by the write's effect key. */

@@ -57,6 +57,15 @@ test("agent reads carry each field's and grant's revision, and pausing every age
   ]);
 });
 
+test("an agent's parallel jobs have no ceiling of 10", async () => {
+  const x = await open();
+  const a = await x.agent("gamma");
+  const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "agent", agent: a, field: "max_parallel" }, value: 12, base: 0 }] } });
+  expect(saved.status).toBe(200);
+  expect(await x.q("select max_parallel from core.agents where id = $1", [a])).toEqual([{ max_parallel: 12 }]);
+  expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "agent", agent: a, field: "max_parallel" }, value: 0, base: 1 }] } })).status).not.toBe(200);
+});
+
 test("the roster names the tasks an agent is on and last worked, its module's side, and a grant's seeded default", async () => {
   const x = await open();
   const a = await x.agent("alpha");

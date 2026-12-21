@@ -986,7 +986,7 @@ describe("mcp", () => {
       const v = connection === "ms" ? sse : json;
       v.state.answer = (c) => ({ result: v.text(`answer ${JSON.stringify(c.arguments)}`) });
       const rs = await Promise.all([1, 2, 3, 4].map((n) => w.host.tools.read(ref(w.ws), { connection, tool: "search", args: { q: String(n) } })));
-      expect(rs).toEqual([1, 2, 3, 4].map((n) => ({ kind: "ok", result: `answer {"q":"${n}"}` })));
+      expect(rs).toEqual([1, 2, 3, 4].map((n) => ({ kind: "ok", result: `answer {"q":"${n}"}`, account: "default" })));
       expect(new Set(v.calls.map((c) => c.session)).size).toBe(1);
       expect(v.calls[0]?.authorization).toBe(`Bearer ${KEY}`);
     }, 20_000);
@@ -997,7 +997,7 @@ describe("mcp", () => {
     let first = true;
     v.state.answer = () => (first ? ((first = false), { unanswered: true }) : { result: v.text("found") });
     const t0 = Date.now();
-    expect(await search(w, "ms")).toEqual({ kind: "ok", result: "found" });
+    expect(await search(w, "ms")).toEqual({ kind: "ok", result: "found", account: "default" });
     expect(Date.now() - t0).toBeLessThan(2_000);
     expect(v.calls).toHaveLength(2);
     expect(v.calls[1]?.session).not.toBe(v.calls[0]?.session);
@@ -1034,7 +1034,7 @@ describe("mcp", () => {
     expect(await search(w, "mj")).toMatchObject({ kind: "failed", error: `mj answered 401: ${"x".repeat(480)}<redacted>`, unauthorized: true });
     credentials["mj/default"] = { authorization: "Bearer k-8abcde" };
     echo((key) => ({ result: { content: [{ type: "text", text: `hello ${key}` }], structuredContent: { [key]: key } } }));
-    expect(await search(w, "mj")).toEqual({ kind: "ok", result: { "<redacted>": "<redacted>" } });
+    expect(await search(w, "mj")).toEqual({ kind: "ok", result: { "<redacted>": "<redacted>" }, account: "default" });
   }, 20_000);
 
   test("only the connection's own module's declared service, at its port, over http, is its own service", () => {
@@ -1073,7 +1073,7 @@ describe("mcp", () => {
   test("a module's own service is reached over plain http with its credential; any other plain-http address is not", async () => {
     const { w, vendor: v } = await strict();
     v.state.answer = () => ({ result: v.text("found") });
-    expect(await search(w, "own")).toEqual({ kind: "ok", result: "found" });
+    expect(await search(w, "own")).toEqual({ kind: "ok", result: "found", account: "default" });
     expect(v.calls.at(-1)?.authorization).toBe("Bearer primer_pat_test-not-real");
     // Another module's service name, an address literal and a plain address are never the module's own: no credential over plain http.
     const before = v.calls.length;

@@ -1,14 +1,16 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { commitPage, type SourceCalls } from "../../src/sources/index.ts";
-import { assign, close, conversationChat, syncModuleSubscriptions } from "../../src/work/index.ts";
+import { startRouter } from "../../src/conversation/index.ts";
+import { append, prune } from "../../src/events/index.ts";
+import { TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
+import { commitPage, sourcesRetention, type SourceCalls } from "../../src/sources/index.ts";
+import { assign, close, conversationChat, createAgent, createTask, startConsumer, syncModuleSubscriptions } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { channelChat } from "../chat-fixture.ts";
 import { world, type Delivered, type World } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, post, testDecl, type Message } from "../fixtures/source-world.ts";
+import { memVault, message, post, testDecl, type Message } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 
 // The summoning source: its connection attests, its manifest declares the 👀 reaction and one designated read tool.
@@ -1126,3 +1128,365 @@ test("a /stop written in a thread without a mention reaches the chat the bot men
       gate.resolve();
     }
   }));
+
+// ---- The router's hold-back: an event it keeps failing on is withheld, its connection waits, and a replay drains it in order.
+
+const OTHER = "other";
+const never = { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false };
+// The fault seam: the router's checkpoint move over an event named in `public.route_faults` (source and source id, `like`
+// patterns) fails with that SQLSTATE in the routing transaction, until the router withholds it, as a routing failure of the event
+// would. `replay_fault` fails a replay's copy before it commits.
+async function faults(w: World) {
+  await w.db.owner.tx((tx) =>
+    tx.query(`
+      create table public.route_faults (source text not null, source_id text not null, code text not null);
+      create table public.replay_fault (on_ boolean not null);
+      grant all on public.route_faults, public.replay_fault to aidenhq_app;
+      create function public.route_fault() returns trigger language plpgsql as $$
+      declare c text;
+      begin
+        select f.code into c from public.route_faults f join events.log l on l.workspace_id = new.workspace_id and l.position = new.through_position
+          and l.source like f.source and l.source_id like f.source_id
+        where not exists (select 1 from core.event_routes r where r.workspace_id = new.workspace_id and r.position = new.through_position and r.route = 'withheld') limit 1;
+        if c is not null then raise exception 'injected routing fault' using errcode = c; end if;
+        return new;
+      end $$;
+      create trigger route_fault before insert on core.event_reach for each row execute function public.route_fault();
+      create function public.replay_fault() returns trigger language plpgsql as $$
+      begin
+        if exists (select 1 from public.replay_fault) then raise exception 'injected replay fault'; end if;
+        return new;
+      end $$;
+      create trigger replay_fault before insert on core.event_replays for each row execute function public.replay_fault();`),
+  );
+  return {
+    on: (source: string, sourceId: string, code = "XX000") => w.q("insert into public.route_faults values ($1, $2, $3)", [source, sourceId, code]),
+    code: (code: string) => w.q("update public.route_faults set code = $1", [code]),
+    off: () => w.q("delete from public.route_faults"),
+    replayFails: (on: boolean) => w.q(on ? "insert into public.replay_fault values (true)" : "delete from public.replay_fault"),
+  };
+}
+const routerId = async (w: World) => z.string().parse((await w.q("select id from core.subscriptions where owner_kind = 'router'"))[0]?.id);
+const routerPos = async (w: World) => BigInt(String((await w.q("select position from core.subscriptions where owner_kind = 'router'"))[0]?.position ?? 0));
+const withheld = async (w: World) => (await w.q("select position, resolved_at, detail from core.dispositions where outcome = 'withheld' order by position")).map((r) => ({ position: BigInt(r.position), open: r.resolved_at === null, queue: r.detail.queue ?? null, copyOf: r.detail.copy_of ?? null }));
+const at = async (w: World, source: string, id: string) => BigInt((await w.q("select position from events.log where source = $1 and source_id = $2", [source, id]))[0].position);
+const routeAt = async (w: World, position: bigint) => (await w.q("select route from core.event_routes where position = $1", [position.toString()]))[0]?.route ?? null;
+const idOf = (body: unknown) => z.object({ id: z.string() }).parse(body).id;
+const unroutedCopies = async (w: World) => Number((await w.q("select count(*)::int as n from core.event_replays r where r.copy_position > (select position from core.subscriptions where owner_kind = 'router')"))[0]?.n);
+
+// A held world: no runtime router or consumer runs, so a test drives its own router pass by pass, and its own consumer once started.
+async function holding(fn: (h: Awaited<ReturnType<typeof holdWorld>>) => Promise<void>) {
+  const h = await holdWorld();
+  try {
+    await fn(h);
+  } finally {
+    await h.consumer?.close();
+    await h.w.close();
+  }
+}
+async function holdWorld() {
+  const w = await world({ reopen: never, attests: (c) => c === CONN || c === OTHER });
+  const f = await faults(w);
+  const routerOf = (o: { maxEvents?: number } = {}) => startRouter({ ...w.core.work, store: w.core.store, summonOf: () => undefined, summonsOn: async () => true, signature: () => "" }, { budgetMs: 60_000, ...o });
+  const router = routerOf();
+  const seen: Delivered[] = [];
+  const intake = await w.agent("intake");
+  const standing = await w.task(intake, { title: "triage" });
+  await w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, sources) values ($1, $2, $3, $4)", [w.ws, intake, standing, [CONN, OTHER]]);
+  // One module that reads both doors, one subscription each.
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_a", filter: { connection: CONN, resource: "*" } }, { handler: "on_b", filter: { connection: OTHER, resource: "*" } }]));
+  const h = {
+    w,
+    f,
+    router,
+    routerOf,
+    seen,
+    consumer: undefined as ReturnType<typeof startConsumer> | undefined,
+    // Starts the real consumer over this router (its replay is the Board's).
+    consume() {
+      h.consumer ??= startConsumer(w.core.store, w.core.work, {
+        backstopMs: 60_000,
+        route: router.pass,
+        replayRoute: router.replay,
+        ports: { workspace: w.ws, subscribers: { handle: async (_m, _h, events) => (seen.push(...events), []) }, callsOf: () => ({ tools: {} }) },
+      });
+      return h.consumer;
+    },
+    async drain(n = 4) {
+      const c = h.consume();
+      for (let i = 0; i < n; i++) await c.pass();
+    },
+    send: (...ms: Message[]) => post(w, ...ms),
+    inputs: async () => (await w.q("select body, sender, authority from core.inputs where task_id = $1 and key like 'event:%' order by revision", [standing])).map((r) => ({ id: idOf(z.object({ body: z.unknown() }).parse(r.body).body), sender: r.sender, authority: r.authority })),
+    replay: async (position: bigint) => h.consume().replay(w.ws, await routerId(w), position, w.owner),
+  };
+  return h;
+}
+const idsOf = (inputs: { id: string }[]) => inputs.map((i) => i.id);
+
+test("a routing failure is retried twice, a transient one never counts, and the third withholds the event", () =>
+  holding(async (h) => {
+    await h.f.on(CONN, "x1", "40001");
+    await h.send({ id: "x1" });
+    const x1 = await at(h.w, CONN, "x1");
+    for (let i = 0; i < 4; i++) await h.router.pass();
+    expect(await withheld(h.w)).toEqual([]);
+    expect(await routerPos(h.w)).toBe(x1 - 1n);
+    await h.f.code("XX000");
+    await h.router.pass();
+    await h.router.pass();
+    expect(await withheld(h.w)).toEqual([]);
+    await h.router.pass();
+    expect(await withheld(h.w)).toEqual([{ position: x1, open: true, queue: CONN, copyOf: null }]);
+    expect(await routerPos(h.w)).toBe(x1);
+    expect(await routeAt(h.w, x1)).toBe("withheld");
+  }));
+
+test("a withheld event holds only its own connection: routed events still reach readers, and the other connection flows", () =>
+  holding(async (h) => {
+    await h.send({ id: "y0", connection: OTHER });
+    await h.f.on(CONN, "x1");
+    await h.send({ id: "x1" });
+    // The first pass fails on x1, and still delivers what was routed before it.
+    await h.drain(1);
+    expect(idsOf(await h.inputs())).toEqual(["y0"]);
+    await h.drain(3);
+    expect((await withheld(h.w)).map((r) => r.position)).toEqual([await at(h.w, CONN, "x1")]);
+    // x3 is an event routing does nothing with: it still waits behind the held connection.
+    await h.send({ id: "x2" }, { id: "x3", kind: "reaction" }, { id: "y1", connection: OTHER });
+    await h.drain(2);
+    expect(idsOf(await h.inputs())).toEqual(["y0", "y1"]);
+    expect(h.seen.map((e) => idOf(e.body))).toEqual(["y0", "y1"]);
+    expect(await routeAt(h.w, await at(h.w, CONN, "x2"))).toBe("withheld");
+    expect(await routeAt(h.w, await at(h.w, CONN, "x3"))).toBe("withheld");
+    expect((await withheld(h.w)).map((r) => [r.queue, r.open])).toEqual([[CONN, true], [CONN, true], [CONN, true]]);
+    await h.f.off();
+    expect(await h.replay(await at(h.w, CONN, "x1"))).toBeUndefined();
+    await h.drain(3);
+    expect(h.seen.map((e) => idOf(e.body))).toEqual(["y0", "y1", "x1", "x2", "x3"]);
+  }));
+
+test("one replay drains a held connection in original order, one copy in flight, with later arrivals at the tail", () =>
+  holding(async (h) => {
+    await h.f.on(CONN, "a1");
+    await h.send({ id: "a1" });
+    for (let i = 0; i < 3; i++) await h.router.pass();
+    await h.f.off();
+    // b1 and c1 are logged before the replay, beyond the router's checkpoint.
+    await h.send({ id: "b1" }, { id: "c1" });
+    expect(await h.router.replay(h.w.ws, await at(h.w, CONN, "a1"), h.w.owner)).toBeUndefined();
+    const step = h.routerOf({ maxEvents: 1 });
+    let added = false;
+    for (let i = 0; i < 20 && (await routerPos(h.w)) < BigInt((await h.w.q("select position from events.heads"))[0].position); i++) {
+      await step.pass();
+      expect(await unroutedCopies(h.w)).toBeLessThanOrEqual(1);
+      // d1 arrives mid-drain, once a1's copy has routed.
+      if (!added && (await h.w.q("select 1 from core.dispositions where outcome = 'replayed'")).length) {
+        added = true;
+        await h.send({ id: "d1" });
+      }
+    }
+    expect(added).toBe(true);
+    expect(await withheld(h.w).then((r) => r.filter((x) => x.open))).toEqual([]);
+    await h.drain(2);
+    expect(idsOf(await h.inputs())).toEqual(["a1", "b1", "c1", "d1"]);
+    expect(h.seen.map((e) => idOf(e.body))).toEqual(["a1", "b1", "c1", "d1"]);
+    // Each copy is read at its original's time.
+    const times = await h.w.q("select source_id, at from events.log where source = $1 and source_id in ('a1', 'b1', 'c1', 'd1')", [CONN]);
+    expect(h.seen.map((e) => e.at)).toEqual(["a1", "b1", "c1", "d1"].map((id) => z.date().parse(times.find((t) => t.source_id === id)?.at).toISOString()));
+  }));
+
+test("an ask that came in by another door while its first door is held is delivered once, and the replayed copy is a duplicate", () =>
+  holding(async (h) => {
+    await h.f.on(CONN, "a1");
+    await h.send({ id: "a1", account: "acct" });
+    await h.drain(4);
+    await h.send({ id: "a1", account: "acct", connection: OTHER });
+    await h.drain(2);
+    expect(idsOf(await h.inputs())).toEqual(["a1"]);
+    await h.f.off();
+    expect(await h.replay(await at(h.w, CONN, "a1"))).toBeUndefined();
+    await h.drain(2);
+    const copy = BigInt((await h.w.q("select copy_position from core.event_replays"))[0].copy_position);
+    expect(await routeAt(h.w, copy)).toBe("duplicate");
+    expect(idsOf(await h.inputs())).toEqual(["a1"]);
+    // The module reading both doors acts on the ask once.
+    expect(h.seen.map((e) => idOf(e.body))).toEqual(["a1"]);
+    expect(await withheld(h.w).then((r) => r.filter((x) => x.open))).toEqual([]);
+  }));
+
+test("a module reading both doors of one ask is handed it once", () =>
+  holding(async (h) => {
+    await h.send({ id: "a1", account: "acct" });
+    await h.send({ id: "a1", account: "acct", connection: OTHER });
+    await h.drain(2);
+    expect(h.seen.map((e) => [idOf(e.body), e.connection])).toEqual([["a1", CONN]]);
+    expect(idsOf(await h.inputs())).toEqual(["a1"]);
+    expect(await routeAt(h.w, await at(h.w, OTHER, "a1"))).toBe("duplicate");
+  }));
+
+test("a withheld release copy holds its connection, a withheld connection change holds the one it names, and an event with no connection holds nothing else", () =>
+  holding(async (h) => {
+    const sys = { kind: "system" as const };
+    // No connection: withheld alone.
+    await h.f.on("connections", "lone");
+    await h.w.tx((x) => append(x.tx, x.ws, { source: "connections", sourceId: "lone", kind: "connection.status", actor: sys, body: {} }));
+    await h.drain(4);
+    await h.send({ id: "y0", connection: OTHER }, { id: "x0" });
+    await h.drain(2);
+    expect(idsOf(await h.inputs())).toEqual(["y0", "x0"]);
+    // A release copy holds the connection it hands back.
+    await h.f.on(`release:${CONN}`, "r1");
+    await h.w.tx((x) => append(x.tx, x.ws, { source: `release:${CONN}`, sourceId: "r1", kind: "message", actor: sys, body: { id: "r1", resource: "C1", text: "r1" } }));
+    await h.drain(4);
+    // A connection change holds the connection its body names.
+    await h.f.on("connections", "cs1");
+    await h.w.tx((x) => append(x.tx, x.ws, { source: "connections", sourceId: "cs1", kind: "connection.status", actor: sys, body: { connection: OTHER } }));
+    await h.drain(4);
+    await h.send({ id: "x1" }, { id: "y1", connection: OTHER });
+    await h.drain(2);
+    expect(idsOf(await h.inputs())).toEqual(["y0", "x0"]);
+    expect((await withheld(h.w)).map((r) => r.queue)).toEqual([null, CONN, OTHER, CONN, OTHER]);
+  }));
+
+test("after retention prunes a withheld event and the disposition cleanup runs, its replay is delivered from the snapshot", () =>
+  holding(async (h) => {
+    await h.f.on(CONN, "a1");
+    await h.send({ id: "a1" });
+    await h.drain(4);
+    await h.f.off();
+    const a1 = await at(h.w, CONN, "a1");
+    await h.w.q("update events.log set at = now() - interval '30 days' where position <= $1", [a1.toString()]);
+    await prune(h.w.core.store, h.w.ws, new Date(Date.now() - 86_400_000));
+    expect(await h.w.q("select 1 from events.log where position = $1", [a1.toString()])).toEqual([]);
+    await h.w.q("update core.dispositions set at = now() - interval '90 days'");
+    await sourcesRetention({ store: h.w.core.store, now: () => new Date() });
+    expect((await withheld(h.w)).map((r) => r.position)).toEqual([a1]);
+    expect(await h.replay(a1)).toBeUndefined();
+    await h.drain(2);
+    expect(idsOf(await h.inputs())).toEqual(["a1"]);
+  }));
+
+test("two workspaces withhold and replay events at the same positions, each with its own copy and delivery", () =>
+  holding(async (h) => {
+    const spaces = [WorkspaceId.parse(crypto.randomUUID()), WorkspaceId.parse(crypto.randomUUID())];
+    const tasks: TaskId[] = [];
+    for (const ws of spaces) {
+      await h.w.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
+      const w = { tx: undefined as never, ws, engine: h.w.core.engine, now: () => new Date(), attests: (c: string) => c === CONN };
+      const task = await h.w.core.store.tx(async (tx) => {
+        const agent = await createAgent({ ...w, tx }, { key: "intake", name: "intake", model: "test" });
+        const t = await createTask({ ...w, tx }, { title: "triage", body: "triage", assignee: { agent }, by: { kind: "system" }, authority: "owner" });
+        await tx.query("insert into core.subscriptions (workspace_id, agent_id, task_id, sources, position) values ($1, $2, $3, $4, (select position from events.heads where workspace_id = $1))", [ws, agent, t, [CONN]]);
+        return t;
+      });
+      tasks.push(task);
+    }
+    await h.f.on(CONN, "w1");
+    for (const ws of spaces) await h.w.core.store.tx((tx) => append(tx, ws, message({ id: "w1" })));
+    const pos = await Promise.all(spaces.map(async (ws) => BigInt((await h.w.q("select position from events.log where workspace_id = $1 and source_id = 'w1'", [ws]))[0].position)));
+    expect(pos[0]).toBe(pos[1]);
+    await h.drain(4);
+    await h.f.off();
+    const c = h.consume();
+    for (const ws of spaces) expect(await c.replay(ws, z.string().parse((await h.w.q("select id from core.subscriptions where workspace_id = $1 and owner_kind = 'router'", [ws]))[0]?.id), pos[0] ?? 0n, h.w.owner)).toBeUndefined();
+    await h.drain(2);
+    for (const [i, ws] of spaces.entries()) {
+      expect((await h.w.q("select original_position from core.event_replays where workspace_id = $1", [ws])).map((r) => BigInt(r.original_position))).toEqual([pos[0] ?? 0n]);
+      const got = await h.w.q("select body from core.inputs where task_id = $1 and key like 'event:%'", [tasks[i]]);
+      expect(got.map((r) => idOf(z.object({ body: z.unknown() }).parse(r.body).body))).toEqual(["w1"]);
+    }
+  }));
+
+test("a replay asked twice at once, then again, or retried after a failure before commit, delivers once", () =>
+  holding(async (h) => {
+    await h.f.on(CONN, "a1");
+    await h.send({ id: "a1" }, { id: "a2" });
+    await h.drain(6);
+    await h.f.off();
+    const [a1, a2] = [await at(h.w, CONN, "a1"), await at(h.w, CONN, "a2")];
+    // A failure before the replay commits leaves nothing behind; the retry copies once.
+    await h.f.replayFails(true);
+    await expect(h.replay(a1)).rejects.toThrow("injected replay fault");
+    await h.f.replayFails(false);
+    expect(await h.w.q("select 1 from core.event_replays")).toEqual([]);
+    const both = await Promise.all([h.replay(a1), h.replay(a2)]);
+    expect(both).toEqual([undefined, undefined]);
+    expect(await unroutedCopies(h.w)).toBe(1);
+    await h.drain(2);
+    expect(await h.replay(a1)).toMatchObject({ code: "settled" });
+    await h.drain(2);
+    expect(idsOf(await h.inputs())).toEqual(["a1", "a2"]);
+    expect(h.seen.map((e) => idOf(e.body))).toEqual(["a1", "a2"]);
+  }));
+
+test("a copy that fails again keeps its connection held with the original at the head, and the next replay delivers it once", () =>
+  holding(async (h) => {
+    await h.f.on(CONN, "a1%");
+    await h.send({ id: "a1" });
+    await h.drain(4);
+    const a1 = await at(h.w, CONN, "a1");
+    expect(await h.replay(a1)).toBeUndefined();
+    await h.drain(4);
+    const rows = await withheld(h.w);
+    expect(rows.map((r) => [r.open, r.copyOf])).toEqual([[true, null], [false, a1.toString()]]);
+    await h.send({ id: "a2" });
+    await h.drain(2);
+    expect(idsOf(await h.inputs())).toEqual([]);
+    await h.f.off();
+    expect(await h.replay(a1)).toBeUndefined();
+    await h.drain(3);
+    expect(idsOf(await h.inputs())).toEqual(["a1", "a2"]);
+    expect((await h.w.q("select source_id from events.log where source_id like 'a1#r%' order by position")).map((r) => r.source_id)).toEqual([`a1#r${a1}.1`, `a1#r${a1}.2`]);
+  }));
+
+// A release copy withheld and replayed reaches readers as the owner's message: their sender, authority and time.
+async function releaseWithheld(s: S, gate: ReturnType<typeof gated>) {
+  const f = await faults(s.w);
+  await f.on(`release:${CONN}`, "m1");
+  await s.post({ id: "m1", text: "cc Ada what about this", owner: true });
+  await pass(s.w);
+  await until("the source is asked", async () => gate.asked);
+  gate.open("excluded");
+  await claimIs(s, "released");
+  await until("the release copy is withheld", async () => (await pass(s.w), (await withheld(s.w)).length === 1));
+  const original = (await s.w.q("select position, at from events.log where source = $1 and source_id = 'm1'", [CONN]))[0];
+  return { f, original: { position: BigInt(original.position), at: z.date().parse(original.at) }, copy: (await withheld(s.w))[0]?.position ?? 0n };
+}
+const releasedSeen = (s: S) => s.seen.filter((e) => e.released);
+async function replayRelease(s: S, f: Awaited<ReturnType<typeof faults>>, copy: bigint, originalAt: Date) {
+  await f.off();
+  expect(await s.w.core.subscriptions.replay(s.w.ws, await routerId(s.w), copy, s.w.owner)).toBeUndefined();
+  await until("the replayed copy is delivered", async () => (await pass(s.w), (await s.intakeInputs()).length === 1));
+  const [input] = await s.intakeInputs();
+  expect(z.object({ released: z.literal(true), body: z.object({ id: z.literal("m1") }) }).safeParse(input?.body).success).toBe(true);
+  expect(input?.authority).toBe("owner");
+  expect(input?.sender).toMatchObject({ kind: "connector", attestedOwner: true });
+  await until("the module is handed the copy", async () => (await pass(s.w), releasedSeen(s).length === 1));
+  const [seen] = releasedSeen(s);
+  expect(seen?.actor).toMatchObject({ kind: "connector", attestedOwner: true });
+  expect(seen?.at).toBe(originalAt.toISOString());
+}
+
+test("a withheld release copy replayed while the owner's message is still logged reaches readers as the owner's", async () => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
+    const { f, original, copy } = await releaseWithheld(s, gate);
+    expect(await s.intakeInputs()).toEqual([]);
+    await replayRelease(s, f, copy, original.at);
+    // The replayed copy's release row names the owner's message, not the withheld copy.
+    const rel = await s.w.q("select original_position from core.summon_releases where copy_position = (select copy_position from core.event_replays)");
+    expect(BigInt(rel[0]?.original_position)).toBe(original.position);
+  });
+});
+
+test("a withheld release copy replayed after retention pruned the owner's message still reaches readers as the owner's", async () => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
+    const { f, original, copy } = await releaseWithheld(s, gate);
+    await s.w.q("update events.log set at = now() - interval '30 days' where position <= $1", [original.position.toString()]);
+    await prune(s.w.core.store, s.w.ws, new Date(Date.now() - 86_400_000));
+    expect(await s.w.q("select 1 from events.log where position = $1", [original.position.toString()])).toEqual([]);
+    await replayRelease(s, f, copy, original.at);
+  });
+});

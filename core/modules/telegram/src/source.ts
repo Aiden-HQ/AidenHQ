@@ -5,8 +5,8 @@ import { callNow, feedSource, HistoryAnswer, readOwn, readSetting, USERS, z, typ
 import { items, stores, Update, type Muted } from "./map.ts";
 
 const CONNECTION = "telegram_account";
-const FEATURE = ["intake"];
-const PEOPLE = ["apps-platform"];
+// Written while a loaded module declares the stream in its `feeds` (as `telegram_account.<stream>`).
+const FEEDS = ["@feeds"];
 
 const MESSAGE: Table = {
   name: "message", key: ["chat_id", "message_id"],
@@ -16,18 +16,18 @@ const MESSAGE: Table = {
     media: "jsonb", edited_at: "timestamptz", deleted: "boolean",
   },
   // A delete blanks the text and logs none of it (the host's tombstone); a history write never revives a deleted message nor overwrites a newer edit.
-  tracked: ["text", "deleted"], scope: "chat_id", search: ["text"], deleted: "deleted", edited: "edited_at", requiredBy: FEATURE,
+  tracked: ["text", "deleted"], scope: "chat_id", search: ["text"], deleted: "deleted", edited: "edited_at", requiredBy: FEEDS,
 };
 const CHAT: Table = {
   name: "chat", key: ["chat_id"], cols: { chat_id: "text", type: "text", title: "text", muted: "boolean", folders: "jsonb", archived: "boolean", member_count: "integer" },
-  tracked: ["title", "muted"], scope: "chat_id", requiredBy: FEATURE,
+  tracked: ["title", "muted"], scope: "chat_id", requiredBy: FEEDS,
   view: { name: "chats", comment: "Telegram chats of the owner's account: type (dm, group, channel), title, effective mute (own setting, else the scope default), folder names, archived." },
 };
 const REACTION: Table = { name: "reaction", key: ["chat_id", "message_id"], cols: { chat_id: "text", message_id: "text", reactions: "jsonb" }, tracked: ["reactions"], scope: "chat_id" };
 
 export const decl: SourceDecl = {
   name: "telegram",
-  tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: PEOPLE }],
+  tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: FEEDS }],
   views: [
     {
       name: "messages",
@@ -58,7 +58,7 @@ const setting = async (ctx: HostApi): Promise<Muted> => z.enum(["tagged", "all"]
 
 export const telegram = (now: () => Date = callNow): SourceImpl =>
   feedSource<Update, Muted>({
-    connection: CONNECTION, service: "telegram", decl, requiredBy: [...FEATURE, ...PEOPLE], now, update: Update, chat: "chat_id",
+    connection: CONNECTION, service: "telegram", decl, streams: ["message", "chat", "users"], now, update: Update, chat: "chat_id",
     gap: (u) => (u.kind === "gap" ? u.from : undefined),
     state: setting,
     // The walk reads only the chats the storage policy keeps (`stores`, the one rule): the adapter names its member chats, the policy picks.

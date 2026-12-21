@@ -15,11 +15,12 @@ import { FLEET_HANDLERS } from "./fleet.ts";
 import { REQUEST_HANDLERS } from "./request.ts";
 import { resolveHolder } from "../assignee.ts";
 import { ANSWER_HANDLERS } from "./answer.ts";
+import { WRITE_HANDLERS } from "./writes.ts";
 
 // The core tools (connection `core`), one handler each for every declaration in tool-rows. Each is a local action keyed by
 // its step name, so a replay acts once; reads are steps too, so a replay sees the same answer.
 
-const HANDLERS: Handlers = { ...TASK_HANDLERS, ...TASK_READS, ...TASK_FILES, ...TASK_OPS, ...NOTIFY_HANDLERS, ...MEMORY_HANDLERS, ...SIDE_HANDLERS, ...FLEET_HANDLERS, ...REQUEST_HANDLERS, ...ANSWER_HANDLERS };
+const HANDLERS: Handlers = { ...TASK_HANDLERS, ...TASK_READS, ...TASK_FILES, ...TASK_OPS, ...NOTIFY_HANDLERS, ...MEMORY_HANDLERS, ...SIDE_HANDLERS, ...FLEET_HANDLERS, ...REQUEST_HANDLERS, ...ANSWER_HANDLERS, ...WRITE_HANDLERS };
 
 /** The core tool `tool` names, if it is one. */
 export const coreToolOf = (tool: string): CoreDecl | undefined => (isCoreTool(tool) ? CORE_DECLS[tool] : undefined);

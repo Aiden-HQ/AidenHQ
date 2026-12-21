@@ -41,8 +41,8 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; signA
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
-    // A run woken by the end of a wait only looks; it never sends again.
-    if (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "wait.ended")) return {};
+    // A run woken by the end of a wait, or to settle a write, only looks; it never sends again.
+    if (a.inputs.some((i) => ["wait.ended", "write.unresolved"].includes((i.body as { kind?: string } | null)?.kind ?? ""))) return {};
     results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" }, ...(o.detach ? { detachDecision: true } : {}) }));
     await a.step("after-send", async () => void (await w.mark("after-send")));
     return {};
@@ -678,7 +678,7 @@ const stepTool = (agent: AgentId, task: TaskId, attempt: string, item: string, o
 // What an earlier kernel left: a task waiting on a delivery with no run, an agent's "Confirm whether" self-task, and a write
 // operation carried from before the operation table. The migration settles them, so no code drains them.
 test("the settling migration opens a delivery wait with a notice and arms the proof, ends confirm tasks and drops the old operations of ended work", async () => {
-  const { v, task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "lost" }) });
+  const { v, task } = await setup({ access: "write", proof: "unknown", execute: async () => ({ outcome: "unknown", why: "lost" }) });
   const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
   await done(task);
   const mk = (title: string, waiting?: unknown) =>
@@ -1133,4 +1133,111 @@ test("a routed send's first leg that fails without being unreached stops the rou
   const text = String(alerts[0]?.body.text);
   expect(text).toContain("bot.post");
   expect(text).toContain("msg_too_long");
+});
+
+// ---- An unknown write is checked again on its own backoff, whatever waits on it, until proof, `unsupported` or 7 days.
+
+// An agent's write whose answer was lost, its run over and nothing waiting on it; `status` counts the module's checks and
+// whether each was handed a resume.
+async function lostWrite(proof: Awaited<ReturnType<NonNullable<Executor["status"]>>> = "unknown") {
+  const checks: { resume: boolean }[] = [];
+  const now = { proof };
+  const executor: Executor = { execute: async () => ({ outcome: "unknown", why: "lost" }), status: async (_w, resume) => (checks.push({ resume: resume !== undefined }), now.proof) };
+  w = await world({ executor });
+  const agent = await w.agent("mailer");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
+  let sends = 0;
+  w.bodies.set(agent, async (a: AttemptCtx) => {
+    if (a.inputs.some((i) => ["wait.ended", "write.unresolved"].includes((i.body as { kind?: string } | null)?.kind ?? ""))) return {};
+    sends++;
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" } });
+    return {};
+  });
+  const task = await w.task(agent);
+  const id = WriteId.parse((await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown")))?.id);
+  await done(task);
+  // A stopped or stale run arms nothing: no fact wait holds the write.
+  await w.q("delete from core.fact_waits where key = $1", [`write:${id}`]);
+  const row = async () => z.object({ state: z.string(), proved_at: z.date().nullable(), proof_ended_at: z.date().nullable(), unknown_at: z.date(), updated_at: z.date() }).parse((await w.q("select state, proved_at, proof_ended_at, unknown_at, updated_at from core.writes where id = $1", [id]))[0]);
+  return { task, id, checks, now, row, sends: () => sends };
+}
+
+test("an unknown write nothing waits on is checked again on its backoff, observing only, until a proof settles it", async () => {
+  const s = await lostWrite();
+  const before = s.checks.length;
+  // 40 minutes unknown, checked 5 minutes ago: the next check is due a quarter of that (10 minutes) after the last.
+  await w.q("update core.writes set unknown_at = now() - interval '40 minutes', proved_at = now() - interval '5 minutes' where id = $1", [s.id]);
+  await w.core.writes.proveUnknowns();
+  expect(s.checks.length).toBe(before);
+  await w.q("update core.writes set proved_at = now() - interval '11 minutes' where id = $1", [s.id]);
+  await w.core.writes.proveUnknowns();
+  expect(s.checks.length).toBe(before + 1);
+  // A background check of an attempt's write only looks: no resume of its unsent remainder.
+  expect(s.checks.at(-1)).toEqual({ resume: false });
+  s.now.proof = { state: "delivered", result: null };
+  await w.q("update core.writes set proved_at = now() - interval '1 hour' where id = $1", [s.id]);
+  await w.core.writes.proveUnknowns();
+  expect((await s.row()).state).toBe("delivered");
+  expect(s.sends()).toBe(1);
+});
+
+test("a module that cannot prove a write ends its checks once; it is never sent again", async () => {
+  const s = await lostWrite("unsupported");
+  expect((await s.row()).proof_ended_at).not.toBeNull();
+  const after = s.checks.length;
+  await w.q("update core.writes set proved_at = now() - interval '1 day' where id = $1", [s.id]);
+  await w.core.writes.proveUnknowns();
+  expect(s.checks.length).toBe(after);
+  expect((await s.row()).state).toBe("unknown");
+  expect(s.sends()).toBe(1);
+  expect(await w.q("select 1 from events.log where kind = 'write.unresolved' and source_id = $1", [`write.unresolved:${s.id}`])).toHaveLength(1);
+  expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'write.unresolved'", [s.task])).toHaveLength(1);
+});
+
+test("resume claims never move the 7-day window, and crossing it ends the checks exactly once", async () => {
+  const s = await lostWrite();
+  await w.q("update core.writes set unknown_at = now() - interval '6.9 days' where id = $1", [s.id]);
+  const start = (await s.row()).unknown_at;
+  for (let i = 0; i < 3; i++) {
+    // An inconclusive resume claim touches updated_at; the window counts from unknown_at.
+    await w.q("update core.writes set claimed_by = $2, updated_at = now() where id = $1", [s.id, `resume:${i}`]);
+    await w.q("update core.writes set proved_at = now() - interval '2 hours' where id = $1", [s.id]);
+    await w.core.writes.proveUnknowns();
+  }
+  const mid = await s.row();
+  expect(mid.unknown_at).toEqual(start);
+  expect(mid.proof_ended_at).toBeNull();
+  await w.q("update core.writes set unknown_at = now() - interval '7.1 days' where id = $1", [s.id]);
+  await w.core.writes.proveUnknowns();
+  await w.core.writes.proveUnknowns();
+  expect((await s.row()).proof_ended_at).not.toBeNull();
+  expect(await w.q("select 1 from events.log where kind = 'write.unresolved' and source_id = $1", [`write.unresolved:${s.id}`])).toHaveLength(1);
+  expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'write.unresolved'", [s.task])).toHaveLength(1);
+});
+
+test("a disabled connection is not called, but its old unknown write still ends its checks and reaches its agent", async () => {
+  const s = await lostWrite();
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'kernel', 'loaded') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chat', 'chat', '{}', 'disabled') on conflict (workspace_id, name) do update set status = 'disabled'", [w.ws]);
+  const before = s.checks.length;
+  await w.q("update core.writes set proved_at = now() - interval '1 day' where id = $1", [s.id]);
+  await w.core.writes.proveUnknowns();
+  expect(s.checks.length).toBe(before);
+  await w.q("update core.writes set unknown_at = now() - interval '8 days' where id = $1", [s.id]);
+  await w.core.writes.proveUnknowns();
+  expect(s.checks.length).toBe(before);
+  expect((await s.row()).proof_ended_at).not.toBeNull();
+  expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'write.unresolved'", [s.task])).toHaveLength(1);
+});
+
+test("a background check of the owner's own write still resumes its approved remainder", async () => {
+  const checks: { resume: boolean }[] = [];
+  const executor: Executor = { execute: async () => ({ outcome: "unknown", why: "lost" }), status: async (_w, resume) => (checks.push({ resume: resume !== undefined }), "unknown") };
+  w = await world({ executor });
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [w.ws]);
+  expect(await w.core.writes.ownerWrite(w.ws, { connection: "chat", tool: "send", args: { text: "one" }, user: w.ownerId, key: "own" })).toEqual({ kind: "unknown" });
+  await w.q("update core.writes set proved_at = now() - interval '1 day'");
+  await w.core.writes.proveUnknowns();
+  expect(checks.at(-1)).toEqual({ resume: true });
 });
