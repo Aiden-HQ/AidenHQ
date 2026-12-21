@@ -207,7 +207,10 @@ function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
     // Intake files the task itself, once, under the item's own key: the agent gives its words.
     const title = typeof d.title === "string" ? d.title.trim().slice(0, TITLE_MAX) : "";
     const body = typeof d.body === "string" ? d.body.trim().slice(0, BODY_MAX) : "";
-    if ((outcome === "owner" || outcome === "agent") && (!title || !body)) return bad(`${outcome} gives the task's title and body; Intake files it`);
+    if (outcome === "owner" || outcome === "agent") {
+      const missing = [title ? "" : "title", body ? "" : "body"].filter(Boolean);
+      if (missing.length) return bad(`${outcome} gives the task's title and body; Intake files it; missing ${missing.join(" and ")}`);
+    }
     // An agent's task may name its kind, which becomes its label; an owner task's kind is set in code from whose message it is.
     const kind = outcome === "agent" ? KINDS.find((k) => d.kind === k) : undefined;
     if (outcome === "agent" && d.kind !== undefined && !kind) return bad(`kind is ${KINDS.join(" or ")}`);
