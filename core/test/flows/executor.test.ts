@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
+import type { AttemptCtx } from "../../src/work/index.ts";
 import { fakeMcp, type FakeTool } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -171,9 +172,11 @@ async function setup(o: { review?: ReviewHook; credential?: boolean } = {}) {
 }
 
 // One task whose attempt makes one tool call; resolves with its result.
+// An agent woken to settle a write its checks could not confirm only looks: it never makes the call again.
+const writing = (f: (a: AttemptCtx) => Promise<object>) => async (a: AttemptCtx) => (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "write.unresolved") ? {} : f(a));
 async function call(w: HostWorld, agent: AgentId, c: { connection: string; tool: string; args: unknown }): Promise<{ result: ToolResult; task: TaskId }> {
   let result: ToolResult | undefined;
-  w.bodies.set(agent, async (a) => ((result = await a.tool(c.tool, c)), {}));
+  w.bodies.set(agent, writing(async (a) => ((result = await a.tool(c.tool, c)), {})));
   const task = await w.task(agent);
   return { result: await until(`${c.connection}.${c.tool} to answer`, async () => result, 15_000), task };
 }
@@ -204,7 +207,7 @@ test("a payload altered after intent is never sent", async () => {
   // The destructive tool waits on the owner, so its stored request can be altered between intent and send.
   const alter = async (args: unknown, change: (id: string) => Promise<string | undefined>) => {
     let result: ToolResult | undefined;
-    w.bodies.set(agent, async (a) => ((result = await a.tool("del", { connection: "exmail", tool: "delete_message", args })), {}));
+    w.bodies.set(agent, writing(async (a) => ((result = await a.tool("del", { connection: "exmail", tool: "delete_message", args })), {})));
     const task = await w.task(agent);
     const dec = await until("a decision", async () => (await w.q("select * from core.decisions where task_id = $1", [task]))[0]);
     const digest = (await change(dec.write_id)) ?? dec.digest;
@@ -291,7 +294,7 @@ test("session recovery never replays a write: a lost answer is unknown, and the 
   const { w, v, agent } = await setup();
   v.state.answer = (c) => (c.name === "send_message" ? { drop: true, forget: true } : { result: v.text("found it") });
   let result: ToolResult | undefined;
-  w.bodies.set(agent, async (a) => ((result = await a.tool("send", { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } })), {}));
+  w.bodies.set(agent, writing(async (a) => ((result = await a.tool("send", { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } })), {})));
   const task = await w.task(agent);
   await until("the write to be unknown", async () => (await writesOf(w, task))[0]?.state === "unknown");
   expect(v.calls).toHaveLength(1);
@@ -300,11 +303,11 @@ test("session recovery never replays a write: a lost answer is unknown, and the 
   await w.settled(task);
   expect(result).toEqual({ kind: "unknown" });
   const read = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
-  expect(read.result).toEqual({ kind: "ok", result: "found it" });
+  expect(read.result).toEqual({ kind: "ok", result: "found it", account: "default" });
   expect(v.calls[1]?.session).not.toBe(v.calls[0]?.session);
   // A session the vendor ended answers 404: the next read starts a new one and is sent once.
   v.forget();
-  expect((await call(w, agent, { connection: "exmail", tool: "search", args: { query: "y" } })).result).toEqual({ kind: "ok", result: "found it" });
+  expect((await call(w, agent, { connection: "exmail", tool: "search", args: { query: "y" } })).result).toEqual({ kind: "ok", result: "found it", account: "default" });
   expect(v.calls).toHaveLength(3);
 }, 30_000);
 
@@ -312,7 +315,7 @@ test("delivery is classified both ways", async () => {
   const { w, v, agent } = await setup();
   v.state.answer = (c) => ({ result: { content: [{ type: "text", text: z.object({ chat: z.string() }).parse(c.arguments).chat === "gone" ? "no such chat" : "rate limited" }], isError: true } });
   // An unknown delivery is recorded and the run goes on, so only the write row is read here.
-  w.bodies.set(agent, async (a) => (await a.tool("send", { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } }), {}));
+  w.bodies.set(agent, writing(async (a) => (await a.tool("send", { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } }), {})));
   const unknown = await w.task(agent);
   await until("the write to be unknown", async () => (await writesOf(w, unknown))[0]?.state === "unknown");
   const failed = await call(w, agent, { connection: "exmail", tool: "send_message", args: { chat: "gone", message: "hello" } });
@@ -349,7 +352,7 @@ test("owner review escalates without the AI hook, and none skips review", async 
   const { w, v, agent } = await setup({ review: async () => (reviews++, { decision: "approve", reason: "fine" }) });
   const none = await call(w, agent, { connection: "exmail", tool: "purge_none", args: { folder: "spam" } });
   expect(none.result).toMatchObject({ kind: "ok" });
-  w.bodies.set(agent, async (a) => (await a.tool("purge", { connection: "exmail", tool: "purge_owner", args: { folder: "inbox" } }), {}));
+  w.bodies.set(agent, writing(async (a) => (await a.tool("purge", { connection: "exmail", tool: "purge_owner", args: { folder: "inbox" } }), {})));
   const task = await w.task(agent);
   await until("an owner decision", async () => (await w.q("select 1 from core.decisions where task_id = $1", [task]))[0]);
   expect(reviews).toBe(0);
@@ -420,7 +423,7 @@ test("a module's Refused is a failed write with its reason and files no delivery
   expect(refused.result).toEqual({ kind: "failed", error: "no such finding f1" });
   expect((await writesOf(w, refused.task))[0]).toMatchObject({ state: "failed", wait_task: null });
   expect(await w.q("select id from core.tasks where title like 'Confirm whether%'")).toEqual([]);
-  w.bodies.set(agent, async (a) => (await a.tool("crash", { connection: "exrw", tool: "crash", args: {} }), {}));
+  w.bodies.set(agent, writing(async (a) => (await a.tool("crash", { connection: "exrw", tool: "crash", args: {} }), {})));
   const task = await w.task(agent);
   await until("the write to be unknown", async () => (await writesOf(w, task))[0]?.state === "unknown");
 }, 30_000);
@@ -450,7 +453,7 @@ test("a live revision that moves a connection's server is used at once by calls 
   const manifest = { ...m.manifest, connections: { ...m.manifest.connections, exnotes: { ...notes, transport: { ...notes.transport, url: moved.url } } } };
   expect(await w.host.publish({ ...m, digest: "moved", manifest })).toEqual({ ok: true });
   try {
-    expect((await read("exnotes")).result).toEqual({ kind: "ok", result: "ok" });
+    expect((await read("exnotes")).result).toEqual({ kind: "ok", result: "ok", account: "default" });
     expect(moved.calls).toHaveLength(1);
     expect(v.calls).toHaveLength(before);
     await w.host.refresh();

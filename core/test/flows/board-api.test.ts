@@ -737,16 +737,30 @@ test("a write the reviewer rejected is explained as refused, with its reason", a
   expect(e.review?.note).toBe("it deletes the inbox");
 });
 
-test("an unknown delivery is resolved from the Board", async () => {
+test("an unknown write no agent settled is in Needs you, put off by its write and resolved from the Board", async () => {
   const { x, task, decision } = await cardWorld({ execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
   await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } });
   const write = (await until("an unknown write", async () => (await x.q("select id from core.writes where task_id = $1 and state = 'unknown'", [task]))[0])).id;
-  // A self-task holds the delivery for the owner (as a detached send does): Home hands it back as a delivery row.
-  const holder = await x.agent("holder");
-  await x.tx((c) => createTask(c, { title: "Delivery unknown", assignee: { agent: holder }, by: x.owner, authority: "owner", waiting: { kind: "delivery", run: "r1", wait: `write:${write}:delivery`, write: WriteId.parse(write) } }));
-  expect((await x.call("GET", "/api/home")).body).toMatchObject({ needs: { rows: expect.arrayContaining([expect.objectContaining({ kind: "delivery", write })]) } });
+  const rows = async () => z.object({ needs: z.object({ rows: z.array(z.looseObject({ kind: z.string(), id: z.string() })) }) }).parse((await x.call("GET", "/api/home")).body).needs.rows.filter((r) => r.kind === "delivery");
+  // Its checks ended (no way to prove it), and its task's agent holds the input to settle it: not the owner's yet.
+  await until("the checks to end", async () => (await x.q("select 1 from core.writes where id = $1 and proof_ended_at is not null", [write]))[0]);
+  expect((await rows()).map((r) => r.id)).not.toContain(write);
+  // The agent did not settle it: the owner is asked.
+  await x.q("update core.writes set owner_needed_at = now() where id = $1", [write]);
+  expect(await rows()).toContainEqual(expect.objectContaining({ kind: "delivery", id: write, write, connection: "chat", tool: "send", task: expect.objectContaining({ id: task }) }));
+  // An owner's own action has no task: its row stands alone once its checks end.
+  const own = await x.core.writes.ownerWrite(x.ws, { connection: "chat", tool: "send", args: { text: "mine" }, user: x.ownerId, key: "own" });
+  expect(own).toEqual({ kind: "unknown" });
+  const lone = (await x.q("select id from core.writes where task_id is null and state = 'unknown'"))[0].id;
+  await x.core.writes.proveUnknowns();
+  expect(await rows()).toContainEqual(expect.objectContaining({ kind: "delivery", id: lone, task: null, connection: "chat", tool: "send" }));
+  // Later puts it off by its write.
+  const until8 = new Date(Date.now() + 86_400_000).toISOString();
+  expect((await x.call("POST", "/api/home/snooze", { input: { ref: `write:${lone}`, until: until8 } })).status).toBe(200);
+  expect((await rows()).map((r) => r.id)).not.toContain(lone);
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "delivered" } })).body).toMatchObject({ id: write });
   expect((await x.q("select state from core.writes where id = $1", [write]))[0].state).toBe("delivered");
+  expect((await rows()).map((r) => r.id)).not.toContain(write);
 });
 
 test("task mutations: create, comment, close, reopen, attach, retry, chat; only the owner", async () => {
