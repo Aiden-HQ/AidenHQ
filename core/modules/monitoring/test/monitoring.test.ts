@@ -161,10 +161,16 @@ test("a prometheus that answers only after the backoff still counts, so the firs
   expect(await tasks(h, causeOf("S2"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
-test("a prometheus that never answers still raises the pipeline incident within the poll's grace", { timeout: 30_000 }, async () => {
+test("a prometheus that never answers opens one bounded startup window and raises the pipeline incident at its deadline", { timeout: 30_000 }, async () => {
   h = await monitoringWorld();
   h.fakes.failNext = Number.POSITIVE_INFINITY;
-  await expect(poll(h)).rejects.toThrow(/prometheus did not answer/);
+  const t0 = Date.now();
+  // The first failed poll opens the window and answers an unread page, leaving the incident deferred.
+  const first = (await poll(h, new Date(t0).toISOString())) as { page: { unread?: boolean } };
+  expect(first.page.unread).toBe(true);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  // Past the hard deadline with Prometheus still silent, the poll fails and the pipeline incident raises.
+  await expect(poll(h, new Date(t0 + 5 * 60_000).toISOString())).rejects.toThrow(/prometheus did not answer/);
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
@@ -262,8 +268,28 @@ test("an unreachable runtimeinfo keeps a live startup deadline and opens no new 
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
-test("an unreachable runtimeinfo opens no startup window when the scope has none", async () => {
+test("an unreachable runtimeinfo opens one bounded startup window from the first failing poll, and a replaced worker keeps its deadline", async () => {
   h = await monitoringWorld({ healthy: false, runtimeInfoDown: true });
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  const openedAt = (await scopeState(h)).startup as { at: number; passed: boolean };
+  expect(openedAt.passed).toBe(false);
+  await poll(h, new Date(openedAt.at + 60_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  expect(await scopeState(h)).toMatchObject({ startup: { at: openedAt.at, passed: false } });
+  await poll(h, new Date(openedAt.at + 200_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
+test("a healthy episode ends the window even when runtimeinfo is down, and a later failure opens one fresh bounded window", async () => {
+  h = await monitoringWorld({ runtimeInfoDown: true });
+  h.fakes.healthy = false;
+  const t0 = Date.now();
+  await poll(h, new Date(t0 + 10_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  expect(await scopeState(h)).toMatchObject({ startup: { at: t0 + 10_000, passed: false } });
+  await poll(h, new Date(t0 + 100_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  await poll(h, new Date(t0 + 200_000).toISOString());
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 

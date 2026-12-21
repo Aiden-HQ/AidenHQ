@@ -145,16 +145,19 @@ async function settle(ctx: HostApi, at: number, kept: StartupState | undefined):
     const t = taskFor(a);
     await raise(ctx, { cause: cause(a.fingerprint), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts: { alertname: a.alertname.slice(0, 500) } });
   }
-  const started = await prometheusStart(ctx, deadline);
-  let startup = kept;
-  if (started !== undefined && (startup === undefined || (startup.passed && startup.at !== started))) startup = { at: started, passed: false };
   const why = unvouchedBy ?? (read instanceof Error ? read.message || "Prometheus's alert list could not be read" : read.skipped > 0 ? `${read.skipped} entr${read.skipped === 1 ? "y" : "ies"} of Prometheus's alert list could not be read` : undefined);
   const pipeline = open.find((o) => o.cause === PIPELINE);
+  const started = await prometheusStart(ctx, deadline);
   if (why) {
+    let startup = kept;
+    if (startup === undefined || startup.passed) {
+      // An open window is never renewed; a new failing episode anchors to Prometheus's own start, or to this poll when it cannot answer.
+      startup = started !== undefined && started === startup?.at ? { at: started, passed: true } : { at: started ?? at, passed: false };
+    }
     if (!pipeline && !duringStartup(startup, at)) await raise(ctx, { cause: PIPELINE, episode: String(now), title: "Monitoring cannot vouch for the host's alerts", body: `Prometheus cannot tell whether an alert that went away has cleared: ${why}. No alert is closed until it can. Find why (the monitoring services, their scrape targets, node-exporter's textfiles) and fix it.` });
     return { read, startup };
   }
-  if (startup) startup = { ...startup, passed: true };
+  const startup = { at: started ?? kept?.at ?? at, passed: true };
   if (pipeline) await resolve(ctx, { cause: PIPELINE, episode: pipeline.episode, evidence: "every scrape target is up, every rule group evaluates, and the host textfiles are fresh" });
   if (read instanceof Error) return { read, startup };
   for (const o of open) {
