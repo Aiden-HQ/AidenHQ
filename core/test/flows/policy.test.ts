@@ -4,6 +4,7 @@ import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor, type Attem
 import { admit, authorityOf, authorize, authorizeAgent, isOwnerPrincipal, lowest, recordPolicy, revokePolicies, type NewPolicy } from "../../src/policy/index.ts";
 import type { Store } from "../../src/store/index.ts";
 import { withDb } from "../harness.ts";
+import { until } from "../until.ts";
 
 const ownerId = UserId.parse(randomUUID());
 const attempts = new Map<string, Authority>([["delegated-owner", "owner"], ["delegated-external", "external"]]);
@@ -118,6 +119,27 @@ test("authority to act is read fresh: fence, assignee, grant and unknown tools",
     expect(await authorized(f.ref)).toMatchObject({ code: "not_granted" });
     await db.store.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $2 where workspace_id = $1", [f.ws, f.other]));
     expect(await authorized(f.ref)).toMatchObject({ code: "stale_authority" });
+  } finally {
+    await db.drop();
+  }
+});
+
+test("a run checking its authority while its task is handed over waits for the hand-over and is refused, never deadlocked", async () => {
+  const db = await withDb();
+  try {
+    const f = await fixture(db.store);
+    let checked: Promise<unknown> | undefined;
+    // A reassignment's order: the task row, then the attempt it supersedes.
+    await db.store.tx(async (tx) => {
+      await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [f.ws, f.task]);
+      checked = db.store.tx((t) => authorize(t, f.ref, send, limits));
+      await until("the check waits on the hand-over", async () =>
+        (await db.store.pool.query("select 1 from pg_locks l join pg_stat_activity s on s.pid = l.pid where s.datname = current_database() and not l.granted")).rowCount ? true : undefined,
+      );
+      await tx.query("update core.attempts set state = 'superseded' where workspace_id = $1 and id = $2", [f.ws, f.attempt]);
+      await tx.query("update core.tasks set assignee_agent_id = $3 where workspace_id = $1 and id = $2", [f.ws, f.task, f.other]);
+    });
+    expect(await checked).toMatchObject({ kind: "refused", code: "stale_authority" });
   } finally {
     await db.drop();
   }
