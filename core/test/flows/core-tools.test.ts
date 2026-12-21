@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { TaskId } from "../../src/kinds/index.ts";
 import { search } from "../../src/search/index.ts";
-import { forget, MEMORY_MAX, note, read, rewrite } from "../../src/memory/index.ts";
+import { forget, note, PROMPT_MEMORY, read, view } from "../../src/memory/index.ts";
 import { close, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -204,7 +204,7 @@ test("a fact tied to a task stops steering once the task closes, and one tied to
   expect(await l.tx((x) => note(x.tx, l.ws, agent, { fact: train, src: `#${n}`, day: "2026-12-09", ends: "2099-01-01T00:00Z" }, key(new Date(Date.now() + 3_601_000))))).toEqual({ ok: true });
 }, 30_000);
 
-test("a rewrite keeps each line's end, and a changed condition is checked like a note's", async () => {
+test("`replaces` corrects one fact in place: it keeps its date, and only text that changed is tombstoned", async () => {
   w = await fresh();
   const l = w;
   const agent = await l.agent("a");
@@ -218,25 +218,39 @@ test("a rewrite keeps each line's end, and a changed condition is checked like a
   await l.settled(done);
   await l.tx((x) => close(x, done, "done", l.owner ?? external));
   const [h, d] = await Promise.all([hold, done].map(async (t) => Number((await l.q("select number from core.tasks where id = $1", [t]))[0]?.number)));
-  expect(await l.tx((x) => note(x.tx, l.ws, agent, { fact: "Merges wait for the hold.", src: "#1", day: "2026-12-06", ends: `#${h}` }, key(now)))).toEqual({ ok: true });
-  expect(await l.tx((x) => note(x.tx, l.ws, agent, { fact: "A lesson.", src: "#1", day: "2026-12-06", ends: "never" }, key(now)))).toEqual({ ok: true });
+  const noted = (fact: string, ends: string, o: { day?: string; replaces?: string; src?: string } = {}) =>
+    l.tx((x) => note(x.tx, l.ws, agent, { fact, src: o.src ?? "#1", day: o.day ?? "2026-12-06", ends, replaces: o.replaces }, key(now)));
+  const rows = () => l.q("select fact, src, to_char(day, 'YYYY-MM-DD') as day, ends_at, ends_task, forgotten_at is not null as gone from core.memory where workspace_id = $1 and agent_id = $2 order by at, id", [l.ws, agent]);
+  const marks = async () => Number((await l.q("select count(*)::int as n from core.memory_tombstones where workspace_id = $1 and agent_id = $2", [l.ws, agent]))[0]?.n);
+  expect(await noted("Merges wait for the hold.", `#${h}`)).toEqual({ ok: true });
+  expect(await noted("A lesson on the hold.", "never")).toEqual({ ok: true });
+  // Unchanged text with a corrected end and source: one live row, its date kept, nothing tombstoned.
+  expect(await noted("Merges wait for the hold.", "never", { day: "2026-12-20", replaces: "Merges wait for the hold.", src: "#2" })).toEqual({ ok: true });
+  expect(await rows()).toEqual([
+    { fact: "A lesson on the hold.", src: "#1", day: "2026-12-06", ends_at: null, ends_task: null, gone: false },
+    { fact: "Merges wait for the hold.", src: "#2", day: "2026-12-06", ends_at: null, ends_task: null, gone: false },
+  ]);
+  expect(await marks()).toBe(0);
+  // A corrected end is checked like a note's; a quote that matches several or none changes nothing.
+  expect(await noted("Merges wait for the hold.", `#${d}`, { replaces: "Merges wait" })).toMatchObject({ code: "bad_ends" });
+  expect(await noted("Something new.", "never", { replaces: "the hold" })).toMatchObject({ code: "ambiguous" });
+  expect(await noted("Something new.", "never", { replaces: "nothing like it" })).toMatchObject({ code: "not_found" });
+  // Its text may not become another live fact's.
+  expect(await noted("A lesson on the hold.", "never", { replaces: "Merges wait" })).toMatchObject({ code: "duplicate" });
+  // Changed text: the old text is tombstoned, the new one keeps the original date.
+  expect(await noted("Merges wait for the review hold.", "never", { day: "2026-12-20", replaces: "Merges wait for the hold." })).toEqual({ ok: true });
   const m = await l.tx((x) => read(x.tx, l.ws, agent, now));
   if ("kind" in m) throw new Error(m.why);
-  expect(m.facts.map((f) => f.ends)).toEqual([`#${h}`, "never"]);
-  // Kept as read: unchanged, nothing dropped.
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: m.facts, digest: m.digest }, key(now)))).toMatchObject({ ok: true, lines: 2, before: 2 });
-  // A condition changed to a closed task is refused; to lasting it is a changed line.
-  const moved = m.facts.map((f, i) => (i ? f : { ...f, ends: `#${d}` }));
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: moved, digest: m.digest }, key(now)))).toMatchObject({ code: "bad_ends" });
-  const lasting = m.facts.map((f) => ({ ...f, ends: "never" }));
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: lasting, digest: m.digest }, key(now)))).toMatchObject({ ok: true, lines: 2, before: 2 });
-  await l.tx((x) => close(x, hold, "done", l.owner ?? external));
-  const after = await l.tx((x) => read(x.tx, l.ws, agent, now));
-  if ("kind" in after) throw new Error(after.why);
-  expect(after.facts.map((f) => f.fact)).toEqual(["A lesson.", "Merges wait for the hold."]);
+  expect(m.facts.map((f) => [f.fact, f.date])).toEqual([["A lesson on the hold.", "2026-12-06"], ["Merges wait for the review hold.", "2026-12-06"]]);
+  expect(await marks()).toBe(1);
+  expect(await noted("Merges wait for the hold.", "never")).toMatchObject({ code: "forgotten" });
+  // A short fact is corrected by quoting it whole; a short quote of part of a fact is refused.
+  expect(await noted("Ok.", "never")).toEqual({ ok: true });
+  expect(await noted("Ok.", "never", { replaces: "ok", src: "#3" })).toEqual({ ok: true });
+  expect(await noted("Something new.", "never", { replaces: "Me" })).toMatchObject({ code: "bad_fact" });
 });
 
-test("a full memory refuses a note, and a rewrite against the read digest compacts it; a dropped fact stays forgotten", async () => {
+test("memory has no storage ceiling: every note is kept and read, and the context shows the newest that fit", async () => {
   w = await fresh();
   const agent = await w.agent("a");
   const ws = w.ws;
@@ -244,57 +258,44 @@ test("a full memory refuses a note, and a rewrite against the read digest compac
   const key = (now: Date) => ({ attempt: `x${n}`, effectKey: `k${n++}`, item: "item", now });
   const now = new Date("2026-12-06T12:00:00Z");
   const noted = (fact: string) => w?.tx((x) => note(x.tx, ws, agent, { fact, src: "WOR-1", day: "2026-12-06", ends: "never" }, key(now)));
-  for (let i = 0; ; i++) {
-    const r = await noted(`Fact number ${i}: ${"detail ".repeat(60)}`);
-    if (r && "code" in r) {
-      expect(r.code).toBe("memory_full");
-      break;
-    }
-  }
+  const all = Array.from({ length: 30 }, (_, i) => `Fact number ${i}: ${"detail ".repeat(50)}`);
+  for (const f of all) expect(await noted(f)).toEqual({ ok: true });
   const m = await w.tx((x) => read(x.tx, ws, agent, now));
   if ("kind" in m) throw new Error(m.why);
-  // A page past the first names the first page's digest; a changed memory sends the reader back to the start.
-  const paged = await w.tx((x) => read(x.tx, ws, agent, now, { page: 1_000 }));
-  if ("kind" in paged || paged.next === undefined) throw new Error("no second page");
-  const next = paged.next;
-  expect(await w.tx((x) => read(x.tx, ws, agent, now, { from: next, digest: "other", page: 1_000 }))).toMatchObject({ code: "memory_changed" });
-  expect(await w.tx((x) => read(x.tx, ws, agent, now, { from: next, digest: paged.digest, page: 1_000 }))).toMatchObject({ digest: m.digest });
-  expect(m.size).toBeLessThanOrEqual(MEMORY_MAX);
-  const [first, second, ...rest] = m.facts;
-  if (!first || !second) throw new Error("no facts");
-  // Merge the first two into one line, keep the rest but the last, which is dropped.
-  const facts = [{ date: first.date, src: first.src, fact: "Facts 0 and 1 were the same detail.", ends: "never" }, ...rest.slice(0, -1)];
-  expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts, digest: "stale" }, key(now)))).toMatchObject({ code: "memory_changed" });
-  expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts, digest: m.digest }, key(now)))).toMatchObject({ ok: true, lines: facts.length, before: m.facts.length });
-  // A kept line keeps its place; a new one is the newest.
-  const after = await w.tx((x) => read(x.tx, ws, agent, now));
-  if ("kind" in after) throw new Error(after.why);
-  expect(after.facts.map((f) => f.fact)).toEqual([...rest.slice(0, -1), facts[0]].map((f) => String(f?.fact)));
-  expect(await noted(String(rest.at(-1)?.fact))).toMatchObject({ code: "forgotten" });
-  expect(await noted("A new fact fits now.")).toEqual({ ok: true });
-});
-test("a full memory names its lines by size, and a note's `drop` frees room in the same call", async () => {
-  w = await fresh();
-  const agent = await w.agent("a");
-  const ws = w.ws;
-  let n = 0;
-  const key = (now: Date) => ({ attempt: `x${n}`, effectKey: `k${n++}`, item: "item", now });
-  const now = new Date("2026-12-06T12:00:00Z");
-  const noted = (fact: string, drop?: string[]) => w?.tx((x) => note(x.tx, ws, agent, { fact, src: "WOR-1", day: "2026-12-06", ends: "never", drop }, key(now)));
-  for (let i = 0; i < 8; i++) expect(await noted(`Fact ${i}: ${"detail ".repeat(60)}`)).toEqual({ ok: true });
-  expect(await noted(`Fact 8: ${"detail ".repeat(60)}`)).toEqual({ ok: true });
-  const full = await noted(`Fact 9: ${"detail ".repeat(60)}`);
-  expect(full).toMatchObject({ code: "memory_full", why: expect.stringMatching(/over the 4096 limit[\s\S]*1\. \d+ chars: Fact 0/) });
-  // A drop that frees too little changes nothing; a quote that matches nothing or several is refused.
-  expect(await noted("x".repeat(500), ["Fact 0:"])).toMatchObject({ code: "memory_full", why: expect.stringContaining("forgot nothing") });
-  expect(await noted(`Fact 9: ${"detail ".repeat(60)}`, ["Fact"])).toMatchObject({ code: "ambiguous" });
-  expect(await noted(`Fact 9: ${"detail ".repeat(60)}`, ["nothing like it"])).toMatchObject({ code: "not_found" });
-  expect(await noted(`Fact 9: ${"detail ".repeat(60)}`, ["Fact 0:", "Fact 1:"])).toEqual({ ok: true });
-  const after = await w.tx((x) => read(x.tx, ws, agent, now));
-  if ("kind" in after) throw new Error(after.why);
-  expect(after.facts.map((f) => f.fact.slice(0, 6))).toEqual(["Fact 2", "Fact 3", "Fact 4", "Fact 5", "Fact 6", "Fact 7", "Fact 8", "Fact 9"]);
-  // A dropped fact stays forgotten.
-  expect(await noted(`Fact 0: ${"detail ".repeat(60)}`)).toMatchObject({ code: "forgotten" });
+  expect(m.size).toBeGreaterThan(10_000);
+  // Paged, every fact comes back once; a page past the first names the first page's digest.
+  const pages: string[] = [];
+  let from: number | undefined = 0;
+  let digest: string | undefined;
+  while (from !== undefined) {
+    const at: number = from;
+    const p = await w.tx((x) => read(x.tx, ws, agent, now, { from: at, ...(digest ? { digest } : {}), page: 2_000 }));
+    if ("kind" in p) throw new Error(p.why);
+    digest ??= p.digest;
+    pages.push(...p.facts.map((f) => f.fact));
+    from = p.next;
+  }
+  expect(pages).toEqual(all.map((f) => f.trim()));
+  expect(await w.tx((x) => read(x.tx, ws, agent, now, { from: 1, digest: "other", page: 2_000 }))).toMatchObject({ code: "memory_changed" });
+  // The context's view: newest first, whole lines within PROMPT_MEMORY, then one line counting the rest.
+  const block = await w.tx((x) => view(x.tx, ws, agent, now));
+  expect(block.length).toBeLessThanOrEqual(PROMPT_MEMORY);
+  const shown = block.split("\n");
+  const more = shown.pop() ?? "";
+  expect(shown[0]).toContain("Fact number 29:");
+  expect(more).toBe(`(${30 - shown.length} older facts not shown: memory_read lists them all.)`);
+  // A memory that fits whole is shown whole, with no count line, however short its oldest fact.
+  const other = await w.agent("b");
+  // "Ok." then eight lines of 507 characters: 4,086 in all, too little room left for a count line before the last.
+  for (const fact of ["Ok.", ...Array.from({ length: 8 }, (_, i) => `${i}${"x".repeat(478)}`)]) expect(await w.tx((x) => note(x.tx, ws, other, { fact, src: "WOR-1", day: "2026-12-06", ends: "never" }, key(now)))).toEqual({ ok: true });
+  const whole = await w.tx((x) => view(x.tx, ws, other, now));
+  expect(whole.split("\n").at(-1)).toContain(") Ok.");
+  expect(whole).not.toContain("older fact");
+  // Nothing is forgotten by the cut; a merge is a new note and a forget, and the forgotten fact stays forgotten.
+  expect(Number((await w.q("select count(*)::int as n from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]))[0]?.n)).toBe(30);
+  expect(await noted("Facts 0 and 1 were the same detail.")).toEqual({ ok: true });
+  for (const q of ["Fact number 0:", "Fact number 1:"]) expect(await w.tx((x) => forget(x.tx, ws, agent, q, key(now)))).toEqual({ ok: true, forgotten: 1 });
+  expect(await noted(String(all[0]))).toMatchObject({ code: "forgotten" });
 });
 test("memory takes the shapes a model naturally sends", async () => {
   w = await fresh();
@@ -318,8 +319,8 @@ test("memory takes the shapes a model naturally sends", async () => {
   expect(m.facts.find((f) => f.fact === "Two.")?.ends).toBe("2026-12-20T09:00Z");
   expect(m.facts.find((f) => f.fact === "Three.")?.src).toBe("#12, #13");
   expect(m.facts.find((f) => f.fact === "Url.")?.src).toBe("https://x.test/r?a=1,2;b, https://x.test/c, https://x.test/d");
-  // A rewrite names the fact it refuses.
-  expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts: [{ date: "2026-12-06", src: "WOR-1", fact: "y".repeat(501), ends: "when #12 closes" }], digest: m.digest }, key(now)))).toMatchObject({ code: "bad_fact", why: expect.stringContaining("facts[0]: ") });
+  // A correction passes a note's checks.
+  expect(await w.tx((x) => note(x.tx, ws, agent, { fact: "y".repeat(501), src: "WOR-1", day: "2026-12-06", ends: "never", replaces: "One." }, key(now)))).toMatchObject({ code: "bad_fact" });
 });
 
 test("a recipe run's core tools are its uses", async () => {
