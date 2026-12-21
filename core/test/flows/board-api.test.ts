@@ -768,24 +768,28 @@ test("a write already unknown before the upgrade closes quietly; one that went u
   const w = await open();
   // The proof-window migration took this install 10 days ago; the closing migration runs now, as an upgrade's next file.
   await w.db.owner.tx((tx) => tx.query("update core_meta.migrations set applied_at = now() - interval '10 days' where name = '202612220200_write_proof_ended.sql'"));
-  const write = async (unknownDaysAgo: number, asked: boolean) => {
+  const insert = (tx: { query(sql: string, p: unknown[]): Promise<unknown> }, unknownDaysAgo: number, asked: boolean) => {
     const id = WriteId.parse(randomUUID());
-    await w.q(
-      `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, unknown_at, proof_ended_at, owner_needed_at)
-       values ($1, $2, $3, 'chat', 'send', '{}', 'd', $4, 'owner', 'unknown', now() - make_interval(days => $5), $6::timestamptz, $6::timestamptz)`,
-      [w.ws, id, JSON.stringify({ kind: "owner", user: w.ownerId }), `k-${id}`, unknownDaysAgo, asked ? new Date() : null],
-    );
-    return id;
+    return tx
+      .query(
+        `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, unknown_at, proof_ended_at, owner_needed_at)
+         values ($1, $2, $3, 'chat', 'send', '{}', 'd', $4, 'owner', 'unknown', now() - make_interval(days => $5), $6::timestamptz, $6::timestamptz)`,
+        [w.ws, id, JSON.stringify({ kind: "owner", user: w.ownerId }), `k-${id}`, unknownDaysAgo, asked ? new Date() : null],
+      )
+      .then(() => id);
   };
-  // Before the cutoff: one the owner was already asked about (as the first pass of the proof checks left them) and one never checked.
-  const asked = await write(12, true);
-  const unchecked = await write(11, false);
+  // Before the cutoff: one the owner was already asked about (as the first pass of the proof checks left them) and one never
+  // checked. Seeded with the migration in one transaction, so no pass of the running kernel sees them before it.
+  const before = await w.db.owner.tx(async (tx) => {
+    const ids = [await insert(tx, 12, true), await insert(tx, 11, false)];
+    await tx.query(readFileSync(new URL("../../migrations/202612220600_settle_pre_upgrade_unknown_writes.sql", import.meta.url), "utf8"));
+    return ids;
+  });
   // After the cutoff, past its 7-day window: the new path ends its checks and asks the owner.
-  const since = await write(8, false);
-  await w.db.owner.tx((tx) => tx.query(readFileSync(new URL("../../migrations/202612220600_settle_pre_upgrade_unknown_writes.sql", import.meta.url), "utf8")));
+  const since = await w.db.owner.tx((tx) => insert(tx, 8, false));
   await w.core.writes.proveUnknowns();
   const row = (id: string) => w.q("select state, closed_why, proof_ended_at is not null as ended, owner_needed_at is not null as asked from core.writes where id = $1", [id]);
-  for (const id of [asked, unchecked]) expect(await row(id)).toEqual([{ state: "unknown", closed_why: "pre-upgrade", ended: true, asked: false }]);
+  for (const id of before) expect(await row(id)).toEqual([{ state: "unknown", closed_why: "pre-upgrade", ended: true, asked: false }]);
   expect(await row(since)).toEqual([{ state: "unknown", closed_why: null, ended: true, asked: true }]);
   const home = z.object({ needs: z.object({ rows: z.array(z.looseObject({ kind: z.string(), id: z.string() })) }) }).parse((await w.call("GET", "/api/home")).body);
   expect(home.needs.rows.filter((r) => r.kind === "delivery").map((r) => r.id)).toEqual([since]);

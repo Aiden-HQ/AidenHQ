@@ -93,6 +93,7 @@ const WriteRow = z.object({
   unknown_at: z.date().nullable(),
   sending_at: z.date().nullable(),
   proof_ended_at: z.date().nullable(),
+  closed_at: z.date().nullable(),
   wait_task: TaskId.nullable(),
   rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), pin: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional() }).nullable(),
   unreached: z.boolean(),
@@ -205,7 +206,7 @@ async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: stri
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, created_at, unknown_at, sending_at, proof_ended_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, created_at, unknown_at, sending_at, proof_ended_at, closed_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -1388,6 +1389,7 @@ export function createWrites(d: WriteDeps) {
       const w = await loadWrite(tx, ref.ws, id);
       if (w.state !== "unknown") return refuse("not_unknown", "the write's delivery is not unknown");
       if (!w.proof_ended_at) return refuse("not_exhausted", "the write is still being checked automatically: leave it to its checks");
+      if (w.closed_at) return refuse("closed", "this write was closed unverified at an upgrade: nothing is left to settle");
       if (w.claimed_by?.startsWith("resume:") && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write's missing request is being resumed");
       const actor: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
       if (outcome === "unverifiable") {
