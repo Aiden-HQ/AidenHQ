@@ -1105,9 +1105,8 @@ async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
       if (replaced === before) return d;
       if (!result) return null;
       const tail = /^\(due: ([\s\S]*)\)$/.exec(result);
-      if (tail) return tail[1]!.trim() || null;
-      if (/[()]/.test(result)) refuse("that replacement changes the note's `(due: …)` tail; replace the whole tail instead");
-      return result;
+      if (!tail) refuse("that replacement changes the note's `(due: …)` tail; replace the whole tail with another `(due: …)` tail or empty");
+      return tail[1]!.trim() || null;
     };
     const x = m.extraction;
     const next: Extraction = {

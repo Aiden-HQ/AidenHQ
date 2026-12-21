@@ -737,6 +737,9 @@ test("a correction to an action's deadline rewrites the (due: …) tail and keep
   const [partial] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "due: ", replace: "deadline: " } }]);
   expect(String(partial?.refused)).toMatch(/replace the whole tail/);
   expect(await row()).toEqual(afterBadDate);
+  const [broken] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: 2026-13-01)", replace: "by Monday" } }]);
+  expect(String(broken?.refused)).toMatch(/replace the whole tail/);
+  expect(await row()).toEqual(afterBadDate);
 
   // Replacing the wrapper with nothing removes the action's deadline and its stale due.
   const [removed] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: 2026-13-01)", replace: "" } }]);
