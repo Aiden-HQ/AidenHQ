@@ -27,7 +27,7 @@ How the product is designed. `conventions-code.md` comes first (rule ids, citing
     implementation is a hint, the outcome it names is the spec.
   - Delete before adding: a change that can remove code to meet the need does.
   - Make design choices yourself, simplest to maintain long term, with one line of why; ask the owner only what is theirs
-    (money, credentials they must create, security trade-offs, a change that reverses a decision they recorded).
+    (money, credentials they must create, security trade-offs, a change that reverses a decision they recorded, a change to a default every agent or install uses).
 - **[R:design.reuse-libraries]** SHOULD: prefer a well-known, maintained library over writing and maintaining our own code for the
   same job.
   - This includes new code under `core/`; keep [R:safety.supply-chain] for every dependency you add.

@@ -395,7 +395,7 @@ const LabelArgs = z.object({
   number: issueNo,
   action: z.enum(["add", "remove"]),
   label: z.string().min(1).max(100).optional(),
-  authority: z.enum(AUTHORITIES).optional().describe("Only for adding needs-decision: what the owner alone must decide (money, credential, security_tradeoff or user_visible)"),
+  authority: z.enum(AUTHORITIES).optional().describe("Only for adding needs-decision: what the owner alone must decide (money, credential, security_tradeoff, user_visible or large_impact)"),
   evidence: z.string().trim().min(10).max(400).optional().describe("Only for adding needs-decision: one sentence saying why that authority is at stake"),
   decision_ref: z.string().trim().min(8).max(300).optional().describe(CITE_HELP),
 });
@@ -417,7 +417,7 @@ function decisionNeedsAuthority(r: MaintainedRepo, which: string, a: z.infer<typ
 }
 
 
-/** Adding needs-decision passes the gate: the owner's repos only, never an answered question, and user_visible only for a recorded decision it reverses. */
+/** Adding needs-decision passes the gate: the owner's repos only, never an answered question, and user_visible only for a recorded decision it reverses (large_impact needs only its evidence). */
 async function escalationGate(gh: GitHub, ctx: HostApi, r: MaintainedRepo, number: number, a: { authority?: string | undefined; decision_ref?: string | undefined }): Promise<void> {
   const events = await labelEvents(gh, r, number, { only: DECISION_LABEL, isPr: async () => false });
   await decisionGate(gh, ctx, r, number, a, events);
@@ -609,7 +609,7 @@ async function verdictPlan(gh: GitHub, ctx: HostApi, r: MaintainedRepo, a: Verdi
 
 export const maintainerWrites: Record<string, Write> = {
   github_issue_label: write(
-    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff or user_visible) and one sentence of `evidence`, on a repo outside this install's own orgs, on an issue already decided, and for user_visible without the `decision_ref` of the recorded owner decision it reverses; the issue then waits on the owner's answer on GitHub. Refused when the issue's current fix label is untrusted. A pull request takes no label here.",
+    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff, user_visible or large_impact: a fix that changes a default every agent or install uses) and one sentence of `evidence`, on a repo outside this install's own orgs, on an issue already decided, and for user_visible without the `decision_ref` of the recorded owner decision it reverses; the issue then waits on the owner's answer on GitHub. Refused when the issue's current fix label is untrusted. A pull request takes no label here.",
     LabelArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
@@ -671,7 +671,7 @@ export const maintainerWrites: Record<string, Write> = {
     },
   ),
   github_issue_verdict: write(
-    "The Maintainer's verdict on a maintained repo's open issue, in one call: you give the verdict and your explanation (`text`), the code makes every write the repo's settings call for and writes the citation line. real: a bug to fix (adds the fix label; refused where `fixes` is off). decision: what only the owner may decide (needs-decision, with `authority` and `evidence`; the fix label comes off unless `bundle`; the issue waits on the owner's answer on GitHub). duplicate (`duplicate_of`), invalid (`reason`), fixed (`pr` and `merge_sha`): the repo's action for it (comment, label or close; a protected label turns a close into the label; the fix label comes off). ask: a request for exactly what is missing (the no-reply rule reads it back). note: a comment alone (a diagnosis where `fixes` is off, an out-of-scope report, an uncertain one). merged, no_reply and quiet are the Maintainer's own code's. Refused on a pull request, a closed issue, or while the issue's fix label is untrusted.",
+    "The Maintainer's verdict on a maintained repo's open issue, in one call: you give the verdict and your explanation (`text`), the code makes every write the repo's settings call for and writes the citation line. real: a bug to fix (adds the fix label; refused where `fixes` is off). decision: what only the owner may decide, including a fix that changes a default every agent or install uses (`authority` large_impact; needs-decision, with `authority` and `evidence`; the fix label comes off unless `bundle`; the issue waits on the owner's answer on GitHub). duplicate (`duplicate_of`), invalid (`reason`), fixed (`pr` and `merge_sha`): the repo's action for it (comment, label or close; a protected label turns a close into the label; the fix label comes off). ask: a request for exactly what is missing (the no-reply rule reads it back). note: a comment alone (a diagnosis where `fixes` is off, an out-of-scope report, an uncertain one). merged, no_reply and quiet are the Maintainer's own code's. Refused on a pull request, a closed issue, or while the issue's fix label is untrusted.",
     VerdictArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);

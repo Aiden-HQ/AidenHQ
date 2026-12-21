@@ -9,7 +9,7 @@ const AGENT_FIX = "agent-fix";
 export const DECISION_LABEL = "needs-decision";
 export const BUILD_LABEL = "agent-build";
 // The only reasons an issue waits on the owner: real authority. Engineering choices are the fleet's to make.
-export const AUTHORITIES = ["money", "credential", "security_tradeoff", "user_visible"] as const;
+export const AUTHORITIES = ["money", "credential", "security_tradeoff", "user_visible", "large_impact"] as const;
 // Roles that may vouch for a label: never wider than write; a repo's `trusted` picks from them (default admin, maintain).
 export const TRUST_ROLES = ["admin", "maintain", "write"] as const;
 export const TRIAGE = ["off", "new", "new+backlog"] as const;
