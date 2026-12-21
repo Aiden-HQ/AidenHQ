@@ -871,15 +871,18 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
     w.bodies.set(b, async () => ({}));
     const [x, y] = [await w.task(a), await w.task(b)];
     for (const t of [x, y]) await w.settled(t);
-    const both = Promise.withResolvers<void>();
-    let held = 0;
-    // As the tool path does: each call's transaction holds its own task (`auth`) before it blocks.
+    const [held, answered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let [h, n] = [0, 0];
+    // As the tool path does: each call's transaction holds its own task (`auth`) before it blocks, and keeps it until both answered.
     const call = (own: TaskId, on: TaskId) =>
       w.tx(async (t) => {
         await t.tx.query("select 1 from core.tasks where id = $1 for no key update", [own]);
-        if (++held === 2) both.resolve();
-        await both.promise;
-        return block(t, own, [on], { actor: w.owner, authority: "owner" });
+        if (++h === 2) held.resolve();
+        await held.promise;
+        const r = await block(t, own, [on], { actor: w.owner, authority: "owner" });
+        if (++n === 2) answered.resolve();
+        await answered.promise;
+        return r;
       });
     const out = await Promise.all([call(x, y), call(y, x)]);
     expect(out.map((r) => ("code" in r ? r.code : "ok"))).toEqual(["busy", "busy"]);
