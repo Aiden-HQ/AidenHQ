@@ -2,7 +2,7 @@
 // behind, last pass failed, needs you) and, where a restart can help, Resync. What a vendor said is shown as data.
 import { useEffect, useState } from "react";
 import { HttpStatusError } from "./kernel";
-import { connectionsApi, type SourceRow } from "./kernel-connections";
+import { connectionsApi, type SourceCoverage, type SourceRow } from "./kernel-connections";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
 import { Button, Section, StatusDot, safeHref } from "./ui";
@@ -35,7 +35,8 @@ export function SourcesSection() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const rows = q.data?.sources ?? [];
-  if (!rows.length) return null;
+  const coverage = q.data?.missingCoverage ?? [];
+  if (!rows.length && !coverage.length) return null;
   const key = (s: SourceRow) => JSON.stringify([s.source, s.account, s.scope]);
   const resync = async (s: SourceRow) => {
     setBusy(key(s));
@@ -51,6 +52,15 @@ export function SourcesSection() {
   };
   return (
     <Section title="Warehouse sources" count={rows.length} hint="What each source last brought into the shared warehouse.">
+      {coverage.length > 0 && (
+        <ul className="conn-coverage">
+          {coverage.map((c) => (
+            <li key={`${c.source}\0${c.connection}`}>
+              <b>{c.source}</b> {coverageNote(c)}
+            </li>
+          ))}
+        </ul>
+      )}
       <ul className="conn-sources">
         {rows.map((s) => {
           const v = standingOf(s);
@@ -70,4 +80,13 @@ export function SourcesSection() {
       {error && <p className="gs-error" role="alert">{error}</p>}
     </Section>
   );
+}
+
+/** Why a connected source has nothing in its warehouse tables yet, and how to give it coverage. */
+function coverageNote(c: SourceCoverage) {
+  const settings = c.settings.map((s) => s.title).join(" / ");
+  const link = <a href={`#/agents/modules/${c.module}/settings`}>{c.module} module&apos;s settings</a>;
+  return c.bulkIngest
+    ? <>warehouse ingest has nothing to copy yet: no warehouse scope is listed yet. Check {settings} in the {link}; the source picks up its coverage at the next listing, and resyncing rebuilds the tables at once.</>
+    : <>warehouse ingest has nothing to copy yet: no warehouse scope is listed yet. Check {settings} in the {link} and turn on Ingest everything; the source picks it up at the next listing, and resyncing rebuilds the tables at once.</>;
 }

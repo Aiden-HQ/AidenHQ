@@ -14,12 +14,14 @@ export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
 
 // A source's summon declaration, as its manifest has it.
 export type Summon = NonNullable<SourceEntry["summon"]>;
+// The module settings that say what bulk warehouse coverage a source copies, with the labels its settings page shows.
+export type SourceCoverage = { settings: { key: string; title: string }[] };
 // A source as the kernel holds it after load: its module, the one connection it reads with, its declaration, whether
 // the module holds a vendor connection (`listen`), its manifest's webhook, the connection's read tools that let an agent
 // see its events (`reads`), and its summon reaction.
 export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: Summon;
   // A conversation in this source is one chat with the agent: each thread opens its own chat and its answer goes back there.
-  chats?: boolean };
+  chats?: boolean; coverage?: SourceCoverage };
 
 // The port runtime implements with module workers: every call is bounded by its deadline, except `listen`, which runs
 // while `holds()` says the lease holds and ends when `signal` aborts.
@@ -799,21 +801,22 @@ export function reconcileScopes(
   ws: WorkspaceId,
   source: string,
   account: string,
-  o: { disconnect?: boolean; connect?: boolean; first?: boolean } = {},
+  o: { disconnect?: boolean; connect?: boolean; first?: boolean; claim?: Claim } = {},
 ): Promise<void | Refusal> {
   if (o.disconnect || o.connect) return reconcileScopesNow(deps, ws, source, account, o);
   const key = `${ws}:${source}:${account}`;
   const entry = `${key}:${o.first === true ? "first" : ""}`;
-  const pending = queuedReconciles.get(entry);
+  // A claimed reconcile never joins an unclaimed one in flight: its own claim must be checked in the transaction that acts.
+  const pending = o.claim ? undefined : queuedReconciles.get(entry);
   if (pending) return pending;
   const p = reconciling(key, () => {
     queuedReconciles.delete(entry);
     return reconcileScopesNow(deps, ws, source, account, o);
   });
-  queuedReconciles.set(entry, p);
+  if (!o.claim) queuedReconciles.set(entry, p);
   return p;
 }
-async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; connect?: boolean; first?: boolean }): Promise<void | Refusal> {
+async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; connect?: boolean; first?: boolean; claim?: Claim }): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) {
     // A source that isn't loaded has no scopes to retire here: its account is still marked disconnected.
@@ -836,6 +839,8 @@ async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "n
     if (!o.disconnect && acct.rows[0]?.disconnected_at != null) return refuse("disconnected", "the account was disconnected");
     const fresh = o.disconnect || Number(acct.rows[0]?.epoch ?? 0) === epoch0;
     const activation = acct.rows[0]?.live_since instanceof Date ? acct.rows[0].live_since : null;
+    const refused = o.claim ? await o.claim(tx) : undefined;
+    if (refused) return refused;
     await tx.query("update core.source_accounts set epoch = epoch + 1 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account]);
     // A disconnect commits with its scopes' retirement: one that fails leaves the account connected, so the sync's retry finds it again.
     if (o.disconnect) await tx.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
@@ -1078,16 +1083,36 @@ export async function scopesRowsGone(deps: SourcesDeps, q: RowsQuery, ws: Worksp
   return new Map(scopes.map((s) => [s, whole]));
 }
 
+/** Whether the connection's "Ingest everything" switch is on, from its stored row. */
+export async function bulkIngestOn(deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, connection: string): Promise<boolean> {
+  const { rows } = await deps.store.pool.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
+  return rows[0]?.bulk_ingest === true;
+}
+
+/** Why a scope the owner asked to resync is still absent: the connection's bulk switch, else the source's current settings. */
+export function scopeAbsentRefusal(src: LoadedSource, account: string, scope: string, bulk: boolean): Refusal {
+  const settings = src.coverage?.settings ?? [];
+  const changes = settings.length ? `set ${settings.map((s) => `${s.key} "${s.title}"`).join(" and ")} in ${src.module}'s settings (#/agents/modules/${src.module}/settings)` : "";
+  if (!bulk) return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: bulk ingest ("Ingest everything") is off for the ${src.connection} connection; turn it on${changes ? `, and ${changes}` : ""}`);
+  return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: the source declares no such scope under its current settings${changes ? `; ${changes}` : ""}`);
+}
+
 // S7: an owner's resync, in one of three arms: a scope waiting on authorization clears the wait (`clearAuthWait`); one with an
 // uncovered range (an explicit `at`, else an unresolved `window_expired`) owes it, and a recovery walk reads it back
-// announcing it (`oweGap`); a retired scope (the bulk rule left it out) or one whose source tables hold no rows
-// re-baselines (`rebaseline`).
+// announcing it (`oweGap`); a retired scope (the bulk rule left it out), a new one still `starting` or one whose source
+// tables hold no rows re-baselines (`rebaseline`). An absent scope is reconciled first, so settings saved since the hourly
+// listing declare it and resync it at once.
 export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string, at?: string, o: { claim?: Claim } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
   const key = keyOf(src, account, scope);
-  const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
-  if (!s) return refuse("unknown_scope", "no such scope");
+  let s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
+  if (!s) {
+    const listed = await reconcileScopes(deps, ws, source, account, o.claim ? { claim: o.claim } : {}).catch((err: unknown) => refuse("failed", `could not list ${source}'s scopes: ${errText(err).slice(0, 300)}`));
+    if (listed) return listed;
+    s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
+    if (!s) return scopeAbsentRefusal(src, account, scope, await bulkIngestOn(deps, ws, src.connection));
+  }
   // An explicit reset of a scope with a stored run of refusals: it polls again at its normal cadence, nothing else. The run
   // may be under the bound (state still `live`) or backed off, so the wait, not the state, decides; leaving a short run behind
   // would count the next refusal after the owner's fix as the bound.
@@ -1100,9 +1125,9 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   // A retired scope cannot take the gap transition; an empty one still walks an unresolved gap first, because the range is
   // the one thing the vendor already said it can no longer list.
   const retired = s.state === "retired";
-  // An emptied scope is authorized by its own rows: another scope's rows in the same source (or its shared tables)
-  // must not make a scope that lost its history look caught up.
-  const empty = !retired && (s.state === "live" || s.state === "history") ? (await scopesRowsGone(deps, deps.store.pool, ws, source, [scope])).get(scope) === true : false;
+  // A starting scope has no rows yet; an emptied one is authorized by its own rows, since another scope's rows in the same
+  // source (or its shared tables) must not make a scope that lost its history look caught up.
+  const empty = !retired && (s.state === "starting" || ((s.state === "live" || s.state === "history") && (await scopesRowsGone(deps, deps.store.pool, ws, source, [scope])).get(scope) === true));
   // An empty scope that walks history needs bulk writes whether it re-baselines or walks a gap first: its tables declared
   // none of the enabled features, so the walk would read rows `writesOf` discards.
   const restoreBulk = empty && hasHistory(s.historyDays);

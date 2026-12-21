@@ -67,4 +67,37 @@ describe("warehouse sources", () => {
     expect(li("jira").textContent).toContain("Baseline: all history (start not recorded).");
     expect(li("slack").textContent).not.toContain("Baseline");
   });
+
+  it("says when a connected source has nothing to copy yet and links its module's settings, even with no scopes listed", async () => {
+    const missingCoverage = [
+      {
+        source: "github",
+        module: "github",
+        connection: "github",
+        bulkIngest: false,
+        settings: [{ key: "github_orgs", title: "Synced organizations and users" }, { key: "github_warehouse_coverage", title: "Warehouse coverage" }],
+      },
+      {
+        source: "linear",
+        module: "linear",
+        connection: "linear",
+        bulkIngest: true,
+        settings: [{ key: "linear_teams", title: "Synced teams" }],
+      },
+    ];
+    stubGlobal("EventSource", class { addEventListener() {} close() {} });
+    stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ sources: [], missingCoverage }) })));
+    const el = await mountNode(createElement(SourcesSection, {}));
+    await wait();
+    expect(el.textContent).toContain("Warehouse sources");
+    const notes = [...el.querySelectorAll(".conn-coverage li")];
+    expect(notes).toHaveLength(2);
+    expect(notes[0]!.textContent).toContain("nothing to copy yet");
+    expect(notes[0]!.textContent).toContain("Synced organizations and users / Warehouse coverage");
+    expect(notes[0]!.textContent).toContain("Ingest everything");
+    expect(notes[0]!.textContent).toContain("resyncing rebuilds the tables");
+    expect(notes[1]!.textContent).toContain("no warehouse scope is listed yet");
+    expect(notes[1]!.textContent).not.toContain("turn on Ingest everything");
+    expect(notes[1]!.querySelector("a")?.getAttribute("href")).toBe("#/agents/modules/linear/settings");
+  });
 });

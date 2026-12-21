@@ -3566,6 +3566,23 @@
           },
           "chats": {
             "type": "boolean"
+          },
+          "coverage": {
+            "type": "object",
+            "properties": {
+              "settings": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,60}$"
+                }
+              }
+            },
+            "required": [
+              "settings"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -4487,5 +4504,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.14.0)"
+  "title": "AidenHQ module manifest (module API 3.15.0)"
 }

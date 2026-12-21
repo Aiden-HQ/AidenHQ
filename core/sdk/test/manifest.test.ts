@@ -139,6 +139,8 @@ describe("manifest", () => {
 
   test("a source names its own connection and that connection's read tools", () => {
     expect(errorsOf(base({ sources: { demo: { connection: "demo", reads: ["list"] } } }))).toEqual([]);
+    expect(errorsOf(base({ sources: { demo: { connection: "demo", coverage: { settings: ["orgs"] } } }, settings: { orgs: { title: "Orgs" } } }))).toEqual([]);
+    expect(errorsOf(base({ sources: { demo: { connection: "demo", coverage: { settings: ["missing"] } } }, settings: { orgs: { title: "Orgs" } } })).join("\n")).toContain("sources.demo.coverage.settings: missing is not one of this module's settings");
     expect(errorsOf(base({ sources: { demo: { connection: "other" } } })).join("\n")).toContain("names connection other, which this module does not declare");
     expect(errorsOf(base({ sources: { demo: { connection: "demo", reads: ["post"] } } })).join("\n")).toContain("post is not a read tool");
     expect(errorsOf(base({ sources: { "bad-name": { connection: "demo" } } })).join("\n")).toContain("src_<name> schema");
@@ -579,13 +581,14 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.14.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.14.0");
+  test("MODULE_API is 3.15.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.15.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.13.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.14.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.15.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.15.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.16.0" })).join()).toContain("core:");
   });
 });

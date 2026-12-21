@@ -46,7 +46,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.14.0";
+export const MODULE_API = "3.15.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -712,6 +712,9 @@ const SourceEntry = z.strictObject({
   // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
   // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
   chats: z.boolean().optional(),
+  // The module's settings that say what bulk warehouse coverage it copies (its scopes that walk history): when none is set,
+  // the source has nothing to copy yet, and a resync or the Connections page names these settings.
+  coverage: z.strictObject({ settings: z.array(z.string().regex(SETTING_KEY)).min(1) }).optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and
@@ -1340,6 +1343,7 @@ export const Manifest = z.strictObject({
     const c = m.connections?.[def.connection];
     if (!c) ctx.addIssue({ code: "custom", path: ["sources", s, "connection"], message: `source ${s} names connection ${def.connection}, which this module does not declare` });
     for (const t of def.reads) if (c && !c.tools.read.includes(t)) ctx.addIssue({ code: "custom", path: ["sources", s, "reads"], message: `${t} is not a read tool of connection ${def.connection}` });
+    for (const k of def.coverage?.settings ?? []) if (!m.settings || !Object.hasOwn(m.settings, k)) fail(["sources", s, "coverage", "settings"], `${k} is not one of this module's settings`);
   }  // One summon policy per connection: the router resolves a message's reaction from its connection, so two sources on one
   // connection may not declare it differently (a reaction-less one would shadow the other's check).
   const summoners = new Map<string, string>();

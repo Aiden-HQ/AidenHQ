@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { openAskThread } from "../policy/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { applySchema, recordConnection, connectAccount, owe, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook, type Summon } from "../sources/index.ts";
+import { applySchema, recordConnection, connectAccount, owe, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourceCoverage, type SourcesDeps, type SourceWebhook, type Summon } from "../sources/index.ts";
 import { errText, log } from "../kinds/index.ts";
 
 // The source runner's binding to module workers: the `source` and `subscriber` op namespaces, `SourceCalls` on
@@ -17,11 +17,11 @@ const RENEW_MS = 20_000;
 // The one place a `LoadedSource` is built: the module, its manifest entry and the declaration the kernel applied.
 export function loadedSource(
   module: string,
-  entry: { connection: string; webhook?: SourceWebhook | undefined; reads?: string[] | undefined; summon?: Summon | undefined; chats?: boolean | undefined },
+  entry: { connection: string; webhook?: SourceWebhook | undefined; reads?: string[] | undefined; summon?: Summon | undefined; chats?: boolean | undefined; coverage?: SourceCoverage | undefined },
   decl: LoadedSource["decl"],
   listen: boolean,
 ): LoadedSource {
-  return { module, connection: entry.connection, decl, listen, reads: entry.reads ?? [], ...(entry.webhook ? { webhook: entry.webhook } : {}), ...(entry.summon ? { summon: entry.summon } : {}), ...(entry.chats ? { chats: true } : {}) };
+  return { module, connection: entry.connection, decl, listen, reads: entry.reads ?? [], ...(entry.webhook ? { webhook: entry.webhook } : {}), ...(entry.summon ? { summon: entry.summon } : {}), ...(entry.chats ? { chats: true } : {}), ...(entry.coverage ? { coverage: entry.coverage } : {}) };
 }
 
 export function registerSourceOps(host: ModuleHost): void {
@@ -59,10 +59,10 @@ export function workerSourceCalls(host: ModuleHost): SourceCalls {
 }
 
 // Every source a loaded module declares, read through its `decl` op (untrusted: `applySchema` validates it) and applied.
-type SourceEntry = Parameters<typeof loadedSource>[1];
+type SourceEntry = { connection: string; webhook?: SourceWebhook | undefined; reads?: string[] | undefined; summon?: Summon | undefined; chats?: boolean | undefined; coverage?: { settings: string[] } | undefined };
 /** What reading declarations needs of the module host. */
 type DeclHost = {
-  registry: { modules: ReadonlyMap<string, { name: string; manifest: { sources?: Record<string, SourceEntry> | undefined } }> };
+  registry: { modules: ReadonlyMap<string, { name: string; manifest: { sources?: Record<string, SourceEntry> | undefined; settings?: Record<string, { title?: string } | undefined> | undefined } }> };
   workers: { invoke: ModuleHost["workers"]["invoke"] };
 };
 
@@ -80,7 +80,9 @@ export async function hostSources(host: DeclHost, schema: SchemaDeps, ws: Worksp
         // Checked before any schema exists, so a module gets one only for a source its manifest declares.
         if (!z.object({ name: z.literal(name) }).safeParse(r.decl).success) throw new Error(`the declaration does not name source ${name}`);
         const decl = await applySchema(schema, ws, m.name, r.decl);
-        const loaded = loadedSource(m.name, entry, decl, r.listen);
+        // The module owns the setting keys; its settings page owns their labels.
+        const { coverage, ...rest } = entry;
+        const loaded = loadedSource(m.name, { ...rest, ...(coverage ? { coverage: { settings: coverage.settings.map((key) => ({ key, title: m.manifest.settings?.[key]?.title ?? key })) } } : {}) }, decl, r.listen);
         await recordConnection(schema.store, ws, decl.name, loaded.connection);
         out.push(loaded);
       } catch (err) {

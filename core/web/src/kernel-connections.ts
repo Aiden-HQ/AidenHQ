@@ -10,6 +10,7 @@ export type PairState = Output<"GET /api/connections/:id/pair">;
 export type ConnectionTested = Output<"POST /api/connections/:id/test">;
 export type SetupFlows = Of<typeof C.ConnectionSetupFlows>;
 export type SourceRow = Of<typeof C.SourceRow>;
+export type SourceCoverage = Of<typeof C.SourceCoverage>;
 
 export const connectionsApi = {
   list: () => api("GET /api/connections"),
