@@ -252,8 +252,11 @@ async function writeKernelHeartbeat(store: Store, now: Date, boot: Date, writers
                         union all
                         -- A sleep (or a clock the host set back) moves boot forward by the time the monotonic clock did
                         -- not see; wall time outrunning uptime by more than clock jitter is that same fact. ms records
-                        -- how long delivery did not run; a restart or a new writers session is not a sleep.
+                        -- how long delivery did not run, somewhere in [prev_at, at]: a delayed wake beat puts at after
+                        -- the sleep, so readers use the window instead of assuming the sleep ended at at. A restart or
+                        -- a new writers session is not a sleep.
                         select jsonb_build_object('at', excluded.at, 'kind', 'suspend',
+                          'prev_at', core.kernel_heartbeat.at,
                           'ms', greatest(0::bigint, round(extract(epoch from (excluded.at - core.kernel_heartbeat.at)) * 1000)::bigint - (excluded.uptime_ms - core.kernel_heartbeat.uptime_ms)))
                         where excluded.writers_at is not distinct from core.kernel_heartbeat.writers_at
                           and excluded.uptime_ms >= core.kernel_heartbeat.uptime_ms
