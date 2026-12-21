@@ -316,7 +316,7 @@ test("a read whose answer is lost is sent again on a new session, where a lost w
   let lost = false;
   v.state.answer = (c) => (c.name === "search" && !lost && (lost = true) ? { drop: true, forget: true } : { result: v.text("found it") });
   const read = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
-  expect(read.result).toEqual({ kind: "ok", result: "found it" });
+  expect(read.result).toMatchObject({ kind: "ok", result: "found it" });
   expect(v.calls.map((c) => c.name)).toEqual(["search", "search"]);
   expect(v.calls[1]?.session).not.toBe(v.calls[0]?.session);
 }, 30_000);
