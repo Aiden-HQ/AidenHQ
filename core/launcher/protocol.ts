@@ -412,6 +412,9 @@ export const SessionResult = z
     resumed: z.boolean().optional(),
     // The box never connected to the launcher's listener (a host firewall drops it): no turn ran, and none will until that is fixed.
     unreachable: z.literal(true).optional(),
+    // The turn ended interrupted with no error (Codex cancelled an in-flight request when a mid-run comment steered it): the
+    // saved thread resumes, so the kernel resumes the item instead of failing it.
+    interrupted: z.literal(true).optional(),
   });
 export type SessionResult = z.infer<typeof SessionResult>;
 

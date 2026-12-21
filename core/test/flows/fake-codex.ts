@@ -6,7 +6,10 @@
 // `context-overflow` (the turn fails with Codex's context-window refusal), `context-overflow-info` (the structured
 // `codexErrorInfo` alone names it), `context-overflow-rpc` (turn/start rejects with maximum-context wording),
 // `context-overflow-exit` (the error notification ends the process), `context-overflow-retryable` (a retryable overflow
-// notification ends the process), `request-failure` (an unrelated request refusal).
+// notification ends the process), `request-failure` (an unrelated request refusal), `interrupted` (the turn ends interrupted
+// with error null, as Codex's instant interrupt does), `interrupted-error` (interrupted carrying an error message),
+// `interrupted-retryable` (a retryable error notification, then interrupted with no error), `interrupted-terminal` (a
+// terminal error notification, then interrupted with no error).
 // `missing` and `missing-provider` never complete the turn. The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
 // params are appended to FAKE_CODEX_LOG.
 import { appendFileSync } from "node:fs";
@@ -75,6 +78,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         const error = { message: "the provider rejected the request: context deadline exceeded", codexErrorInfo: "badRequest" };
         send({ method: "error", params: { error, threadId: "thr-1", turnId: "turn-1", willRetry: false } });
         send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "failed", error } } });
+        break;
+      }
+      if (mode === "interrupted" || mode === "interrupted-error" || mode === "interrupted-retryable" || mode === "interrupted-terminal") {
+        if (mode === "interrupted-retryable") send({ method: "error", params: { error: { message: "stream disconnected before completion" }, threadId: "thr-1", turnId: "turn-1", willRetry: true } });
+        if (mode === "interrupted-terminal") send({ method: "error", params: { error: { message: "the provider rejected the request" }, threadId: "thr-1", turnId: "turn-1", willRetry: false } });
+        send({ method: "item/completed", params: { item: { type: "agentMessage", text: "NO_REPLY" } } });
+        over = true;
+        send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "interrupted", error: mode === "interrupted-error" ? { message: "the provider cancelled the request" } : null } } });
         break;
       }
       // Codex 0.166.0's items: started, then completed with a status. Only what finished is progress (a failed MCP call is not),
