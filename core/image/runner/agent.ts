@@ -247,7 +247,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     rmSync(trimmed, { force: true });
     if (harness.exit === "failed" && !o.abort.aborted) {
       const overflow = exhausted(harness);
-      const stale = resume ? STALE_SESSION.test(harness.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l)) : false;
+      const stale = resume && !harness.interrupted ? STALE_SESSION.test(harness.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l)) : false;
       if (resume && (stale || overflow) && !(overflow && spec.plan)) {
         const replay = [...new Set(readInAttempt)].map((id) => seen.get(id)).filter((text): text is string => text !== undefined);
         o.progress(stale ? "thread not found: the turn runs again on a fresh thread" : "thread ran out of room: the turn runs again on a fresh thread");
@@ -276,10 +276,10 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   }
   const stopped = o.abort.aborted;
   const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;
-  if (exit === "harness_failed") why ??= harness.final.slice(0, 2000) || "the harness failed";
+  if (exit === "harness_failed") why ??= harness.interrupted ? "the turn was interrupted" : harness.final.slice(0, 2000) || "the harness failed";
   return {
     exit, final: harness.final, harnessSession: harness.session, steered, ...(harness.steps === undefined ? {} : { steps: harness.steps }), ...(harness.commands?.length ? { commands: harness.commands } : {}), ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
-    ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }), resumed,
+    ...(harness.interrupted && !stopped ? { interrupted: true as const } : {}), ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }), resumed,
     ...(unreachable && !stopped ? { unreachable: true as const } : {}),
   };
 }

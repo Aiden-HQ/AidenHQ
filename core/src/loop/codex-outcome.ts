@@ -50,9 +50,10 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
 // `failed`: why the run did not finish (the attempt's recorded reason); the notice says so, and in a chat it is the reply (the
 // lane's failure reply), never a silent note. `code`: the same, as the literal the attempt records with it.
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
-// `cause: "interrupted"`: the machinery lost the run (no progress, the box lost or killed for memory): it resumes by itself, unsaid.
+// `cause: "interrupted"`: the machinery lost the run (no progress, the box lost, killed for memory, or its turn interrupted with
+// no error): it resumes by itself, unsaid.
 // `close`: a close the run already asked for goes with every end but a quiet stop: finish honours it while nothing unread arrived.
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason" | "oom" | "unreachable">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; code?: RunEndCode; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason" | "oom" | "interrupted" | "unreachable">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; code?: RunEndCode; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   // A quiet stop posts no notice, but a tool's own note (a `task_block` comment, a report) was meant to be said: keep it.
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return state.reported ? { notice: state.reported } : {};
@@ -97,6 +98,9 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   if (end.exit === "harness_failed" && state.spendLimit) return { notice: `**Failed:** the install's spend limit is reached; the run runs again by itself when there is room.${withNote}`, failed: "spend_limit", code: "spend_limit", ...close };
   // The provider answered the run's call with an outcome that ended it (the box gateway recorded it): its kind says whether the item resumes or parks.
   if (end.exit !== "done" && state.provider) return { notice: `**Failed:** the model provider said: ${head(state.provider.message, 300)}.${withNote} ${AGAIN}`, failed: `the model provider: ${head(state.provider.message, 300)}`, code: "provider", cause: "provider", disposition: disposition(state.provider.kind), ...close };
+  // The turn ended interrupted with no error: Codex cancelled an in-flight request (a mid-run comment steered it) and kept
+  // its thread, so the machinery resumes the item by itself, unsaid.
+  if (end.exit === "harness_failed" && end.interrupted === true) return { failed: "the turn was interrupted", code: "lost", cause: "interrupted", ...close };
   if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}`, code: "harness_failed", ...close };
   // The launcher refused it: the refusal may hold, so the item parks and its requester hears.
   if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${AGAIN}`, failed: "no computer could be started", code: "no_computer", ...close };

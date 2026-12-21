@@ -38,7 +38,7 @@ const Exited = z.object({ exited: z.literal(true) });
 const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
 const Late = z.boolean();
 const End = z.union([
-  z.object({ exit: z.enum(["done", "timeout", "stopped", "harness_failed", "lost"]), final: z.string(), why: z.string().nullable(), stopReason: z.string().nullable(), runState: z.unknown(), steps: z.number().default(0), oom: z.literal(true).optional(), unreachable: z.literal(true).optional() }),
+  z.object({ exit: z.enum(["done", "timeout", "stopped", "harness_failed", "lost"]), final: z.string(), why: z.string().nullable(), stopReason: z.string().nullable(), runState: z.unknown(), steps: z.number().default(0), oom: z.literal(true).optional(), interrupted: z.literal(true).optional(), unreachable: z.literal(true).optional() }),
   z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }),
 ]);
 const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.string() });

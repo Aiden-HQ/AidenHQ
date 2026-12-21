@@ -8,7 +8,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { AgentSessionSpec, type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { AgentSessionSpec, KERNEL_ANSWER, type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
 import { ListenerUnreachable, listenerReachable, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
 import { BundleUnavailable } from "../../image/runner/clone.ts";
 import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
@@ -55,6 +55,8 @@ test("an agent run's codex searches the web as its agent may and waits on its to
   expect(flags(agentSpec())).toContain('web_search="live"');
   expect(flags(agentSpec({ web: false }))).toContain('web_search="disabled"');
   expect(flags(agentSpec())).toEqual(expect.arrayContaining(["mcp_servers.aidenhq.tool_timeout_sec=600", "mcp_servers.aidenhq.startup_timeout_sec=20", 'mcp_servers.aidenhq.default_tools_approval_mode="approve"']));
+  // A mid-run comment queues for the next model call instead of preempting an in-flight request.
+  expect(codexArgv(agentSpec())).toContain("features.instant_interrupt=false");
 });
 
 test("the codex catalog names the OpenRouter default alias and its argv points at it", () => {
@@ -224,6 +226,45 @@ test("a resumed thread that ran out of room reruns once fresh with the full prom
   expect(twice.calls.map((c) => c.resume !== null)).toEqual([true, false]);
   expect(stopped).toMatchObject({ exit: "harness_failed", why: overflow, harnessSession: null });
   expect(loadSession(home)).toBeNull();
+});
+
+test("an interrupted turn surfaces as a resumable interruption and keeps its saved thread", async () => {
+  const b = box();
+  const { harness } = fakeHarness([(o) => {
+    saveSession(o.stateDir, "thr-i");
+    return { exit: "failed", final: "", session: "thr-i", interrupted: true };
+  }]);
+  const result = SessionResult.parse(await agentRun(agentSpec(), b, harness));
+  expect(result).toMatchObject({ exit: "harness_failed", why: "the turn was interrupted", harnessSession: "thr-i", interrupted: true });
+  expect(loadSession(join(b.ws, ".aidenhq", "codex"))).toBe("thr-i");
+});
+
+test("an interrupted turn is not rerun by the connection or stale-session heuristics", async () => {
+  const b = box();
+  await agentRun(agentSpec(), b, fakeHarness().harness);
+  const kernel = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      const p = new URL(req.url).pathname;
+      if (p === "/mcp") return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
+      if (p === "/api/v1/models") return Response.json({ data: [] }, { headers: { [KERNEL_ANSWER]: "1" } });
+      return new Response("no", { status: 404 });
+    },
+  });
+  try {
+    const url = `http://127.0.0.1:${kernel.port}`;
+    // Assistant text that reads like a connection error and a stale-thread diagnostic is still a saved interruption.
+    const { harness, calls } = fakeHarness([(o) => {
+      saveSession(o.stateDir, "thr-i");
+      return { exit: "failed", final: "connection timeout: no rollout found for thread id thr-i", session: "thr-i", interrupted: true };
+    }]);
+    const result = await agentRun(agentSpec({ kernelUrl: url }), b, harness);
+    expect(calls).toHaveLength(1);
+    expect(result).toMatchObject({ exit: "harness_failed", why: "the turn was interrupted", harnessSession: "thr-i", interrupted: true });
+    expect(loadSession(join(b.ws, ".aidenhq", "codex"))).toBe("thr-i");
+  } finally {
+    void kernel.stop(true);
+  }
 });
 
 test("a fresh retry after context overflow sees the comments the interrupted turn read", async () => {
@@ -649,3 +690,21 @@ for (const row of [
     expect(result.session).toBe(row.session);
     expect(loadSession(state)).toBe(row.session);
   });
+
+test("an interrupted turn with no error keeps its thread and is marked interrupted; one carrying an error stays a failure", async () => {
+  const clean = await turn({ FAKE_CODEX_MODE: "interrupted" }, scripted([]).inbox, "thr-1");
+  expect(clean.result).toMatchObject({ exit: "failed", final: "the turn ended interrupted", session: "thr-1", interrupted: true });
+  expect(loadSession(clean.state)).toBe("thr-1");
+  const retryable = await turn({ FAKE_CODEX_MODE: "interrupted-retryable" }, scripted([]).inbox, "thr-1");
+  expect(retryable.result).toMatchObject({ exit: "failed", final: "the turn ended interrupted", session: "thr-1", interrupted: true });
+  const errored = await turn({ FAKE_CODEX_MODE: "interrupted-error" }, scripted([]).inbox, "thr-1");
+  expect(errored.result.exit).toBe("failed");
+  expect(errored.result.interrupted).toBeUndefined();
+  expect(errored.result.final).toContain("the provider cancelled the request");
+  expect(errored.result.session).toBe("thr-1");
+  expect(loadSession(errored.state)).toBe("thr-1");
+  const terminal = await turn({ FAKE_CODEX_MODE: "interrupted-terminal" }, scripted([]).inbox, "thr-1");
+  expect(terminal.result.exit).toBe("failed");
+  expect(terminal.result.interrupted).toBeUndefined();
+  expect(terminal.result.final).toContain("the provider rejected the request");
+});
