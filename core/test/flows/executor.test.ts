@@ -311,6 +311,16 @@ test("session recovery never replays a write: a lost answer is unknown, and the 
   expect(v.calls).toHaveLength(3);
 }, 30_000);
 
+test("a read whose answer is lost is sent again on a new session, where a lost write is sent once", async () => {
+  const { w, v, agent } = await setup();
+  let lost = false;
+  v.state.answer = (c) => (c.name === "search" && !lost && (lost = true) ? { drop: true, forget: true } : { result: v.text("found it") });
+  const read = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
+  expect(read.result).toMatchObject({ kind: "ok", result: "found it" });
+  expect(v.calls.map((c) => c.name)).toEqual(["search", "search"]);
+  expect(v.calls[1]?.session).not.toBe(v.calls[0]?.session);
+}, 30_000);
+
 test("delivery is classified both ways", async () => {
   const { w, v, agent } = await setup();
   v.state.answer = (c) => ({ result: { content: [{ type: "text", text: z.object({ chat: z.string() }).parse(c.arguments).chat === "gone" ? "no such chat" : "rate limited" }], isError: true } });

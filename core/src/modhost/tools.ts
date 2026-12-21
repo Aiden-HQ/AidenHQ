@@ -171,14 +171,14 @@ const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties
 // `observedAt`: when a check whose probe this read is began, so what the exchange shows is ordered with the check's own report.
 type Bounds = { deadline: number; signal: AbortSignal; observedAt?: number; probe?: true };
 
-/** An MCP server's complete tools/list, page by page (at most 50); undefined when it can't be had whole, so a partial
- *  list never counts as the vendor's. */
-export async function listAll(mcp: Pick<Mcp, "request">, connection: string): Promise<Listed[] | undefined> {
+/** An MCP server's complete tools/list as one account sees it (the default account's unless named), page by page (at most 50);
+ *  undefined when it can't be had whole, so a partial list never counts as the vendor's. */
+export async function listAll(mcp: Pick<Mcp, "request">, connection: string, account = "default"): Promise<Listed[] | undefined> {
   const tools: Listed[] = [];
   let cursor: string | undefined;
   for (let page = 0; ; page++) {
     if (page >= 50) return undefined;
-    const r = await mcp.request(connection, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
+    const r = await mcp.request(connection, account, "tools/list", cursor ? { cursor } : {}, { write: false });
     const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
     if (!p?.success) return undefined;
     tools.push(...p.data.tools);
@@ -211,7 +211,7 @@ export function createToolHost(d: Deps): ToolHost {
     const o = owner(c.connection);
     if (!o) return refuse("unavailable", `no loaded module serves ${c.connection}`);
     const { rows } = await d.store.pool.query(
-      `select t.sends, t.input_schema, t.drift, t.outside, n.status from core.tools t join core.connections n on n.workspace_id = t.workspace_id and n.name = t.connection
+      `select t.sends, t.input_schema, t.drift, t.outside, t.account, n.status from core.tools t join core.connections n on n.workspace_id = t.workspace_id and n.name = t.connection
        where t.workspace_id = $1 and t.connection = $2 and t.tool = $3`,
       [d.ws, c.connection, c.tool],
     );
@@ -249,6 +249,14 @@ export function createToolHost(d: Deps): ToolHost {
         if ("outage" in h) return refuse("unavailable", h.outage);
         if ("missing" in h) return refuse("unknown_account", `${c.connection} has no account ${target}`);
       }
+    }
+    // A tool only a second account lists (its schema is that account's) is called with that account when none is named.
+    if (account === undefined && c.account === undefined && o.c.accounts === "many" && !mapped && typeof rows[0].account === "string" && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
+      // The bound account stands only while it is still a secondary one: made the default, it is what an unnamed call uses anyway.
+      // A read of the accounts that fails refuses the call, so it never falls back to the default account for a tool it lacks.
+      const held = await d.creds.accounts(c.connection).then((a) => ({ a }), (err: unknown) => ({ err: errText(err) }));
+      if ("err" in held) return refuse("unavailable", `${c.connection}'s accounts could not be read: ${held.err.slice(0, 200)}`);
+      if (held.a.some((a) => a.account === rows[0]?.account && !a.isDefault)) account = rows[0].account;
     }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
     // redirect it: with none named, it is the connection's default as of this call.
@@ -551,10 +559,27 @@ export function createToolHost(d: Deps): ToolHost {
 
   // One connection's tool list: the vendor's complete tools/list for MCP, the adapter's complete tools/list, or the
   // worker's `hook:tools` for code connections. Undefined when it can't be had whole, so a partial list never counts.
-  async function listOf(name: string, { module: m, decl: c, raw }: ResolvedConnection, timeoutMs?: number): Promise<Listed[] | "no_list" | undefined> {
+  // `by`: for a connection with several accounts, each tool only a secondary account lists, to that account (filled here).
+  async function listOf(name: string, { module: m, decl: c, raw }: ResolvedConnection, timeoutMs?: number, by?: Map<string, string>): Promise<Listed[] | "no_list" | undefined> {
     if (c.transport.kind === "mcp") {
       const tools = await listAll(d.mcp, name);
       if (!tools) return undefined;
+      // The default account's list is the base. A tool it lacks (a write only a second sign-in was granted) is offered from the first
+      // other live account that lists it, in that account's schema; one both list stays the default's. An account whose sign-in lapsed is
+      // not asked, and one whose list fails leaves no list at all, so the previous complete one stands.
+      if (c.accounts === "many") {
+        const listing = (await d.store.pool.query("select accounts from core.connection_account_list where workspace_id = $1 and name = $2", [d.ws, name])).rows[0]?.accounts;
+        const lapsed = new Set(z.array(z.object({ id: z.string(), state: z.string() })).catch([]).parse(listing).filter((a) => a.state === "expired").map((a) => a.id));
+        for (const a of (await d.creds.accounts(name).catch(() => [])).filter((x) => !x.isDefault && !lapsed.has(x.account))) {
+          const more = await listAll(d.mcp, name, a.account);
+          if (!more) return undefined;
+          // A vendor's own `account` argument cannot be pointed at the account that lists the tool: the kernel could not select it.
+          for (const t of more) if (!tools.some((x) => x.name === t.name) && !(isMap(t.inputSchema) && isMap(t.inputSchema.properties) && Object.hasOwn(t.inputSchema.properties, "account"))) {
+            tools.push(t);
+            by?.set(t.name, a.account);
+          }
+        }
+      }
       const deny = c.deny ? new RegExp(c.deny) : undefined;
       return tools.filter((t) => !deny?.test(t.name));
     }
@@ -605,7 +630,8 @@ export function createToolHost(d: Deps): ToolHost {
     // A worker's list is local module code, not a vendor: read it in the non-live pass so its schemas land before start
     // returns. That pass is bounded by `deadline`; a list it could not read leaves the tools unavailable until a refresh.
     const startupLeft = !live && c.transport.kind === "worker" && deadline !== undefined ? Math.min(timeoutOf(name), deadline - Date.now()) : undefined;
-    const got = (live || c.transport.kind === "worker") && (startupLeft === undefined || startupLeft > 0) ? await listOf(name, r, startupLeft) : undefined;
+    const by = new Map<string, string>();
+    const got = (live || c.transport.kind === "worker") && (startupLeft === undefined || startupLeft > 0) ? await listOf(name, r, startupLeft, by) : undefined;
     if (!currentRevision(name, r)) return;
     const listedNow = Array.isArray(got) ? got : undefined;
     const noList = got === "no_list";
@@ -625,7 +651,7 @@ export function createToolHost(d: Deps): ToolHost {
         const has = (tool: string) => listed.some((l) => l.name === tool);
         const hidden = vendor && writes.length > 0 && writes.every((t) => !has(t.tool)) && declared.some((t) => t.access === "read" && has(t.tool));
         if (vendor && listedNow) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
-        const rows: { tool: string; drift: string | null; description: string; schema: string }[] = [];
+        const rows: { tool: string; drift: string | null; description: string; schema: string; account: string | null }[] = [];
         for (const t of toolsOf(c)) {
           const up = listed.find((l) => l.name === t.tool);
           // A code connection declares its own tools, so only a vendor's list can drift under the manifest.
@@ -646,16 +672,18 @@ export function createToolHost(d: Deps): ToolHost {
           const current = vendor || adapter ? (schema ?? stored.get(t.tool)) : (schema ?? { type: "object" });
           // A tool a model can't call (its name, or a schema that can't be read) is unavailable, with the reason.
           const off = why ?? toolUnavailable(name, t.tool, current);
-          rows.push({ tool: t.tool, drift: off ?? null, description: [lead, up?.description].filter(Boolean).join("\n\n"), schema: JSON.stringify(current ?? { type: "object" }) });
+          rows.push({ tool: t.tool, drift: off ?? null, description: [lead, up?.description].filter(Boolean).join("\n\n"), schema: JSON.stringify(current ?? { type: "object" }), account: by.get(t.tool) ?? null });
         }
         // One statement for the connection's tools, not one per tool.
         if (rows.length) {
           if (!currentRevision(name, r)) return;
           await tx.query(
-            `update core.tools t set drift = r.drift, description = r.description, input_schema = r.schema::jsonb
-               from unnest($3::text[], $4::text[], $5::text[], $6::text[]) as r(tool, drift, description, schema)
+            // `account`: the sign-in a tool only a second account lists is called with. Only a complete live listing sets it: the stored
+            // list read at start carries no account, so it leaves what the last live one found.
+            `update core.tools t set drift = r.drift, description = r.description, input_schema = r.schema::jsonb, account = case when $7 then r.account else t.account end
+               from unnest($3::text[], $4::text[], $5::text[], $6::text[], $8::text[]) as r(tool, drift, description, schema, account)
               where t.workspace_id = $1 and t.connection = $2 and t.tool = r.tool`,
-            [d.ws, name, rows.map((r) => r.tool), rows.map((r) => r.drift), rows.map((r) => r.description), rows.map((r) => r.schema)],
+            [d.ws, name, rows.map((r) => r.tool), rows.map((r) => r.drift), rows.map((r) => r.description), rows.map((r) => r.schema), listedNow !== undefined, rows.map((r) => r.account)],
           );
         }
       } else {

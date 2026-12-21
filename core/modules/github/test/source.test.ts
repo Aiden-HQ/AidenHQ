@@ -19,7 +19,7 @@ const HOST = ["baseline", "first_seen_at", "ingested_at", "seq", "tsv"];
 const tape = (name: string) => JSON.parse(readFileSync(new URL(`./tapes/${name}`, import.meta.url), "utf8"));
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; fleet?: string; page?: number; window?: number; searchPage?: number; searchPages?: number; origin?: string; activity?: () => Promise<{ repo: string; baselined: boolean; last_at: string | null }[]> };
+type Opts = { bulk?: boolean; fed?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; fleet?: string; page?: number; window?: number; searchPage?: number; searchPages?: number; origin?: string; activity?: () => Promise<{ repo: string; baselined: boolean; last_at: string | null }[]> };
 async function setup(o: Opts = {}) {
   const gh = fakeGithub();
   const ref: { offsetMs: number } = { offsetMs: 0 };
@@ -39,11 +39,11 @@ async function setup(o: Opts = {}) {
       throw new Error("github holds no connection");
     },
   };
-  const needs = { bulk: o.bulk ?? true, features: o.features ?? [] };
+  const needs = { bulk: o.bulk ?? true, fed: o.fed ?? [] };
   const vault = memVault();
   const w = await world({
     sources: { loaded: [{ module: "github", connection: "github", decl: source.decl }], calls, vault },
-    sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: needs.features, appSources: [] }) },
+    sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [], appSources: [], fed: needs.fed }) },
     ...(o.origin ? { parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   await w.db.owner.tx(async (tx) => {
@@ -423,7 +423,7 @@ test("workflow runs and jobs: jobs only for completed default-branch runs of the
   }));
 
 test("a renamed org's failed lookup does not block the watched repo's feed scope", () =>
-  run({ bulk: true, features: ["ship"], repos: ["o/r"], orgs: ["gone"] }, async (s) => {
+  run({ bulk: true, fed: ["github.feed"], repos: ["o/r"], orgs: ["gone"] }, async (s) => {
     s.gh.quietRepo("o/r");
     s.gh.head("o/r", "a".repeat(40), 0);
     s.gh.failures.push((req) => (req.url.endsWith("/users/gone") ? { status: 404, headers: {}, body: JSON.stringify({ message: "Not Found" }) } : undefined));
@@ -670,7 +670,7 @@ test("a pull request's files and comments past their first page are all written,
   }));
 
 test("bulk ingest off keeps only the scopes a feature needs", () =>
-  run({ bulk: false, features: ["ship"], orgs: ["o"], coverage: ["o/r"], repos: ["o/r"] }, async (s) => {
+  run({ bulk: false, fed: ["github.feed"], orgs: ["o"], coverage: ["o/r"], repos: ["o/r"] }, async (s) => {
     s.gh.set("/users/o", { type: "Organization" });
     s.gh.set("/orgs/o/repos?type=all", []);
     s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
@@ -682,7 +682,7 @@ test("bulk ingest off keeps only the scopes a feature needs", () =>
   }));
 
 test("a feed scope announces what changed on the repo, once", () =>
-  run({ bulk: false, features: ["ship"], repos: ["o/r"] }, async (s) => {
+  run({ bulk: false, fed: ["github.feed"], repos: ["o/r"] }, async (s) => {
     s.gh.quietRepo("o/r");
     s.gh.head("o/r", "a".repeat(40), 0);
     await s.connect();
@@ -839,7 +839,7 @@ test("a board the credential may no longer read is an authorization need with Gi
   }));
 
 test("a refused permission read or a repo that is gone does not fail the scopes or the feed", () =>
-  run({ bulk: false, features: ["ship"], repos: ["o/r"], coverage: ["o/gone", "o/r"], orgs: [] }, async (s) => {
+  run({ bulk: false, fed: ["github.feed"], repos: ["o/r"], coverage: ["o/gone", "o/r"], orgs: [] }, async (s) => {
     s.gh.quietRepo("o/r", { pulls: [{ number: 1, title: "x", body: "", draft: false, user: { login: "ext" }, author_association: "NONE", created_at: iso(T), html_url: "https://github.com/o/r/pull/1", head: { sha: "b".repeat(40), ref: "x", repo: { full_name: "o/r" } }, base: { sha: "c".repeat(40), ref: "main" }, labels: [] }] });
     s.gh.head("o/r", "b".repeat(40), 1);
     s.gh.head("o/r", "a".repeat(40), 0);
