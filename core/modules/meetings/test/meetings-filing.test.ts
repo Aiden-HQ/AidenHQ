@@ -136,6 +136,34 @@ test("a publication that predates `mine` files only the owner's own actions, nev
   expect((await filed()).map((t) => t.labels)).toEqual([["meeting-action"]]);
 }, 240_000);
 
+test("a deadline correction reconciles the already-filed action in place", async () => {
+  h = await fresh("deadline-correction");
+  await filedFor(h, "doc-1", EVENT, EXTRACTION);
+  const filed = async () =>
+    (await h!.q(
+      `select t.id, t.body, t.priority, m.evidence
+         from core.task_markers m join core.tasks t on m.workspace_id = t.workspace_id and m.task_id = t.id
+        where m.filer = 'meetings' and m.marker like 'meeting:evt-1:%' and t.title = 'Send the budget to finance'`,
+    ))[0] as { id: string; body: string; priority: string; evidence: Record<string, unknown> } | undefined;
+  const before = await filed();
+  expect(before).toMatchObject({ body: expect.stringContaining("Deadline: Friday (2026-12-11)"), priority: "high", evidence: { deadline: "Friday", due: "2026-12-11" } });
+  await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: Friday)", replace: "(due: Monday)" } }]);
+  const pass = await connect(h);
+  await pass("the correction is announced", async () => (await published(h!)).length === 2);
+  await until("the corrected publication settles", async () => {
+    await store(h!, "update mod_meetings.publications set next_at = now() where filed_at is null");
+    await tick(h!);
+    await h!.core.pass();
+    return (await store(h!, "select 1 from mod_meetings.publications where meeting_id = 'evt-1' and filed_at is null"))[0] === undefined;
+  }, 240_000);
+  const after = await filed();
+  expect(after?.id).toBe(before?.id);
+  expect(after).toMatchObject({ priority: "medium" });
+  expect(String(after?.body)).toContain("Deadline: Monday");
+  expect(String(after?.body)).not.toContain("Deadline: Friday");
+  expect(after?.evidence).not.toHaveProperty("due");
+}, 300_000);
+
 test("a Drive document the log announced is an owed file until it is registered at that revision, and nothing is read from Drive meanwhile", async () => {
   h = await fresh("on-drive");
   let position = 0;
