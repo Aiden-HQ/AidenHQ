@@ -733,7 +733,7 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
     await w.tx((x) => assign(x, task, { to: { agent: b }, by: w.owner, authority: "owner" }));
     await w.settled(task, 2);
     expect(seen).toEqual([["assigned"]]);
-    expect((await w.q("select due_at, policy_id, ask_id from core.inputs where agent_id = $1 and task_id = $2 and key = $3", [b, task, `carried:${a}:later`]))[0]).toEqual(before);
+    expect((await w.q("select due_at, policy_id, ask_id from core.inputs where agent_id = $1 and task_id = $2 and key = $3", [b, task, `carried:${a}:key:later`]))[0]).toEqual(before);
     w.clock.offsetMs += slot.getTime() - (Date.now() + w.clock.offsetMs) + 1_000;
     await w.core.pass();
     await w.settled(task, 3);

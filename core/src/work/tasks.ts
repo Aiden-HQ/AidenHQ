@@ -524,7 +524,8 @@ async function handOver(w: W, task: TaskId, from: AgentId, to: AgentId, input: I
     enqueue(w, {
       agent: to,
       task,
-      key: `carried:${from}:${r.key ?? r.revision.toString()}`,
+      // A keyed input keeps its key; an unkeyed one is named by its revision, in a namespace no key can reach.
+      key: r.key === null ? `carried:${from}:rev:${r.revision.toString()}` : `carried:${from}:key:${r.key}`,
       due,
       hold: true,
       input: { sender: r.sender, authority: r.authority, body: r.body },
@@ -1140,7 +1141,13 @@ export async function reopen(w: W, task: TaskId, b: { by: Actor; authority: Auth
 export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority; withNote?: boolean; needsRequest?: boolean }): Promise<TaskState | Refusal> {
   const event = (to: Assignee, parked?: true) => ({ kind: "assign" as const, to, by: b.by, authority: b.authority, ...(parked ? { quiet: parked, parked } : {}) });
   let hold = b.withNote ? true : undefined;
-  if (!hold && b.needsRequest && "agent" in b.to && (await greetEmpty(w, task))) hold = true;
+  // The agent the task really goes to is checked before anything is said or moved: a greeting may already tell someone.
+  const toAgent = async (agent: AgentId): Promise<Refusal | undefined> => {
+    const bound = await boundElsewhere(w, task, agent);
+    if (bound) return bound;
+    if (!hold && b.needsRequest && (await greetEmpty(w, task))) hold = true;
+    return undefined;
+  };
   // A reassignment ends the router's placement (or its parking); routing to a team's address makes a new one. The routing locks
   // come before the route row's, the order the rebalance takes them in.
   // The task's own lock first: its route and its assignee change under one lock, so a concurrent assignment never leaves a stale route.
@@ -1163,14 +1170,14 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
   // A chat stays with the agent it is with.
   if (t.chat) {
-    const bound = await boundElsewhere(w, task, b.to.agent);
-    if (bound) return bound;
+    const refused = await toAgent(b.to.agent);
+    if (refused) return refused;
     await ended();
     return applyTask(w, task, event(b.to), b.by, undefined, hold);
   }
   const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
-  const bound = await boundElsewhere(w, task, routed.agent);
-  if (bound) return bound;
+  const refused = await toAgent(routed.agent);
+  if (refused) return refused;
   await ended();
   const out = await applyTask(w, task, event({ agent: routed.agent }, routed.blocked ? true : undefined), b.by, undefined, hold);
   await dropStandingMark(w.tx, w.ws, task, was, out.assignee);
