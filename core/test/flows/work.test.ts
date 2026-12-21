@@ -865,6 +865,28 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
     expect(await w.q("select blocker_id::text as b from core.task_blockers where task_id = $1", [task])).toEqual([{ b: blocker }]);
   });
 
+  test("two blocks that each hold their own task and wait on the other's both refuse busy, never abort, and a retry is the cycle refusal", async () => {
+    w = await shared();
+    const [a, b] = [await w.agent("a"), await w.agent("b")];
+    w.bodies.set(b, async () => ({}));
+    const [x, y] = [await w.task(a), await w.task(b)];
+    for (const t of [x, y]) await w.settled(t);
+    const both = Promise.withResolvers<void>();
+    let held = 0;
+    // As the tool path does: each call's transaction holds its own task (`auth`) before it blocks.
+    const call = (own: TaskId, on: TaskId) =>
+      w.tx(async (t) => {
+        await t.tx.query("select 1 from core.tasks where id = $1 for no key update", [own]);
+        if (++held === 2) both.resolve();
+        await both.promise;
+        return block(t, own, [on], { actor: w.owner, authority: "owner" });
+      });
+    const out = await Promise.all([call(x, y), call(y, x)]);
+    expect(out.map((r) => ("code" in r ? r.code : "ok"))).toEqual(["busy", "busy"]);
+    expect(await w.tx((t) => block(t, x, [y], { actor: w.owner, authority: "owner" }))).toEqual({ ok: true });
+    expect(await w.tx((t) => block(t, y, [x], { actor: w.owner, authority: "owner" }))).toMatchObject({ code: "cycle" });
+  });
+
   test("a child merged into a task already closed tells its requester where the work went", async () => {
     w = await shared();
     const f = await family();

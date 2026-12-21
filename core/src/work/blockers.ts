@@ -34,14 +34,39 @@ function mergeContext(edges: EdgeContext[]): { tools: string[] | null; policy: s
   return { tools, policy: chosen?.policy ?? null, ask, recorded: edges.every((e) => e.recorded) };
 }
 
+// How long a block waits on a task row another transaction holds: long enough for a check or a transition to commit, short of
+// the deadlock detector, so two tool calls that each hold their own task and block on the other's both refuse, never abort.
+const ROW_WAIT = "500ms";
+
+/**
+ * The task and each blocker, share-locked in id order so a close waits for the edge (and releases it); undefined when a row
+ * stays held past ROW_WAIT. Rows come before the graph lock, the order merge takes them, so a block holding the graph lock
+ * never waits on a row.
+ */
+async function lockRows(w: W, ids: TaskId[]): Promise<Record<string, unknown>[] | undefined> {
+  const prev = z.string().parse((await w.tx.query("select current_setting('lock_timeout') as v")).rows[0]?.v);
+  await w.tx.query("savepoint block_rows");
+  try {
+    await w.tx.query("select set_config('lock_timeout', $1, true)", [ROW_WAIT]);
+    const { rows } = await w.tx.query("select id, number, status from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for share", [w.ws, ids]);
+    await w.tx.query("select set_config('lock_timeout', $1, true)", [prev]);
+    await w.tx.query("release savepoint block_rows");
+    return rows;
+  } catch (e) {
+    if (!(e instanceof Error && "code" in e && e.code === "55P03")) throw e;
+    // The rollback puts the caller's lock_timeout back too.
+    await w.tx.query("rollback to savepoint block_rows");
+    return undefined;
+  }
+}
+
 /** Blocks `task` on `blockers` (open tasks, none of them waiting on `task` in turn). Its agent runs again once all close. */
 export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor: Actor; authority: Authority }): Promise<{ ok: true } | Refusal> {
   const want = [...new Set(blockers)];
   if (!want.length || want.length > MAX_BLOCKERS) return refuse("bad_blockers", `block on 1 to ${MAX_BLOCKERS} tasks`);
   if (want.includes(task)) return refuse("self_block", "a task cannot wait on itself");
-  // The task and each blocker are share-locked, in id order, so a close waits for this edge (and releases it). Rows come
-  // before the graph lock, the order merge takes them, so a block holding the graph lock never waits on a row.
-  const { rows } = await w.tx.query("select id, number, status from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for share", [w.ws, [task, ...want]]);
+  const rows = await lockRows(w, [task, ...want]);
+  if (!rows) return refuse("busy", "one of those tasks is changing right now: try again");
   // One graph change at a time per workspace: two blocks on disjoint tasks could otherwise each pass the cycle check.
   await lockBlockers(w.tx, w.ws);
   const found = rows.map((r) => z.object({ id: TaskId, number: z.coerce.number(), status: z.string() }).parse(r));
