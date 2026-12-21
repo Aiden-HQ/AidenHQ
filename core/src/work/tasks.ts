@@ -546,7 +546,8 @@ async function handOver(w: W, task: TaskId, from: AgentId, to: AgentId, input: I
   for (const r of owed.filter((x) => x.revision > claimedTo)) await carry(r, r.due_at);
   await w.tx.query("update core.wakes set agent_id = $4 where workspace_id = $1 and task_id = $2 and agent_id = $3 and not chat", [w.ws, task, from, to]);
   await w.tx.query("update core.fact_waits set agent_id = $4 where workspace_id = $1 and task_id = $2 and agent_id = $3 and ended_at is null", [w.ws, task, from, to]);
-  if (!o.hold) await applyPending(w, { agent: to, task }, { kind: "due", now });
+  // Read the clock again: the `assigned` wake took its own time after `now`, and must be due here.
+  if (!o.hold) await applyPending(w, { agent: to, task }, { kind: "due", now: w.now() });
 }
 
 /**
@@ -1287,14 +1288,15 @@ export async function unblock(w: W, task: TaskId): Promise<number> {
   if (gone && agent) {
     const now = w.now();
     await loadPending(w, agent, task, now);
-    await w.tx.query(
+    // Held input is due now, wherever it sits (a later-due input after it may have set the row's time).
+    const held = await w.tx.query(
       `update core.inputs i set due_at = $4 from core.pending p
-        where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 and p.due_at = $5
+        where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3
           and i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id
           and i.revision > p.acked and i.revision <= p.revision and i.due_at = $5`,
       [w.ws, agent, task, now, NEVER_RUNS],
     );
-    await w.tx.query("update core.pending set due_at = $4 where workspace_id = $1 and agent_id = $2 and task_id = $3 and due_at = $5", [w.ws, agent, task, now, NEVER_RUNS]);
+    if (held.rowCount) await w.tx.query("update core.pending set due_at = least(due_at, $4) where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, agent, task, now]);
     await applyPending(w, { agent, task }, { kind: "due", now });
   }
   return gone;

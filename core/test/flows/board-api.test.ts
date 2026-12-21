@@ -356,8 +356,9 @@ test("assign stops the previous run and the new agent gets the note", async () =
   expect(res.status).toBe(200);
   expect((await x.attempts(t)).find((r) => r.agent_id === a)?.state).toBe("superseded");
   const bodies = (agent: AgentId) => x.q("select body from core.inputs where task_id = $1 and agent_id = $2 order by revision", [t, agent]);
-  expect((await bodies(b)).map((r) => r.body.kind)).toEqual(["assigned", "comment"]);
-  expect((await bodies(b))[1].body.body).toBe("use the blue one");
+  // The first agent's claimed work moves with the task (its own assignment), then the new assignment and the note.
+  expect((await bodies(b)).map((r) => r.body.kind)).toEqual(["assigned", "assigned", "comment"]);
+  expect((await bodies(b))[2].body.body).toBe("use the blue one");
   expect(await bodies(a)).toHaveLength(1);
   await until("the new agent to run", async () => x.calls.get(b));
 });
