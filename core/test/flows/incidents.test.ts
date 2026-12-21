@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createAgent, createTask, openIncidents, raiseIncident, resolveIncident, stalledIncidents, STALL_MS, type IncidentRaise } from "../../src/work/index.ts";
+import { createAgent, createTask, openIncidents, raiseIncident, resolveIncident, stalledIncidents, type IncidentRaise } from "../../src/work/index.ts";
 import { openCanaryTargets, settleCanary } from "../../src/runtime/index.ts";
 import { world } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -117,7 +117,6 @@ test("a stalled repair is woken once, moved settler -> chief of staff -> owner o
   const cos = await w.tx((x) => createAgent(x, { key: "chief-of-staff", name: "Aiden", model: "m" }));
   const steward = await w.tx((x) => createAgent(x, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
   const id = await incident(w, "service:a");
-  expect(STALL_MS).toBe(60 * MIN);
   expect(await sweep(w, 30)).toBe(0);
   expect(await sweep(w, 61)).toBe(1);
   expect(await claims(w, id)).toEqual([`${steward}:wake`]);

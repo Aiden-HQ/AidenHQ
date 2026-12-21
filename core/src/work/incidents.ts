@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { clip, HostFns } from "@aidenhq/core-sdk";
 import { recordNotice } from "../events/index.ts";
-import { AgentId, TaskId, UserId, WorkspaceId, OPEN_TASK, PARKED } from "../kinds/index.ts";
+import { AgentId, TaskId, UserId, WorkspaceId, OPEN_TASK, PARKED, STANDING } from "../kinds/index.ts";
 import { lockIncident, type Store, type Tx } from "../store/index.ts";
 import { assign, close, comment, createTask, notice, retry, type W, type WorkDeps } from "./tasks.ts";
 import { ownerId } from "../identity/index.ts";
@@ -185,7 +185,7 @@ export async function openIncidents(w: Pick<W, "tx" | "ws">, producer: string): 
 }
 
 /** How long an incident's repair may show no progress before it is woken, and again before it is moved on. */
-export const STALL_MS = 60 * 60_000;
+const STALL_MS = 60 * 60_000;
 const stallKey = (task: string, agent: string, stage: "wake" | "move") => `incident-stall:${task}:${agent}:${stage}`;
 
 // An incident task whose assignee has nothing of its own to wait for: no running attempt (a run spawned and not yet started is not one), no timed wake, no open fact wait, no
@@ -199,7 +199,7 @@ const NOT_WAITING = `t.status = 'open' and t.merged_into is null
                   left join core.agents ba on ba.workspace_id = bt.workspace_id and ba.id = bt.assignee_agent_id
                   where b.workspace_id = t.workspace_id and b.task_id = t.id and ${REACHABLE("bt", "ba")})
   and not exists (select 1 from core.tasks c left join core.agents ca on ca.workspace_id = c.workspace_id and ca.id = c.assignee_agent_id
-                  where c.workspace_id = t.workspace_id and c.parent_id = t.id and ${REACHABLE("c", "ca")})`;
+                  where c.workspace_id = t.workspace_id and c.parent_id = t.id and not ${STANDING("c")} and ${REACHABLE("c", "ca")})`;
 
 function REACHABLE(via: string, dep: string): string {
   return `${OPEN_TASK(via)} and (${via}.assignee_agent_id is null or ${dep}.enabled)

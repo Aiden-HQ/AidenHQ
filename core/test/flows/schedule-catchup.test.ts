@@ -55,3 +55,20 @@ test("`none` files a slot that is on time", async () => {
   await w.core.pass();
   expect(await filed(w, sched)).toEqual(["Today is 2026-12-20."]);
 });
+
+test("a run's date is its slot's day in the routine's zone, across a DST change; {{timestamp}} is the filing time and {{slot}} the slot", async () => {
+  const w = await fresh();
+  // New York springs forward on 2026-03-08 at 07:00 UTC; the 21:00 local slots of the 7th and the 8th are 02:00 and 01:00 UTC the next days.
+  w.clock.frozenAt = Date.UTC(2026, 2, 9, 12, 0);
+  const key = `r${++n}`;
+  const agent = await w.agent(key);
+  const first = new Date(Date.UTC(2026, 2, 8, 2, 0));
+  const sched = z.string().parse(
+    (await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, '0 21 * * *', 'America/New_York', $4, 'm', $5, false) returning id", [w.ws, agent, JSON.stringify({ title: key, body: "{{date}} {{slot}} {{timestamp}}", catch_up: "each" }), first, `m.${key}`]))[0]?.id,
+  );
+  await w.core.pass();
+  expect(await filed(w, sched)).toEqual([
+    `2026-03-07 ${first.toISOString()} ${new Date(w.clock.frozenAt).toISOString()}`,
+    `2026-03-08 2026-03-09T01:00:00.000Z ${new Date(w.clock.frozenAt).toISOString()}`,
+  ]);
+});
