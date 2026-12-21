@@ -175,13 +175,135 @@ function sqlChunks(sql: string, base = 0): SqlChunk[] {
   return chunks;
 }
 
+const isIdentStart = (c: string) => /[A-Za-z_]/.test(c);
+const isIdentPart = (c: string) => /[A-Za-z0-9_$]/.test(c);
+
+function wordEnd(code: string, at: number): number {
+  let end = at + 1;
+  while (end < code.length && isIdentPart(code.charAt(end))) end++;
+  return end;
+}
+
+function wordAt(code: string, at: number, word: string): boolean {
+  if (code.slice(at, at + word.length).toLowerCase() !== word) return false;
+  const before = at > 0 ? code.charAt(at - 1) : "";
+  const after = code.charAt(at + word.length);
+  return !isIdentPart(before) && !isIdentPart(after);
+}
+
+function rhsNull(code: string, at: number): boolean {
+  let i = at;
+  while (i < code.length && /\s/.test(code.charAt(i))) i++;
+  if (wordAt(code, i, "null")) return true;
+  if (!wordAt(code, i, "cast")) return false;
+  i += 4;
+  while (i < code.length && /\s/.test(code.charAt(i))) i++;
+  if (code.charAt(i) !== "(") return false;
+  i++;
+  while (i < code.length && /\s/.test(code.charAt(i))) i++;
+  return wordAt(code, i, "null");
+}
+
+function setAssignsNull(code: string, from: number): boolean {
+  let depth = 0;
+  let assignment = false;
+  let i = from;
+  while (i < code.length) {
+    const c = code.charAt(i);
+    if (c === "(" || c === "[") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (c === ")" || c === "]") {
+      if (depth > 0) depth--;
+      i++;
+      continue;
+    }
+    if (depth > 0) {
+      i++;
+      continue;
+    }
+    if (c === ";") return false;
+    if (c === ",") {
+      assignment = false;
+      i++;
+      continue;
+    }
+    if (c === "=") {
+      if (!assignment) {
+        assignment = true;
+        if (rhsNull(code, i + 1)) return true;
+      }
+      i++;
+      continue;
+    }
+    if (isIdentStart(c) && !isIdentPart(code.charAt(i - 1))) {
+      const end = wordEnd(code, i);
+      const word = code.slice(i, end).toLowerCase();
+      if (word === "where" || word === "from" || word === "returning") return false;
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  return false;
+}
+
+function updateClearsNullAt(code: string): number | undefined {
+  let i = 0;
+  while (i < code.length) {
+    const c = code.charAt(i);
+    if (isIdentStart(c) && (i === 0 || !isIdentPart(code.charAt(i - 1)))) {
+      const end = wordEnd(code, i);
+      if (code.slice(i, end).toLowerCase() === "update") {
+        let depth = 0;
+        let j = end;
+        while (j < code.length) {
+          const cj = code.charAt(j);
+          if (cj === "(" || cj === "[") {
+            depth++;
+            j++;
+            continue;
+          }
+          if (cj === ")" || cj === "]") {
+            if (depth > 0) depth--;
+            j++;
+            continue;
+          }
+          if (cj === ";") break;
+          if (depth === 0 && isIdentStart(cj) && !isIdentPart(code.charAt(j - 1))) {
+            const wordStop = wordEnd(code, j);
+            const word = code.slice(j, wordStop).toLowerCase();
+            if (word === "set") {
+              if (setAssignsNull(code, wordStop)) return i;
+              break;
+            }
+            if (word === "update" || word === "where" || word === "from" || word === "returning") break;
+            j = wordStop;
+            continue;
+          }
+          j++;
+        }
+      }
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  return undefined;
+}
+
 function bodyDeletions(sql: string, base: number): SqlDeletion[] {
   const out: SqlDeletion[] = [];
   for (const chunk of sqlChunks(sql, base)) {
     const match = DATA_DELETION.exec(chunk.code);
+    const updateAt = match ? undefined : updateClearsNullAt(chunk.code);
     if (match) {
       const text = squash(chunk.text.slice(match.index));
       if (DATA_DELETION_START.test(text)) out.push({ text, start: chunk.start + match.index, end: chunk.end });
+    } else if (updateAt !== undefined) {
+      out.push({ text: squash(chunk.text.slice(updateAt)), start: chunk.start + updateAt, end: chunk.end });
     }
     if (DYNAMIC_SQL.test(chunk.code)) {
       for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
@@ -201,7 +323,7 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
     } else if (PROCEDURAL_SQL.test(statement)) {
       for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
       if (!chunk.dollars.length) for (const body of chunk.quotes) out.push(...bodyDeletions(body.text, body.start));
-    } else if (DATA_DELETION.test(chunk.code)) {
+    } else if (DATA_DELETION.test(chunk.code) || updateClearsNullAt(chunk.code) !== undefined) {
       out.push({ text: statement, start, end: chunk.end });
     }
   }
