@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z, isMap } from "@aidenhq/core-sdk";
+import { inPass } from "./pass.ts";
 import { Refused, due, parse, who, type DueEffect } from "./util.ts";
 
 // The build record: one row per app (or new teammate) being built or changed, the Studio's single source of stages. The App
@@ -180,7 +181,7 @@ const PASS_BUILDS = 100;
  * for each. Live records stay as history, and a task reopened before the pass runs keeps its build. Bounded per pass; another
  * due ask follows when more work remains.
  */
-export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, position: string): Promise<(z.infer<typeof Changed> | DueEffect)[]> {
+export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, position: string, by?: number): Promise<{ effects: z.infer<typeof Changed>[]; more: boolean }> {
   const { rows } = await q("select key, body->>'task' as task, body->>'name' as name from builds where stage <> 'live' order by key");
   const groups = new Map<string, { key: string; app: string }[]>();
   for (const r of rows) {
@@ -194,6 +195,10 @@ export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, p
   let more = false;
   for (const [task, builds] of groups) {
     if (gone.length >= PASS_BUILDS) {
+      more = true;
+      break;
+    }
+    if (!inPass(ctx, by)) {
       more = true;
       break;
     }
@@ -212,9 +217,8 @@ export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, p
     );
     for (const r of removed) gone.push({ key: String(r.key), app: String(r.name ?? "") });
   }
-  const out: (z.infer<typeof Changed> | DueEffect)[] = gone
+  const out: z.infer<typeof Changed>[] = gone
     .sort((a, b) => a.key.localeCompare(b.key))
     .map((r) => ({ position, kind: "emit" as const, event: "app.changed" as const, body: { app: r.app } }));
-  if (more) out.push(due(position));
-  return out;
+  return { effects: out, more };
 }

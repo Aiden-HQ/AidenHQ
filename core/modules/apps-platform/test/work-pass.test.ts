@@ -1,0 +1,513 @@
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import type { HostApi } from "@aidenhq/core-sdk";
+import { z } from "@aidenhq/core-sdk";
+import { DUE } from "../src/util.ts";
+import worker from "../src/worker.ts";
+
+const BASE = Date.parse("2026-12-21T23:00:00Z");
+const SHA1 = "1".repeat(40);
+const SHA2 = "2".repeat(40);
+const Effect = z.object({ position: z.string(), kind: z.string(), event: z.string().optional(), connection: z.string().optional(), tool: z.string().optional(), args: z.record(z.string(), z.unknown()).optional(), body: z.unknown().optional(), of: z.array(z.string()).optional() }).loose();
+type SeenEffect = z.infer<typeof Effect>;
+type Result = { rows: Record<string, unknown>[]; rowCount: number };
+const empty = (): Result => ({ rows: [], rowCount: 0 });
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map((x: unknown) => String(x)) : []);
+const texts = (v: unknown): (string | null)[] => (Array.isArray(v) ? v.map((x: unknown) => (x === null ? null : String(x))) : []);
+const numbers = (v: unknown): number[] => (Array.isArray(v) ? v.map((x: unknown) => Number(x)) : []);
+
+type AutoRow = { app: string; sha: string | null; token: string; tries: number; filings: number; recent: boolean };
+type NoteRow = { name: string; app: string; pr: number; repo: string; said: string | null; comment: number | null };
+type LivePreview = { name: string; app: string; pr: number; sha: string; state: string; url?: string };
+type Cursor = { after: string };
+type Scan = { phase: string; source: string; after_user: string; linked_source: string; linked_user: string; after_email: string };
+type StagedUser = { source: string; user_id: string; email: string; display_name: string | null };
+type Proposal = { email: string; display_name: string | null; person_id: number | null; members: { source: string; user_id: string; display_name: string | null }[] };
+type World = {
+  auto: AutoRow[];
+  notes: NoteRow[];
+  receipts: Map<string, { effects: unknown[]; more: boolean }>;
+  live: LivePreview[];
+  healthEffects: Map<string, { effects: unknown[]; more: boolean }>;
+  cursor?: Cursor | undefined;
+  scan?: Scan | undefined;
+  sources: { ordinal: number; source: string }[];
+  stagedUsers: StagedUser[];
+  stagedLinks: Map<string, number>;
+  proposals: Map<string, Proposal>;
+  links: Map<string, number>;
+  hostCallsInTx: string[];
+  fileCalls: { tool: string; args: Record<string, unknown>; key: string }[];
+  warehouseCalls: { sql: string; params: unknown[] }[];
+  incidentReads: string[];
+};
+
+type Opts = {
+  autoApps?: { app: string; repo: string; branch: string; auto: boolean; first: boolean }[];
+  auto?: AutoRow[];
+  previewApps?: { app: string; repo: string; branch: string; host: string }[];
+  notes?: NoteRow[];
+  live?: LivePreview[];
+  prs?: Record<string, { number: number; head: string }[]>;
+  known?: string[];
+  healthLooks?: { name: string; grace_sec: number; liveness: boolean; held?: boolean }[];
+  userSources?: { source: string; users: { user_id: string; email: string; display_name?: string; handle?: string; is_bot?: boolean }[] }[];
+  links?: { source: string; source_user_id: string; person_id: number }[];
+  onPreviewPut?: (a: { app: string; pr: number; sha: string }) => void;
+  onFile?: (f: { tool: string; args: Record<string, unknown>; key: string }) => void;
+  onCursor?: (after: string) => void;
+  onScan?: (scan: Scan) => void;
+};
+
+function world(o: Opts = {}): World {
+  return {
+    auto: o.auto ?? [],
+    notes: o.notes ?? [],
+    receipts: new Map(),
+    live: o.live ?? [],
+    healthEffects: new Map(),
+    sources: [],
+    stagedUsers: [],
+    stagedLinks: new Map(),
+    proposals: new Map(),
+    links: new Map((o.links ?? []).map((l) => [`${l.source}/${l.source_user_id}`, l.person_id])),
+    hostCallsInTx: [],
+    fileCalls: [],
+    warehouseCalls: [],
+    incidentReads: [],
+  };
+}
+
+function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
+  let depth = 0;
+  const query = async (sql: string, params: unknown[] = []): Promise<Result> => {
+    const s = sql.replace(/\s+/g, " ").trim();
+    if (s.startsWith("select pg_advisory_xact_lock")) return empty();
+    if (s.startsWith("select position, effects, more from preview_deliveries where position = any")) {
+      const rows = strings(params[0]).flatMap((position) => {
+        const r = w.receipts.get(position);
+        return r ? [{ position, effects: r.effects, more: r.more }] : [];
+      });
+      return { rows, rowCount: rows.length };
+    }
+    if (s.startsWith("select effects from preview_deliveries where position = $1")) {
+      const r = w.receipts.get(String(params[0]));
+      return r ? { rows: [{ effects: r.effects, more: r.more }], rowCount: 1 } : empty();
+    }
+    if (s.startsWith("insert into preview_deliveries (position, effects, more) values")) {
+      w.receipts.set(String(params[0]), { effects: z.array(z.unknown()).parse(JSON.parse(String(params[1]))), more: params[2] === true });
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("insert into preview_deliveries (position, effects) values")) {
+      w.receipts.set(String(params[0]), { effects: z.array(z.unknown()).parse(JSON.parse(String(params[1]))), more: false });
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("delete from preview_deliveries")) return empty();
+    if (s.startsWith("delete from preview_owed")) return empty();
+    if (s.startsWith("select repo from prs_known")) return { rows: (o.known ?? []).map((repo) => ({ repo })), rowCount: o.known?.length ?? 0 };
+    if (s.startsWith("select name, app, pr, repo, said, comment from previews")) return { rows: w.notes.map((n) => ({ ...n })), rowCount: w.notes.length };
+    if (s.startsWith("select number, head from prs where repo = $1")) {
+      const rows = o.prs?.[String(params[0])] ?? [];
+      return { rows: rows.map((r) => ({ ...r })), rowCount: rows.length };
+    }
+    if (s.startsWith("insert into previews (name, app, pr, repo) values")) {
+      const [name, app, pr, repo] = [String(params[0]), String(params[1]), Number(params[2]), String(params[3])];
+      const cur = w.notes.find((n) => n.name === name);
+      if (cur) {
+        cur.repo = repo;
+        if (cur.said?.startsWith("gone:")) cur.said = null;
+      } else w.notes.push({ name, app, pr, repo, said: null, comment: null });
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("update previews set said = $2 where name = $1")) {
+      const n = w.notes.find((x) => x.name === String(params[0]));
+      if (n) n.said = params[1] === null ? null : String(params[1]);
+      return { rows: [], rowCount: n ? 1 : 0 };
+    }
+    if (s.startsWith("update previews set said = $2, repo = $3 where name = $1")) {
+      const n = w.notes.find((x) => x.name === String(params[0]));
+      if (n) {
+        n.said = String(params[1]);
+        n.repo = String(params[2]);
+      }
+      return { rows: [], rowCount: n ? 1 : 0 };
+    }
+    if (s.startsWith("delete from previews where name = $1")) {
+      const before = w.notes.length;
+      w.notes = w.notes.filter((n) => n.name !== String(params[0]));
+      return { rows: [], rowCount: before - w.notes.length };
+    }
+    if (s.startsWith("delete from pending_deploys") || s.startsWith("update pending_deploys") || s.startsWith("select app, req, sha, grace, tries from pending_deploys")) return empty();
+    if (s.startsWith("select key, body->>'task'")) return empty();
+    if (s.startsWith("delete from auto_deploys where not (app = any($1::text[]))")) {
+      const names = strings(params[0]);
+      const autos = strings(params[1]);
+      const before = w.auto.length;
+      w.auto = w.auto.filter((r) => names.includes(r.app) && (r.sha === null || autos.includes(r.app)));
+      return { rows: [], rowCount: before - w.auto.length };
+    }
+    if (s.startsWith("insert into auto_deploys (app, sha, token) select x, null")) {
+      for (const app of strings(params[0])) {
+        if (!w.auto.some((r) => r.app === app)) w.auto.push({ app, sha: null, token: `t-${app}`, tries: 0, filings: 0, recent: false });
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (s.startsWith("select app, sha, token, tries, filings, filed_at is not null")) {
+      return { rows: w.auto.map((r) => ({ ...r })).sort((a, b) => a.app.localeCompare(b.app)), rowCount: w.auto.length };
+    }
+    if (s.startsWith("select 1 from deploys where app = $1 and kind = 'deploy'")) return empty();
+    if (s.startsWith("select exists (select 1 from pending_deploys where app = $1")) return { rows: [{ busy: false }], rowCount: 1 };
+    if (s.startsWith("update auto_deploys set filed_at = now(), filings = $4")) {
+      const r = w.auto.find((x) => x.app === String(params[0]) && x.token === String(params[1]) && x.filings === Number(params[2]));
+      if (!r) return empty();
+      r.filings = Number(params[3]);
+      r.recent = true;
+      return { rows: [{ app: r.app }], rowCount: 1 };
+    }
+    if (s.startsWith("select effects, more from health_effects where position = $1")) {
+      const r = w.healthEffects.get(String(params[0]));
+      return r ? { rows: [{ effects: r.effects, more: r.more }], rowCount: 1 } : empty();
+    }
+    if (s.startsWith("insert into health_effects (position, effects, more) values")) {
+      w.healthEffects.set(String(params[0]), { effects: z.array(z.unknown()).parse(JSON.parse(String(params[1]))), more: params[2] === true });
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("delete from health_effects")) return empty();
+    if (s.startsWith("select after from health_cursor where id")) return w.cursor ? { rows: [{ ...w.cursor }], rowCount: 1 } : empty();
+    if (s.startsWith("insert into health_cursor (id, after) values (true, '')")) {
+      if (!w.cursor) w.cursor = { after: "" };
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("update health_cursor set after = $1 where id")) {
+      if (w.cursor) w.cursor.after = String(params[0]);
+      o.onCursor?.(String(params[0]));
+      return { rows: [], rowCount: w.cursor ? 1 : 0 };
+    }
+    if (s.startsWith("delete from health_cursor where id")) {
+      w.cursor = undefined;
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("select i.id, i.kind, i.detail")) {
+      w.incidentReads.push(String(params[0]));
+      return empty();
+    }
+    if (s.startsWith("select 1 from incidents where id = $1")) return empty();
+    if (s.startsWith("select a.app, a.asked_at::text as since")) return empty();
+    if (s.startsWith("select 1 from deploys where app = $1 limit 1")) return empty();
+    if (s.startsWith("select phase, source, after_user, linked_source, linked_user, after_email from people_scan where id")) {
+      return w.scan ? { rows: [{ ...w.scan }], rowCount: 1 } : empty();
+    }
+    if (s.startsWith("delete from people_scan_proposals")) {
+      w.proposals.clear();
+      return empty();
+    }
+    if (s.startsWith("delete from people_scan_linked")) {
+      w.stagedLinks.clear();
+      return empty();
+    }
+    if (s.startsWith("delete from people_scan_users")) {
+      w.stagedUsers = [];
+      return empty();
+    }
+    if (s.startsWith("delete from people_scan_sources")) {
+      w.sources = [];
+      return empty();
+    }
+    if (s === "delete from people_scan") {
+      w.scan = undefined;
+      return empty();
+    }
+    if (s.startsWith("delete from people_scan where id")) {
+      w.scan = undefined;
+      return empty();
+    }
+    if (s.startsWith("insert into people_scan_sources (ordinal, source) values")) {
+      w.sources.push({ ordinal: Number(params[0]), source: String(params[1]) });
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("insert into people_scan (id, phase, source, after_user) values")) {
+      w.scan = { phase: "users", source: String(params[0]), after_user: "", linked_source: "", linked_user: "", after_email: "" };
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("select ordinal, source from people_scan_sources where source = $1")) {
+      const row = w.sources.find((x) => x.source === String(params[0]));
+      return row ? { rows: [{ ...row }], rowCount: 1 } : empty();
+    }
+    if (s.startsWith("select source from people_scan_sources where ordinal > $1")) {
+      const row = w.sources.filter((x) => x.ordinal > Number(params[0])).sort((a, b) => a.ordinal - b.ordinal)[0];
+      return row ? { rows: [{ source: row.source }], rowCount: 1 } : empty();
+    }
+    if (s.startsWith("insert into people_scan_users")) {
+      const [sources, ids, emails, names] = [strings(params[0]), strings(params[1]), strings(params[2]), texts(params[3])];
+      for (let i = 0; i < sources.length; i++) {
+        const source = sources[i] ?? "", user_id = ids[i] ?? "", email = emails[i] ?? "";
+        const key = `${source}/${user_id}`;
+        if (!w.stagedUsers.some((u) => `${u.source}/${u.user_id}` === key)) w.stagedUsers.push({ source, user_id, email, display_name: names[i] ?? null });
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("insert into people_scan_linked")) {
+      const [sources, ids, people] = [strings(params[0]), strings(params[1]), numbers(params[2])];
+      for (let i = 0; i < sources.length; i++) w.stagedLinks.set(`${sources[i] ?? ""}/${ids[i] ?? ""}`, people[i] ?? 0);
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("update people_scan set phase = $1")) {
+      w.scan = { phase: String(params[0]), source: String(params[1]), after_user: String(params[2]), linked_source: String(params[3]), linked_user: String(params[4]), after_email: String(params[5]) };
+      o.onScan?.(w.scan);
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("select source, source_user_id, person_id from person_identity where (source, source_user_id) > ($1, $2)")) {
+      const [afterSource, afterUser] = [String(params[0]), String(params[1])];
+      const rows = [...w.stagedLinks.entries()]
+        .map(([key, person_id]) => {
+          const at = key.indexOf("/");
+          return { source: key.slice(0, at), source_user_id: key.slice(at + 1), person_id };
+        })
+        .filter((l) => l.source > afterSource || (l.source === afterSource && l.source_user_id > afterUser))
+        .sort((a, b) => a.source.localeCompare(b.source) || a.source_user_id.localeCompare(b.source_user_id));
+      return { rows, rowCount: rows.length };
+    }
+    if (s.includes("insert into people_scan_proposals")) {
+      const after = String(params[0]);
+      const limit = Number(params[1]);
+      const emails = [...new Set(w.stagedUsers.map((u) => u.email))].filter((e) => e > after).sort().slice(0, limit);
+      for (const email of emails) {
+        const group = w.stagedUsers.filter((u) => u.email === email);
+        const people = new Set(group.map((u) => w.stagedLinks.get(`${u.source}/${u.user_id}`)).filter((p): p is number => p !== undefined));
+        if (people.size > 1 || (people.size === 0 && new Set(group.map((u) => u.source)).size < 2)) continue;
+        const members = group.filter((u) => !w.stagedLinks.has(`${u.source}/${u.user_id}`)).map((u) => ({ source: u.source, user_id: u.user_id, display_name: u.display_name }));
+        if (!members.length || w.proposals.has(email)) continue;
+        w.proposals.set(email, { email, display_name: group.find((u) => u.display_name)?.display_name ?? null, person_id: people.size ? [...people][0] ?? null : null, members });
+      }
+      return { rows: [{ n: emails.length, last: emails.at(-1) ?? null }], rowCount: 1 };
+    }
+    if (s.startsWith("select email, display_name, person_id, members from people_scan_proposals")) {
+      const rows = [...w.proposals.values()].sort((a, b) => a.email.localeCompare(b.email)).slice(0, 100);
+      return { rows: rows.map((p) => ({ email: p.email, display_name: p.display_name, person_id: p.person_id, members: p.members })), rowCount: rows.length };
+    }
+    if (s.includes("insert into person_identity")) {
+      const Todo = z.array(z.object({ email: z.string(), display_name: z.string().nullable(), person_id: z.number().nullable(), members: z.array(z.object({ source: z.string(), user_id: z.string(), display_name: z.string().nullable() })) }));
+      const todo = Todo.parse(JSON.parse(String(params[0])));
+      let count = 0;
+      let nextPerson = Math.max(0, ...w.links.values()) + 1;
+      for (const group of todo) {
+        const person = group.person_id ?? nextPerson++;
+        for (const m of group.members) if (!w.links.has(`${m.source}/${m.user_id}`)) {
+          w.links.set(`${m.source}/${m.user_id}`, person);
+          count++;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+    if (s.startsWith("delete from people_scan_proposals where email = any($1::text[])")) {
+      for (const email of strings(params[0])) w.proposals.delete(email);
+      return empty();
+    }
+    throw new Error(`fake query not handled: ${s.slice(0, 120)}`);
+  };
+  const host = async (fn: string, raw: unknown): Promise<unknown> => {
+    if (depth > 0) w.hostCallsInTx.push(fn);
+    if (fn === "apps.previewable") return { apps: o.previewApps ?? [] };
+    if (fn === "apps.previews") return { previews: w.live.map((p) => ({ ...p })) };
+    if (fn === "apps.preview_put") {
+      const a = z.object({ app: z.string(), pr: z.number(), sha: z.string() }).parse(raw);
+      o.onPreviewPut?.(a);
+      const name = `${a.app}-pr-${a.pr}`;
+      if (!w.live.some((p) => p.name === name && p.sha === a.sha)) w.live.push({ name, app: a.app, pr: a.pr, sha: a.sha, state: "healthy", url: `https://pr-${a.pr}.${a.app}.example.com` });
+      return { name, state: "healthy" };
+    }
+    if (fn === "apps.preview_remove") {
+      const a = z.object({ app: z.string(), pr: z.number() }).parse(raw);
+      w.live = w.live.filter((p) => p.name !== `${a.app}-pr-${a.pr}`);
+      return { name: `${a.app}-pr-${a.pr}` };
+    }
+    if (fn === "apps.auto_deploying") return o.autoApps ?? [];
+    if (fn === "apps.file") {
+      const f = z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()), key: z.string() }).parse(raw);
+      w.fileCalls.push(f);
+      o.onFile?.(f);
+      return { watching: true };
+    }
+    if (fn === "apps.health") return o.healthLooks ?? [];
+    if (fn === "incident.open") return { open: [] };
+    if (fn === "incident.raise" || fn === "incident.resolve") return { state: "closed" };
+    if (fn === "warehouse.read") {
+      const a = z.object({ sql: z.string(), params: z.array(z.unknown()) }).parse(raw);
+      w.warehouseCalls.push(a);
+      if (a.sql.includes("information_schema.columns")) return { rows: (o.userSources ?? []).map((x) => ({ s: `src_${x.source}` })) };
+      const source = /from src_([a-z][a-z0-9_]{0,39})\.users/.exec(a.sql)?.[1];
+      if (!source) throw new Error(`fake warehouse query not handled: ${a.sql}`);
+      const users = (o.userSources ?? []).find((x) => x.source === source)?.users ?? [];
+      const rows = users
+        .filter((u) => u.user_id > String(a.params[0] ?? ""))
+        .sort((x, y) => x.user_id.localeCompare(y.user_id))
+        .map((u) => ({ user_id: u.user_id, r: { ...u } }));
+      return { rows };
+    }
+    throw new Error(`fake host not handled: ${fn}`);
+  };
+  const ctx = {
+    call: { deadline, signal: new AbortController().signal },
+    db: {
+      query,
+      tx: async <T>(fn: (q: { query: typeof query }) => Promise<T>): Promise<T> => {
+        depth++;
+        try {
+          return await fn({ query });
+        } finally {
+          depth--;
+        }
+      },
+    },
+    host,
+  } as unknown as HostApi;
+  return { ctx };
+}
+
+const runPass = async (ctx: HostApi, events: unknown[]): Promise<SeenEffect[]> => {
+  const r = await worker.ops?.subscriber?.("apps-platform.on_previews", { events }, ctx);
+  return z.array(Effect).parse(r);
+};
+
+afterEach(() => setSystemTime());
+
+test("on_previews stops at its budget, keeps preview host calls out of transactions, and continues the rest in apps-platform.due", async () => {
+  setSystemTime(new Date(BASE));
+  let deadline = BASE + 8000;
+  let advanced = false;
+  const notes: NoteRow[] = [{ name: "dash-pr-1", app: "dash", pr: 1, repo: "Example-Org/dash", said: null, comment: null }];
+  const o: Opts = {
+    previewApps: [{ app: "dash", repo: "Example-Org/dash", branch: "main", host: "dash.example.com" }],
+    notes,
+    live: [
+      { name: "dash-pr-1", app: "dash", pr: 1, sha: SHA1, state: "healthy", url: "https://pr-1.dash.example.com" },
+      { name: "dash-pr-2", app: "dash", pr: 2, sha: SHA2, state: "healthy", url: "https://pr-2.dash.example.com" },
+    ],
+    prs: { "example-org/dash": [{ number: 1, head: SHA1 }, { number: 2, head: SHA2 }] },
+    onPreviewPut: (a) => {
+      if (a.pr === 1 && !advanced) {
+        advanced = true;
+        setSystemTime(new Date(BASE + 3500));
+      }
+    },
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  const first = await runPass(ctx, [{ position: "tick-1", kind: "apps-platform.tick", body: { name: "previews" } }]);
+  expect(Date.now()).toBeLessThan(deadline);
+  expect(first.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([{ position: "tick-1", kind: "emit", event: DUE, body: {} }]);
+  expect(first.filter((e) => e.kind === "call").map((e) => e.args?.number)).toEqual([1]);
+  expect(w.hostCallsInTx).toEqual([]);
+  expect(notes.find((n) => n.name === "dash-pr-1")?.said).toContain(SHA1);
+  expect(notes.some((n) => n.name === "dash-pr-2")).toBe(false);
+  expect(w.receipts.get("tick-1")?.more).toBe(true);
+
+  deadline = Date.now() + 30_000;
+  const second = await runPass(ctx, [{ position: "due-1", kind: DUE, body: {} }]);
+  expect(second.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
+  expect(second.filter((e) => e.kind === "call").map((e) => e.args?.number)).toEqual([2]);
+  expect(w.hostCallsInTx).toEqual([]);
+  expect(notes.map((n) => n.name).sort()).toEqual(["dash-pr-1", "dash-pr-2"]);
+  expect(w.live.map((p) => p.name)).toContain("dash-pr-2");
+});
+
+test("reconcile files the asks that fit and leaves the rest unclaimed for the due continuation", async () => {
+  setSystemTime(new Date(BASE));
+  let deadline = BASE + 8000;
+  let advanced = false;
+  const o: Opts = {
+    autoApps: [
+      { app: "a", repo: "example-org/dash", branch: "main", auto: true, first: true },
+      { app: "b", repo: "example-org/dash", branch: "main", auto: true, first: true },
+    ],
+    auto: [
+      { app: "a", sha: SHA1, token: "ta", tries: 0, filings: 0, recent: false },
+      { app: "b", sha: SHA2, token: "tb", tries: 0, filings: 0, recent: false },
+    ],
+    onFile: () => {
+      if (!advanced) {
+        advanced = true;
+        setSystemTime(new Date(BASE + 3000));
+      }
+    },
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  const first = await runPass(ctx, [{ position: "due-r1", kind: DUE, body: {} }]);
+  expect(Date.now()).toBeLessThan(deadline);
+  expect(first.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([{ position: "due-r1", kind: "emit", event: DUE, body: {} }]);
+  expect(w.fileCalls.map((f) => f.args.name)).toEqual(["a"]);
+  expect(w.auto.find((r) => r.app === "a")).toMatchObject({ filings: 1, recent: true });
+  expect(w.auto.find((r) => r.app === "b")).toMatchObject({ filings: 0, recent: false });
+
+  deadline = Date.now() + 30_000;
+  const second = await runPass(ctx, [{ position: "due-r2", kind: DUE, body: {} }]);
+  expect(second.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
+  expect(w.fileCalls.map((f) => f.args.name)).toEqual(["a", "b"]);
+  expect(w.auto.find((r) => r.app === "b")).toMatchObject({ filings: 1, recent: true });
+});
+
+test("a health sweep stops at the deadline, records its app cursor, and the due continuation resumes after it", async () => {
+  setSystemTime(new Date(BASE));
+  let deadline = BASE + 8000;
+  let moved = false;
+  const o: Opts = {
+    healthLooks: [
+      { name: "a", grace_sec: 60, liveness: true, held: true },
+      { name: "b", grace_sec: 60, liveness: true, held: true },
+    ],
+    onCursor: (after) => {
+      if (after === "a" && !moved) {
+        moved = true;
+        setSystemTime(new Date(BASE + 3500));
+      }
+    },
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  const first = await runPass(ctx, [{ position: "ht1", kind: "apps-platform.tick", body: { name: "health" } }]);
+  expect(Date.now()).toBeLessThan(deadline);
+  expect(first.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([{ position: "ht1", kind: "emit", event: DUE, body: { health: true } }]);
+  expect(w.cursor).toEqual({ after: "a" });
+  expect(w.incidentReads).toEqual(["a"]);
+
+  deadline = Date.now() + 30_000;
+  const second = await runPass(ctx, [{ position: "due-h1", kind: DUE, body: { health: true } }]);
+  expect(second.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
+  expect(w.cursor).toBeUndefined();
+  expect(w.incidentReads).toEqual(["a", "b"]);
+});
+
+test("the people scan resumes from its durable source cursor and writes proposals once", async () => {
+  setSystemTime(new Date(BASE));
+  let moved = false;
+  const o: Opts = {
+    userSources: [
+      { source: "slack", users: [{ user_id: "U1", email: "Ada@X.test", display_name: "Ada L" }, { user_id: "U2", email: "solo@x.test" }] },
+      { source: "github", users: [{ user_id: "g1", email: "ada@x.test" }] },
+    ],
+    onScan: (scan) => {
+      if (scan.source === "github" && !moved) {
+        moved = true;
+        setSystemTime(new Date(BASE + 3500));
+      }
+    },
+  };
+  const w = world(o);
+  let deadline = BASE + 8000;
+  const { ctx } = makeCtx(w, o, () => deadline);
+  const first = await runPass(ctx, [{ position: "pt1", kind: "apps-platform.tick", body: { name: "people" } }]);
+  expect(Date.now()).toBeLessThan(deadline);
+  expect(first.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([{ position: "pt1", kind: "emit", event: DUE, body: { people: true } }]);
+  expect(w.scan).toMatchObject({ phase: "users", source: "github", after_user: "" });
+  expect(w.warehouseCalls.filter((c) => c.sql.includes("from src_slack.users")).length).toBe(1);
+  expect(w.warehouseCalls.filter((c) => c.sql.includes("from src_github.users")).length).toBe(0);
+
+  deadline = Date.now() + 30_000;
+  const second = await runPass(ctx, [{ position: "due-p1", kind: DUE, body: { people: true } }]);
+  expect(second.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
+  expect(w.scan).toBeUndefined();
+  expect(w.warehouseCalls.filter((c) => c.sql.includes("from src_slack.users")).length).toBe(1);
+  expect(w.warehouseCalls.filter((c) => c.sql.includes("from src_github.users")).length).toBe(1);
+  expect([...w.links.values()].sort()).toEqual([1, 1]);
+  expect(w.hostCallsInTx).toEqual([]);
+});

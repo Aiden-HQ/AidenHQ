@@ -53,8 +53,8 @@ connections:
       app_request_from_owner: { none: "files the owner's own message as an access request on this server for the app builder; it sends no message to anyone", visibility: workspace }
       app_role_set: { none: "sets a person's role on a shared app on this server; it sends no message to anyone", visibility: workspace }
       person_identity_decide: { none: "records the librarian's decision on a proposed identity link in the warehouse; it sends no message to anyone", visibility: workspace }
-# Pull request previews (src/previews.ts): the change feed's PR events keep the open PRs (database only), and the tick or `apps-platform.due` runs a pass; the kernel runs
-# each preview (core/src/apps/app-previews.ts). Each PR's one note is the module's own reversible write, as the app builder.
+# Pull request previews (src/previews.ts): the change feed's PR events keep the open PRs (database only), and the tick or `apps-platform.due` runs a bounded pass
+# (host calls outside its short transactions; unfinished previews continue on the next due); the kernel runs each preview (core/src/apps/app-previews.ts). Each PR's one note is the module's own reversible write, as the app builder.
 # The same tick re-arms the deploys waiting on a build (src/pending.ts); the kernel files each, as the app builder, once built.
 calls:
   as: app-maintainer
@@ -104,7 +104,8 @@ subscribes:
 # app.request: a person asked about their access in an app; it wakes the app-request routine.
 # app.feedback: an app's own intake got something new (one per signal): the routine its module subscribes wakes on it.
 # apps-platform.due: the feed's and the local code host's handlers record a PR event or a branch move (database only) and emit it;
-# `on_previews` then runs the reconcile and preview passes, which call out.
+# `on_previews` then runs the reconcile and preview passes, which call out. An empty body does that; a due from a cut work pass
+# carries `health: true` or `people: true` so the health sweep or people scan continues from its durable state.
 events:
   kinds: [app.deploying, app.deployed, app.incident, app.recovered, app.changed, app.request, app.feedback, apps-platform.due]
 agents:

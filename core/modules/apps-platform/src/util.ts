@@ -37,5 +37,8 @@ export const AppName = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).describe("app 
 
 /** The ask the event handlers (database only) leave for `on_previews`, whose pass calls out: reconcile the deploys, run the previews. */
 export const DUE = "apps-platform.due";
-export type DueEffect = { position: string; kind: "emit"; event: typeof DUE; body: Record<string, never> };
-export const due = (position: string): DueEffect => ({ position, kind: "emit", event: DUE, body: {} });
+/** A due continuation carries a people or health sub-pass the tick could not finish; an empty body runs reconcile and previews. */
+export const DueFields = z.strictObject({ health: z.literal(true).optional(), people: z.literal(true).optional() });
+export type DueBody = z.infer<typeof DueFields>;
+export type DueEffect = { position: string; kind: "emit"; event: typeof DUE; body: DueBody };
+export const due = (position: string, body: DueBody = {}): DueEffect => ({ position, kind: "emit", event: DUE, body });
