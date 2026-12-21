@@ -186,8 +186,9 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
 }
 
 // Reads one module folder: its manifest at the tier the loader assigns, its digest, its queries and its bundle.
-/** A module's tree read as the loader reads it, its code not built: the install preview runs none. */
-export const readCandidate = (dir: string, tier: Tier): Promise<LoadedModule | Refused> => readModule(dir, tier, undefined, { unavailable: "the install preview builds no code" });
+/** A module's tree read as the loader reads it: its code built only when the caller passes the loader's build options (the install preview builds none). */
+export const readCandidate = (dir: string, tier: Tier, o?: { bundles: Bundles; sandbox: Sandbox | { unavailable: string } }): Promise<LoadedModule | Refused> =>
+  readModule(dir, tier, o?.bundles, o?.sandbox ?? { unavailable: "the install preview builds no code" });
 
 async function readModule(dir: string, tier: Tier, b: Bundles | undefined, sandbox: Sandbox | { unavailable: string }): Promise<LoadedModule | Refused> {
   const digest = digestOf(dir);

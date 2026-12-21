@@ -26,7 +26,7 @@ import { claimPass } from "./claims.ts";
 import type { Manifest, Tier } from "@aidenhq/core-sdk";
 import { effectiveAccess, type Access } from "./access.ts";
 import { consentOf, type Consent } from "./consent.ts";
-import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readCandidate, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readCandidate, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type Bundles, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
@@ -82,6 +82,7 @@ export { consentOf } from "./consent.ts";
 export { AGENT_KEY, browse, settleUnsplitCaches, fetchListed, fetchPinned, listedAt, placeLocal, marketplacesOf, resolveRef, sameRepo, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
 export { READ_MAX } from "./share.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner } from "./sandbox.ts";
+export { devSandbox } from "./sandbox.ts"; // test seam: a flow test builds a local module worker without bwrap
 export { suggestions, type Facts } from "./suggest.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, probeAuthorized, RECHECK_MS, type Signin } from "./signin.ts";
@@ -170,8 +171,13 @@ export type ModuleHost = {
   executor: Executor;
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
   refresh(o?: { live?: boolean; module?: string; connection?: string }): Promise<void>;
-  // The digest a local module's folder has at `sha` of the instance repository (fetched into the pin store), for its pinned source.
-  localDigest(name: string, sha: string, url: string): Promise<{ digest: string } | { refused: string }>;
+  // The digest a local module's folder has at `sha` of the instance repository (fetched into the pin store) and where it
+  // was placed, for its pinned source.
+  localDigest(name: string, sha: string, url: string): Promise<{ digest: string; dir: string } | { refused: string }>;
+  // Validates the local module fetched at `dir` as the loader reads it (its pin's sibling `rules/` its rules) and, when it
+  // would load, calls `save` to record the pin and converges it before releasing the admission turn, so competing pins
+  // cannot pass against the same old registry. Answers why the pin was refused, or `save`'s refusal.
+  pinLocal(dir: string, save: () => Promise<string | undefined>): Promise<string | undefined>;
   // A module's setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
   // The install's timezone changed: the routines that run in it move to it.
@@ -341,6 +347,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // module is routed to it, and a published one replaces its predecessor in the registry, the worker's routing and the
   // skill index; a refused one, or one whose code does not start, changes nothing.
   let publishing: Promise<unknown> = Promise.resolve();
+  // Module admission and local pin validation run one at a time: a pin previews against the modules admitted before it.
+  let admitting: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = admitting.then(fn);
+    admitting = run.catch(() => undefined);
+    return run;
+  };
   // A running revision whose steps after its code went live have not all succeeded: the next pass runs them again (its
   // digest already runs, so it is not published a second time).
   const unfinished = new Set<string>();
@@ -449,11 +462,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     publishing = run.catch(() => undefined);
     return run;
   };
-  const publish = async (m: LoadedModule): Promise<{ ok: true } | { refused: string }> => {
-    const r = (await publishPass([m], { rivals: new Map() })).get(m.name) ?? { refused: `module ${m.name} was not published` };
-    if ("error" in r) throw r.error;
-    return "refused" in r ? { refused: r.refused } : r;
-  };
+  const publish = (m: LoadedModule): Promise<{ ok: true } | { refused: string }> =>
+    inTurn(async () => {
+      const r = (await publishPass([m], { rivals: new Map() })).get(m.name) ?? { refused: `module ${m.name} was not published` };
+      if ("error" in r) throw r.error;
+      return "refused" in r ? { refused: r.refused } : r;
+    });
   // Modules' code leaves their workers (the rest of each worker keeps serving).
   const dropCode = async (ms: LoadedModule[]) => {
     const bare = ms.map(({ bundle: _code, ...m }) => m);
@@ -553,134 +567,130 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const rulesReset = new Set<AgentId>();
   // A pin the load could not fetch (the network, or a setting the kernel had not read yet) is tried again by the first pass.
   const retry = new Set<string>(unfetched);
-  let converging: Promise<unknown> = Promise.resolve();
-  const converge = () => {
-    const run = converging.then(async () => {
-      const names = new Set(retry);
-      retry.clear();
-      // The list settings some module's default grants follow: a save of one reseeds the grants.
-      const followed = new Set([...registry.modules.values()].flatMap((m) => (m.manifest.default_grants ?? []).flatMap((g) => (g.listed ? [`setting:${g.listed.setting}`] : []))));
-      for (;;) {
-        const page = await store.tx((tx) => readEvents(tx, o.ws, cursor, { kinds: ["module.changed", "settings.changed"], limit: 500 }));
-        // Revisions pruned before they were read: every module is checked against its row.
-        if (page.gap) {
-          for (const r of (await store.pool.query("select name from core.modules where workspace_id = $1", [o.ws])).rows) names.add(String(r.name));
-          // A followed setting may have changed in what was pruned: the grants are seeded again from the settings as they are.
-          regrant = true;
-          rulesAll = true;
-          if (page.prunedThrough > cursor) cursor = page.prunedThrough;
-        }
-        for (const e of page.rows) {
-          const m = z.object({ module: z.string() }).safeParse(e.body);
-          if (m.success) names.add(m.data.module);
-          if (e.kind === "settings.changed") {
-            const body = z.object({ revision: z.string().optional(), subjects: z.array(z.string()) }).safeParse(e.body);
-            if (body.success) {
-              if (body.data.subjects.some((s) => followed.has(s))) regrant = true;
-              if (body.data.subjects.includes("setting:instance_repo")) rulesAll = true;
-              // A Reset saves null for the rules subject; a self_change saves text. Only a reset re-reads the default.
-              const revision = body.data.revision;
-              const reset = revision === undefined ? [] : body.data.subjects.filter((s) => /^agent:[^:]+:rules$/i.test(s));
-              if (revision !== undefined && reset.length) {
-                for (const r of (await store.pool.query("select subject_key from core.revision_changes where workspace_id = $1 and revision_id = $2 and subject_key = any($3) and after is null", [o.ws, revision, reset])).rows) {
-                  const id = AgentId.safeParse(String(r.subject_key).split(":")[1]);
-                  if (id.success) rulesReset.add(id.data);
-                }
+  const convergeBody = async () => {
+    const names = new Set(retry);
+    retry.clear();
+    // The list settings some module's default grants follow: a save of one reseeds the grants.
+    const followed = new Set([...registry.modules.values()].flatMap((m) => (m.manifest.default_grants ?? []).flatMap((g) => (g.listed ? [`setting:${g.listed.setting}`] : []))));
+    for (;;) {
+      const page = await store.tx((tx) => readEvents(tx, o.ws, cursor, { kinds: ["module.changed", "settings.changed"], limit: 500 }));
+      // Revisions pruned before they were read: every module is checked against its row.
+      if (page.gap) {
+        for (const r of (await store.pool.query("select name from core.modules where workspace_id = $1", [o.ws])).rows) names.add(String(r.name));
+        // A followed setting may have changed in what was pruned: the grants are seeded again from the settings as they are.
+        regrant = true;
+        rulesAll = true;
+        if (page.prunedThrough > cursor) cursor = page.prunedThrough;
+      }
+      for (const e of page.rows) {
+        const m = z.object({ module: z.string() }).safeParse(e.body);
+        if (m.success) names.add(m.data.module);
+        if (e.kind === "settings.changed") {
+          const body = z.object({ revision: z.string().optional(), subjects: z.array(z.string()) }).safeParse(e.body);
+          if (body.success) {
+            if (body.data.subjects.some((s) => followed.has(s))) regrant = true;
+            if (body.data.subjects.includes("setting:instance_repo")) rulesAll = true;
+            // A Reset saves null for the rules subject; a self_change saves text. Only a reset re-reads the default.
+            const revision = body.data.revision;
+            const reset = revision === undefined ? [] : body.data.subjects.filter((s) => /^agent:[^:]+:rules$/i.test(s));
+            if (revision !== undefined && reset.length) {
+              for (const r of (await store.pool.query("select subject_key from core.revision_changes where workspace_id = $1 and revision_id = $2 and subject_key = any($3) and after is null", [o.ws, revision, reset])).rows) {
+                const id = AgentId.safeParse(String(r.subject_key).split(":")[1]);
+                if (id.success) rulesReset.add(id.data);
               }
             }
           }
-          cursor = e.position;
         }
-        if (page.rows.length < 500) break;
+        cursor = e.position;
       }
-      const changed: string[] = [];
-      const starting: LoadedModule[] = [];
-      const finishing: string[] = [];
-      for (const name of [...names].sort()) {
-        try {
-          const got = (await store.pool.query("select tier, enabled, source, digest from core.modules where workspace_id = $1 and name = $2", [o.ws, name])).rows[0];
-          // The kernel's own row (the model providers) is no module folder: never started, stopped or refused here.
-          if (got?.digest === KERNEL_DIGEST) continue;
-          const row = ModRow.safeParse(got);
-          const live = registry.modules.get(name);
-          // A module with a foreign runtime changes only at a start; one whose start left steps undone finishes them here.
-          if (live?.manifest.services) {
-            if (unfinished.has(name)) finishing.push(name);
-            continue;
-          }
-          if (!row.success || !row.data.enabled) {
-            if (live) {
-              await unpublish(live);
-              changed.push(name);
-            } else await store.tx((tx) => dropParked(tx, o.ws, name));
-            continue;
-          }
-          const found = await readNamed(store, o.ws, await dirsNow(), name, { bundles, sandbox });
-          if (found?.module?.manifest.services) continue;
-          // The tree its saved pin resolves to now decides: the same digest is the revision already running.
-          if (found?.module && !found.why) {
-            if (found.module.digest !== live?.digest) starting.push(found.module);
-            else if (unfinished.has(name)) finishing.push(name);
-          }
-          else {
-            await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
-            if (unfetched.has(name)) retry.add(name);
-          }
-        } catch (err) {
-          retry.add(name);
-          log("error", "modhost", `module ${name} did not converge on its row; it is tried again`, err);
+      if (page.rows.length < 500) break;
+    }
+    const changed: string[] = [];
+    const starting: LoadedModule[] = [];
+    const finishing: string[] = [];
+    for (const name of [...names].sort()) {
+      try {
+        const got = (await store.pool.query("select tier, enabled, source, digest from core.modules where workspace_id = $1 and name = $2", [o.ws, name])).rows[0];
+        // The kernel's own row (the model providers) is no module folder: never started, stopped or refused here.
+        if (got?.digest === KERNEL_DIGEST) continue;
+        const row = ModRow.safeParse(got);
+        const live = registry.modules.get(name);
+        // A module with a foreign runtime changes only at a start; one whose start left steps undone finishes them here.
+        if (live?.manifest.services) {
+          if (unfinished.has(name)) finishing.push(name);
+          continue;
         }
-      }
-      for (const name of finishing) {
-        try {
-          const run = publishing.then(() => finish(name));
-          publishing = run.catch(() => undefined);
-          await run;
-          changed.push(name);
-        } catch (err) {
-          retry.add(name);
-          log("error", "modhost", `module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
+        if (!row.success || !row.data.enabled) {
+          if (live) {
+            await unpublish(live);
+            changed.push(name);
+          } else await store.tx((tx) => dropParked(tx, o.ws, name));
+          continue;
         }
-      }
-      changed.push(...(await admit(starting, { retry })).changed);
-      // A followed list setting changed: every module agent's grants are seeded again against it.
-      // Kept until it succeeds: a failed pass is tried again with the next.
-      if (regrant) {
-        try {
-          await settleDeclarations(store, o.ws, registry.modules, decl.seed);
-          regrant = false;
-        } catch (err) {
-          log("error", "modhost", "the grants a list setting drives were not seeded; they are tried again", err);
+        const found = await readNamed(store, o.ws, await dirsNow(), name, { bundles, sandbox });
+        if (found?.module?.manifest.services) continue;
+        // The tree its saved pin resolves to now decides: the same digest is the revision already running.
+        if (found?.module && !found.why) {
+          if (found.module.digest !== live?.digest) starting.push(found.module);
+          else if (unfinished.has(name)) finishing.push(name);
         }
+        else {
+          await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
+          if (unfetched.has(name)) retry.add(name);
+        }
+      } catch (err) {
+        retry.add(name);
+        log("error", "modhost", `module ${name} did not converge on its row; it is tried again`, err);
       }
-      // The instance repository changed, or an agent's rules were reset: read the rules snapshot again and reseed the
-      // loaded module agents from it, so the next republish or Reset uses the current default.
-      if (rulesAll || rulesReset.size) {
-        const run = publishing.then(async () => {
-          await refreshInstance();
-          await store.tx(async (tx) => {
-            await lockDeclarations(tx, o.ws);
-            const seed = { tx, ws: o.ws, instance: decl.instance, seed: decl.seed };
-            if (rulesAll) await seedAgentRules(registry.modules.values(), seed);
-            else for (const id of rulesReset) await seedAgentRules(registry.modules.values(), seed, id);
-            await syncTeams(tx, o.ws, decl.seed);
-          });
-        });
-        // ignore: the failure is logged and retried on the next pass
+    }
+    for (const name of finishing) {
+      try {
+        const run = publishing.then(() => finish(name));
         publishing = run.catch(() => undefined);
-        try {
-          await run;
-          rulesAll = false;
-          rulesReset.clear();
-        } catch (err) {
-          log("error", "modhost", "the instance agent rules were not seeded again; they are tried again", err);
-        }
+        await run;
+        changed.push(name);
+      } catch (err) {
+        retry.add(name);
+        log("error", "modhost", `module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
       }
-      return { changed, retry: retry.size > 0 || regrant || rulesAll || rulesReset.size > 0 };
-    });
-    converging = run.catch(() => undefined);
-    return run;
+    }
+    changed.push(...(await admit(starting, { retry })).changed);
+    // A followed list setting changed: every module agent's grants are seeded again against it.
+    // Kept until it succeeds: a failed pass is tried again with the next.
+    if (regrant) {
+      try {
+        await settleDeclarations(store, o.ws, registry.modules, decl.seed);
+        regrant = false;
+      } catch (err) {
+        log("error", "modhost", "the grants a list setting drives were not seeded; they are tried again", err);
+      }
+    }
+    // The instance repository changed, or an agent's rules were reset: read the rules snapshot again and reseed the
+    // loaded module agents from it, so the next republish or Reset uses the current default.
+    if (rulesAll || rulesReset.size) {
+      const run = publishing.then(async () => {
+        await refreshInstance();
+        await store.tx(async (tx) => {
+          await lockDeclarations(tx, o.ws);
+          const seed = { tx, ws: o.ws, instance: decl.instance, seed: decl.seed };
+          if (rulesAll) await seedAgentRules(registry.modules.values(), seed);
+          else for (const id of rulesReset) await seedAgentRules(registry.modules.values(), seed, id);
+          await syncTeams(tx, o.ws, decl.seed);
+        });
+      });
+      // ignore: the failure is logged and retried on the next pass
+      publishing = run.catch(() => undefined);
+      try {
+        await run;
+        rulesAll = false;
+        rulesReset.clear();
+      } catch (err) {
+        log("error", "modhost", "the instance agent rules were not seeded again; they are tried again", err);
+      }
+    }
+    return { changed, retry: retry.size > 0 || regrant || rulesAll || rulesReset.size > 0 };
   };
+  const converge = () => inTurn(convergeBody);
   // A module that can't start: a running one keeps its revision, one not running records why on its row.
   const refused = async (name: string, tier: LoadedModule["tier"], why: string, digest?: string) => {
     if (registry.modules.has(name)) return log("error", "modhost", `module ${name}'s new source is refused, its running revision stays: ${why}`);
@@ -932,6 +942,16 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 
+  // A candidate module folder read as the loader reads it and its publish pass rolled back against the modules running now:
+  // the one preview of what installing it would grant, and of whether a local pin may become the live revision.
+  const previewCandidate = async (dir: string, tier: Tier, pinnedRulesDir?: string, read?: { bundles: Bundles; sandbox: Sandbox | { unavailable: string } }): Promise<{ m: LoadedModule; access: Access } | { refused: string } | { busy: string }> => {
+    const m = await readCandidate(dir, tier, read);
+    if ("refused" in m) return m;
+    const candidate = pinnedRulesDir === undefined ? m : { ...m, pinnedRulesDir };
+    const access = await effectiveAccess(store, o.ws, candidate, { ...decl, all: registry.modules, admitted: registry.modules, settled: true, rivals: registry.modules });
+    return "busy" in access ? access : { m: candidate, access };
+  };
+
   return {
     registry,
     loaded: () => [...registry.modules.keys()].sort(),
@@ -958,14 +978,26 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     localDigest: async (name, sha, url) => {
       if (!o.pins) return { refused: "this install keeps no pin store" };
       const got = await fetchLocal(o.pins.fetch, o.pins.root, { url }, name, sha);
-      return "refused" in got ? got : { digest: got.digest };
+      return "refused" in got ? got : { digest: got.digest, dir: got.dir };
     },
+    pinLocal: (dir, save) =>
+      inTurn(async () => {
+        const got = await previewCandidate(dir, "local", join(dirname(dir), "rules"), { bundles, sandbox });
+        if ("refused" in got) return got.refused;
+        if ("busy" in got) return got.busy;
+        if (got.access.refused) return got.access.refused;
+        const why = await save();
+        if (why !== undefined) return why;
+        // The pin is saved: a convergence failure is retried by the listener, never reported as a refused pin.
+        await convergeBody().catch((err: unknown) => log("error", "modhost", "the pinned module did not converge yet; it is tried again", err));
+        return undefined;
+      }),
     settingsChanged,
     consent: async (dir, tier) => {
-      const m = await readCandidate(dir, tier);
-      if ("refused" in m) return m;
-      const access = await effectiveAccess(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true, rivals: registry.modules });
-      return "busy" in access ? access : { consent: consentOf(m.manifest, access), access, manifest: m.manifest };
+      const got = await previewCandidate(dir, tier);
+      if ("refused" in got) return got;
+      if ("busy" in got) return got;
+      return { consent: consentOf(got.m.manifest, got.access), access: got.access, manifest: got.m.manifest };
     },
     timezoneChanged: () => {
       // In turn with module publishes; the saved zone is read in turn too, so the last of two quick saves wins.
