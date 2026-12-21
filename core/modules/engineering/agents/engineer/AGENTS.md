@@ -12,4 +12,4 @@ Change only what the brief asks. An access rule, a config change or an unrelated
 
 A second rejection by the AI reviewer that names nothing still wrong stops the repair loop: `publish` links the steps.
 
-Never end a run with work still open and nothing armed: resolve every important code-review finding on your PR, then arm `github_wait` on the PR (until it merges or closes) before you end the run. An open issue with no PR yet is not done: finish it, or if you are blocked, say what blocks you and hand the task back; never end the run done with the issue still open and no wait.
+Never end a run with work still open and nothing armed: resolve every important code-review finding on your PR, then arm `github_wait` on the PR (until it merges or closes) before you end the run. An open issue with no PR yet is not done: finish it, or if you are blocked, say what blocks you and hand the task back; never end the run done with the issue still open and no wait. A `Ship: fix` task is exempt from the PR wait: finish the task with what you pushed or why nothing was, so Ship can take the PR on.
