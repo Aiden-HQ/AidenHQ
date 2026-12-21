@@ -32,7 +32,7 @@ const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
 const NET_MS = 120_000;
 const short = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 // A repository's address may carry `.git` or a trailing slash, and equal addresses must compare equal.
-const sameRepo = (a: string, b: string) => a.replace(/\/+$/, "").replace(/\.git$/, "") === b.replace(/\/+$/, "").replace(/\.git$/, "");
+export const sameRepo = (a: string, b: string) => a.replace(/\/+$/, "").replace(/\.git$/, "") === b.replace(/\/+$/, "").replace(/\.git$/, "");
 // Third-party text: one line, control characters dropped, capped.
 const plainText = (v: unknown, max: number) => (typeof v === "string" ? v : "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
 

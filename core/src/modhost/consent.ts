@@ -86,14 +86,18 @@ export function consentOf(man: Manifest, access?: Access): Consent {
   }
   if (man.recipe?.web_search) lines.push({ text: "It searches the public web", class: "notable" });
   if (Object.keys(man.services ?? {}).length) lines.push({ text: `Runs its own code on your server: ${names(man.services).join(", ")}`, class: "serious" });
-  if (man.worker) lines.push({ text: "Runs its own code in the module host", class: "notable" });
+  // A worker's host calls read existing tasks (tasks.find) and the owner's name, email and signature (settings.read).
+  if (man.worker) lines.push({ text: "Runs its own code in the module host, which can read your tasks and your name, email and signature", class: "serious" });
   if (man.http?.hosts.length) lines.push({ text: `Reaches out to ${man.http.hosts.map((h) => text(h, 120)).filter(Boolean).join(", ")}`, class: "notable" });
   if (Object.keys(man.secrets ?? {}).length) lines.push({ text: `Holds credentials: ${names(man.secrets).join(", ")}`, class: "notable" });
   if (man.apps?.length) lines.push({ text: "Deploys apps on your server", class: "serious" });
   if (man.requires?.length) lines.push({ text: `Needs ${man.requires.map((r) => text(r, 80)).filter(Boolean).join(", ")} turned on`, class: "notable" });
   for (const r of Object.values(man.routines ?? {})) {
     const when = (r.schedules ?? []).map((x) => text(x.schedule, 80)).filter(Boolean).join("; ");
-    lines.push({ text: `Runs on its own${when ? `: ${when}` : ""} (${text(r.title, 80)})`, class: "plain" });
+    // A recipe's routine is held to the tools it lists (above); any other routine as another agent has all its access.
+    const held = Object.entries(r.uses ?? {}).map(([c, g]) => `${text(c, 80)}: ${typeof g === "string" ? g : g.map((t) => text(t, 60)).join(", ")}`).join("; ");
+    const as = man.agents?.[r.agent] || recipe ? "" : ` as ${text(r.agent, 80)}, ${held ? `held to ${held}` : "with that agent's access"}`;
+    lines.push({ text: `Runs on its own${when ? `: ${when}` : ""} (${text(r.title, 80)})${as}`, class: as ? "serious" : "plain" });
   }
   const needs = new Set([...names(man.connections), ...(man.recipe?.needs ?? []).map((n) => text(n.replace(/\?$/, ""), 80))]);
   const settings = Object.entries(man.settings ?? {}).flatMap(([key, d]) => (d.default === undefined && d.required === true ? [{ key: text(key, 80), title: text(d.title, 120) || text(key, 80) }] : []));

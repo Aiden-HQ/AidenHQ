@@ -912,4 +912,15 @@ test("consent shown is consent held: a drift since the preview refuses, a retry 
   peer({ readIsWrite: true });
   await w.reload();
   expect(await w.row("chaser")).toMatchObject({ state: "refused", why: expect.stringContaining("peer.peer_read: write") });
+
+  // The marketplace lists a newer version meanwhile: the installed pin is still reviewed and saved as it is, never "moved".
+  const next = repo.commit({ "chaser/README.md": "newer\n" });
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha: next }]);
+  const atInstalled = await w.call("POST", "/api/modules/:name/consent", { pin }, { name: "chaser" });
+  expect(atInstalled.status).toBe(200);
+  const classed = (atInstalled.body as { effective: Record<string, string[]>; added: string[] });
+  expect(classed.effective["chase-bot"]).toContain("peer.peer_read:write");
+  expect((await w.call("POST", "/api/modules/:name/update", { pin, consent: classed.effective }, { name: "chaser" })).status).toBe(200);
+  await w.reload();
+  expect(await w.row("chaser")).toMatchObject({ state: "loaded", source: { sha: pin.sha, consent: classed.effective } });
 }, 120_000);

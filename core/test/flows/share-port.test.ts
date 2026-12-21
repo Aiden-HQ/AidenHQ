@@ -13,7 +13,7 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 const SHA = "a".repeat(40);
 const TIP = "b".repeat(40);
 const DIGEST = `sha256:${"c".repeat(64)}`;
-const FILES = [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\n" }, { path: "agents/a/AGENTS.md", bytes: 3, text: "hi\n" }];
+const FILES = [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\nname: notes\ntitle: Notes\ndescription: Notes.\nversion: 1.0.0\ncore: ^3.0.0\n" }, { path: "agents/a/AGENTS.md", bytes: 3, text: "hi\n" }];
 
 const MODULE = `protocol: 2
 version: 1.0.0
@@ -70,7 +70,7 @@ const publish = (s: Awaited<ReturnType<typeof setup>>, i: Record<string, unknown
 
 test("a preview shows the files whole, the tip it lands on and what it removes, reading the destination for exactly those paths", async () => {
   const s = await setup();
-  expect(await preview(s)).toEqual({ status: 200, body: { ...input, source: SHA, base: TIP, digest: DIGEST, files: FILES, removes: ["notes/old.md"], findings: [], conflict: null, consent: null } });
+  expect(await preview(s)).toEqual({ status: 200, body: { ...input, source: SHA, base: TIP, digest: DIGEST, files: FILES, removes: ["notes/old.md"], findings: [], conflict: null, consent: expect.objectContaining({ lines: expect.any(Array) }) } });
   expect(s.reads.map((r) => `${r.connection}.${r.tool}`)).toEqual(["library_hub.share_preview", "github.publish_tip"]);
   expect(s.reads[0]?.args).toEqual({ module: "notes", whole: true });
   expect(s.reads[1]?.args).toEqual({ repo: "me/market", ref: "main", module: "notes", paths: ["manifest.yaml", "agents/a/AGENTS.md"], bytes: expect.any(Number) });
@@ -89,7 +89,7 @@ test("Save files the owner's own publish_module with the files read again at the
   const s = await setup();
   expect(await publish(s)).toEqual({ status: 200, body: { ok: true, commit: "d".repeat(40) } });
   expect(s.writes).toHaveLength(1);
-  expect(s.writes[0]).toMatchObject({ tool: "publish_module", args: { repo: "me/market", ref: "main", base: TIP, source: SHA, module: "notes", files: [{ path: "manifest.yaml", text: "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\n" }, { path: "agents/a/AGENTS.md", text: "hi\n" }] } });
+  expect(s.writes[0]).toMatchObject({ tool: "publish_module", args: { repo: "me/market", ref: "main", base: TIP, source: SHA, module: "notes", files: FILES.map((f) => ({ path: f.path, text: f.text })) } });
   // The same preview is the same write: a second press settles on the first's outcome, a different base is another write.
   await publish(s);
   expect(s.writes).toHaveLength(1);
@@ -106,6 +106,13 @@ test("Save refuses a module that changed since the preview, one the scan now blo
   const blocked = await setup({ exported: { module: "notes", sha: SHA, findings: [{ file: "x", rule: "secret-shaped", detail: "d" }] } });
   expect((await publish(blocked)).body).toMatchObject({ code: "share_blocked" });
   expect(blocked.writes).toEqual([]);
+  await h?.close();
+  // A module that can't be installed as a third-party one is a finding on the preview and refused at Save.
+  const unfit = [{ path: "manifest.yaml", bytes: 3, text: "protocol: 2\n" }];
+  const noAccess = await setup({ exported: { module: "notes", sha: SHA, digest: DIGEST, files: unfit } });
+  expect((await preview(noAccess)).body).toMatchObject({ findings: [{ file: "manifest.yaml", rule: "access" }], consent: null });
+  expect((await publish(noAccess)).body).toMatchObject({ code: "share_blocked" });
+  expect(noAccess.writes).toEqual([]);
   await h?.close();
   expect((await publish(await setup({ write: { outcome: "failed", error: "GitHub said no" } }))).body).toMatchObject({ code: "tool_failed" });
   await h?.close();

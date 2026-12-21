@@ -25,7 +25,7 @@ const said = (r: Read) => (r.kind === "refused" ? `${r.why ?? r.code ?? "refused
 
 export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWriteOnce">): SharePort {
   // What the share hands out where it lands, as a third-party module, read on this install (its install run and rolled back).
-  // Null when it can't be read now (busy, or refused: its findings say why).
+  // When it can't be read (busy, or the module is refused as a third-party one), a finding says why, so Publish waits for it.
   const consentThere = async (files: { path: string; text: string }[]) => {
     const dir = mkdtempSync(join(tmpdir(), "ahq-share-"));
     try {
@@ -34,7 +34,9 @@ export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWriteOnce">)
         writeFileSync(join(dir, f.path), f.text);
       }
       const got = await m.consent(dir, "third-party");
-      return "consent" in got ? got.consent : null;
+      if ("consent" in got && !got.access.refused) return { consent: got.consent, findings: [] };
+      if ("consent" in got) return { consent: got.consent, findings: [{ file: "manifest.yaml", rule: "access", detail: `it can't be installed as a third-party module: ${got.access.refused ?? ""}`.slice(0, 500) }] };
+      return { consent: null, findings: [{ file: "manifest.yaml", rule: "access", detail: "busy" in got ? `its access can't be read now: ${got.busy}` : `it can't be installed as a third-party module: ${got.refused}`.slice(0, 500) }] };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -58,13 +60,16 @@ export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWriteOnce">)
       if (dest.kind !== "ok") return refuse("destination_unreadable", said(dest).slice(0, 300));
       const tip = Tip.safeParse(dest.result);
       if (!tip.success) return refuse("destination_unreadable", "GitHub's answer was not in the form expected");
-      return { ...base, base: tip.data.tip ?? "", digest: x.digest, files: x.files, removes: tip.data.removes, findings: [], conflict: tip.data.conflict, consent: await consentThere(x.files) };
+      return { ...base, base: tip.data.tip ?? "", digest: x.digest, files: x.files, removes: tip.data.removes, conflict: tip.data.conflict, ...(await consentThere(x.files)) };
     },
     async publish(ws, user, a) {
       const x = await exported(a.module);
       if ("kind" in x) return x;
       if ("findings" in x) return refuse("share_blocked", "the module can't be shared as it is now: preview it again");
       if (x.sha !== a.source || x.digest !== a.digest) return refuse("changed", `${a.module} changed since the preview: preview it again`);
+      // The access check holds at the write too, not only on the preview's button.
+      const access = await consentThere(x.files);
+      if (access.findings.length) return refuse("share_blocked", `${access.findings[0]?.detail ?? "its access can't be read"}: preview it again`);
       // The same preview is the same write, so a second press settles on the first's outcome.
       const key = `share:${createHash("sha256").update(JSON.stringify([a.module, a.repo, a.ref, a.source, a.base, a.digest])).digest("hex")}`;
       const r = await writes.ownerWriteOnce(ws, { connection: "github", tool: "publish_module", args: { repo: a.repo, ref: a.ref, base: a.base, source: x.sha, module: a.module, files: x.files.map((f) => ({ path: f.path, text: f.text })) }, user, key });

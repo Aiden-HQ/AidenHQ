@@ -9,10 +9,10 @@ import { publishBody, type GrantView, type PublishOpts } from "./registry.ts";
 // publish pass seeds every agent's grants (peers' default grants, companions, saved choices, agents a fresh install has
 // not made yet, team members), so what the owner is shown is what the install grants. [R:core.module-powers]
 
-/** One agent's access around the candidate's publish: `before` and `after` as `<connection>.<tool>` (after with its access now),
+/** One agent's access around the candidate's publish: `before` and `after` as `<connection>.<tool>` with its access then and now,
  *  `proposed` what the declarations seed for it (a tool here and not in `after` is one the owner's saved choice keeps off),
  *  and `waits` the optional connections it is granted that are not connected yet. */
-export type AgentAccess = { agent: string; name: string; before: string[]; after: { tool: string; access: string }[]; proposed: string[]; waits: { connection: string; why: string }[] };
+export type AgentAccess = { agent: string; name: string; before: { tool: string; access: string }[]; after: { tool: string; access: string }[]; proposed: string[]; waits: { connection: string; why: string }[] };
 /** `consent`: each shown agent's `after` as `<connection>.<tool>:<access>`, sorted: what the install or update carries back and the publish holds to. */
 export type Access = { agents: AgentAccess[]; consent: Record<string, string[]>; refused?: string };
 
@@ -57,7 +57,8 @@ export async function effectiveAccess(store: Store, ws: WorkspaceId, m: LoadedMo
 }
 
 async function accessOf(tx: Parameters<Parameters<Store["tx"]>[0]>[0], ws: WorkspaceId, m: LoadedModule, before: GrantView, after: GrantView): Promise<Access> {
-  const own = new Set(Object.keys(m.manifest.agents ?? {}));
+  // Its own agents, and any agent its routines run as (a recipe's, or a routine's with `uses`, is held to the tools it lists, shown on its line): a routine uses that agent's grants, so they are shown and held too.
+  const own = new Set([...Object.keys(m.manifest.agents ?? {}), ...(m.manifest.recipe ? [] : Object.values(m.manifest.routines ?? {}).filter((r) => !r.uses).map((r) => r.agent))]);
   const names = new Map((await tx.query("select key, name from core.agents where workspace_id = $1", [ws])).rows.map((r) => [String(r.key), String(r.name)]));
   const seeds = new Map<string, Set<string>>();
   for (const r of (await tx.query("select a.key, s.connection, s.tools from core.grant_seeds s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id where s.workspace_id = $1", [ws])).rows) {
@@ -72,7 +73,7 @@ async function accessOf(tx: Parameters<Parameters<Store["tx"]>[0]>[0], ws: Works
     return {
       agent: key,
       name: names.get(key) ?? m.manifest.agents?.[key]?.name ?? key,
-      before: sorted(before.get(key)?.keys() ?? []),
+      before: sorted(before.get(key)?.keys() ?? []).map((tool) => ({ tool, access: before.get(key)?.get(tool) ?? "read" })),
       after: sorted(after.get(key)?.keys() ?? []).map((tool) => ({ tool, access: after.get(key)?.get(tool) ?? "read" })),
       proposed: sorted(seeds.get(key) ?? []),
       waits: optional.filter((c) => connected.get(c) !== "connected").map((connection) => ({ connection, why: "not connected" })),
