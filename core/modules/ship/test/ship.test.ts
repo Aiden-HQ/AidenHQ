@@ -332,7 +332,7 @@ test("fix and Dependabot tasks go to the selected code agent, read each pass; th
     await h.facts({ author: "dependabot[bot]", head: "h1" });
     const bump = tasks(await feed(h, event("pull_request.opened", { number: 61, head: "h1" }, { author: "dependabot[bot]", bot: true })));
     expect(bump).toEqual([expect.objectContaining({ agent: "coder", body: expect.stringContaining("aidenhq ship checkout") })]);
-    expect(bump[0]?.body).toContain("Never open a new PR");
+    expect(bump[0]?.body).toContain("Do not open a new PR");
     await h.facts({ checks: { state: "red", failing: 2 } });
     await feed(h, event("pull_request.labeled", { number: 62, label: "ship", actor: "maya" }));
     await pastGrace(h);
