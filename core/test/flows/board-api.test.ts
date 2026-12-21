@@ -765,7 +765,9 @@ test("an unknown write no agent settled is in Needs you, put off by its write an
 });
 
 test("a write already unknown before the upgrade closes quietly; one that went unknown since still reaches the owner", async () => {
-  const w = await open();
+  // A vendor that would prove any write delivered: a closed write never asks it.
+  let vendorAsked = 0;
+  const w = await open({ executor: { execute: async () => ({ outcome: "unknown", why: "lost" }), status: async () => (vendorAsked++, "delivered") } });
   // The proof-window migration took this install 10 days ago; the closing migration runs now, as an upgrade's next file.
   await w.db.owner.tx((tx) => tx.query("update core_meta.migrations set applied_at = now() - interval '10 days' where name = '202612220200_write_proof_ended.sql'"));
   const insert = (tx: { query(sql: string, p: unknown[]): Promise<unknown> }, unknownDaysAgo: number, asked: boolean) => {
@@ -795,6 +797,9 @@ test("a write already unknown before the upgrade closes quietly; one that went u
   const told = (await w.q("select source_id from events.log where kind = 'write.unresolved'")).map((r) => r.source_id);
   expect(told.sort()).toEqual([`write.unresolved:${since}`, `write.unresolved:${since}:owner`].sort());
   expect(await w.q("select 1 from core.inputs where body->>'kind' = 'write.unresolved'")).toEqual([]);
+  // A retry's direct proof leaves a closed write closed, unasked.
+  expect(await w.core.writes.proveUnknown(w.ws, asked)).toBe("unsupported");
+  expect(vendorAsked).toBe(0);
 });
 
 test("task mutations: create, comment, close, reopen, attach, retry, chat; only the owner", async () => {

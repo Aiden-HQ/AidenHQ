@@ -1281,6 +1281,9 @@ export function createWrites(d: WriteDeps) {
   async function proveUnknown(ws: WorkspaceId, id: WriteId, appLive?: (tx: Tx) => Promise<Refusal | undefined>, background = false): Promise<"delivered" | "failed" | "unknown" | "unsupported"> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state !== "unknown") return w.state === "delivered" || w.state === "failed" ? w.state : "unknown";
+    // A write closed unverified at an upgrade is never checked again, a retry's or a resume's proof included: nothing can prove
+    // it, so nothing waits on it.
+    if (w.closed_at) return "unsupported";
     const s = await statusOf(ws, w, appLive, background && w.origin === null).catch((err: unknown) => (log("error", "writes", `proving ${id} failed`, err), { status: "unknown" as const }));
     if (s.status === "unknown" || s.status === "unsupported") {
       // Tried and nothing proven: the next check follows the write's backoff. A module with no way to prove it ends the checks.
