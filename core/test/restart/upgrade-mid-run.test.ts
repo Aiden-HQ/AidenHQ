@@ -35,7 +35,8 @@ test("upgrade mid run", async () => {
   // The drain's grace is short here: the latch holds B's step, so the kernel leaves at the limit (the drain test covers 20 s).
   kernel = await g.start({ AIDENHQ_RELEASE: "cur", HTTP_PORT: String(freePort()), DRAIN_MS: "1000" });
   await until("C unknown", async () => (await g?.q("select 1 from core.writes where task_id = $1 and state = 'unknown'", [c]))?.[0]);
-  expect(new Set(await settled(c))).toEqual(new Set(["done"]));
+  // C's resumed run and its one settle wake once the checks end.
+  expect(await settled(c)).toEqual(["done", "done"]);
 
   // A: suspended on an owner reply. B: mid-step in a model call held by a latch, with a comment adding revision r2.
   const a = await g.task("sendask a");

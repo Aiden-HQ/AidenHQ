@@ -49,9 +49,9 @@ test("crash after send never re-sends", async () => {
     await release();
     const second = await g.start();
     await writeIn(task, "unknown");
-    // The write stays unknown, the run goes on (nothing waits on the owner), and recovery never sends it again. Every attempt
-    // ends done: the resumed run, and the agent's settle wake once the checks end.
-    expect(new Set(await settled(task))).toEqual(new Set(["done"]));
+    // The write stays unknown, the run goes on (nothing waits on the owner), and recovery never sends it again. Two attempts
+    // end done: the resumed run, and the agent's one settle wake once the checks end.
+    expect([trial, await settled(task)]).toEqual([trial, ["done", "done"]]);
     expect([trial, await g.vendorCalls(), (await writeOf(task)).state]).toEqual([trial, trial + 1, "unknown"]);
     await g.stop(second);
   }
