@@ -859,7 +859,7 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
       await until("the block waits on the held row", async () => answered || (await w.q("select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid))", [pid])).length > 0 || undefined);
     } finally {
       release.resolve();
-      await holder;
+      await Promise.allSettled([holder, blocked]);
     }
     expect(await blocked).toEqual({ ok: true });
     expect(await w.q("select blocker_id::text as b from core.task_blockers where task_id = $1", [task])).toEqual([{ b: blocker }]);
