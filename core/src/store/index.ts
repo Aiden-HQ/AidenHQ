@@ -162,6 +162,19 @@ export async function loginPool(databaseUrl: string, user: string, password: str
 export const MIGRATION_FILE = /^(\d{4}|\d{12})_.+\.sql$/;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+// A file may declare, beside it in `<file>.accepted`, its own sha first and then the ledger shas a shipped release left
+// for it in another form (one sha256 per line; blank and `#` lines skipped). Only that file, at that sha, accepts them.
+export async function acceptedLedgerShas(at: string | URL, sha: string): Promise<Set<string>> {
+  let text: string;
+  try {
+    text = await readFile(at, "utf8");
+  } catch (err: unknown) {
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") return new Set();
+    throw err;
+  }
+  const [current, ...before] = text.split(/\s+/).filter((s) => /^[0-9a-f]{64}$/.test(s));
+  return current === sha ? new Set(before) : new Set();
+}
 // A squash's baseline names the ledger it replaces on its first line: the sha256 of the replaced files' sorted `name sha256\n`
 // lines, and the release whose migrator a host below them updates through first.
 const REPLACES = /^-- replaces: ([0-9a-f]{64}) through (\S+)\n/;
@@ -204,7 +217,10 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     for (const m of read) {
       const was = done.get(m.name);
       if (/^\s*(begin|commit|rollback)\s*;/im.test(m.sql)) throw new Error(`${m.name} controls its own transaction; the runner owns it`);
-      if (was !== undefined && was !== m.sha256) throw new Error(`${m.name} was edited after it was applied`);
+      if (was !== undefined && was !== m.sha256) {
+        if ((await acceptedLedgerShas(new URL(`${m.name}.accepted`, dir), m.sha256)).has(was)) continue;
+        throw new Error(`${m.name} was edited after it was applied`);
+      }
       if (was === undefined) pending.push(m);
     }
     for (const m of pending) {

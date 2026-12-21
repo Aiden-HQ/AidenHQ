@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import { migrate } from "../../src/store/index.ts";
 import { emptyDb, migrationsDir } from "../harness.ts";
 
 const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 test("migrate applies once and refuses an edited migration", async () => {
   const db = await emptyDb();
@@ -19,6 +21,31 @@ test("migrate applies once and refuses an edited migration", async () => {
     cpSync(new URL(".", migrationsDir), copy, { recursive: true });
     writeFileSync(join(copy, BASELINE_MIGRATION), `${readFileSync(join(copy, BASELINE_MIGRATION), "utf8")} `);
     await expect(migrate(db.store, pathToFileURL(`${copy}/`))).rejects.toThrow(`${BASELINE_MIGRATION} was edited after it was applied`);
+  } finally {
+    await db.drop();
+  }
+});
+
+test("migrate accepts an edited migration declared by its sidecar, and refuses a mismatched sidecar", async () => {
+  const db = await emptyDb();
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "core-migrations-"));
+    const at = pathToFileURL(`${dir}/`);
+    const name = "202612071200_sidecar.sql";
+    const file = join(dir, name);
+    const original = "create table sidecar_probe (n int);";
+    writeFileSync(file, original);
+    expect((await migrate(db.store, at)).applied).toEqual([name]);
+    const edited = `${original}\n`;
+    writeFileSync(file, edited);
+    const [was, now] = [sha(original), sha(edited)];
+    await expect(migrate(db.store, at)).rejects.toThrow(`${name} was edited after it was applied`);
+    writeFileSync(join(dir, `${name}.accepted`), `${was}\n${was}\n`);
+    await expect(migrate(db.store, at)).rejects.toThrow(`${name} was edited after it was applied`);
+    writeFileSync(join(dir, `${name}.accepted`), `# current\n${now}\n# shipped\n${was}\n`);
+    expect((await migrate(db.store, at)).applied).toEqual([]);
+    const rows = await db.store.pool.query<{ sha256: string }>("select sha256 from core_meta.migrations where name = $1", [name]);
+    expect(rows.rows).toEqual([{ sha256: was }]);
   } finally {
     await db.drop();
   }
