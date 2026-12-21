@@ -28,7 +28,21 @@ const call = async (x: MonitoringWorld, op: string, input: unknown, bound = true
   return r.value;
 };
 
-const poll = (x: MonitoringWorld, now = new Date().toISOString()) => call(x, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live", now });
+// The alerts scope's persisted module state: what a replaced worker starts with, as the kernel passes it in the fetch input.
+const scopeState = async (x: MonitoringWorld) =>
+  ((await x.q("select module_state from core.source_scopes where workspace_id = $1 and source = 'alerts' and scope = 'alertmanager'", [x.ws]))[0]?.module_state ?? {}) as Record<string, unknown>;
+// One poll, passing the scope state and saving what the page returns, as the kernel's source pass does.
+const poll = async (x: MonitoringWorld, now = new Date().toISOString()) => {
+  const state = await scopeState(x);
+  const out = await call(x, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live", now, state });
+  const page = (out as { page?: { state?: { set?: Record<string, unknown>; del?: string[] } } } | undefined)?.page;
+  if (page?.state) {
+    const merged: Record<string, unknown> = { ...state, ...page.state.set };
+    for (const k of page.state.del ?? []) delete merged[k];
+    await x.q("update core.source_scopes set module_state = $2::jsonb where workspace_id = $1 and source = 'alerts' and scope = 'alertmanager'", [x.ws, JSON.stringify(merged)]);
+  }
+  return out;
+};
 // The incident tasks for one alert's fingerprint (or the pipeline), oldest first.
 const tasks = async (x: MonitoringWorld, cause: string) =>
   (await x.db.owner.pool.query("select t.status, a.key as agent from core.tasks t join core.task_markers m on m.task_id = t.id left join core.agents a on a.id = t.assignee_agent_id where m.marker = $1 order by t.number", [`incident:monitoring|${cause}`])).rows;
@@ -154,11 +168,13 @@ test("a prometheus that never answers still raises the pipeline incident within 
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
-test("the first failing polls after the worker starts defer the pipeline incident until the startup deadline; alerts stay open meanwhile and resolve on fresh evidence", async () => {
-  // The worker starts while Prometheus is still coming up, so its first poll sees a scrape target down.
-  h = await monitoringWorld({ healthy: false, alerts: [pAlert("G2", "warning")] });
+test("a recently started Prometheus defers the pipeline incident until its startup deadline; alerts stay open meanwhile and resolve on fresh evidence", async () => {
+  const promStartedAt = Date.now();
+  // Prometheus is still coming up, so its first poll sees a scrape target down.
+  h = await monitoringWorld({ healthy: false, alerts: [pAlert("G2", "warning")], promStartedAt });
   expect(await tasks(h, causeOf("G2"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
   expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt, passed: false } });
   // The alert goes away while Prometheus still cannot vouch: it stays open and the pipeline incident stays deferred.
   h.fakes.alerts = [];
   const t0 = Date.now();
@@ -174,15 +190,80 @@ test("the first failing polls after the worker starts defer the pipeline inciden
   await poll(h, new Date(t0 + 5 * 60_000 + 1_000).toISOString());
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "done", agent: "chief-of-staff" }]);
   expect(await tasks(h, causeOf("G2"))).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+  expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt, passed: true } });
 });
 
 test("a startup poll that cannot read Prometheus's alert list stays on cadence and still raises the pipeline incident at the deadline", async () => {
-  h = await monitoringWorld({ alertsDown: true });
+  const promStartedAt = Date.now();
+  h = await monitoringWorld({ alertsDown: true, promStartedAt });
   expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt, passed: false } });
   const t0 = Date.now();
   await poll(h, new Date(t0 + 1_000).toISOString());
   expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
   await expect(poll(h, new Date(t0 + 5 * 60_000).toISOString())).rejects.toThrow(/prometheus answered 500/);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
+test("a replaced worker opens no startup window for a long-running Prometheus", async () => {
+  h = await monitoringWorld();
+  h.fakes.healthy = false;
+  // A fresh worker receives an empty state: nothing anchors a grace for a Prometheus that started long ago.
+  await h.q("update core.source_scopes set module_state = '{}'::jsonb where workspace_id = $1 and source = 'alerts' and scope = 'alertmanager'", [h.ws]);
+  await poll(h);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
+test("a passing poll ends the startup window, so a later failure before the deadline raises the pipeline incident at once", async () => {
+  const promStartedAt = Date.now();
+  h = await monitoringWorld({ healthy: false, promStartedAt });
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  h.fakes.healthy = true;
+  await poll(h, new Date(promStartedAt + 30_000).toISOString());
+  expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt, passed: true } });
+  h.fakes.healthy = false;
+  await poll(h, new Date(promStartedAt + 40_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
+test("an open startup window keeps its deadline across worker and Prometheus restarts; only a healthy poll lets a later restart open a new one", async () => {
+  const promStartedAt = Date.now();
+  h = await monitoringWorld({ healthy: false, alerts: [pAlert("W3", "warning")], promStartedAt });
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt, passed: false } });
+  // Prometheus restarts again while still unhealthy: the open window keeps its original deadline instead of renewing.
+  h.fakes.promStartedAt = promStartedAt + 60_000;
+  await poll(h, new Date(promStartedAt + 120_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt, passed: false } });
+  await poll(h, new Date(promStartedAt + 200_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  // A healthy poll ends the episode; a later Prometheus restart then opens a fresh bounded window.
+  h.fakes.healthy = true;
+  await poll(h, new Date(promStartedAt + 210_000).toISOString());
+  expect(await scopeState(h)).toMatchObject({ startup: { passed: true } });
+  h.fakes.promStartedAt = promStartedAt + 300_000;
+  h.fakes.healthy = false;
+  await poll(h, new Date(promStartedAt + 310_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+  expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt + 300_000, passed: false } });
+  await poll(h, new Date(promStartedAt + 500_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "done", agent: "chief-of-staff" }, { status: "open", agent: "chief-of-staff" }]);
+});
+
+test("an unreachable runtimeinfo keeps a live startup deadline and opens no new window", async () => {
+  const promStartedAt = Date.now();
+  h = await monitoringWorld({ healthy: false, promStartedAt });
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  h.fakes.runtimeInfoDown = true;
+  await poll(h, new Date(promStartedAt + 60_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  await poll(h, new Date(promStartedAt + 200_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
+test("an unreachable runtimeinfo opens no startup window when the scope has none", async () => {
+  h = await monitoringWorld({ healthy: false, runtimeInfoDown: true });
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
