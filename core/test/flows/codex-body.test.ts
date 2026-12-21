@@ -470,24 +470,35 @@ test("a final that wrote a tool call as DSML markup goes back up to twice saying
   expect((await l.comments(task)).map((c) => c.body)).toEqual(["Nudged the fix on its task."]);
   expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("done");
 
-  // A third leak ends the run, naming the route, model and leaked text in its record and log; the markup is never posted.
-  const t2 = await l.task(agent, { title: "Again" });
+  // A third leak ends the run, naming the collected box's route, model and leaked text in its record and log; the markup is
+  // never posted, including to the requester that hears the delegated task failed.
+  const steward = await l.agent("steward");
+  const parent = await l.tx((t) => createTask(t, { title: "Parent work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
+  const t2 = await l.tx((t) => createTask(t, { title: "Again", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
   await ends(l, await box(l, t2, 1), { exit: "done", final: leak, harnessSession: "t2" });
   await ends(l, await box(l, t2, 2), { exit: "done", final: leak, harnessSession: "t2" });
-  await ends(l, await box(l, t2, 3), { exit: "done", final: leak, harnessSession: "t2" });
+  const last = await box(l, t2, 3);
+  // The collected box's stored route is reported even when the settings would resolve another one now.
+  await l.q("update core.sandboxes set provider = 'chatgpt', spec = spec || '{\"model\":\"other/model\",\"effort\":\"low\"}'::jsonb where id = $1", [last.id]);
+  await ends(l, last, { exit: "done", final: leak, harnessSession: "t2" });
   await l.settled(t2);
   const said = (await l.comments(t2)).map((c) => c.body).join("\n");
   expect(said).toContain("wrote a tool call as text instead of making it");
   expect(said).not.toContain("DSML");
   expect(said).not.toContain("<｜");
   const why = String((await l.q("select why from core.attempts where task_id = $1", [t2]))[0]?.why);
-  expect(why).toContain("provider openrouter, model ~deepseek/deepseek-flash-latest, effort high");
+  expect(why).toContain("provider chatgpt, model other/model, effort low");
   expect(why).toContain("<｜DSML｜ calls");
   const logged = logs.find((line) => line.includes("codex: the model wrote a tool call as text after re-prompts"));
-  expect(logged).toContain("openrouter");
-  expect(logged).toContain("~deepseek/deepseek-flash-latest");
-  expect(logged).toContain("high");
+  expect(logged).toContain("chatgpt");
+  expect(logged).toContain("other/model");
+  expect(logged).toContain("low");
   expect(logged).toContain("<｜DSML｜ calls");
+  const toParent = await l.q("select body from core.inputs where agent_id = $1 and task_id = $2 and body->>'kind' = 'child.failed'", [steward, parent]);
+  expect(toParent).toHaveLength(1);
+  expect(z.object({ why: z.string() }).parse(toParent[0]?.body).why).toBe("wrote a tool call as text instead of making it");
+  expect(JSON.stringify(toParent[0]?.body)).not.toContain("DSML");
+  expect((await l.events("notice.owner")).map((e) => JSON.stringify(e.body)).join("\n")).not.toContain("DSML");
 }, 30_000);
 
 test("a run that looped on a tool call fails even when a later turn of it ends on words", async () => {

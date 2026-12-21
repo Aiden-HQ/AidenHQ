@@ -44,6 +44,7 @@ const End = z.union([
 const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.string() });
 const Named = z.object({ repos: z.array(z.string()), notes: z.array(z.string()) });
 const InputKind = z.object({ kind: z.string() });
+const SandboxRoute = z.object({ provider: z.string(), model: z.string(), effort: z.string() });
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
 // A final that wrote a tool call as text (DeepSeek's DSML markup) goes back up to twice on the same thread, as the loop's
 // corrective turn does; its markup is never posted.
@@ -282,9 +283,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continueWith(MARKUP_CONTINUE);
             continue;
           }
+          // The collected box's route, not settings re-resolved after a restart, is the one that produced the leak.
+          const row = (await store.pool.query("select provider, spec->>'model' as model, spec->>'effort' as effort from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, sandboxIdOf(a.item, T(turn))])).rows[0];
+          const route = SandboxRoute.catch({ provider: ask.provider, model: ask.model, effort: ask.effort }).parse(row);
           const leaked = head(end.final, 200);
-          d.log("codex: the model wrote a tool call as text after re-prompts; the run ends", { agent: a.agent, task: a.task, attempt: a.attempt, provider: ask.provider, model: ask.model, effort: ask.effort, leaked });
-          const why = `wrote a tool call as text instead of making it (provider ${ask.provider}, model ${ask.model}, effort ${ask.effort}): ${leaked}`;
+          d.log("codex: the model wrote a tool call as text after re-prompts; the run ends", { agent: a.agent, task: a.task, attempt: a.attempt, provider: route.provider, model: route.model, effort: route.effort, leaked });
+          const why = `wrote a tool call as text instead of making it (provider ${route.provider}, model ${route.model}, effort ${route.effort}): ${leaked}`;
           return await stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why, code: "text_as_call", cause: "failed" }, record: state.reported ?? state.closeNote });
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
