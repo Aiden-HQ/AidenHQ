@@ -1,0 +1,4 @@
+# This file's sha, then the sha #5114 shipped for it (it set `retry_at`, a column only the github module's later 0018 adds,
+# so it failed on schemas from before 0018). A host that applied the shipped form needs nothing more.
+e1673b5eb5bbc68fba242964eb26df268058ba4d36a2779978bc9ff18f0cec99
+31c6184b7d940df9b12b2990ceba8d0862a3ce0a6c7d1359321b65b66ec3f7ba

@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 import { z } from "zod";
@@ -161,6 +164,16 @@ export async function loginPool(databaseUrl: string, user: string, password: str
  * Both sort by full file name, the numbered ones first. */
 export const MIGRATION_FILE = /^(\d{4}|\d{12})_.+\.sql$/;
 
+// A file may declare, beside it in `<file>.accepted`, its own sha first and then the ledger shas a shipped release left
+// for it in another form (one sha256 per line; blank and `#` lines skipped). Only that file, at that sha, accepts them.
+// Core and module migrations both read it.
+export function acceptedLedgerShas(dir: string, file: string, sha: string): Set<string> {
+  const at = join(dir, `${file}.accepted`);
+  if (!existsSync(at)) return new Set();
+  const [current, ...before] = readFileSync(at, "utf8").split(/\s+/).filter((s) => /^[0-9a-f]{64}$/.test(s));
+  return current === sha ? new Set(before) : new Set();
+}
+
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 // A squash's baseline names the ledger it replaces on its first line: the sha256 of the replaced files' sorted `name sha256\n`
 // lines, and the release whose migrator a host below them updates through first.
@@ -204,7 +217,12 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     for (const m of read) {
       const was = done.get(m.name);
       if (/^\s*(begin|commit|rollback)\s*;/im.test(m.sql)) throw new Error(`${m.name} controls its own transaction; the runner owns it`);
-      if (was !== undefined && was !== m.sha256) throw new Error(`${m.name} was edited after it was applied`);
+      if (was !== undefined && was !== m.sha256) {
+        // A shipped form the file declares as accepted counts as applied; the ledger takes the current sha, so every host's
+        // ledger matches again (a later squash names one ledger).
+        if (!acceptedLedgerShas(fileURLToPath(dir), m.name, m.sha256).has(was)) throw new Error(`${m.name} was edited after it was applied`);
+        await tx.query("update core_meta.migrations set sha256 = $2 where name = $1", [m.name, m.sha256]);
+      }
       if (was === undefined) pending.push(m);
     }
     for (const m of pending) {

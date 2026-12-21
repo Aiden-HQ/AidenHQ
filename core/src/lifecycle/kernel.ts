@@ -99,7 +99,7 @@ export function migrationsDir(env: Env): URL {
   if (!extra) return packaged;
   const merged = mkdtempSync(join(tmpdir(), "aidenhq-migrations-"));
   for (const [from, files] of [[packaged.pathname, readdirSync(packaged)], [extra, readdirSync(extra)]] as const) {
-    for (const f of files.filter((n) => MIGRATION_FILE.test(n))) copyFileSync(join(from, f), join(merged, f));
+    for (const f of files.filter((n) => MIGRATION_FILE.test(n.replace(/\.accepted$/, "")))) copyFileSync(join(from, f), join(merged, f));
   }
   return new URL(`file://${merged}/`);
 }
