@@ -926,6 +926,24 @@ test("a chat turn sent back for only promising keeps what it already learned of 
   expect(await l.q("select state, why from core.attempts where task_id = $1", [made.task])).toEqual([{ state: "failed", why: `its tool calls looped: ${looped}` }]);
 }, 30_000);
 
+test("a chat answer that only promises is still checked after DSML re-prompts", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  l.replyAs(agent, { events: answer("DEFERRED") });
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "how did revenue do?"));
+  if ("code" in made) throw new Error(made.why);
+  const leak = '<｜DSML｜ calls id="1">';
+  await ends(l, await box(l, made.task, 1), { exit: "done", final: leak, harnessSession: "thread-m" });
+  await ends(l, await box(l, made.task, 2), { exit: "done", final: leak, harnessSession: "thread-m" });
+  await ends(l, await box(l, made.task, 3), { exit: "done", final: "On it, I will get back to you.", harnessSession: "thread-m" });
+  const fourth = await box(l, made.task, 4);
+  expect(fourth.spec.prompt).toContain("Answer now, or file the work with task_create");
+  await ends(l, fourth, { exit: "done", final: "Revenue was up 12%.", harnessSession: "thread-m" });
+  await l.settled(made.task);
+  expect(l.bodies(agent)).toHaveLength(1);
+  expect((await l.comments(made.task)).map((c) => c.body)).toContain("Revenue was up 12%.");
+}, 30_000);
+
 test("a chat's next execution gets its own promise verdict: the earlier one's never judges new words", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");

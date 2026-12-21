@@ -205,6 +205,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       // How often a summoned reply the conversation refused for its words went back (at most REPLY_TRIES).
       let replyTries = 0;
+      let promiseTries = 0;
       let answered = false;
       // The next turn goes on the same thread with `text`.
       const continueWith = (text: string) => {
@@ -287,11 +288,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return await stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why, code: "text_as_call", cause: "failed" }, record: state.reported ?? state.closeNote });
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
-        if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
+        if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && promiseTries < CONTINUE_TRIES) {
           // Named by the execution and turn, so a later execution's new words get their own verdict (the first execution's
           // name is unchanged). The call is the run's own work, not a wait: its lease is kept while it (and its retries' backoff) runs.
           const verdict = await keepingLease(a, d.beatMs ?? BEAT_MS, (signal) => sideCall(env, a.gen ? `judge@${a.gen}:${turn}` : `judge:${turn}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(end.final, "reply")}`, { signal }));
           if ("text" in verdict && deferred(verdict.text)) {
+            promiseTries++;
             carried = carryOf(state, steps);
             continueWith(CONTINUE);
             continue;
