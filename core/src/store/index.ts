@@ -218,7 +218,10 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
       const was = done.get(m.name);
       if (/^\s*(begin|commit|rollback)\s*;/im.test(m.sql)) throw new Error(`${m.name} controls its own transaction; the runner owns it`);
       if (was !== undefined && was !== m.sha256) {
-        if ((await acceptedLedgerShas(new URL(`${m.name}.accepted`, dir), m.sha256)).has(was)) continue;
+        if ((await acceptedLedgerShas(new URL(`${m.name}.accepted`, dir), m.sha256)).has(was)) {
+          await tx.query("update core_meta.migrations set sha256 = $1 where name = $2 and sha256 = $3", [m.sha256, m.name, was]);
+          continue;
+        }
         throw new Error(`${m.name} was edited after it was applied`);
       }
       if (was === undefined) pending.push(m);

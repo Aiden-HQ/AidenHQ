@@ -40,12 +40,16 @@ test("migrate accepts an edited migration declared by its sidecar, and refuses a
     writeFileSync(file, edited);
     const [was, now] = [sha(original), sha(edited)];
     await expect(migrate(db.store, at)).rejects.toThrow(`${name} was edited after it was applied`);
+    const ledger = async () => (await db.store.pool.query<{ sha256: string }>("select sha256 from core_meta.migrations where name = $1", [name])).rows;
+    expect(await ledger()).toEqual([{ sha256: was }]);
     writeFileSync(join(dir, `${name}.accepted`), `${was}\n${was}\n`);
     await expect(migrate(db.store, at)).rejects.toThrow(`${name} was edited after it was applied`);
+    expect(await ledger()).toEqual([{ sha256: was }]);
     writeFileSync(join(dir, `${name}.accepted`), `# current\n${now}\n# shipped\n${was}\n`);
     expect((await migrate(db.store, at)).applied).toEqual([]);
-    const rows = await db.store.pool.query<{ sha256: string }>("select sha256 from core_meta.migrations where name = $1", [name]);
-    expect(rows.rows).toEqual([{ sha256: was }]);
+    expect(await ledger()).toEqual([{ sha256: now }]);
+    expect((await migrate(db.store, at)).applied).toEqual([]);
+    expect(await ledger()).toEqual([{ sha256: now }]);
   } finally {
     await db.drop();
   }
