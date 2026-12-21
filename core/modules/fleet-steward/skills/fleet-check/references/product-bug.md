@@ -9,7 +9,7 @@ One GitHub issue per defect, filed by the Maintainer when it is installed (`team
    `task-wake`), the reproduction and one log line. The issue is public: a name, email, host, IP, id or account becomes a
    neutral word (`<host>`), in the title and body too.
 3. Log `log · <time> · product-bug · <slug> · #<task>`. No Maintainer: `github_issue_link` (when you hold it) with the
-   fingerprint, title and body, send the owner the link once with `notify` (`kind: alert`, `dedupe_key` the fingerprint), log `link sent`. Without it, log
+   fingerprint, title and body, send the owner the link once with `notify` (`kind: alert`, `dedupe_key` the fingerprint, `owner: { class: "product_bug" }`), log `link sent`. Without it, log
    the report on Fleet issues with the same fields, as the internal record.
 
 > ## Ask
