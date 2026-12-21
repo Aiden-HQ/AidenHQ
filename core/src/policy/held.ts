@@ -18,8 +18,13 @@ const read = async (tx: Tx, ref: AttemptRef, lock: string) => {
   return r && r.agent_id === ref.agent && r.task_id === ref.task && (await boxHolds(tx, ref)) ? r : undefined;
 };
 
-// The attempt, its task and its agent, share-locked so a reassignment, close or disable waits for the caller to commit.
-export const held = (tx: Tx, ref: AttemptRef) => read(tx, ref, "for share of a, t, ag");
+// The attempt, its task and its agent, share-locked so a reassignment, close or disable waits for the caller to commit. The task
+// is locked first, on its own: a reassignment, close or Stop locks the task and then supersedes the attempt, and one statement
+// locking both would take the attempt first.
+export async function held(tx: Tx, ref: AttemptRef) {
+  await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for share", [ref.ws, ref.task]);
+  return read(tx, ref, "for share of a, t, ag");
+}
 
 // A box's call holds only while its box is at the generation that made it ([R:core.box-token]): a relaunch retires it.
 export async function boxHolds(tx: Tx, ref: AttemptRef): Promise<boolean> {
