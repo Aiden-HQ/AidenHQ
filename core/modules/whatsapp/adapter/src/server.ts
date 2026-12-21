@@ -66,7 +66,8 @@ export function buildServer(d: ServerDeps): McpServer {
       ? { history: {
           description: "The source's history read: a range served from what this adapter retained, a page per call; pass `page` back from the previous answer until it names none.",
           input: z.strictObject({ since: z.iso.datetime({ offset: true }), until: z.iso.datetime({ offset: true }), page: z.string().max(10_000).optional() }),
-          connected: () => d.auth.status().state === "ok",
+          // A linked session reconnecting still has retained history: historyPage yields until its offline sync completes.
+          connected: () => d.auth.status().state === "ok" || d.auth.deviceState().state === "reconnecting",
           notConnected: "WhatsApp isn't connected: link it from its setup page",
           read: history,
         } }
