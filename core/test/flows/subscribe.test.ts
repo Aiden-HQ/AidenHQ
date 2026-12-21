@@ -38,7 +38,7 @@ const routedSubscribers = (invoke: WorkerInvoke) => {
   if (!subscribers) throw new Error("routing returned no module subscribers");
   return subscribers;
 };
-async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: boolean; invoke?: WorkerInvoke } = {}) {
+async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: boolean; invoke?: WorkerInvoke; ownerVoice?: boolean; closesLabelled?: string[] } = {}) {
   const sent: { tool: string; args: unknown }[] = [];
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
@@ -67,6 +67,8 @@ async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: bo
     consumer: {
       subscribers: o.invoke ? routedSubscribers(o.invoke) : { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
       callsOf: () => ref.calls,
+      ...(o.ownerVoice !== undefined ? { ownerVoice: () => o.ownerVoice === true } : {}),
+      ...(o.closesLabelled ? { closesLabelled: () => o.closesLabelled ?? [] } : {}),
       ...(o.workMs ? { workMs: o.workMs } : {}),
     },
   });
@@ -108,7 +110,7 @@ async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: bo
   return { w, sent, handled, asked, ref, send, position, subId, subscribe, sub, subRow, head, ownSub, emitOwn, pushed, grantRead, readsAs, writer, poison, refused, status };
 }
 type S = Awaited<ReturnType<typeof setup>>;
-async function run(fn: (s: S) => Promise<void>, o: { review?: ReviewHook; workMs?: number; otherSource?: boolean; invoke?: WorkerInvoke } = {}) {
+async function run(fn: (s: S) => Promise<void>, o: Parameters<typeof setup>[0] = {}) {
   const s = await setup(o);
   try {
     await fn(s);
@@ -157,6 +159,57 @@ test("a create_task under a filing key with dedupe_closed files one task per key
     await s.send({ id: "o3" });
     await drained(s, sub);
     expect(await s.w.q("select 1 from core.task_markers where marker = 'finding:f2'")).toHaveLength(2);
+  }));
+
+test("a reconciling filing updates the same open task and its evidence, leaving closed tasks unchanged", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    const sub = await s.sub();
+    const file = (body: string, priority: "low" | "medium" | "high", due: string, reconcile: boolean) => {
+      s.ref.handle = async (events) =>
+        events.map((e) => ({
+          kind: "create_task" as const,
+          position: e.position,
+          agent: "worker",
+          title: "Fix f1",
+          body,
+          key: "finding:f1",
+          dedupe_closed: true as const,
+          ...(reconcile ? { reconcile: true as const } : {}),
+          priority,
+          evidence: { due },
+        }));
+    };
+    const task = async () =>
+      (await s.w.q(
+        `select t.id, t.body, t.priority, t.status, m.evidence
+           from core.task_markers m join core.tasks t on t.id = m.task_id
+          where m.marker = 'finding:f1'`,
+      ))[0];
+    file("Deadline: Friday", "high", "2026-12-11", false);
+    await s.send({ id: "r1" });
+    await drained(s, sub);
+    const before = await task();
+    expect(before).toMatchObject({ body: "Deadline: Friday", priority: "high", evidence: { due: "2026-12-11" } });
+    // Without the opt-in, a repeated filing still keeps the existing task untouched.
+    file("Deadline: Monday", "low", "2026-12-14", false);
+    await s.send({ id: "r2" });
+    await drained(s, sub);
+    expect(await task()).toEqual(before);
+    file("Deadline: Monday", "medium", "2026-12-14", true);
+    await s.send({ id: "r3" });
+    await drained(s, sub);
+    const after = await task();
+    expect(after).toMatchObject({ id: before?.id, body: "Deadline: Monday", priority: "medium", status: "open", evidence: { due: "2026-12-14" } });
+    expect(await s.w.q("select 1 from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'finding:f1'")).toHaveLength(1);
+    expect(await s.w.q("select 1 from events.log where kind = 'task.filed' and task_id = $1", [before?.id])).toHaveLength(1);
+    // A closed task stays as filed.
+    await s.w.q("update core.tasks set status = 'done' where id = $1", [before?.id]);
+    file("Deadline: Tuesday", "high", "2026-12-15", true);
+    await s.send({ id: "r4" });
+    await drained(s, sub);
+    expect(await task()).toMatchObject({ body: "Deadline: Monday", priority: "medium", status: "done", evidence: { due: "2026-12-14" } });
+    expect(await s.w.q("select 1 from events.log where kind = 'task.filed' and task_id = $1", [before?.id])).toHaveLength(1);
   }));
 
 test("comment_marked words each open task carrying the marker, and no one when none is open", () =>
@@ -2864,3 +2917,101 @@ test("a closing consumer kicks no lane from its running pass and admits no repla
     expect(replayed).toMatchObject({ code: "unavailable" });
     expect(delivered.flat()).toHaveLength(5);
   }));
+
+// A quiet consumer pass costs the same whatever the number of caught-up readers: two module listings and one agent listing,
+// with no lock or ceiling read for a subscription that has nothing routed past it.
+async function quiet(h: Held, n: number) {
+  const agent = await h.w.agent("reader");
+  for (let i = 0; i < n; i++) {
+    const task = await h.w.task(agent, { title: `standing ${i}` });
+    await h.w.q("insert into core.subscriptions (workspace_id, agent_id, task_id) values ($1, $2, $3)", [h.w.ws, agent, task]);
+  }
+  for (let i = 0; i < n; i++) await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, `mod${i}`, [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+  const head = String((await h.w.q("select position from events.heads"))[0]?.position);
+  await h.w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', $2)", [h.w.ws, head]);
+  await h.w.q("update core.subscriptions set position = $1 where owner_kind <> 'router'", [head]);
+  return agent;
+}
+const quietConsumer = (h: Held, handle: Handle = async () => []) =>
+  startConsumer(h.w.core.store, h.w.core.work, { backstopMs: 60_000, ports: { workspace: h.w.ws, subscribers: { handle: async (_m, hd, events) => handle(events, hd) }, callsOf: () => ({ tools: {} }) } });
+
+for (const n of [3, 30])
+  test(`an idle consumer pass issues three commands with ${n} caught-up agent subscriptions and module groups`, () =>
+    held(async (h) => {
+      await quiet(h, n);
+      const consumer = quietConsumer(h);
+      try {
+        await consumer.pass();
+        const store = h.w.core.store;
+        const queries = spyOn(store.pool, "query");
+        const txs = spyOn(store, "tx");
+        try {
+          await consumer.pass();
+          expect(queries.mock.calls.length).toBe(3);
+          expect(txs.mock.calls.length).toBe(0);
+        } finally {
+          queries.mockRestore();
+          txs.mockRestore();
+        }
+      } finally {
+        await consumer.close();
+      }
+    }));
+
+test("an event whose notification was missed is delivered on the backstop pass, and only the lagging subscription is locked", () =>
+  held(async (h) => {
+    const agent = await quiet(h, 5);
+    const store = h.w.core.store;
+    // Nothing is ever notified: only the backstop pass runs.
+    const listen = spyOn(store, "listen").mockImplementation(async () => ({ close: async () => undefined }));
+    const router = h.router();
+    const consumer = startConsumer(store, h.w.core.work, { backstopMs: 200, route: router.pass });
+    const locks: string[] = [];
+    const tx = store.tx.bind(store);
+    const txs = spyOn(store, "tx").mockImplementation((async (fn: (t: Tx) => Promise<unknown>) =>
+      tx(async (t) => {
+        const query = t.query.bind(t);
+        Object.defineProperty(t, "query", { configurable: true, writable: true, value: async (...a: Parameters<typeof query>) => (String(a[0]).includes("for update of s") && locks.push(String(a[1]?.[1])), query(...a)) });
+        return fn(t);
+      })) as never);
+    try {
+      // One subscription falls behind: a new message for it, which the router routes on the backstop pass.
+      const lagging = z.string().parse((await h.w.q("select id from core.subscriptions where agent_id = $1 order by id limit 1", [agent]))[0]?.id);
+      await h.w.q("update core.subscriptions set sources = $2 where id = $1", [lagging, [CONN]]);
+      await h.w.tx((x) => append(x.tx, x.ws, message({ id: "missed", text: "hello", resource: "dm" })));
+      // Every other reader has already passed it.
+      await h.w.q("update core.subscriptions set position = (select position from events.heads) where owner_kind <> 'router' and id <> $1", [lagging]);
+      await until("the backstop pass delivers it", async () => (await h.w.q("select 1 from core.inputs where key like 'event:%'")).length === 1);
+      expect([...new Set(locks)]).toEqual([lagging]);
+    } finally {
+      txs.mockRestore();
+      listen.mockRestore();
+      await consumer.close();
+    }
+  }));
+
+// Closing another module's task by key is open to every tier; an owner filing (an adoption) and a notice to the owner are the
+// owner's own voice, which a module whose words can't reach the owner (third-party) never has.
+test("a module without the owner's voice closes a labelled task by key, and is refused an adoption as the owner and a notify", () =>
+  run(
+    async (s) => {
+      const worker = await s.w.agent("worker");
+      const sub = await s.sub();
+      const waiting = await s.w.task(worker, { title: "waiting on Marc" });
+      const adopted = await s.w.task(worker, { title: "waiting on Ada" });
+      await s.w.q("update core.tasks set labels = '{waiting-on}' where id = any($1)", [[waiting, adopted]]);
+      await s.w.q("insert into core.task_markers (workspace_id, marker, task_id, filer, role) values ($1, 'loop:1', $2, 'open-loops', 'owner')", [s.w.ws, waiting]);
+      s.ref.handle = async (events) =>
+        events.flatMap((e) => [
+          { kind: "close_keyed", position: e.position, key: "loop:1", as: "done", body: "Marc answered." },
+          { kind: "create_task", position: e.position, agent: "worker", title: "adopt", key: "adopt:1", attach: { task: adopted }, role: "owner" },
+          { kind: "notify", position: e.position, notice: { kind: "info", text: "Something for the owner." } },
+        ]);
+      await s.send({ id: "m1" });
+      await drained(s, sub);
+      expect(await s.status(waiting)).toBe("done");
+      expect(await s.w.q("select 1 from core.task_markers where marker = 'adopt:1'")).toEqual([]);
+      expect(await s.refused()).toEqual([expect.stringContaining("only an official or local module makes"), expect.stringContaining("notify refused")]);
+    },
+    { ownerVoice: false, closesLabelled: ["waiting-on"] },
+  ));

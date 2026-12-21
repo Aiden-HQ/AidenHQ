@@ -1,7 +1,7 @@
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Actor, Input, isBound, isMap, type RequestPolicy, modelToolName, ownerDecisionsBlock, PromptApplies, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
+import { Actor, Input, isBound, isMap, type RequestPolicy, modelToolName, ownerDecisionsBlock, PromptApplies, selectPrompts, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
 import { isOwnerPrincipal, policyFor, scopeOf } from "../policy/index.ts";
 import { grantOnly } from "../sandbox/index.ts";
@@ -181,7 +181,11 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     names.add(t.name);
   }
 
-  const modulePrompts: ModulePrompt[] = (await tx.query("select module, id, text, applies, first from core.module_prompts where workspace_id = $1", [ref.ws])).rows.flatMap((r) => {
+  // Every agent on this loop is a crew agent (Engineers run through the coding harness), so `profile` is `crew`.
+  const fields = { profile: "crew", key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel, module: agent.module };
+  const modules = d.modules();
+  // Selected once, here: a prompt the agent never receives neither ranks its tools nor is persisted with its context.
+  const loaded: ModulePrompt[] = (await tx.query("select module, id, text, applies, first from core.module_prompts where workspace_id = $1", [ref.ws])).rows.flatMap((r) => {
     const p = PromptRow.parse(r);
     const applies = PromptApplies.safeParse(p.applies);
     // The loader refuses such a row first; one that slipped through drops only its own prompt, loudly.
@@ -191,6 +195,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     }
     return [{ module: p.module, id: p.id, text: p.text, first: p.first, applies: applies.data }];
   });
+  const modulePrompts = selectPrompts(loaded, { tools: new Set(tools.map((t) => `${t.connection}.${t.tool}`)), modules, fields });
 
   // Past the direct cap, the least used go to the run's tail (tail.ts): ranked once, persisted with the item's context.
   const words = [d.prompts.rules.text, chat ? d.prompts.chat.text : d.prompts.loop.text, agent.handbook, agent.rules ?? "", ...modulePrompts.map((p) => p.text)].join("\n");
@@ -289,8 +294,6 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     return s ? [{ id, summary: s.summary }] : [];
   });
   const profile = z.string().catch("").parse((await tx.query("select value from core.settings where workspace_id = $1 and key = 'owner_profile'", [ref.ws])).rows[0]?.value);
-  // Every agent on this loop is a crew agent (Engineers run through the coding harness), so `profile` is `crew`.
-  const fields = { profile: "crew", key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel, module: agent.module };
   return {
     chat,
     context: {
@@ -299,7 +302,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       rules: agent.rules?.trim() ?? "",
       moduleAgent: agent.module !== null,
       fields,
-      modules: d.modules(),
+      modules,
       modulePrompts,
       skills,
       tools: offered,
@@ -369,6 +372,14 @@ async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefix
   const r = isBound(policy) ? await boundRender(tx, ref, d, { policy, ask, at }) : await loadContext(tx, ref, d, at).then(({ context, chat }) => render(context, { chat }));
   const tools = canonicalJson(r.tools);
   const rev = createHash("sha256").update(r.instructions).update(tools).digest("hex");
+  // Published only while this attempt's agent still holds the item: a hand-over that moved it (and deleted its context) waits
+  // on this lock or is seen here, so a context rendered for the old agent never outlives the move.
+  const holder = await tx.query(
+    `select 1 from core.work_items wi join core.attempts a on a.workspace_id = wi.workspace_id and a.work_item = wi.id
+     where wi.workspace_id = $1 and wi.id = $2 and a.id = $3 and wi.agent_id = a.agent_id and a.state = 'running' for share of wi`,
+    [ref.ws, item.work_item, ref.attempt],
+  );
+  if (!holder.rowCount) throw new Error(`context for ${item.work_item}: attempt ${ref.attempt} no longer holds the item`);
   await tx.query("insert into core.context_prefixes (workspace_id, rev, instructions, tools) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, rev, r.instructions, tools]);
   await tx.query("insert into core.contexts (workspace_id, work_item, prefix_rev, at) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, item.work_item, rev, at]);
   const won = await stored();

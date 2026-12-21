@@ -26,7 +26,8 @@ export const CONN = "github";
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
 // `modules`: other real official modules loaded beside it unchanged (their tests left out), such as ship and code-review.
 // `app`, `checker`: the install's GitHub App and the checker App, minted against the fake's address.
-const delegate = (get: () => AppMint | undefined): AppMint => ({
+const delegate = (api: string, get: () => AppMint | undefined): AppMint => ({
+  api,
   token: async (t, p, o) => get()?.token(t, p, o),
   forget: (t) => get()?.forget(t),
   refused: (t, p, o) => get()?.refused?.(t, p, o),
@@ -85,7 +86,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; upgradeReview?: Wo
     // `credentials`: replaces the owner's sign-in, so a test can boot a connection with none.
     credentials: o.credentials ?? { [`${CONN}/default`]: { authorization: "Bearer token-gh" } },
     // `dynamicMints`: both Apps are always there, as in production, and whichever a test sets (`useApp`, `useChecker`) is the one that answers.
-    ...(o.dynamicMints ? { mints: { install: delegate(() => hooks.app), checker: delegate(() => hooks.checker) } } : o.app || o.checker ? { mints: { ...(o.app ? { install: o.app(vendor.url) } : {}), ...(o.checker ? { checker: o.checker(vendor.url) } : {}) } } : {}),
+    ...(o.dynamicMints ? { mints: { install: delegate(vendor.url, () => hooks.app), checker: delegate(vendor.url, () => hooks.checker) } } : o.app || o.checker ? { mints: { ...(o.app ? { install: o.app(vendor.url) } : {}), ...(o.checker ? { checker: o.checker(vendor.url) } : {}) } } : {}),
     ...(o.kernelCredentials ? { kernelCredentials: true } : {}),
     ...(o.publish
       ? {

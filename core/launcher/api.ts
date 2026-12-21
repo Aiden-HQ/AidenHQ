@@ -12,7 +12,7 @@ import { checkServices, dockerApps, forgetKept } from "./apps-docker.ts";
 import { beginPreparing } from "./preparing.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { APP_ADDRESSES, NoRoom, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
-import { appNetwork, appVolume, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loginDir, outDir, outRoot, Refused, launchInputs, runDir, secretsDir, serviceInputs, capScript, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
+import { appNetwork, appVolume, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loginDir, outDir, outRoot, Refused, launchInputs, runDir, secretsDir, serviceInputs, capScript, CHECK_CACHE_VOLUME, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
 import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE, SAMPLE_FILE } from "./protocol.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { dockerRunners } from "./runner.ts";
@@ -104,6 +104,8 @@ export async function readAppResponse(url: URL, r: AppRequest, timeoutMs: number
 
 export function controlServer(cfg: Config, rt: Runtime) {
   const runtime = rt.runtimeClass;
+  // Checks once shared one writable cache volume; each module now has its own, so the shared one goes (a cache rebuilds).
+  void docker(["volume", "rm", CHECK_CACHE_VOLUME]).catch(() => undefined);
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
   // A run's newest container: an app's main one, never one of its other services.
   const latest = (list: Box[]) => list.filter((b) => b.service === null).sort((a, b) => b.gen - a.gen)[0];

@@ -28,8 +28,9 @@ export type TaskEvent =
   // `oneRunClosed`: the task was closed by the one-run rule and this system comment is a module's wait ending on it, so it reopens
   // rather than losing the news the run waited on (a module wait ends in the module's transaction, before the kernel applies its comment).
   | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; operator?: boolean; starts?: boolean; attach?: boolean; oneRunClosed?: boolean }
-  // `quiet`: a task parked on a team address no member can take wakes nobody.
-  | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean }
+  // `quiet`: no `assigned` input (a rebalance's move). `parked`: the task sits on a team address no member can take, so nothing
+  // carries over and nobody wakes.
+  | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean; parked?: boolean }
   | { kind: "wait"; on: WaitOn }
   | { kind: "decided"; payload: unknown; detached?: Input }
   | { kind: "delivery_resolved"; payload: unknown }
@@ -44,6 +45,9 @@ export type TaskEffect =
   | { kind: "signal"; wait: string; payload: unknown }
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
+  // A reassignment: what `from` owed (its open item included) moves to `to`, then `input` (the `assigned` wake) joins it. With no
+  // agent `to`, `from`'s work is retired.
+  | { kind: "hand_over"; from?: AgentId; to?: AgentId; input?: Input }
   // `body`: typed facts for the log (never text), e.g. which kind of wait a task now waits on.
   // `supersededRun`: the run this transition superseded (a close).
   | { kind: "event"; event: string; body?: Record<string, string>; supersededRun?: string }
@@ -93,11 +97,10 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       return { state: t, effects: own || t.parked ? [] : enqueue(input, e.id) };
     }
     case "assign": {
-      const effects: TaskEffect[] = [];
-      if (agent) effects.push({ kind: "retire_pending", agent });
-      if (t.run) effects.push({ kind: "supersede", run: t.run });
-      const next = agentOf(e.to);
-      if (next && !e.quiet) effects.push({ kind: "enqueue", agent: next, input: { sender: e.by, authority: e.authority, body: { kind: "assigned" } } });
+      const effects: TaskEffect[] = t.run ? [{ kind: "supersede", run: t.run }] : [];
+      const next = e.parked ? undefined : agentOf(e.to);
+      const input: Input | undefined = next && !e.quiet ? { sender: e.by, authority: e.authority, body: { kind: "assigned" } } : undefined;
+      if (agent || next) effects.push({ kind: "hand_over", ...(agent ? { from: agent } : {}), ...(next ? { to: next } : {}), ...(input ? { input } : {}) });
       effects.push({ kind: "event", event: "task.assigned" });
       const status = t.status === "waiting_owner" ? "open" : t.status;
       return { state: { status, assignee: e.to, waiting: null, run: null }, effects };
@@ -182,12 +185,15 @@ export type PendingEvent =
   // `hold`: record the input without spawning; the caller sends `due` once its whole batch is in.
   | { kind: "enqueue"; due: Date; now: Date; hold?: boolean }
   | { kind: "due"; now: Date }
-  | { kind: "finished"; run: string; now: Date }
+  // `contested`: the agent's last slot is wanted by an older row of another task, so this one waits its turn (`applyPending`).
+  | { kind: "finished"; run: string; now: Date; contested?: boolean }
   | { kind: "failed"; run: string; now: Date; recovery: Recovery }
   | { kind: "retry"; now: Date }
   | { kind: "retire" }
+  // The task moved to another agent: like `retire`, but its open item stays open (the new assignee runs it on).
+  | { kind: "hand_off" }
   // The owner stopped `run` (or, with `run: null`, the item waiting to resume): its snapshot is acked; input that arrived since stays owed.
-  | { kind: "stopped"; run: string | null; now: Date };
+  | { kind: "stopped"; run: string | null; now: Date; contested?: boolean };
 type PendingEffect =
   | { kind: "spawn"; key: string; item: string; origKey: string }
   | { kind: "open_item"; item: Item }
@@ -248,7 +254,7 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       if (e.run !== p.liveRun || !p.item) return { state: p, effects };
       effects.push({ kind: "end_item", item: p.item.id, as: "done" });
       const next = { ...p, acked: p.item.toRev, item: null, liveRun: null, fails: 0, failedRev: null, dueAt: p.revision > p.item.toRev && p.afterDue ? p.afterDue : p.dueAt };
-      return spawnIfDue(next, e.now, effects);
+      return spawnIfDue(e.contested ? { ...next, atCap: true } : next, e.now, effects);
     }
     case "failed": {
       if (e.run !== p.liveRun || !p.item) return { state: p, effects };
@@ -273,10 +279,11 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       if (p.agentOff === true) return { state: { ...p, liveRun: null }, effects };
       if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
       const next = { ...p, acked: p.item?.toRev ?? p.acked, item: null, liveRun: null, failedRev: null, fails: 0, dueAt: p.item && p.revision > p.item.toRev && p.afterDue ? p.afterDue : p.dueAt };
-      return spawnIfDue(next, e.now, effects);
+      return spawnIfDue(e.contested ? { ...next, atCap: true } : next, e.now, effects);
     }
-    case "retire": {
-      if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
+    case "retire":
+    case "hand_off": {
+      if (p.item && e.kind === "retire") effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
       return { state: { ...p, item: null, acked: p.revision, liveRun: null, failedRev: null, fails: 0 }, effects };
     }
     default: {

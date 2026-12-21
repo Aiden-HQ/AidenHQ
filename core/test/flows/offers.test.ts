@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { effective, narrowest, pinFor, resolveOffers, thirdPartyProblem, wideningProblem } from "../../src/policy/index.ts";
+import { dirname, join } from "node:path";
+import { effective, narrowest, pinFor, resolveOffers, wideningProblem } from "../../src/policy/index.ts";
 import { hostWorld, loadOnce, type HostWorld } from "../modhost-world.ts";
 import { servicesWorld, type ServicesWorld } from "../services-world.ts";
 
@@ -126,11 +126,18 @@ test("a second owner_addressed offer is refused across modules", async () => {
   expect(states.find((s) => s.state === "refused")?.why).toContain("one agent speaks for the owner");
 });
 
-test("a third-party offer outside its ceiling is refused", () => {
-  expect(thirdPartyProblem({ to: "anyone", uses: {} })).toContain("reach your team at most");
-  expect(thirdPartyProblem({ to: "team", uses: { "tpc.slots": "team" } })).toContain("core's and the web's tools only");
-  expect(thirdPartyProblem({ to: "team", uses: { "core.leave_message": "team", "web.search": "team" } })).toBeUndefined();
-});
+test("a third-party offer to anyone over its own connection loads, and stays off until the owner turns it on", async () => {
+  const root = dirOf();
+  module(root, "demo", { offers: offer("scheduling", { uses: "democ.slots: anyone" }) });
+  w = await hostWorld({ dirs: { official: root } });
+  expect(await w.q("select 1 from core.settings where key = 'services_introduced'")).toHaveLength(1);
+  const tp = join(dirOf(), "tp");
+  module(dirname(tp), "tp", { offers: offer("scheduling", { uses: "tpc.slots: anyone" }, "tpc"), agent: "tphelper" });
+  await loadOnce(w, { official: root, thirdParty: [tp] });
+  expect((await w.q("select tier, state from core.modules where name = 'tp'"))[0]).toEqual({ tier: "third-party", state: "loaded" });
+  const [agent] = await w.q("select id from core.agents where key = 'tphelper'");
+  expect(await w.tx((x) => resolveOffers(x.tx, x.ws, agent.id))).toEqual([]);
+}, 60_000);
 
 // ---- Reading.
 

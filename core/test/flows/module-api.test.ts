@@ -32,6 +32,10 @@ describe("the host API", () => {
   let sent = 0;
   const appMints: string[] = [];
   const appMint: AppMint = {
+    // The code host's API origin: the fake vendor's, where the App connections' base points.
+    get api() {
+      return `http://vendor.test:${vendor.port}`;
+    },
     token: async (target) => {
       appMints.push(`mint ${target}`);
       return { token: "app-minted-token", app: "12345" };
@@ -100,15 +104,17 @@ describe("the host API", () => {
     tokenModule("tokf", "[getFile]", true);
     tokenModule("tokn", "[getFile]", false);
     // App connections: the fake vendor refuses the App's token where a test asks, and answers the owner's sign-in.
-    // The `app` block is product-only, so these two load from an official-tier dir beside a copy of the probe fixture.
+    // Two load from an official-tier dir beside a copy of the probe fixture; `elsewhere` is a local module's App connection whose
+    // base is another host than the code host's API.
     const official = mkdtempSync(join(tmpdir(), "ahq-official-"));
     cpSync(join(fixtures, "official", "probe"), join(official, "probe"), { recursive: true });
-    const appConnection = (connection: string, only: boolean) =>
-      `connections:\n  ${connection}:\n    transport: { kind: http, base: "http://vendor.test:${vendor.port}", auth: { kind: none } }\n    app:\n      target: /repos/([^/]+/[^/]+)(?:/.*)?\n      routes:\n        - { path: "/repos/[^/]+/[^/]+/issues/[0-9]+", permission: issues }${only ? "\n      only: true" : ""}\n    tools: { read: [get] }\n`;
+    const appConnection = (connection: string, only: boolean, host = "vendor.test") =>
+      `connections:\n  ${connection}:\n    transport: { kind: http, base: "http://${host}:${vendor.port}", auth: { kind: none } }\n    app:\n      target: /repos/([^/]+/[^/]+)(?:/.*)?\n      routes:\n        - { path: "/repos/[^/]+/[^/]+/issues/[0-9]+", permission: issues }${only ? "\n      only: true" : ""}\n    tools: { read: [get] }\n`;
     const appMain = (connection: string) =>
       `export default { tools: { ${connection}: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`;
     writeIn(official, "appread", appConnection("gh", false), appMain("gh"));
     writeIn(official, "apponly", appConnection("ghonly", true), appMain("ghonly"));
+    write("elsewhere", appConnection("ghelse", true, "elsewhere.test"), appMain("ghelse"));
     // Sources: one runs the host calls it is given as its own source; the others are what it may read.
     write("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  tools:\n    calc: [add]\n    leaky: [peek]\n    gone: [any]\n    plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
   export default { tools: { hearer: { look: () => "looked" } }, ops: { source: async (rest, input, ctx) => {
@@ -632,6 +638,13 @@ describe("the host API", () => {
     expect(appMints).toEqual(["mint acme/api", "forget acme/api"]);
   }, 30_000);
 
+  test("an App connection whose base is not the code host's API origin never gets the App's token", async () => {
+    const out = await h.host.workers.invoke("elsewhere", "tool:ghelse.get", { url: `http://elsewhere.test:${vendor.port}/repos/acme/api/issues/1` }, 10_000, { bound: { connection: "ghelse", account: "default" } });
+    expect(JSON.stringify(out)).toContain("app_required");
+    expect(appMints).toEqual([]);
+    expect(seen).toEqual([]);
+  }, 30_000);
+
   test("an owner-token 401 or 403 is returned unchanged with no App mint", async () => {
     const r = await results(probe(h, [
       { fn: "http.fetch", args: { url: at("/api/refused"), credential: true } },
@@ -973,7 +986,7 @@ describe("mcp", () => {
       const v = connection === "ms" ? sse : json;
       v.state.answer = (c) => ({ result: v.text(`answer ${JSON.stringify(c.arguments)}`) });
       const rs = await Promise.all([1, 2, 3, 4].map((n) => w.host.tools.read(ref(w.ws), { connection, tool: "search", args: { q: String(n) } })));
-      expect(rs).toEqual([1, 2, 3, 4].map((n) => ({ kind: "ok", result: `answer {"q":"${n}"}` })));
+      expect(rs).toEqual([1, 2, 3, 4].map((n) => ({ kind: "ok", result: `answer {"q":"${n}"}`, account: "default" })));
       expect(new Set(v.calls.map((c) => c.session)).size).toBe(1);
       expect(v.calls[0]?.authorization).toBe(`Bearer ${KEY}`);
     }, 20_000);
@@ -984,7 +997,7 @@ describe("mcp", () => {
     let first = true;
     v.state.answer = () => (first ? ((first = false), { unanswered: true }) : { result: v.text("found") });
     const t0 = Date.now();
-    expect(await search(w, "ms")).toEqual({ kind: "ok", result: "found" });
+    expect(await search(w, "ms")).toEqual({ kind: "ok", result: "found", account: "default" });
     expect(Date.now() - t0).toBeLessThan(2_000);
     expect(v.calls).toHaveLength(2);
     expect(v.calls[1]?.session).not.toBe(v.calls[0]?.session);
@@ -1021,7 +1034,7 @@ describe("mcp", () => {
     expect(await search(w, "mj")).toMatchObject({ kind: "failed", error: `mj answered 401: ${"x".repeat(480)}<redacted>`, unauthorized: true });
     credentials["mj/default"] = { authorization: "Bearer k-8abcde" };
     echo((key) => ({ result: { content: [{ type: "text", text: `hello ${key}` }], structuredContent: { [key]: key } } }));
-    expect(await search(w, "mj")).toEqual({ kind: "ok", result: { "<redacted>": "<redacted>" } });
+    expect(await search(w, "mj")).toEqual({ kind: "ok", result: { "<redacted>": "<redacted>" }, account: "default" });
   }, 20_000);
 
   test("only the connection's own module's declared service, at its port, over http, is its own service", () => {
@@ -1060,7 +1073,7 @@ describe("mcp", () => {
   test("a module's own service is reached over plain http with its credential; any other plain-http address is not", async () => {
     const { w, vendor: v } = await strict();
     v.state.answer = () => ({ result: v.text("found") });
-    expect(await search(w, "own")).toEqual({ kind: "ok", result: "found" });
+    expect(await search(w, "own")).toEqual({ kind: "ok", result: "found", account: "default" });
     expect(v.calls.at(-1)?.authorization).toBe("Bearer primer_pat_test-not-real");
     // Another module's service name, an address literal and a plain address are never the module's own: no credential over plain http.
     const before = v.calls.length;
@@ -1149,8 +1162,8 @@ describe("module services", () => {
     expect(errors(manifest({ image: pinned, port: 80, limits, env: { KEY_FILE: "${secrets.vendor}" } }))).toEqual([expect.stringContaining("${secrets.vendor} is not allowed")]);
     expect(errors(manifest({ image: pinned, port: 80, limits, env: { GREETING: "${settings.nope}" } }))).toEqual([expect.stringContaining("${settings.nope} names no setting of this module")]);
     expect(errors(manifest({ image: pinned, port: 80, limits, env: { GREETING: "${settings.greeting}" } }, { settings: { greeting: { title: "Greeting", default: "hi" } } }))).toEqual([]);
-    // A service may run only while a connection is connected, for an official module; any other `when` key must be the module's own setting.
-    expect(errors(manifest({ image: pinned, port: 80, limits, when: { connected_telegram_bot: "true" } }))).toEqual([expect.stringContaining("open to official modules only")]);
+    // A service may run only while a connection is connected, for every tier; any other `when` key must be the module's own setting.
+    expect(errors(manifest({ image: pinned, port: 80, limits, when: { connected_telegram_bot: "true" } }))).toEqual([]);
     expect(parseManifest(manifest({ image: pinned, port: 80, limits, when: { connected_telegram_bot: "true" } }), "official").ok).toBe(true);
     // A setting the module declares under such a name stays its own.
     expect(errors(manifest({ image: pinned, port: 80, limits, when: { connected_to_vendor: "yes" } }, { settings: { connected_to_vendor: { title: "Connected", default: "no" } } }))).toEqual([]);
@@ -1175,7 +1188,7 @@ describe("module services", () => {
     h = await hostWorld({ dirs: { local: root({ svc: join(services, "svc"), peer: join(services, "peer") }) }, serviceUrl });
     const x = h;
     // The placement the updater gets: closed, settings resolved, nothing but the module's own volume.
-    const specs = await x.tx((w) => moduleServices(w.tx, x.ws, ["svc", "peer"], async (m, k) => (m === "svc" && k === "svc_greeting" ? "hi" : undefined)));
+    const specs = await x.tx((w) => moduleServices(w.tx, x.ws, ["svc", "peer"], async (m, k) => (m === "svc" && k === "svc_greeting" ? "hi" : undefined), async () => undefined));
     expect(specs).toEqual([
       { module: "peer", service: "echo", tier: "local", image: `registry.example/echo@sha256:${"2".repeat(64)}`, port: 8080, env: {}, volume: false, limits: { memoryMb: 128, cpus: 0.25, pids: 64 } },
       { module: "svc", service: "echo", tier: "local", image: `registry.example/echo@sha256:${"1".repeat(64)}`, port: 8080, env: { GREETING: "hi", MODE: "plain" }, volume: true, limits: { memoryMb: 256, cpus: 0.5, pids: 512 } },
@@ -1209,7 +1222,7 @@ describe("module services", () => {
     expect(seen[0]?.body).toContain('name="audio_file"; filename="voice.ogg"');
     // Whisper is voice's own: another module naming it is refused, and voice (official) is placed as a foreign runtime.
     expect(await call(x, "peer", { service: "whisper", path: "/asr" })).toMatchObject({ why: expect.stringContaining("service whisper is not declared by module peer") });
-    expect(await x.tx((w) => moduleServices(w.tx, x.ws, ["voice"], async () => undefined))).toEqual([]);
+    expect(await x.tx((w) => moduleServices(w.tx, x.ws, ["voice"], async () => undefined, async () => undefined))).toEqual([]);
   }, 60_000);
 
   // A stand-in for phase 7's updater that renders each body as the host would: the runtime from `placement`.

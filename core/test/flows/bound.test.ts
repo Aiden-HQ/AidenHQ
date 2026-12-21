@@ -171,7 +171,7 @@ test("a worker's result is released only in its declared shape, under a stable r
   try {
     // The run reads the answer beside the `rel:` ref a gated reply cites as its evidence.
     const first = await read({ day: "monday" }, "e-1");
-    expect(first).toEqual({ kind: "ok", result: { result: { input: { day: "monday" } }, evidence: expect.stringMatching(/^rel:[0-9a-f]{64}$/) } });
+    expect(first).toEqual({ kind: "ok", result: { result: { input: { day: "monday" } }, evidence: expect.stringMatching(/^rel:[0-9a-f]{64}$/) }, account: "default" });
     expect(await read({ day: "monday" }, "e-1")).toEqual(first);
     const rows = await s.q("select id, capability, version, resource, tier, recipients from core.request_releases where policy_id = $1", [p.id]);
     expect(rows).toEqual([{ id: expect.stringMatching(/^[0-9a-f]{64}$/), capability: "svc.slots", version: 1, resource: "svc.slots", tier: "anyone", recipients: null }]);

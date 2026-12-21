@@ -29,6 +29,10 @@ Read this before changing an agent, skill, routine or memory.
   - A schedule the owner switches on starts `status: paused`. A routine whose work needs a connection declares
     `needs: [<connection>]` (`name?` when the connection is optional): its schedules wait until that connection is ready (docs/design/featureful-start.md). On/off is the routine's live Resume/Pause, and the time is the `overrides.routines.<key>.schedules` field.
   - User-written instructions reach the run through `${settings.<key>}` in the routine's `description`.
+  - `catch_up` says what a pass does with several slots due at once (a kernel down across them): `each` (default) files one run
+    per slot, for work specific to its period (accounting); `latest` files only the newest (a digest); `none` files a slot only when
+    it is on time (a reminder). The description may use `{{date}}` (the slot's day in the schedule's zone), `{{timestamp}}`
+    (when the run was filed) and `{{slot}}` (the slot's time).
   - A service runs its own scheduler only for many dynamic slots that one fixed routine can't express: server-manager's
     per-machine windows, design's always-on passes per app.
 - **One output path per run type.** A run's words go to one place, and code routes them:
@@ -55,7 +59,7 @@ Read this before changing an agent, skill, routine or memory.
   detail goes in a reference file it links.
 - **Designing an agent:** the agent-builder's `agent-design` skill.
 - **Memory** is the kernel's: rows in Postgres (`core/src/memory`), one set per agent; the repo and the instance hold
-  no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
+  no memory files. An agent uses `memory_note` (with `replaces` to correct a fact), `memory_forget` and `memory_read`.
 - **Self-change.** `self_change` writes only the caller's own rules (`{ kind: "rules" }`: a module agent's instance rules,
   or a hand-made agent's handbook) as a plain settings revision with Undo (`core/src/settings/executor.ts`). A module agent's
   rules seed `core.agents.rules` from the instance repository's `agents/<key>.md` (or, for a local pin, its own

@@ -11,6 +11,28 @@ export { numberProblem } from "./setting-checks.ts";
 // `parseManifest` adds the tier powers after the schema parse. This package imports nothing from core/src.
 
 export type Tier = "official" | "local" | "third-party";
+
+/**
+ * What each tier may do, in one place: every capability decision reads this table, never `tier === …`. A local or
+ * third-party module has every official power the owner grants it, except owner identity (`mayAttest`, `ownerNotices`)
+ * and third-party isolation (`ownWorker`, `buildInSandbox`, `plannedCredentialedCalls`).
+ */
+export const TIER: Record<Tier, {
+  // Its code runs in a worker of its own, never beside another module's.
+  ownWorker: boolean;
+  // Its bundle is built inside the sandbox (no network, its source read-only), and runs only where untrusted code may.
+  buildInSandbox: boolean;
+  // A credentialed token call or read POST is planned and sent by the kernel, never on the module's own word that it reads.
+  plannedCredentialedCalls: boolean;
+  // Its words may reach the owner as a kernel notice (a connection's need, an incident's severity, an owner filing).
+  ownerNotices: boolean;
+  // It may speak with the owner's authority: a connection's `attests`, `identity`, `channel`, `returns: trusted`, `owner_words`.
+  mayAttest: boolean;
+}> = {
+  official: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: true },
+  local: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: false },
+  "third-party": { ownWorker: true, buildInSandbox: true, plannedCredentialedCalls: true, ownerNotices: false, mayAttest: false },
+};
 export type Access = "read" | "write" | "destructive";
 
 export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
@@ -24,7 +46,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.10.0";
+export const MODULE_API = "3.13.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -106,8 +128,8 @@ const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hos
 
 // A kernel-side check of a pasted secret with its vendor, before it is stored: the kernel POSTs `form` (`${value}` stands for the
 // pasted value) to `url`, a host this module's `http.hosts` covers, and refuses the save when the JSON answer's `field` is `equals`.
-// Any other answer, and a network failure, lets the value save. The value never reaches the module's worker. Official
-// modules only (PRODUCT_ONLY): the request is the kernel's own, outside the module network policy.
+// Any other answer, and a network failure, lets the value save. The value never reaches the module's worker. Not a
+// sandboxed (third-party) module's: the request is the kernel's own, outside the module network policy.
 const SecretProbe = z.strictObject({
   url: z.string().regex(/^https:\/\//, "an https address"),
   form: z.record(z.string(), z.string()),
@@ -268,7 +290,7 @@ const Send = z
     // `serial`: writes of this connection naming the same group are checked again and sent one at a time, so two rechecks never
     // both pass on a state the other is about to change (two people booking the same free time). Needs `recheck`.
     serial: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/).optional(),
-    // Who can see what the write makes: `workspace` is honoured from official modules only (parseManifest reads it as `external` elsewhere); a write with none is `external`.
+    // Who can see what the write makes, for every tier alike; a write with none is `external`.
     visibility: z.enum(["workspace", "external"]).optional(),
     // An optional scope group the account must have granted at Connect for this write to be sent: the executor refuses
     // before the first request when its grant lacks any scope in the group. `detail` says what works without it.
@@ -305,17 +327,17 @@ const Tools = z.strictObject({
   // vendor can't answer, such as Slack's filters-only reaction search) or let it through to the vendor.
   answer: z.array(ToolName).optional(),
   review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
-  // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
-  // `sends.<tool>.recheck: true`): a module that lists one under its own `calls.tools` may make it with no agent and no review.
+  // Destructive tools gated in code by their own deterministic check, made again right before sending
+  // (`sends.<tool>.recheck: true`): a module that lists one under its own `calls.tools` may make it with no agent and no review.
   gated: z.array(ToolName).optional(),
   // Action values only the owner may set through a write or destructive tool (github's `agent-build` label), named as
   // the `need` an owner call carries. The module still refuses those values to agents; owner routing reads this
-  // declaration so the owner is asked instead of the agents that hold the tool (product-only).
+  // declaration so the owner is asked instead of the agents that hold the tool.
   owner_actions: z.record(ToolName, z.array(text).min(1)).optional(),
   // Tools an agent holding the key tool also holds (the tool is useless without them, such as the read of a result the key tool may
   // leave running): the grant seed adds them beside it, so an existing grant of the key tool needs no edit.
   companions: z.record(ToolName, z.array(ToolName).min(1)).optional(),
-  // Read tools that fetch arbitrary addresses (an app's web_view): they count with web.search and web.fetch (product-only).
+  // Read tools that fetch arbitrary addresses (an app's web_view): they count with web.search and web.fetch.
   egress: z.array(ToolName).optional(),
 }).transform((t) => ({ ...t, read: [...t.read, ...(t.named ?? []).filter((n) => !t.read.includes(n))] }));
 
@@ -345,7 +367,7 @@ const Connection = z
     optional: z.literal(true).optional(),
     transport: Transport,
     // `compute`: a worker connection whose read tools only compute on what they are given, on this server, and keep
-    // nothing (Voice notes' transcribe). Another official or local module's source may then call them, as itself, from
+    // nothing (Voice notes' transcribe). Another module's source may then call them, as itself, from
     // its `calls.tools`, with no agent grant.
     compute: z.literal(true).optional(),
     accounts: z.enum(["one", "many"]).default("one"),
@@ -386,9 +408,9 @@ const Connection = z
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
     // With `attests`: a read tool (`tool`, or `connection.tool` of another connection of this module) that answers
-    // `{ member, guest, org, email }` for a vendor user id (product-only).
+    // `{ member, guest, org, email }` for a vendor user id (OWNER_IDENTITY_ONLY).
     identity: text.optional(),
-    // Per tool, what an outside asker's agent may be offered (official and local modules).
+    // Per tool, what an outside asker's agent may be offered.
     outside: z.record(z.string(), OutsideCapability).optional(),
     // `typing`: the tool that shows the owner an answer is being written (no input), sent when a chat run starts on the
     // owner's word from this connection. `unpaired`: the tool that tells a chat that isn't the owner's this channel is
@@ -530,6 +552,9 @@ export const SettingDecl = z.strictObject({
   repos: z.string().regex(/^(\/[^/]*)*$/, "a JSON pointer such as /repos").optional(),
   // The module whose being loaded the listing also needs (the Maintainer's list sits in the github module's settings).
   repos_while: z.string().min(1).optional(),
+  // Where this setting lists the repositories a feed should cover (`owner/name`, at this JSON pointer, `""` for the whole value): a
+  // module named in `read_by` reads them through `settings.feed_repos`. Unlike `repos`, it gives no fleet reach.
+  feed_repos: z.string().regex(/^(\/[^/]*)*$/, "a JSON pointer such as /repos").optional(),
   when: z.record(z.string(), SettingScalar).optional(),
 });
 export type SettingDecl = z.infer<typeof SettingDecl>;
@@ -737,7 +762,7 @@ const Agent = z.strictObject({
   reports_to: name.optional(),
   skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*\??$/, "a skill id is <module>.<skill>, or <module>.<skill>? to hold it only while that skill is loaded")).optional(),
   connections: Grants.optional(),
-  max_parallel: z.number().int().min(1).max(10).optional(),
+  max_parallel: z.number().int().min(1).max(2_147_483_647).optional(),
   // What the agent does for people outside its team, by offer name.
   offers: z.record(name, Offer).optional(),
   // Every agent may search and read the web (web.search, web.fetch) unless this says `disabled`: an agent that reads
@@ -814,6 +839,9 @@ export const Routine = z.strictObject({
   // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
   // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
   concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(),
+  // What a pass does with several slots due at once (a kernel down across them): `each` (default) files one run per slot, each rendering its own
+  // date, for work specific to its period; `latest` files only the newest (a digest); `none` files a slot only when it is on time (a reminder).
+  catch_up: z.enum(["latest", "each", "none"]).optional(),
   // A slot files a run only while its pre-check finds something to do (`OnlyIf`); otherwise the slot passes with one
   // `schedule.skipped` event saying so, so a routine that has nothing to do costs no model run.
   only_if: OnlyIf.optional(),
@@ -856,7 +884,7 @@ const Entry = z.looseObject({ id: name });
 // A module's own foreign-runtime container (decisions.md, 2026-12-06), open to every tier. It never holds a credential:
 // its environment is literals or the module's own settings, its image is pinned by digest, and it states its limits. The
 // kernel places it (official modules through the release's foreign runtimes, others through module_services).
-// Core settings a service may read besides its module's own (the kernel fills them for official modules only).
+// Core settings a service may read besides its module's own (the kernel fills them for every tier).
 export const SERVICE_OWNER_SETTINGS: readonly string[] = ["owner_name", "owner_email"];
 /** `${settings.door_url}` in a service's environment: where the module door serves a `share` service, filled by the updater from the install's exposure (never a setting). */
 const SERVICE_DOOR_SETTING = "door_url";
@@ -885,7 +913,7 @@ export const Service = z.strictObject({
   when: z.record(z.string(), z.string()).optional(),
   volume: z.boolean().optional(),
   // The service is the module's own web app: AidenHQ admins open it at the module door (the gate's door host for the install's exposure).
-  // Only an official module's declaration takes effect; the kernel serves one door per install.
+  // Official modules only (OWNER_IDENTITY_ONLY): the door serves at the Board's origin; the kernel serves one door per install.
   share: z.literal(true).optional(),
   limits: z.strictObject(
     {
@@ -1035,7 +1063,7 @@ export const Journeys = z.record(
     author_kind: z.string().optional(),
   }),
 );
-// What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
+// What a module answers for the kernel: `publish_facts` is the op `codehost:facts`, who owns a branch's open
 // PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
 // code host's merge rule reads; `security_prs` is the op `maintained:security_prs`; `fleet_ops` makes the module's one agent
 // the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts); `ci_runners` is the op
@@ -1045,7 +1073,7 @@ export const Journeys = z.record(
 // links to (a pull request's merge or close, the account's own reviews), asked with the module's first connection's credential.
 const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops", "ci_runners", "pr_origin", "linked_state"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
-// agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
+// agent granted `holder_tool` publishes only where the install's security fix PRs may go.
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
 
 // How a check's spec field is written: a commit, a repo, a policy hash, a folder in the
@@ -1058,8 +1086,8 @@ export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
 // `recipe` is the module's folder laid read-only at /aidenhq-judge, `argv` the command, `spec` the typed inputs the box reads at
 // $AIDENHQ_SPEC (every field always given, beside the run's own `repo` and `head`). `model`: a model credential for this check alone, billed to its own envelope;
 // `result`: the recipe writes one JSON object to $AIDENHQ_RESULT, whose sha256 the receipt binds; `cwd_from`: the `dir` field
-// naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `cache` (product-only):
-// the box mounts the shared check cache at /aidenhq-cache; `keep`: one file the recipe leaves at /aidenhq-out/keep, served once
+// naming the folder it runs in; `images`: the box also reads an SBOM of every running image; `cache`:
+// the box mounts its module's own check cache at /aidenhq-cache; `keep`: one file the recipe leaves at /aidenhq-out/keep, served once
 // the run finished to its own module only (`checks.kept`).
 export const CheckRecipe = z.strictObject({
   recipe: z.string().regex(/^[\w.-]+(\/[\w.-]+)*$/, "a folder inside the module").refine((d) => !d.split("/").includes(".."), "a folder inside the module"),
@@ -1101,6 +1129,9 @@ export const Manifest = z.strictObject({
   setup_flows: z.array(SetupFlow).optional(),
   http: z.strictObject({ hosts: z.array(Host), read_posts: z.array(z.strictObject({ host: Host, path: text, graphql: z.array(text).optional() })).optional() }).optional(),
   events: z.strictObject({ kinds: z.array(text) }).optional(),
+  // The streams this module needs ingested while it is loaded and enabled, as `<connection>.<stream>` (a source's table name, or a
+  // scope's name before its `:`), even with bulk ingest off. Counts only where the module's agents or subscriptions can read the connection.
+  feeds: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[A-Za-z_][A-Za-z0-9_]*$/, "a connection and a stream, such as github.feed")).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
   worker: z.strictObject({ entry: text }).optional(),
@@ -1112,8 +1143,8 @@ export const Manifest = z.strictObject({
   worklist: z.array(Worklist).max(10).optional(),
   retention: z.array(Retention).max(10).optional(),
   // Task labels whose open tasks this module may end by a filing key it did not file (`close_keyed`), and attach an owner
-  // filing to (an adoption): the module that owns those tasks' lifecycle (Open Loops: `waiting-on`). Honoured for official
-  // and local modules only.
+  // filing to (an adoption): the module that owns those tasks' lifecycle (Open Loops: `waiting-on`). Closing by key is open to
+  // every tier; an adoption is an owner filing, so only a module whose words may reach the owner (TIER.ownerNotices) makes one.
   closes_labelled: z.array(z.string().trim().min(1).max(60)).max(10).optional(),
   prompts: z.array(Prompt).optional(),
   default_grants: z.array(DefaultGrant).optional(),
@@ -1124,10 +1155,10 @@ export const Manifest = z.strictObject({
   contributes: z.record(ContributionKey, z.array(Entry)).optional(),
   recipe: Recipe.optional(),
   sources: z.record(z.string(), SourceEntry).optional(),
-  // Host powers only an official module holds: `hub`, the module library's (export an instance module's tree for sharing, read
+  // Host powers: `hub`, the module library's (export an instance module's tree for sharing, read
   // marketplace advisories); `apps_host`, the apps platform's (run the declared apps on the launcher: start, stop, status, logs,
   // images); `owner_words`, reading the owner's own comment a tool carries (`owner.words`: a tool that files something in the
-  // owner's words); `local_repos`, the local code host's (create repos of org `local`, open and merge their change requests).
+  // owner's words, official modules only: OWNER_IDENTITY_ONLY); `local_repos`, the local code host's (create repos of org `local`, open and merge their change requests).
   powers: z.array(z.enum(["hub", "apps_host", "owner_words", "local_repos"])).min(1).optional(),
   // The folder at the module's root a new app's repository is seeded from: the apps platform's (`apps_host`) first, then the
   // other modules' by name (the ci template).
@@ -1248,7 +1279,7 @@ export const Manifest = z.strictObject({
   for (const [svc, def] of Object.entries(m.services ?? {})) {
     for (const [k, v] of Object.entries(def.env ?? {})) {
       for (const [, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) {
-        // The owner's name and email are the core's: an official module's service gets them, any other module's an empty value.
+        // The owner's name and email are the core's, filled for every tier's service; the door address is the updater's.
         if (SERVICE_OWNER_SETTINGS.includes(key) || key === SERVICE_DOOR_SETTING) continue;
         if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "env", k], `\${settings.${key}} names no setting of this module: declare it under settings, or write the value`);
       }
@@ -1345,86 +1376,49 @@ export function withLegacyLocalHeader(raw: unknown): unknown {
 
 const connections = (m: Manifest) => Object.entries(m.connections ?? {});
 const onConnection = (field: string, holds: (c: Connection) => boolean) => (m: Manifest) => connections(m).flatMap(([c, def]) => (holds(def) ? [`connections.${c}.${field}`] : []));
-const declared = (key: "provides" | "publish_scope" | "adapter_env" | "app_seed" | "secret_probes") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
-const reaching = (k: "prompts" | "default_grants") => (m: Manifest) => {
-  const entries: { id?: string | undefined; when?: { fields?: Record<string, unknown> | undefined } | undefined }[] = m[k] ?? [];
-  return entries.flatMap((e, i) => (e.when?.fields?.module === m.name ? [] : [`${k}.${e.id ?? i}: reaches other modules' agents`]));
-};
+const declared = (key: "adapter_env" | "secret_probes") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
 
-/** The manifest keys only an official module may declare. */
-export const PRODUCT_ONLY = [
-  "connections.<name>.tools.review: none | owner",
-  "connections.<name>.tools.gated",
-  "connections.<name>.tools.owner_actions",
+/**
+ * The manifest keys that speak with the owner's authority or reach the owner as the owner's own: only an official module
+ * declares them (`TIER.mayAttest`). The module door is here too: it serves at the Board's origin, where a page acts as the owner.
+ */
+export const OWNER_IDENTITY_ONLY = [
   "connections.<name>.returns: trusted",
   "connections.<name>.channel",
   "connections.<name>.attests: true",
-  "connections.<name>.app",
   "connections.<name>.identity",
-  "connections.<name>.tools.egress",
-  "provides",
-  "publish_scope",
-  "powers",
-  "secret_probes",
-  "app_seed",
-  "adapter_env",
-  "checks.<name>.images: true",
-  "checks.<name>.cache: true",
-  "prompts that reach other modules' agents",
-  "default_grants that reach other modules' agents",
+  "powers: owner_words",
+  "services.<name>.share",
+  "services.<name>.env: settings.door_url",
 ] as const;
-// Where a manifest uses each of them; open when `when.fields.module` is the module's own name.
-const productOnlyUses: Record<(typeof PRODUCT_ONLY)[number], (m: Manifest) => string[]> = {
-  "connections.<name>.tools.review: none | owner": (m) => connections(m).flatMap(([c, def]) => Object.entries(def.tools.review ?? {}).flatMap(([t, v]) => (v === "none" || v === "owner" ? [`connections.${c}.tools.review.${t}: ${v}`] : []))),
-  "connections.<name>.tools.gated": onConnection("tools.gated", (c) => Boolean(c.tools.gated?.length)),
-  "connections.<name>.tools.owner_actions": onConnection("tools.owner_actions", (c) => c.tools.owner_actions !== undefined),
+const ownerIdentityUses: Record<(typeof OWNER_IDENTITY_ONLY)[number], (m: Manifest) => string[]> = {
   "connections.<name>.returns: trusted": onConnection("returns: trusted", (c) => c.returns === "trusted"),
   "connections.<name>.channel": onConnection("channel", (c) => c.channel !== undefined),
   "connections.<name>.attests: true": onConnection("attests: true", (c) => c.attests === true),
-  "connections.<name>.app": onConnection("app", (c) => c.app !== undefined),
   "connections.<name>.identity": onConnection("identity", (c) => c.identity !== undefined),
-  "connections.<name>.tools.egress": onConnection("tools.egress", (c) => Boolean(c.tools.egress?.length)),
-  provides: declared("provides"),
-  publish_scope: declared("publish_scope"),
-  powers: (m) => (m.powers ?? []).map((p) => `powers: ${p}`),
-  secret_probes: declared("secret_probes"),
-  app_seed: declared("app_seed"),
-  adapter_env: declared("adapter_env"),
-  "checks.<name>.images: true": (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.images ? [`checks.${id}.images: true`] : [])),
-  "checks.<name>.cache: true": (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.cache ? [`checks.${id}.cache: true`] : [])),
-  "prompts that reach other modules' agents": reaching("prompts"),
-  "default_grants that reach other modules' agents": reaching("default_grants"),
+  "powers: owner_words": (m) => (m.powers?.includes("owner_words") ? ["powers: owner_words"] : []),
+  "services.<name>.share": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.share ? [`services.${svc}.share`] : [])),
+  "services.<name>.env: settings.door_url": (m) =>
+    Object.entries(m.services ?? {}).flatMap(([svc, def]) => Object.entries(def.env ?? {}).flatMap(([k, v]) => (v.includes(`\${settings.${SERVICE_DOOR_SETTING}}`) ? [`services.${svc}.env.${k}`] : []))),
 };
 
+/** The manifest keys a sandboxed module (`TIER.buildInSandbox`: third-party) may not declare: each would run its code or a request outside the sandbox. */
+const ISOLATION_ONLY: Record<string, (m: Manifest) => string[]> = {
+  adapter_env: declared("adapter_env"),
+  secret_probes: declared("secret_probes"),
+  "connections.<name>.transport.kind: adapter": onConnection("transport.kind: adapter", (c) => c.transport.kind === "adapter"),
+  "apps.<name>.caps": (m) => (m.apps ?? []).flatMap((a) => (a.caps !== undefined ? [`apps.${a.name}.caps`] : [])),
+  "apps.<name>.isolation": (m) => (m.apps ?? []).flatMap((a) => (a.isolation !== undefined ? [`apps.${a.name}.isolation`] : [])),
+};
+
+/** A tier's own refusals, read from its TIER flags (never from the tier's name): owner identity, then isolation. */
 function tierErrors(m: Manifest, tier: Tier): string[] {
   const errors: string[] = [];
-  if (tier !== "official") {
-    for (const use of Object.values(productOnlyUses).flatMap((uses) => uses(m))) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
+  if (!TIER[tier].mayAttest) {
+    for (const use of Object.values(ownerIdentityUses).flatMap((uses) => uses(m))) errors.push(`${use} speaks as the owner (OWNER_IDENTITY_ONLY): only an official module may declare it, so remove it`);
   }
-  // The connection's state is the release's own to read, and the module door and the owner's name and email are the core's to
-  // give: only an official module's services get them.
-  if (tier !== "official") {
-    for (const [svc, def] of Object.entries(m.services ?? {})) {
-      for (const key of Object.keys(def.when ?? {})) if (CONNECTED_KEY.test(key) && !Object.hasOwn(m.settings ?? {}, key)) errors.push(`services.${svc}.when.${key}: a condition on a connection is open to official modules only: use one of this module's own settings`);
-      if (def.share) errors.push(`services.${svc}.share: the module door serves an official module's own web app only, so remove it`);
-      for (const [k, v] of Object.entries(def.env ?? {})) {
-        for (const [, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) if (SERVICE_OWNER_SETTINGS.includes(key) || key === SERVICE_DOOR_SETTING) errors.push(`services.${svc}.env.${k}: \${settings.${key}} is the core's, given to official modules' services only: declare a setting of this module, or write the value`);
-      }
-    }
-  }
-  if (tier === "third-party") {
-    // Closing another module's tasks by key is the owner's own code's to do: official and local modules.
-    if (m.closes_labelled !== undefined) errors.push("closes_labelled is not open to third-party modules: only official and local modules end tasks they did not file");
-    if (m.agent_skills !== undefined) errors.push("agent_skills is not open to third-party modules: a skill steers an agent, so only the owner's own and official modules add them to other agents");
-    for (const a of m.apps ?? []) {
-      for (const k of ["caps", "isolation"] as const) if (a[k] !== undefined) errors.push(`apps.${a.name}.${k} is not open to third-party modules: their code runs in the sandboxed tier, so remove it`);
-      // An app acts as its owner: a third-party app may act only as its own module's agent, never borrow another's grants.
-      if (!m.agents || !Object.hasOwn(m.agents, a.owner)) errors.push(`apps.${a.name}.owner: a third-party app's owner is one of its own module's agents, and ${a.owner} is not: declare it under agents`);
-    }
-    for (const [c, def] of Object.entries(m.connections ?? {})) {
-      if (def.outside !== undefined) errors.push(`connections.${c}.outside is not open to third-party modules: it offers a connection's tools to people outside the team, so only official and local modules declare it`);
-      if (def.transport.kind === "adapter") errors.push(`connections.${c}.transport.kind: adapter is not open to third-party modules: use an mcp, http or worker transport`);
-    }
+  if (TIER[tier].buildInSandbox) {
+    for (const use of Object.values(ISOLATION_ONLY).flatMap((uses) => uses(m))) errors.push(`${use} runs outside the sandbox, so a third-party module may not declare it: remove it`);
   }
   return errors;
 }
@@ -1443,15 +1437,6 @@ function issueMessages(issue: z.core.$ZodIssue): string[] {
 
 export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; errors: string[] };
 
-// Only an official module's `visibility: workspace` is honoured: another module's reads as `external`.
-function withExternalVisibility(m: Manifest): Manifest {
-  if (!m.connections) return m;
-  const connections = Object.fromEntries(
-    Object.entries(m.connections).map(([cn, c]) => [cn, { ...c, sends: Object.fromEntries(Object.entries(c.sends).map(([t, send]) => [t, send.visibility === "workspace" ? { ...send, visibility: "external" as const } : send])) }]),
-  );
-  return { ...m, connections };
-}
-
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   // Read before the strict parse: a module written for another module API is told so, not that its newer keys are unknown.
   const core = isMap(raw) ? raw.core : undefined;
@@ -1467,7 +1452,7 @@ export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   const manifest = parsed.data;
   const errors = tierErrors(manifest, tier);
   if (errors.length) return { ok: false, errors };
-  return { ok: true, manifest: tier === "official" ? manifest : withExternalVisibility(manifest) };
+  return { ok: true, manifest };
 }
 
 export function toolsOf(c: Connection): { tool: string; access: Access; signs: string | null; review: "ai" | "owner" | "none" | string; named: boolean }[] {

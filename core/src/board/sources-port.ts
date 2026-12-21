@@ -9,8 +9,9 @@ const whyHit = (r: WhyNot): WhyHit => ({
   at: r.at.toISOString(),
   scope: r.subject_kind === "source" ? r.subject : null,
   subscription: r.subject_kind === "subscription" ? r.subject.replace(/^subscription:/, "") : null,
-  // Replay re-delivers one poisoned event; every other record is not replayable (a subscription behind retention is resynced).
-  position: r.outcome === "poison" && r.position !== null ? r.position.toString() : null,
+  // Replay re-delivers one poisoned event, or drains the connection a withheld event holds; every other record is not replayable
+  // (a subscription behind retention is resynced).
+  position: (r.outcome === "poison" || r.outcome === "withheld") && r.position !== null ? r.position.toString() : null,
   detail: r.why,
   // A replay's own receipt is a settled record, never an action.
   resolved: r.resolved_at !== null || r.outcome === "replayed",

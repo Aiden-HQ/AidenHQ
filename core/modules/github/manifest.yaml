@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.8.0
+core: ^3.13.0
 name: github
 title: GitHub
 description: "One GitHub sign-in (a code typed at github.com). Agents read and work in GitHub as you, labelled as AidenHQ: issues, pull requests, reviews, checks and code."
@@ -873,9 +873,11 @@ settings:
     default: { repos: [] }
     repos: /repos
     repos_while: maintainer
-    # The Maintainer's event handlers read it themselves (a delivery makes no tool call).
+    # The Maintainer's event handlers read it themselves (a delivery makes no tool call), and the change feed covers its repos.
     read_by:
       - maintainer
+      - github
+    feed_repos: /repos
     writers:
       - owner
   # Where github_product_issue files the fleet's product bugs (owner/repo); unset, nothing is filed.
@@ -883,9 +885,11 @@ settings:
     title: Product repo for bug reports
     pattern: ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$
     repo: true
-    # The security scan inventories it where this install may fix it.
+    # The security scan inventories it where this install may fix it; the change feed covers it.
     read_by:
       - security
+      - github
+    feed_repos: ""
     writers:
       - owner
   # Words that name the owner (hosts, org and account names) the public-text scrub refuses, beside owner_name and owner_email.

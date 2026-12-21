@@ -15,12 +15,12 @@ agents:
       - apps-platform.design-system
       - engineering.aidenhq-product
       - engineering.build-app
-      - engineering.dependabot
+      - ship.dependabot
       - engineering.fleet-change
       - engineering.publish
-      - engineering.supply-chain
-      - engineering.engineering-standards
-      - engineering.write-code
+      - tasks.supply-chain
+      - tasks.engineering-standards
+      - tasks.write-code
       - ship.ship
     connections:
       apps?:

@@ -49,15 +49,15 @@ stopped; while the review is open, answer anything else in its place and keep wa
 review, lock it: read the document as it is now (with their live edits), answer the threads still open, publish a last
 version noted "Locked design" (when Primer makes none because nothing changed, the latest version is the locked one), and
 name the locked version in your **building** reply. For a teammate, the locked doc's name is its `name:`; when the doc names
-none, ask "What should we call them?" in a form before building. Build from exactly that version's content: `module.yaml` and
+none, ask "What should we call them?" in a form before building. Build from exactly that version's content: `manifest.yaml` and
 `AGENTS.md` follow the locked doc. After the lock, a new comment gets one reply in its thread, "The design is locked and
 building; say so in chat to reopen it.", and a Revisions task for that doc is then finished.
 
 ### 3. Build (building)
 
-- `task_create` for the Engineer (`assignee: { agent: engineer }`): title "New agent: <name>", the full design (both files' exact content;
+- `task_create` for the code agent (the `code_agent` that `fleet_catalog` names; `assignee: { agent: <that key> }`): title "New agent: <name>", the full design (both files' exact content;
   from a Primer review, also the locked version number and the doc's link), and the done condition "the commit adds
-  `modules/<key>/module.yaml` and `modules/<key>/agents/<key>/AGENTS.md` with exactly this content, and nothing else". Use
+  `modules/<key>/manifest.yaml` and `modules/<key>/agents/<key>/AGENTS.md` with exactly this content, and nothing else". Use
   `markers: ["new-agent-<key>"]`.
 - A change to an existing agent is the same task, titled "Change agent: <name>": the agent's key (the Engineer finds its
   module under `modules/` in the instance repo), the exact edits, and the done condition "the commit changes only these

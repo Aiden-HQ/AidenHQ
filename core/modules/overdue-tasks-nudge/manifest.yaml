@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.12.0
 name: overdue-tasks-nudge
 title: Overdue task nudge
 description: Every weekday at 11:00, your board tasks that are past a date they carry, so nothing quietly slips.
@@ -26,6 +26,7 @@ routines:
   overdue-tasks-nudge:
     title: Overdue tasks nudge
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 11 * * 1-5"
     description: |

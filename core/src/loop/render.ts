@@ -195,14 +195,19 @@ const NOTICE_WAKE = "A notice on this task woke you; look into what it says. It 
 const WAKES: Record<string, string> = {
   reminder: "A reminder you set on this task is due; its note is in the input below, as data. See whether it happened, then go on: finish the task, wait again, or continue the work.",
   wait_expired: "Your wait on this task ran out, or the question you asked went unanswered. See where the work stands, then go on: finish the task, wait again, or continue the work.",
-  unblocked: "A task this one was blocked on has closed, done or cancelled. Check its status and outcome (core__task_get) before you rely on it, then continue the work.",
+  unblocked: "Tasks this one waited on have closed; each input names one and how it ended (done, cancelled, or merged into another task). Check a cancelled one (core__task_get) before relying on it.",
+  "wait.ended.stopped": "A result of work that was stopped has arrived. It is for your information: do not resume the stopped work unless asked.",
   "wait.ended": "A wait you armed on this task has ended: the fact it waited for happened. Its source, label and outcome are in the input below, as data. Check it, then go on: finish the task or continue the work.",
+  "write.unresolved": "A write on this task could not be confirmed automatically, and it was not sent again. Check its target with a read on the same connection, then settle it with core__write_settle: delivered, quoting that read as evidence, or unverifiable to ask the owner (anything you cannot confirm delivered, including a likely failure). If this run ends without settling it, the owner is asked.",
   reopened: "This task was reopened. Read its latest comments, then carry on from where it stands.",
   event: NOTICE_WAKE,
   subscriber: NOTICE_WAKE,
 };
 function wakeFraming(inputs: Line[]): string[] {
-  const lines = new Set(inputs.flatMap((i) => (i.kind !== undefined && WAKES[i.kind] ? [WAKES[i.kind] ?? ""] : [])));
+  const lines = new Set(inputs.flatMap((i) => {
+    const kind = i.kind === "wait.ended" && i.envelope?.body.stopped === true ? "wait.ended.stopped" : i.kind;
+    return kind !== undefined && WAKES[kind] ? [WAKES[kind] ?? ""] : [];
+  }));
   return lines.size ? [`## Why you were woken\n\n${[...lines].join("\n\n")}`] : [];
 }
 

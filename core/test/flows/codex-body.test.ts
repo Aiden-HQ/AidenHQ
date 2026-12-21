@@ -623,15 +623,15 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   // The same boundary holds an Engineer: a recipe scoped to code.publish offers the publish tool, but no bundle or read token.
   const scopedEngineer = await l.tx((t) => createTask(t, { title: "Fix local/demo", assignee: { agent: eng }, by: l.owner, authority: "owner", tools: ["code.publish"] }));
   expect((await box(l, scopedEngineer, 1)).spec.repos).toEqual([]);
-  // A third-party module's agent gets no repo either, as its runs get no GitHub token.
+  // A third-party module's agent gets the repos its task names, as any agent does: the owner's grants decide.
   const thirdParty = await l.agent("third", false, "strange");
   await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'strange', 'third-party', 'd', 'loaded')", [l.ws]);
   const thirdTask = await l.task(thirdParty, { title: "Read local/demo" });
-  expect((await box(l, thirdTask, 1)).spec.repos).toEqual([]);
-  // Nor does a third-party module's Engineer, though it holds the publish tool.
+  expect((await box(l, thirdTask, 1)).spec.repos).toEqual(["local/demo"]);
+  // And a third-party module's Engineer gets named repos like an official one's.
   await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, thirdParty]);
-  const thirdEngineer = await l.tx((t) => createTask(t, { title: "Fix local/demo", assignee: { agent: thirdParty }, by: l.owner, authority: "owner", tools: ["code.publish"] }));
-  expect((await box(l, thirdEngineer, 1)).spec.repos).toEqual([]);
+  const thirdEngineer = await l.task(thirdParty, { title: "Fix local/demo" });
+  expect((await box(l, thirdEngineer, 1)).spec.repos).toEqual(["local/demo"]);
 }, 30_000);
 
 test("any agent's run that only wrote a message, with no tool call, goes back once, then fails saying so", async () => {

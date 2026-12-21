@@ -265,7 +265,8 @@ test("a finished child's check posts nothing", async () => {
 
 test("unknown delivery never parks chat and makes no confirm task", async () => {
   let vendor = 0;
-  const executor: Executor = { execute: async () => (vendor++, { outcome: "unknown", why: "the connection dropped after the claim" }) };
+  // The module can prove the write later, so its checks go on and no agent is asked to settle it yet.
+  const executor: Executor = { execute: async () => (vendor++, { outcome: "unknown", why: "the connection dropped after the claim" }), status: async () => "unknown" };
   w = await loopWorld({ executor });
   const { agent, chat } = await chatAgent(w);
   await w.tool(agent, "slack", "post", { access: "write" });

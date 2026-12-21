@@ -11,6 +11,7 @@ import type { Executor } from "../../src/writes/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
+import { NEVER_RUNS } from "../../src/schedule/index.ts";
 
 // What an agent's run is told and offered, read from the box it launches (the handbook it carries, its turn prompt, the tools its MCP serves):
 // the context is rendered once per work item, stored, and every run of the item is launched from that record.
@@ -152,6 +153,47 @@ test("module prompts and skills reach the agent from any tier", async () => {
   }
 }, 30_000);
 
+test("only the prompts selected for an agent rank its tools and reach its stored context", async () => {
+  await start();
+  // A prompt for agents holding gh.flag names the last of 81 granted tools, all tied at zero calls.
+  await w.q("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, 'kit', 'flag', $2, 'r1', $3, false)", [w.ws, "KIT FLAG RULES: look it up with `t80`.", { when: { tools: ["gh.flag"] } }]);
+  const many = async (key: string, flag: boolean) => {
+    const agent = await worker(key);
+    for (const name of [...Array.from({ length: 81 }, (_, i) => `t${String(i).padStart(2, "0")}`), ...(flag ? ["flag"] : [])]) {
+      if (key === "plain") await tool("gh", name);
+      await grant(agent, "gh", name);
+    }
+    return agent;
+  };
+  const stored = async (agent: AgentId) => {
+    runs(agent, 1);
+    const task = await w.task(agent);
+    await w.settled(task);
+    const [r] = await w.q(
+      `select p.instructions, p.tools from core.context_prefixes p join core.contexts c on c.workspace_id = p.workspace_id and c.prefix_rev = p.rev
+       join core.work_items wi on wi.workspace_id = c.workspace_id and wi.id = c.work_item where wi.task_id = $1`,
+      [task],
+    );
+    const tools = (Array.isArray(r?.tools) ? r.tools : []) as { connection: string; tool: string; tail?: boolean }[];
+    return { instructions: String(r?.instructions), tailed: (t: string) => tools.find((x) => x.connection === "gh" && x.tool === t)?.tail === true };
+  };
+  const plain = await many("plain", false);
+  await tool("gh", "flag");
+  const flagged = await many("flagged", true);
+  const bare = await worker("bare");
+
+  // Not selected: the prompt neither reaches the stored context nor moves the tool it names out of the tail.
+  const a = await stored(plain);
+  expect(a.instructions).not.toContain("KIT FLAG RULES");
+  expect(a.tailed("t80")).toBe(true);
+  // Selected: the same words list it directly.
+  const b = await stored(flagged);
+  expect(b.instructions).toContain("KIT FLAG RULES");
+  expect(b.tailed("t80")).toBe(false);
+  // An agent with only the core tools gets no section from a module whose selector it fails.
+  expect((await stored(bare)).instructions).not.toContain("KIT FLAG RULES");
+}, 30_000);
+
 test("a recipe scope is the intersection of the task's and its inputs' tools", async () => {
   plain = await world();
   const w = plain;
@@ -191,7 +233,7 @@ test("an unblocked wake keeps the waiting task's own scope when its blocker clos
   await w.settled(waiting, 2);
   const number = Number((await w.q("select number from core.tasks where id = $1", [blocker]))[0]?.number);
   expect(await w.q("select sender, authority, tools, policy_id, body from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
-    { sender: { kind: "system" }, authority: "owner", tools: null, policy_id: null, body: { kind: "unblocked", last: number } },
+    { sender: { kind: "system" }, authority: "owner", tools: null, policy_id: null, body: { kind: "unblocked", blocker: number, status: "done" } },
   ]);
   const served = w.served(waiter);
   expect(served).toHaveLength(2);
@@ -234,7 +276,7 @@ test("an unblocked wake is not dropped by the closing run's bound request policy
   expect((await w.events("wake.dropped")).filter((e) => e.body.why === "policy_mismatch")).toEqual([]);
   const number = Number((await w.q("select number from core.tasks where id = $1", [blocker]))[0]?.number);
   expect(await w.q("select sender, tools, policy_id, body from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
-    { sender: { kind: "system" }, tools: null, policy_id: null, body: { kind: "unblocked", last: number } },
+    { sender: { kind: "system" }, tools: null, policy_id: null, body: { kind: "unblocked", blocker: number, status: "done" } },
   ]);
   expect(w.served(waiter).at(-1)).toContain("core__task_get");
 });
@@ -386,11 +428,13 @@ test("multiple blockers share the blocking run's scope on the unblocked wake", a
     { tools: ["core.task_block", "slack.read"], policy_id: null },
   ]);
   await w.tx((x) => close(x, b1, "done", w.owner));
-  expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([]);
+  // The first blocker's outcome is held until the last one closes.
+  expect(await w.q("select due_at = $2 as held from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting, NEVER_RUNS])).toEqual([{ held: true }]);
   expect(await w.attempts(waiting)).toHaveLength(2);
   await w.tx((x) => close(x, b2, "done", w.owner));
   await w.settled(waiting, 3);
   expect(await w.q("select tools, policy_id, body->>'kind' as kind from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
+    { tools: ["core.task_block", "slack.read"], policy_id: null, kind: "unblocked" },
     { tools: ["core.task_block", "slack.read"], policy_id: null, kind: "unblocked" },
   ]);
   const served = w.served(waiter).at(-1);
@@ -462,6 +506,7 @@ test("repeated blocks reconcile scope and policy across all edges", async () => 
   await w.tx((x) => close(x, b2, "done", w.owner));
   await w.settled(waiting, 4);
   expect(await w.q("select tools, policy_id, body->>'kind' as kind from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
+    { tools: ["core.task_block", "slack.read"], policy_id: bg.id, kind: "unblocked" },
     { tools: ["core.task_block", "slack.read"], policy_id: bg.id, kind: "unblocked" },
   ]);
   const served = w.served(waiter).at(-1);
@@ -552,6 +597,7 @@ test("repeated blocks under one service policy keep the latest ask", async () =>
   await w.settled(waiting, 3);
   expect(await w.q("select policy_id, ask_id from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting])).toEqual([
     { policy_id: policy.id, ask_id: second.id },
+    { policy_id: policy.id, ask_id: second.id },
   ]);
 });
 
@@ -609,8 +655,8 @@ test("repeated blocks keep the stricter background budget in either order", asyn
     const woke = await w.q("select policy_id from core.inputs where task_id = $1 and body->>'kind' = 'unblocked'", [waiting]);
     return { kept, woke };
   };
-  expect(await probe(filingId, noteId)).toEqual({ kept: [{ policy_id: filingId }], woke: [{ policy_id: filingId }] });
-  expect(await probe(noteId, filingId)).toEqual({ kept: [{ policy_id: filingId }], woke: [{ policy_id: filingId }] });
+  expect(await probe(filingId, noteId)).toEqual({ kept: [{ policy_id: filingId }], woke: [{ policy_id: filingId }, { policy_id: filingId }] });
+  expect(await probe(noteId, filingId)).toEqual({ kept: [{ policy_id: filingId }], woke: [{ policy_id: filingId }, { policy_id: filingId }] });
 });
 
 test("injected connector text gains nothing: it is fenced as data and its write is refused for want of the owner's authority", async () => {
@@ -722,6 +768,8 @@ test("the compiler labels stored rules, the module handbook and compiler-appende
   const own = (await w.specs(made))[0]?.handbook ?? "";
   expect(own).toContain("## Your stored handbook (the whole file self_change replaces)");
   expect(own).not.toContain("## Module handbook (published by the module)");
+  // The privacy rule reaches every agent, whatever its module: it is in the core's rules, never a module's prompt.
+  expect(own).toContain("attorney-client privileged");
 });
 
 // A box the test ends itself (loopWorld `manualBoxes`): the nth agent box of a task, once its attempt waits on it, and the MCP tools it is served.

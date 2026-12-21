@@ -1,3 +1,4 @@
+import { CODE_AGENT_DEFAULT } from "../kinds/index.ts";
 import { PROVIDER_IDS } from "../models/index.ts";
 import type { SettingDecl } from "./decide.ts";
 
@@ -155,7 +156,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   computers_max: {
     title: "Computers for agent jobs",
-    doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the smaller of the host's RAM in GB divided by 1.5 and one computer per usable vCPU, within 4 to 64, worked out when the config is compiled.",
+    doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the smaller of the host's RAM in GB beyond the first (kept for the kernel and Postgres) divided by 1.5 and one computer per usable vCPU, within 1 to 64, worked out when the config is compiled.",
     min: 1,
     max: 64,
     whole: true,
@@ -306,6 +307,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     writers: ["owner"],
     // Who counts as team widens what outsiders' requests may reach: an agent's change to it is an authority change.
     authority: true,
+  },
+  code_agent: {
+    title: "Agent that takes code work",
+    doc: "The key of the agent that writes code: pull-request fixes (Ship), issue fixes (Maintainer) and code the owner or another agent asks for go to it. The fleet catalog names it for the agents that delegate. A change takes effect for new work at once; work already filed stays with the agent it was filed to until it is reassigned.",
+    default: CODE_AGENT_DEFAULT,
+    pattern: "^[a-z0-9][a-z0-9_-]{0,62}$",
+    writers: ["owner"],
   },
   model_picks: {
     title: "Model picks",

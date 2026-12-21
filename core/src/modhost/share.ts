@@ -168,6 +168,9 @@ function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exporte
     };
     if (!m) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "its manifest does not load as a module: fix it before sharing" });
     else if (m.name !== module) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: `its name is not ${module}` });
+    // A share loads as third-party where it lands: what that tier refuses (owner identity, isolation) blocks it here, by key.
+    const there = m ? parseManifest(withLegacyLocalHeader(raw), "third-party") : undefined;
+    if (there && !there.ok) for (const e of there.errors) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: `as a third-party module: ${e.slice(0, 300)}` });
     // A share is third-party on the install it reaches, where the local module API's version window does not apply.
     if (m && (header.version === undefined || header.core === undefined)) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "it names no version or core: add both before sharing, as a shared module loads as third-party, where they are required" });
     for (const a of Object.values(m?.agents ?? {})) {

@@ -1,7 +1,7 @@
 export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep, snooze, taskBucket, taskBucketSql, tips, type Plan } from "./board.ts";
 export { annotateClosedTasks } from "./stale-refs.ts";
 export { askNotice, attemptHandler, ONE_RUN, boxAttempt, itemOwner, type AttemptBody, type AttemptCtx, type ReplyTarget, type Unfinished } from "./attempt.ts";
-export { agentReview, connectionGrants, fleetCatalog, fleetCosts, fleetStatus, isAgentReviewCursor, unarmedTaskIds } from "./fleet.ts";
+export { agentReview, codeAgentIn, connectionGrants, fleetCatalog, fleetCosts, fleetStatus, isAgentReviewCursor, unarmedTaskIds } from "./fleet.ts";
 export { type WorklistPorts, blockedCycles } from "./fleet-detector.ts";
 export { coachDue, fleetDue, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, reviewHistory } from "./fleet-steward.ts";
 export { block } from "./blockers.ts";
@@ -10,7 +10,7 @@ export { readTeams, teamsProblems, type TeamMember } from "./teams.ts";
 export { runAfterSetup, retryTrial, runNow, runTrial, trialRuns, startScheduler } from "./scheduler.ts";
 export { gapMs, HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS, kernelHeartbeat, type Gap } from "./heartbeat.ts";
 export { Selector } from "@aidenhq/core-sdk";
-export { HandlerBreach, HandlerRetry, WorkerRestarted, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
+export { HandlerBreach, HandlerRetry, WorkerRestarted, originalsOf, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
 export { resync, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription } from "./subscribe/routines.ts";
 export { postOperatorAsk, settleChat, sideChat, startChat } from "./chats.ts";
 export { leadAgent } from "./lead.ts";
@@ -23,6 +23,7 @@ export { awaitingOwner, PENDING_QUESTION, questionBrake, questionRoute, question
 export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";
 export { CANARY, PROOF_FILER, ProofEvidence, ProofSpec, proofCause, settleProof, type ProofVerdict } from "./proofs.ts";
 export { IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, recordIncidentFacts, rekeyIncident, resolveIncident, type IncidentPort } from "./incidents.ts";
+export { stalledIncidents } from "./incidents.ts"; // test seam: the scheduler runs it once a minute on the wall clock; the stall tests drive it on the world clock
 export { unarmedSql } from "./unarmed-sql.ts";
 export { blocksAgentWork } from "./blocking.ts";
 export { startDeliveryHealth } from "./delivery-health.ts";

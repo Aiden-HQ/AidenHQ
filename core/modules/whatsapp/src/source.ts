@@ -7,8 +7,8 @@ import { callNow, feedSource, readOwn, USERS, type SourceDecl, type SourceImpl, 
 import { items, Update } from "./map.ts";
 
 const CONNECTION = "whatsapp_account";
-const FEATURE = ["intake"];
-const PEOPLE = ["apps-platform"];
+// Written while a loaded module declares the stream in its `feeds` (as `whatsapp_account.<stream>`).
+const FEEDS = ["@feeds"];
 
 const MESSAGE: Table = {
   name: "message", key: ["chat_jid", "message_id"],
@@ -17,17 +17,17 @@ const MESSAGE: Table = {
     reply_to_message_id: "text", thread_root_id: "text", mentions_me: "boolean", replies_to_me: "boolean", media_kind: "text", edited_at: "timestamptz", deleted: "boolean",
   },
   // A revoke blanks the text and logs none of it (the host's tombstone).
-  tracked: ["text", "deleted"], scope: "chat_jid", search: ["text"], deleted: "deleted", edited: "edited_at", requiredBy: FEATURE,
+  tracked: ["text", "deleted"], scope: "chat_jid", search: ["text"], deleted: "deleted", edited: "edited_at", requiredBy: FEEDS,
 };
 const CHAT: Table = {
-  name: "chat", key: ["chat_jid"], cols: { chat_jid: "text", type: "text", name: "text", muted: "boolean", archived: "boolean", member_count: "integer" }, tracked: ["name", "muted"], requiredBy: FEATURE,
+  name: "chat", key: ["chat_jid"], cols: { chat_jid: "text", type: "text", name: "text", muted: "boolean", archived: "boolean", member_count: "integer" }, tracked: ["name", "muted"], requiredBy: FEEDS,
   view: { name: "chats", comment: "WhatsApp chats of the owner's account: type (dm, group), name, effective mute, archived, group member count." },
 };
 const REACTION: Table = { name: "reaction", key: ["chat_jid", "message_id", "reactor"], cols: { chat_jid: "text", message_id: "text", reactor: "text", emoji: "text" }, tracked: ["emoji"], scope: "chat_jid" };
 
 export const decl: SourceDecl = {
   name: "whatsapp",
-  tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: PEOPLE }],
+  tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: FEEDS }],
   views: [
     {
       name: "messages",
@@ -53,7 +53,7 @@ export const decl: SourceDecl = {
 
 export const whatsapp = (now: () => Date = callNow): SourceImpl =>
   feedSource<Update>({
-    connection: CONNECTION, service: "whatsapp", decl, requiredBy: [...FEATURE, ...PEOPLE], now, update: Update, chat: "chat_jid",
+    connection: CONNECTION, service: "whatsapp", decl, streams: ["message", "chat", "users"], now, update: Update, chat: "chat_jid",
     gap: (u) => (u.kind === "gap" ? u.from : undefined),
     async map(ctx, ok, o) {
       // Rows a page writes are not visible to a read of the warehouse until it commits: a revoke sees the addresses this page stored the message under too.

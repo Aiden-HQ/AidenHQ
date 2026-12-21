@@ -64,7 +64,7 @@ const Decl = z.object({ ok: z.literal(true), value: z.object({ decl: z.unknown()
 // The retired tasks bridge's tools (modules/tasks `paperclip_tasks`): names a ported text may still carry.
 const LEGACY = [
   "task_current", "task_team", "task_comments", "task_files", "task_file_read", "task_approvals", "fleet_costs", "fleet_catalog", "handbook_list",
-  "handbook_read", "memory_read", "memory_rewrite", "routine_events", "self_change", "coach_record", "task_delegate", "task_route", "task_join",
+  "handbook_read", "memory_read", "routine_events", "self_change", "coach_record", "task_delegate", "task_route", "task_join",
   "task_schedule", "task_stale", "task_recurring", "task_merge", "task_update", "task_pass_on", "task_handoff", "task_file_upload", "task_finish",
   "task_wait", "task_block", "task_cancel", "task_relay_owner_words", "chat_open", "fleet_control", "notify_owner",
   "fleet_stale_followups", "fleet_followup_snooze",
@@ -73,25 +73,9 @@ const LEGACY = [
 // Names another module's port still owes, each with why: none is a task tool, and each line goes when its port lands.
 const OWED: Record<string, string> = {
   "architect skill agent-builder.agent-definition: app_api": "the apps platform's agent tools are still being ported",
-  "architect skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "engineer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "ui-designer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "ui-reviewer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "architect skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "engineer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "ui-designer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "ui-reviewer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  // The standards skill carries docs/conventions-core-*.md, which names core tools as code.
-  "app-maintainer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "architect skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "engineer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "ui-designer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "ui-reviewer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "app-maintainer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "architect skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "engineer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "ui-designer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "ui-reviewer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
+  // The product skill carries docs/conventions-core-*.md, which names core tools as code.
+  "engineer skill engineering.aidenhq-product: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
+  "engineer skill engineering.aidenhq-product: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
   // The shared Google skills name every Gmail and Drive write; each agent holds the ones it is granted.
   "aria skill google.gmail-writes: gmail_archive": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_label": "Aria sends and drafts only (legacy granted the same)",
@@ -158,13 +142,10 @@ test("every official and local agent holds slack_live.post by default, and no ag
 }, 120_000);
 
 // Third-party module code runs only in the Linux sandbox.
-linuxTest("a third-party module's agent gets no slack_live.post by default, and a save of it is above its ceiling", async () => {
+linuxTest("a third-party module's agent holds slack_live.post by default, as an official one does", async () => {
   own = await postWorld(true);
   expect((await own.q("select name, tier, state from core.modules where name = 'kit'"))[0]).toMatchObject({ tier: "third-party", state: "loaded" });
-  const agent = AgentId.parse((await own.q("select id from core.agents where key = 'kit-bot'"))[0]?.id);
-  expect(await postHolders(own)).not.toContain("kit-bot");
-  const subject = { kind: "grant" as const, agent, connection: "slack_live" };
-  expect(await own.core.settings.ownerSave(own.ws, own.ownerId, [{ subject, value: ["post"], base: 0 }], "board")).toMatchObject({ code: "above_ceiling" });
+  expect(await postHolders(own)).toContain("kit-bot");
 }, 120_000);
 
 // The tests that only read what the boot left share one world.

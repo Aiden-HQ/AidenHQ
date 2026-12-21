@@ -203,6 +203,8 @@ const scripts: Record<string, AttemptBody> = {
 };
 
 const body: AttemptBody = async (a) => {
+  // A run woken to settle a write its checks could not confirm only looks: no script runs again.
+  if (a.inputs.some((n) => z.object({ kind: z.literal("write.unresolved") }).safeParse(n.body).success)) return {};
   const { rows } = await pool.query("select title from core.tasks where id = $1", [a.task]);
   const script = scripts[z.string().parse(rows[0]?.title).split(" ")[0] ?? ""];
   return script ? script(a) : {};

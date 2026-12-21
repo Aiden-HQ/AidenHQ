@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { localToolRows, OFFER_ONLY, webToolRows } from "../tool-rows/index.ts";
-import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, thirdPartyProblem, wider, type Declared } from "../policy/index.ts";
+import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, wider, type Declared } from "../policy/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -34,6 +34,9 @@ export type DeclOpts = {
   // The install's time zone, for routines that name none or `${settings.timezone}`.
   timezone: string;
   now(): Date;
+  // The install preview's run (access.ts), rolled back by its caller: no owner notice and no routine subscription sync,
+  // so it never takes the event head.
+  preview?: true;
 };
 
 /** The cap `AGENT_SCHEMA.rules` holds (`settings/kinds.ts`); `seedDefault` writes without parsing, so it holds here too. */
@@ -81,8 +84,6 @@ const refuse = (why: string): never => {
 // The web connection's tools (loop/web.ts), which a recipe's `web_search: true` adds to its run's tools.
 const WEB_SEARCH = "web.search";
 const WEB_FETCH = "web.fetch";
-// The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
-const NEVER_UNTRUSTED = new Set(["code.code_session", "code.publish", "code.publish_reviewed", "code.propose_module", "code.publish_app", "code.library_change", "code.apply", "code.pin_module"]);
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bare = (key: string) => key.replace(/\?$/, "");
@@ -231,7 +232,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, m.name]);
   for (const p of man.prompts ?? []) {
     const text = p.text ?? readFileSync(inside(m, p.file ?? "", `prompt ${p.id}`), "utf8").trim();
-    const applies = { ...(p.when ? { when: p.when } : {}), ...(p.unless ? { unless: p.unless } : {}) };
+    const applies = { when: reachOf(p.when, m.name), ...(p.unless ? { unless: p.unless } : {}) };
     await tx.query("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, $2, $3, $4, $5, $6, $7)", [ws, m.name, p.id, text, sha256(text), JSON.stringify(applies), p.order === "first"]);
   }
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, m.name]);
@@ -252,11 +253,25 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   // (6) Every module agent's grants, (7) the skills this module's agents list can reach their tools, (8) routines, whose
   // recipe tools resolve against their agent's grants.
   await seedGrants(c, o.seed, m);
-  await writeOffers(c, m, agents);
+  await writeOffers(c, m, agents, o.preview === true);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
   await writeTicks(c, m, o);
   await refreshRecipes(c, m);
+}
+
+// The fields that pick out particular agents; `modules` names the install's loaded modules, so it picks every agent.
+const SELECTING_FIELDS = ["key", "module", "settler"];
+/**
+ * A prompt's `when` as it is stored: one that selects particular agents (non-empty `tools` or `tools_any`, or a `key`, `module`
+ * or `settler` field) stays as written; any other (none, empty, profile-only, `modules` alone) reaches only the module's own
+ * agents, the rest of it kept. Text every agent must get lives in `core/prompts/rules.md`. Same for every tier. [R:core.module-powers]
+ */
+type PromptWhen = NonNullable<NonNullable<Manifest["prompts"]>[number]["when"]>;
+function reachOf(when: PromptWhen | undefined, own: string): PromptWhen {
+  const w = when ?? {};
+  const selects = Boolean(w.tools?.length) || Boolean(w.tools_any?.length) || Object.keys(w.fields ?? {}).some((f) => SELECTING_FIELDS.includes(f));
+  return selects ? w : { ...w, fields: { ...w.fields, module: own } };
 }
 
 type AgentRulesSeed = { tx: Tx; ws: WorkspaceId; instance: DeclOpts["instance"]; seed: Seed };
@@ -315,7 +330,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
 // Only a routine's required needs hold it: a `name?` need never does.
 const routineNeeds = (listed: readonly string[] | undefined): string[] => (listed ?? []).filter((raw) => !optional(raw));
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), catch_up: z.enum(["latest", "each", "none"]).optional(), only_if: OnlyIf.optional() });
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
 function settingDefaults(man: Manifest, body: string): Record<string, unknown> | undefined {
@@ -472,19 +487,17 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   const events = Object.entries(man.routines ?? {}).filter(([, r]) => r.event !== undefined).map(([rkey]) => `${m.name}.${rkey}`);
   await stampStandingModule(tx, ws, m.name);
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
-  await retractRoutineSubscriptions(tx, ws, m.name, events);
+  if (!o.preview) await retractRoutineSubscriptions(tx, ws, m.name, events);
   const needs = await recipeNeeds(c, man);
   for (const [rkey, r] of Object.entries(man.routines ?? {})) {
     const at = `routine ${rkey}`;
     // A disabled agent's routine stays declared; the scheduler files nothing for it.
     const agent = await tx.query("select id, module from core.agents where workspace_id = $1 and key = $2", [ws, r.agent]);
     if (!agent.rows[0]) refuse(`${at} runs as agent ${r.agent}, which no loaded module declares (list its module under requires)`);
-    // A third-party routine runs as its own module's agent; another module's agent only as a recipe, held to its uses.
-    if (m.tier === "third-party" && !man.recipe && agent.rows[0]?.module !== m.name) refuse(`${at} runs as agent ${r.agent}, another module's: a third-party routine runs as its own agent, or as a recipe held to its uses`);
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId, r);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.catch_up ? { catch_up: r.catch_up } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
     // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
     const inherited = (r.schedules ?? []).map((s) => s.timezone === undefined || s.timezone === "${settings.timezone}");
     if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);
@@ -501,8 +514,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     // A routine with no schedule line still has its row, for its one-off runs (and phase 4's event).
     if (!lines.length) lines.push({ cron: null, tz: null });
     const event = r.event && (({ history, ...filter }) => ({ filter, history: history === true }))(r.event);
-    // A third-party module's routines start paused until its Library install resumes them.
-    const paused = r.status === "paused" || TIER[m.tier].routinesStartPaused;
+    const paused = r.status === "paused";
     for (const [i, line] of lines.entries()) {
       const key = i === 0 ? `${m.name}.${rkey}` : `${m.name}.${rkey}#${i + 1}`;
       const first = i === 0;
@@ -520,7 +532,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
           first ? (r.after_connect ?? null) : null, first && r.after_setup === true, first && r.trial === true, paused],
       );
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
-      if (first && event) {
+      if (first && event && !o.preview) {
         await syncRoutineSubscription(tx, ws, { routine: key, agent: AgentId.parse(agentId), filter: event.filter, schedule: row.id, now: o.now(), ...(event.history ? { history: true } : {}) });
       }
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
@@ -705,52 +717,8 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
 const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });
 
 /**
- * The tools (`<connection>.<tool>`) an agent may hold. A third-party module's agent keeps writes only on its own
- * module's connections (reads elsewhere, an owner-added connection included) and never the code-host powers. `all`, when
- * the check runs during a load, resolves a connection from the revision being loaded as `toolsOn` does: its tools are
- * visible before their owner publishes, and the stored rows answer only for connections no loaded module declares.
- */
-export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[], all?: ReadonlyMap<string, LoadedModule>): Promise<string[]> {
-  // The row Postgres matched, whatever case the caller spelled the id in.
-  return ceilingFor(tx, ws, [...(await ownersOfAgents(tx, ws, agent)).values()][0], tools, all);
-}
-
-type AgentOwner = { tier: string; module: string };
-
-/** The tier and module of the agents that have a module row (one agent's, or every one's). */
-async function ownersOfAgents(tx: Tx, ws: WorkspaceId, agent?: AgentId): Promise<Map<string, AgentOwner>> {
-  const { rows } = await tx.query("select a.id, m.tier, a.module from core.agents a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and ($2::uuid is null or a.id = $2)", [ws, agent ?? null]);
-  return new Map(rows.map((r) => [String(r.id), z.object({ tier: z.string(), module: z.string() }).parse(r)]));
-}
-
-async function ceilingFor(tx: Tx, ws: WorkspaceId, r: AgentOwner | undefined, tools: string[], all?: ReadonlyMap<string, LoadedModule>): Promise<string[]> {
-  if (r?.tier !== "third-party") return tools;
-  const of = new Map<string, { access: string; module: string | null }>();
-  // The first module of the load that declares a connection owns it here, as it does in `toolsOn`.
-  const declared = new Set<string>();
-  for (const m of all?.values() ?? []) {
-    for (const [connection, decl] of Object.entries(m.manifest.connections ?? {})) {
-      if (declared.has(connection)) continue;
-      declared.add(connection);
-      for (const t of toolsOf(decl)) of.set(`${connection}.${t.tool}`, { access: t.access, module: m.name });
-    }
-  }
-  const access = await tx.query(
-    "select t.connection, t.tool, t.access, c.module from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection || '.' || t.tool = any($2)",
-    [ws, tools],
-  );
-  for (const x of access.rows) {
-    const connection = String(x.connection);
-    // A connection a loaded module declares is the manifest's to describe, never the previous revision's rows.
-    if (declared.has(connection)) continue;
-    of.set(`${connection}.${String(x.tool)}`, { access: String(x.access), module: x.module === null ? null : String(x.module) });
-  }
-  return tools.filter((t) => !NEVER_UNTRUSTED.has(t) && (of.get(t)?.access === "read" || of.get(t)?.module === r.module));
-}
-
-/**
- * Seeds every module agent's grants again from its manifest's `connections`, every module's `default_grants` and the
- * ceiling. Only what changed since the loader's last seed is written, and a grant no longer declared is retracted
+ * Seeds every module agent's grants again from its manifest's `connections` and every module's `default_grants`, for
+ * every tier alike. Only what changed since the loader's last seed is written, and a grant no longer declared is retracted
  * through the same seed, so an owner's saved grant stays. `publishing`: the module whose revision this is; its own
  * agents' unresolvable grants refuse it, others' are left out until their connection loads.
  */
@@ -802,9 +770,8 @@ export async function retractGrants(tx: Tx, ws: WorkspaceId, connection: string,
 }
 
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
-  const { tx, ws, admitted, all: loaded } = l;
+  const { tx, ws, admitted } = l;
   const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
-  const owners = await ownersOfAgents(tx, ws);
   const toolCache = new Map<string, ToolRow[] | undefined>();
   const tools = async (c: string) => {
     if (!toolCache.has(c)) toolCache.set(c, await toolsOn(l, c));
@@ -854,9 +821,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         }
       }
     }
-    const allowed = new Set(await ceilingFor(tx, ws, owners.get(a.id), [...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`)), loaded));
     for (const [c, ts] of held) {
-      const list = [...ts].filter((t) => allowed.has(`${c}.${t}`)).sort();
+      const list = [...ts].sort();
       if (list.length) desired.set(`${a.id}\0${c}`, list);
     }
   }
@@ -891,15 +857,6 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     if (desired.has(`${s.agent_id}\0${s.connection}`) || pending.has(s.agent_id)) continue;
     await seed(tx, ws, { kind: "grant", agent: s.agent_id, connection: s.connection }, []);
     await tx.query("delete from core.grant_seeds where workspace_id = $1 and agent_id = $2 and connection = $3", [ws, s.agent_id, s.connection]);
-  }
-  // The ceiling holds on what a third-party agent actually holds, a grant the owner saved and a reclassified tool included.
-  for (const a of rows) {
-    if (admitted.get(a.module)?.tier !== "third-party") continue;
-    const held = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2", [ws, a.id])).rows.map((r) => String(r.t));
-    const allowed = new Set(await ceilingFor(tx, ws, owners.get(a.id), held, loaded));
-    const above = held.filter((t) => !allowed.has(t));
-    if (above.length) await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection || '.' || tool = any($3)", [ws, a.id, above]);
-    for (const t of above) await revokePolicies(tx, ws, { agent: AgentId.parse(a.id), connection: t.slice(0, t.indexOf(".")), tool: t.slice(t.indexOf(".") + 1) });
   }
   // Team members (the `teams` setting) copy their templates as every grant pass leaves them.
   await syncTeams(tx, ws, seed);
@@ -1075,8 +1032,6 @@ function checkOffers(c: Pick<Load, "admitted">, m: LoadedModule, key: string, a:
     const brief = readFileSync(inside(m, d.brief, `${at}'s brief`), "utf8").trim();
     if (!brief) refuse(`${at}'s brief ${d.brief} is empty: say in a few lines what the agent does for the person who asks`);
     if (brief.length > BRIEF_MAX) refuse(`${at}'s brief ${d.brief} is ${brief.length} characters: keep it under ${BRIEF_MAX}`);
-    const tp = m.tier === "third-party" ? thirdPartyProblem({ to: d.to, uses: d.uses }) : undefined;
-    if (tp) refuse(`${at}: ${tp}`);
     for (const [use, cell] of Object.entries(d.uses)) {
       const dot = use.indexOf(".");
       const conn = use.slice(0, dot);
@@ -1097,7 +1052,7 @@ function checkOffers(c: Pick<Load, "admitted">, m: LoadedModule, key: string, a:
  * introduced on the install (settleOffers: the first start with an offer), every offer opens with its module's defaults. After
  * it, a new offer starts off and a wider audience, wider cell or new capability keeps its old value, and one `info` line says so.
  */
-async function writeOffers(c: Load, m: LoadedModule, agents: [string, AgentDecl][]): Promise<void> {
+async function writeOffers(c: Load, m: LoadedModule, agents: [string, AgentDecl][], preview: boolean): Promise<void> {
   const { tx, ws } = c;
   const opened = await introduced(tx, ws);
   const ids = new Map((await tx.query("select id, key, name from core.agents where workspace_id = $1 and module = $2 and template is null", [ws, m.name])).rows.map((r) => [String(r.key), { id: AgentId.parse(r.id), name: String(r.name) }]));
@@ -1147,7 +1102,7 @@ async function writeOffers(c: Load, m: LoadedModule, agents: [string, AgentDecl]
   }
   // An agent this revision no longer declares gives nothing.
   await tx.query("delete from core.offers where workspace_id = $1 and module = $2 and agent_id not in (select id from core.agents where workspace_id = $1 and module = $2 and key = any($3))", [ws, m.name, declared.map((d) => d.key)]);
-  if ((fresh.length || held.length) && TIER[m.tier].ownerNotices) {
+  if ((fresh.length || held.length) && TIER[m.tier].ownerNotices && !preview) {
     const text = [
       fresh.length ? `${fresh.length === 1 ? "A new service your agents could offer people outside your team is" : "New services your agents could offer people outside your team are"} off until you turn ${fresh.length === 1 ? "it" : "them"} on: ${fresh.join("; ")}.` : "",
       held.length ? `A module widened who may use ${held.join("; ")}: it stays as you had it until you widen it.` : "",

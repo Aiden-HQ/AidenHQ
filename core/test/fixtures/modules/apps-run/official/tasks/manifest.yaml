@@ -1,0 +1,6 @@
+protocol: 2
+version: 1.0.0
+core: ^3.0.0
+name: tasks
+title: Tasks
+description: Stands in for the tasks module's skills the app builder lists.

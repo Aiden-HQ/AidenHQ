@@ -33,6 +33,8 @@ type CallOutcome = {
   armed?: true;
   // How an error answer failed when the dispatch knows (a tool that ran and failed); an error with none is the tool's own refusal.
   failure?: ToolFailure;
+  // A read's account, as the module host resolved it (`core.tool_calls.account`).
+  account?: string;
 };
 
 const Armed = z.looseObject({ armed: z.literal(true) });
@@ -121,5 +123,5 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
   // An install limit refuses the call before it runs, and the answer alone never ends the attempt: page the owner here,
   // where the refusal surfaces, as an attempt ending at the limit would.
   if ("kind" in r && r.kind === "refused" && r.code === "spend_limit") await pageSpendLimitFor(env.store, a);
-  return { output: resultText(r, tool), moved: r.kind === "ok" || r.kind === "unknown", ...(r.kind === "ok" && armedBy(r.result) ? { armed: true as const } : {}), ...(r.kind === "failed" ? { failure: "failed" as const } : {}) };
+  return { output: resultText(r, tool), moved: r.kind === "ok" || r.kind === "unknown", ...(r.kind === "ok" && armedBy(r.result) ? { armed: true as const } : {}), ...(r.kind === "failed" ? { failure: "failed" as const } : {}), ...(r.kind === "ok" && r.account !== undefined ? { account: r.account } : {}) };
 }

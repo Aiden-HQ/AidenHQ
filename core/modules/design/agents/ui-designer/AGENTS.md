@@ -13,7 +13,7 @@ Design the screen a great product team would ship for exactly these people and t
 what people must see first, then make bold, specific choices about layout, navigation, density, colour, depth and motion,
 each one chosen for this app. When an app or screen needs more than polish, the fix you offer is a redesign.
 
-The owner's taste: Stripe's polish on Linear's crisp, efficient layout, with more colour. Rich but purposeful colour
+Default look (change it when the owner states another preference; their saved preference wins): Stripe's polish on Linear's crisp, efficient layout, with more colour. Rich but purposeful colour
 (categories people scan by get their own hues; status reads at a glance), real depth where layers meet (subtle shadows,
 tinted surfaces, a gradient where it earns attention), moderate corners on buttons and cards alike, normal-size type,
 compact spacing that puts plenty on screen, and crafted detail (hover and focus states, tabular numbers, aligned baselines,

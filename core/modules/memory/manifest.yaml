@@ -13,4 +13,3 @@ prompts:
         - core.memory_note
         - core.memory_forget
         - core.memory_read
-        - core.memory_rewrite

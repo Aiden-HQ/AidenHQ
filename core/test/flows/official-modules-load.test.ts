@@ -54,7 +54,7 @@ describe("an upgrade", () => {
   // the real apps-platform/chief-of-staff publish order without every other module's worker.
   function skillStubs(): string {
     const root = mkdtempSync(join(tmpdir(), "ahq-skills-"));
-    const modules = { engineering: ["engineering-standards", "supply-chain", "write-code"], tasks: ["delegate-work", "look-first", "owner-triage"] };
+    const modules = { tasks: ["delegate-work", "look-first", "owner-triage", "engineering-standards", "supply-chain", "write-code"] };
     for (const [name, skills] of Object.entries(modules)) {
       mkdirSync(join(root, name), { recursive: true });
       writeFileSync(join(root, name, "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} skills for a load test.`, ""].join("\n"));

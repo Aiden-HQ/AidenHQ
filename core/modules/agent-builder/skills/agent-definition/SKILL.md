@@ -53,15 +53,15 @@ its translation; to change it, start from `build_kit` with `module`, which hands
 - **Self-improvement (the default):** the handbook has a short "Getting better" section: each run's report notes what went
   wrong or could be better, and the agent improves itself as the shared "Improving the rules" section says. An agent with
   real feedback to work through (an app, readers) also gets an "Improve <name>" routine (daily for its first two weeks, then
-  weekly) and `task_create` (every agent has it) to send code (its app, scripts) to the Engineer. An agent owns
+  weekly) and `task_create` (every agent has it) to send code (its app, scripts) to the code agent (`fleet_catalog` names it). An agent owns
   its app: the app's description names it, and the app builder (`app-maintainer`) only runs it.
-- **Seeing its work:** every agent gets `apps: [web_view, app_view]`: an agent that owns or maintains an app looks at it with
-  `app_view` before and after each change and reports what it saw. (An app with `access.roles` is viewable only by agents
-  holding one of those roles.)
+- **Seeing its work:** grant `apps: [web_view, app_view]` only to an agent that owns or maintains an app, or must look at
+  pages to do its job: it looks at the app with `app_view` before and after each change and reports what it saw. Any other
+  agent gets no viewer. (An app with `access.roles` is viewable only by agents holding one of those roles.)
 - **UI or user-facing messages:** an agent that builds UI or writes messages people read gets, in its handbook, a pointer to
   the design system's `guidelines.md` "Clarity" floors (plain words, AA contrast, one visible primary action, low noise).
-- **Builder:** an agent that builds or designs software, apps or agents lists `engineering.engineering-standards`,
-  `engineering.write-code` (and `engineering.supply-chain`) in `skills:`.
+- **Builder:** an agent that writes code (builds or changes software, apps or agents) lists `tasks.engineering-standards`,
+  `tasks.write-code` (and `tasks.supply-chain`) in `skills:`. An agent that does not write code lists none of them.
 - **Schedules** (the module's `routines:`), only if the job is periodic: each keyed `<key>-<name>`, with `agent: <key>`, a
   title no other routine has, a five-field cron schedule in the owner's timezone (`schedule: "0 8 * * 1-5"` for every weekday at 8:00) and a description of what to do this period. No schedule that wakes it to find nothing most
   of the time.
