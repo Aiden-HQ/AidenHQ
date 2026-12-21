@@ -7,6 +7,9 @@ import { clip, sameOf, withArg } from "./steps.ts";
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
 // fetched from marketplaces (unpinned code).
 const OFF = ["apps", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "image_generation", "memories", "hooks", "plugins", "remote_plugin", "recommended_plugins", "plugin_discovery_prefetch", "tool_suggest"];
+// With instant_interrupt on (Codex's default), a mid-run comment sent by turn/steer cancels the in-flight model request,
+// which can end the turn as `interrupted`; off it, the comment queues for the next model call.
+const NO_INSTANT_INTERRUPT = "features.instant_interrupt=false";
 // The longest per-connection tool timeout, below the apps platform's (scripts/computers.ts: 300 default, 600 apps).
 const AGENT_TOOL_TIMEOUT_SEC = 600;
 /** The catalog shipped in the image: without it Codex uses fallback metadata for every OpenRouter alias. */
@@ -24,7 +27,7 @@ export function codexArgv(spec: SessionSpec): string[] {
     ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`model_catalog_json=${JSON.stringify(CODEX_MODEL_CATALOG)}`), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
     ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`), ...c(`${p}.stream_max_retries=${NO_RETRIES}`), ...c(`${p}.request_max_retries=${NO_RETRIES}`),
     ...c(`mcp_servers.aidenhq.url=${JSON.stringify(`${spec.kernelUrl}/mcp`)}`), ...c('mcp_servers.aidenhq.bearer_token_env_var="AIDENHQ_SANDBOX_TOKEN"'), ...mcp,
-    ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c("skills.bundled.enabled=false")];
+    ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c(NO_INSTANT_INTERRUPT), ...c("skills.bundled.enabled=false")];
 }
 
 // Codex re-sends nothing itself: the gateway owns the retries of a call proven to have run nothing, and a call that may have run
@@ -168,6 +171,7 @@ export const codex: Harness = {
     const env = { ...process.env, CODEX_HOME: o.stateDir, AIDENHQ_SANDBOX_TOKEN: o.token };
     let said = "";
     let failure = "";
+    let failureTerminal = false;
     let failureOverflow = false;
     let steps = 0;
     let seq = 0;
@@ -250,6 +254,7 @@ export const codex: Harness = {
         else if (m.method === "turn/completed" && m.params?.turn) turnDone(m.params.turn);
         else if (m.method === "error" && m.params?.error) {
           failure = JSON.stringify(m.params.error).slice(0, 500);
+          failureTerminal ||= m.params.willRetry !== true;
           failureOverflow = m.params.willRetry !== true && overflowError(m.params.error);
         }
         else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
@@ -297,6 +302,8 @@ export const codex: Harness = {
         return failed(failure || `codex app-server exited (${result.exited})`, failureOverflow);
       }
       if (result.status === "completed") return withTimes({ exit: "done", final: said, session, steps });
+      // No error and no terminal failure notification: Codex cancelled the turn and saved its thread, so the kernel resumes the item.
+      if (result.status === "interrupted" && !result.error && !failureTerminal) return withTimes({ exit: "failed", final: "the turn ended interrupted", session, steps, interrupted: true });
       return failed(result.error?.message || failure || `the turn ended ${result.status}`, overflowError(result.error) || failureOverflow);
     } catch (e) {
       if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { refuse } from "../../src/kinds/index.ts";
-import { sourcesRetention } from "../../src/sources/index.ts";
+import { reconcileScopes, sourcesRetention, validateDecl } from "../../src/sources/index.ts";
 import { scopesEmpty } from "../../src/store/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
+import { testDecl } from "../fixtures/source-world.ts";
 import { signIn } from "../board-world.ts";
 
 import { MIN, HOUR, DAY, type S, run, account, duePassOf } from "../fixtures/sources-pass.ts";
@@ -232,6 +233,101 @@ test("a resync on an empty live scope restores the writes its rebuild needs", ()
     expect(await s.w.q("select user_id from src_test.users")).toEqual([{ user_id: "u-old" }]);
   }), 30_000);
 
+test("a resync on an absent scope names the missing bulk or coverage state, and once the settings declare it creates and walks it", () =>
+  run(
+    {
+      historyDays: 7,
+      scopes: [{ scope: "feed", retire: "keep", requiredBy: ["intake"], historyDays: 0 }],
+      coverage: { settings: [{ key: "acct_orgs", title: "Synced organizations" }, { key: "acct_coverage", title: "Warehouse coverage" }] },
+    },
+    async (s, v) => {
+      await s.connect();
+      await s.idle("feed");
+      // Bulk ingest is off: the missing scope explains the switch rather than answering a bare unknown scope.
+      const off = await s.api.resync(s.w.ws, "test", "acct", "org:acme");
+      const offWhy = off && "why" in off ? off.why : "";
+      expect(off).toMatchObject({ kind: "refused", code: "unknown_scope" });
+      expect(offWhy).toContain('"Ingest everything"');
+      expect(offWhy).toContain("#/agents/modules/test/settings");
+      // Ingest everything is on, but the source still declares no such scope under its current settings.
+      s.needs.bulk = true;
+      await s.w.q("update core.connections set bulk_ingest = true where name = 'test'");
+      const absent = await s.api.resync(s.w.ws, "test", "acct", "org:acme");
+      const absentWhy = absent && "why" in absent ? absent.why : "";
+      expect(absent).toMatchObject({ kind: "refused", code: "unknown_scope" });
+      expect(absentWhy).toContain("declares no such scope");
+      expect(absentWhy).toContain('acct_orgs "Synced organizations"');
+      expect(absentWhy).toContain('acct_coverage "Warehouse coverage"');
+      // The settings now declare the scope: resync reconciles it at once and re-baselines it, walking history.
+      const at = s.now().getTime() - DAY;
+      v.add("org:acme", "m-old", at);
+      v.scopes.push({ scope: "org:acme", retire: "keep", historyDays: 7 });
+      expect(await s.api.resync(s.w.ws, "test", "acct", "org:acme")).toBeUndefined();
+      expect(await s.scope("org:acme")).toMatchObject({ state: "history" });
+      await s.api.due();
+      await until("the new scope's history walk ends", async () => (await s.scope("org:acme"))?.state === "live" && (await s.scope("org:acme")).live_run === null);
+      expect(await s.w.q("select ts from src_test.message where channel_id = 'org:acme'")).toEqual([{ ts: "m-old" }]);
+    },
+  ), 30_000);
+
+test("a resync of an absent scope declares only that scope and leaves other scopes' retirement and rows alone", () =>
+  run(
+    { scopes: [{ scope: "feed", retire: "keep", requiredBy: ["intake"] }, { scope: "gone", retire: "purge" }] },
+    async (s, v) => {
+      s.needs.bulk = true;
+      await s.connect();
+      await s.idle("feed");
+      await s.idle("gone");
+      v.add("gone", "m-keep", s.now().getTime() + 1000);
+      await s.nextPass("gone");
+      expect(await s.w.q("select ts from src_test.message where channel_id = 'gone'")).toEqual([{ ts: "m-keep" }]);
+      // The vendor no longer lists `gone`, which a full reconcile would retire and purge. The settings now declare `org:acme`.
+      v.scopes = [
+        { scope: "feed", retire: "keep", requiredBy: ["intake"], historyDays: 0 },
+        { scope: "org:acme", retire: "keep", historyDays: 7 },
+      ];
+      v.add("org:acme", "m-old", s.now().getTime() - DAY);
+      expect(await s.api.resync(s.w.ws, "test", "acct", "org:acme")).toBeUndefined();
+      // Only the requested scope was declared: `gone` stays live with its rows until the account's next full reconcile.
+      expect((await s.scope("gone")).state).toBe("live");
+      expect(await s.w.q("select ts from src_test.message where channel_id = 'gone'")).toEqual([{ ts: "m-keep" }]);
+      expect(await s.scope("org:acme")).toMatchObject({ state: "history" });
+      await s.api.due();
+      await until("the new scope's history walk ends", async () => (await s.scope("org:acme"))?.state === "live" && (await s.scope("org:acme")).live_run === null);
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("gone")).state).toBe("retired");
+      expect(await s.w.q("select ts from src_test.message where channel_id = 'gone'")).toEqual([]);
+    },
+  ), 30_000);
+
+test("two scoped reconciles of different scopes do not coalesce", () =>
+  run(
+    { historyDays: 7, scopes: [{ scope: "feed", retire: "keep", requiredBy: ["intake"] }] },
+    async (s, v) => {
+      s.needs.bulk = true;
+      await s.w.q("update core.connections set bulk_ingest = true where name = 'test'");
+      await s.connect();
+      await s.idle("feed");
+      v.scopes.push({ scope: "org:a", retire: "keep", historyDays: 7 }, { scope: "org:b", retire: "keep", historyDays: 7 });
+      const decl = validateDecl(testDecl({ historyDays: 7 }));
+      const src = { module: "test", connection: "test", decl, listen: false, reads: [] };
+      const deps = {
+        store: s.w.core.store,
+        calls: v.calls,
+        needs: { bulkIngest: async () => s.needs.bulk, enabled: async () => ({ features: [...s.needs.features], appSources: [] }) },
+        now: s.now,
+        attests: () => false,
+        source: () => src,
+        loaded: () => [src],
+      };
+      const a = reconcileScopes(deps, s.w.ws, "test", "acct", { scope: "org:a" });
+      const b = reconcileScopes(deps, s.w.ws, "test", "acct", { scope: "org:b" });
+      await Promise.all([a, b]);
+      expect(await s.scope("org:a")).toMatchObject({ state: "starting" });
+      expect(await s.scope("org:b")).toMatchObject({ state: "starting" });
+    },
+  ), 30_000);
+
 // The Board's own routes over this world (it runs the real Board on its listener): the sources listing (with the scope probe the
 // runtime hands it) and the Resync route, as the signed-in owner's page calls them.
 const BOARD = "http://board.test";
@@ -280,6 +376,45 @@ test("Board Resync rebuilds an emptied scope beside a full sibling (the scope's 
       expect((await s.w.q("select count(*) as n from src_test.message where channel_id = 'c2'"))[0].n).toBe("1");
     },
   ), 30_000);
+
+test("the Board's sources listing names a connected source with no warehouse coverage yet, and clears it once a history scope exists", () =>
+  run(
+    {
+      origin: BOARD,
+      historyDays: 0,
+      coverage: { settings: [{ key: "acct_orgs", title: "Synced organizations" }, { key: "acct_coverage", title: "Warehouse coverage" }] },
+      scopes: [{ scope: "feed", retire: "keep", requiredBy: ["intake"] }],
+    },
+    async (s) => {
+      await s.connect();
+      await s.idle("feed");
+      const url = s.w.core.http?.url ?? "";
+      const cookie = await signIn(s.w, url);
+      const read = async () => (await (await fetch(`${url}/api/connections/sources`, { headers: { cookie } })).json()) as { sources: { scope: string }[]; missingCoverage: unknown[] };
+      expect(await read()).toMatchObject({
+        sources: [expect.objectContaining({ scope: "feed" })],
+        missingCoverage: [{ source: "test", module: "test", connection: "test", bulkIngest: false, settings: [{ key: "acct_orgs", title: "Synced organizations" }, { key: "acct_coverage", title: "Warehouse coverage" }] }],
+      });
+      await s.w.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'test', 'acct', 'org:acme', 'live', 'keep', '{}', now(), 7, 60000, now())", [s.w.ws]);
+      expect((await read()).missingCoverage).toEqual([]);
+      // A retired scope cannot copy history now: the note returns.
+      await s.w.q("update core.source_scopes set state = 'retired', retired_at = now() where scope = 'org:acme'");
+      expect((await read()).missingCoverage).toHaveLength(1);
+    },
+  ), 30_000);
+
+test("a resync of a starting scope keeps its owed range for the recovery walk", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    const from = new Date(s.now().getTime() - HOUR).toISOString();
+    v.add("c1", "m-owed", s.now().getTime() - 30 * MIN);
+    await s.w.q("update core.source_scopes set state = 'starting', live = null, live_since = null, history = null, resync = null, covered_to = null, owed_from = $1, next_at = now() where scope = 'c1'", [from]);
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
+    await s.settled();
+    expect(await s.events()).toContain("acct/message:c1/m-owed");
+  }), 30_000);
 
 test("a scope probe never compares a non-text scope column, and a column that is not keyed by scheduler scopes counts as data", () =>
   run({ historyDays: 7 }, async (s) => {

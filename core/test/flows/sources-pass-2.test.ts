@@ -143,6 +143,76 @@ test("a fleet resync_source rechecks the settler's authority in the transaction 
     expect((await s.scope()).state).toBe("live");
   }), 30_000);
 
+test("a fleet resync_source on an absent scope leaves reconcile to decide, explains the bulk state in the card, and re-baselines a declared scope", () => {
+  const cards: unknown[] = [];
+  return run(
+    {
+      historyDays: 7,
+      scopes: [{ scope: "feed", retire: "keep", requiredBy: ["intake"], historyDays: 0 }],
+      coverage: { settings: [{ key: "acct_orgs", title: "Synced organizations" }, { key: "acct_coverage", title: "Warehouse coverage" }] },
+      review: async (r) => {
+        cards.push(r.write.args);
+        return { decision: "approve" as const, reason: "checked" };
+      },
+    },
+    async (s, v) => {
+      await s.connect();
+      await s.idle("feed");
+      const steward = await stewardOf(s);
+      const args = { op: "resync_source", source: "test", account: "acct", scope: "org:acme", reason: "the coverage settings were saved" };
+      const off = await fleetOp(s, steward, args);
+      expect(off).toMatchObject({ kind: "failed", error: expect.stringContaining('"Ingest everything"') });
+      expect(cards.at(-1)).toMatchObject({ bound: { sentence: expect.stringContaining('acct_orgs "Synced organizations"') } });
+      // Ingest everything on and the scope now declared: prepare lets it through (no vendor call) and the resync reconciles,
+      // creates the scope and walks its history.
+      s.needs.bulk = true;
+      await s.w.q("update core.connections set bulk_ingest = true where name = 'test'");
+      const at = s.now().getTime() - DAY;
+      v.add("org:acme", "m-old", at);
+      v.scopes.push({ scope: "org:acme", retire: "keep", historyDays: 7 });
+      expect(await fleetOp(s, steward, args)).toMatchObject({ kind: "ok" });
+      expect(await s.scope("org:acme")).toMatchObject({ state: "history" });
+      await s.api.due();
+      await until("the new scope's history walk ends", async () => (await s.scope("org:acme"))?.state === "live" && (await s.scope("org:acme")).live_run === null);
+      expect(await s.w.q("select ts from src_test.message where channel_id = 'org:acme'")).toEqual([{ ts: "m-old" }]);
+      // Bulk off keeps scopes features require: a first required scope still reconciles, even with no stored scope of its stream.
+      s.needs.bulk = false;
+      await s.w.q("update core.connections set bulk_ingest = false where name = 'test'");
+      v.scopes.push({ scope: "first:acme", retire: "keep", requiredBy: ["intake"], historyDays: 0 });
+      expect(await fleetOp(s, steward, { ...args, scope: "first:acme" })).toMatchObject({ kind: "ok" });
+      expect(await s.scope("first:acme")).toMatchObject({ state: "live" });
+    },
+  );
+}, 30_000);
+
+test("a fleet resync_source on an absent scope checks the settler's authority before reconciling", () =>
+  run(
+    {
+      historyDays: 7,
+      scopes: [{ scope: "feed", retire: "keep", requiredBy: ["intake"], historyDays: 0 }],
+      review: async () => ({ decision: "approve" as const, reason: "checked" }),
+    },
+    async (s, v) => {
+      await s.connect();
+      await s.idle("feed");
+      const steward = await stewardOf(s);
+      const list = v.calls.scopes;
+      // The grant goes while the vendor answers the listing: the reconciliation that creates the scope must see that.
+      v.calls.scopes = async (...args) => {
+        await s.w.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = 'fleet_operate'", [s.w.ws, steward]);
+        return list(...args);
+      };
+      v.scopes.push({ scope: "org:acme", retire: "keep", historyDays: 7 });
+      s.needs.bulk = true;
+      await s.w.q("update core.connections set bulk_ingest = true where name = 'test'");
+      expect(await fleetOp(s, steward, { op: "resync_source", source: "test", account: "acct", scope: "org:acme", reason: "the coverage settings were saved" })).toMatchObject({
+        kind: "failed",
+        error: expect.stringContaining("not_granted"),
+      });
+      expect(await s.scope("org:acme")).toBeUndefined();
+    },
+  ), 30_000);
+
 // The claim honours the bound: with the vendor holding every read open, no more passes of the account are in flight than its
 // `max_passes`, however many of its scopes are due.
 test("after a limit the account's passes in flight stay within its bound", () =>

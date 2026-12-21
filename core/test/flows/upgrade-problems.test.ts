@@ -289,7 +289,7 @@ test("an upgrade retry after a partial product-issue delivery does not duplicate
   const h = g.h;
   await deployed(g);
   const fingerprint = "product-bug:upgrade-reopen-refused";
-  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: `Earlier report.\n\n${fingerprint}` };
+  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, closed_at: "2026-12-15T12:00:00Z", body: `Earlier report.\n\n${fingerprint}` };
   const comments: string[] = [];
   let commentsVisible = false;
   let patches = 0;
@@ -297,6 +297,7 @@ test("an upgrade retry after a partial product-issue delivery does not duplicate
   g.vendor.state.answer = (r) => {
     const path = r.path.split("?")[0] ?? "";
     if (path === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (path === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true } } } } };
     if (r.method === "POST" && path === "/repos/upstream-org/product/issues/41/comments") {
       const body = JSON.parse(String(r.body)) as { body?: string };
       comments.push(String(body.body ?? ""));
@@ -305,7 +306,7 @@ test("an upgrade retry after a partial product-issue delivery does not duplicate
     if (r.method === "PATCH" && path === "/repos/upstream-org/product/issues/41") {
       patches++;
       if (patches === 1) return { status: 422, body: { message: "Validation Failed" } };
-      expect(JSON.parse(String(r.body))).toEqual({ state: "open", state_reason: "reopened" });
+      expect(JSON.parse(String(r.body))).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
       issue.state = "open";
       issue.state_reason = "reopened";
       applied++;
@@ -358,7 +359,7 @@ test("a resumed product-issue reopen is reauthorized before sending", async () =
   const h = g.h;
   await deployed(g);
   const fingerprint = "product-bug:upgrade-resume-auth";
-  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", closed_at: "2026-12-15T12:00:00Z", body: `Earlier report.\n\n${fingerprint}` };
+  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, closed_at: "2026-12-15T12:00:00Z", body: `Earlier report.\n\n${fingerprint}` };
   const comments: string[] = [];
   let commentsVisible = false;
   let patches = 0;
@@ -366,6 +367,7 @@ test("a resumed product-issue reopen is reauthorized before sending", async () =
   g.vendor.state.answer = (r) => {
     const path = r.path.split("?")[0] ?? "";
     if (path === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (path === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true } } } } };
     if (r.method === "POST" && path === "/repos/upstream-org/product/issues/41/comments") {
       const body = JSON.parse(String(r.body)) as { body?: string };
       comments.push(String(body.body ?? ""));

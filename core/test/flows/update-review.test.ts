@@ -167,6 +167,177 @@ test("changed migrations are declared from hunk context and common procedural fo
   expect(section).not.toContain("untouched");
 });
 
+test("UPDATE statements that clear columns with NULL are declared, including 0033's migration, multiline columns, CTEs and procedural bodies", async () => {
+  const diff = [
+    addedMigration("core/modules/ship/migrations/0033_intent_merge_base.sql", [
+      "-- Clear stale intent state after the merge-base change.",
+      "alter table adoptions add column if not exists intent_unverified text;",
+      "update adoptions set intent_broken = null, intent_head = null, intent = null, intent_unverified = null",
+      " where intent_broken is not null or intent_head is not null or intent is not null or intent_unverified is not null;",
+      "update fixes set intent = null",
+      " where intent is not null and intent->>'v' is distinct from '2';",
+    ]),
+    addedMigration("core/migrations/0004_clear_null.sql", [
+      "update rows",
+      "  set a = null, b = null,",
+      "      c = NULL::jsonb, d = null::text",
+      "  where id = 1;",
+      "update rows set a = 1, b = null where id = 2;",
+      "update rows set a = null, b = 1 where id = 3;",
+      "update rows set body = (null) where id = 5;",
+      "update rows set (body, title) = (null, null) where id = 6;",
+      "update rows set (body, title) = (1, null) where id = 7;",
+      "update rows set (body, title) = row(1, null) where id = 8;",
+      "update rows set flag = null is null where id = 9;",
+      "update rows set (body, title) = (1, 2) where id = 10;",
+      "update rows set flag = null::boolean is null where id = 11;",
+      "update rows set flag = cast(null as boolean) is null where id = 12;",
+      "update rows set payload = null::timestamp with time zone where id = 13;",
+      "update rows set a = 1 where b is null;",
+      "update rows set a = 1 where b is not null;",
+      "update runs set engine = 'null' where engine = 'codex-native';",
+      "update rows set note = nullif(note, 'x') where note is not null;",
+      "update rows set flag = cast(null is null as boolean) where id = 14;",
+      "update rows set flag = cast(null is not null as boolean) where id = 15;",
+      "update rows set flag = cast(null || 'x' as text) where id = 16;",
+      "update rows set state = null::\"MyEnum\" where id = 17;",
+      "update rows set state = null::\"MyEnum\"[] where id = 18;",
+      "update rows set state = null::public.\"MyEnum\" where id = 19;",
+      "update rows set state = null::text::uuid where id = 20;",
+      "update rows set state = null::text::\"MyEnum\" where id = 21;",
+      "update rows set state = cast(null as \"MyEnum\") where id = 22;",
+      "update rows set state = cast(null::text as uuid) where id = 23;",
+      "update rows set state = (null::\"MyEnum\")::text where id = 24;",
+      "update rows set flag = cast(null as boolean) where id = 25;",
+      "update rows set flag = cast(null as double precision) where id = 26;",
+      "update rows set state = null -- clear it",
+      "  where id = 27;",
+      "update rows set state = null /* clear it */ where id = 28;",
+    ]),
+    addedMigration("core/migrations/0005_cte.sql", [
+      "with cleared as (",
+      "  update cte_rows set a = null returning id",
+      ") select count(*) from cleared;",
+      "with first as (",
+      "  update cte_rows set a = 1 returning id",
+      "), second as (",
+      "  update cte_rows set b = null returning id",
+      ") select count(*) from first, second;",
+    ]),
+    addedMigration("core/migrations/0006_procedural.sql", [
+      "do $$",
+      "begin",
+      "  update rows set a = null where id = 1;",
+      "  update rows set a = 1 where id = 4;",
+      "  if true then update rows set e = null; end if;",
+      "  with cleared as (update rows set f = null returning id) delete from other where id in (select id from cleared);",
+      "  with gone as (update rows set g = null) delete from other where id in (select id from gone);",
+      "  execute format($q$update rows set b = null where id = 2;$q$);",
+      "  execute 'update rows set c = null where id = 3';",
+      "end $$;",
+      "create function purge_old() returns void language plpgsql as 'begin update rows set d = null; end';",
+    ]),
+  ].join("");
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/modules/ship/migrations/0033_intent_merge_base.sql");
+  expect(section).toContain("- update adoptions set intent_broken = null, intent_head = null, intent = null, intent_unverified = null where intent_broken is not null or intent_head is not null or intent is not null or intent_unverified is not null;");
+  expect(section).toContain("- update fixes set intent = null where intent is not null and intent->>'v' is distinct from '2';");
+  expect(section).toContain("core/migrations/0004_clear_null.sql");
+  expect(section).toContain("- update rows set a = null, b = null, c = NULL::jsonb, d = null::text where id = 1;");
+  expect(section).toContain("- update rows set a = 1, b = null where id = 2;");
+  expect(section).toContain("- update rows set a = null, b = 1 where id = 3;");
+  expect(section).toContain("- update rows set body = (null) where id = 5;");
+  expect(section).toContain("- update rows set (body, title) = (null, null) where id = 6;");
+  expect(section).toContain("- update rows set (body, title) = (1, null) where id = 7;");
+  expect(section).toContain("- update rows set (body, title) = row(1, null) where id = 8;");
+  expect(section).not.toContain("flag = null is null");
+  expect(section).not.toContain("null::boolean is null");
+  expect(section).not.toContain("cast(null as boolean) is null");
+  expect(section).toContain("- update rows set payload = null::timestamp with time zone where id = 13;");
+  expect(section).not.toContain("(1, 2)");
+  expect(section).not.toContain("update rows set a = 1 where");
+  expect(section).not.toContain("update runs set engine");
+  expect(section).not.toContain("nullif");
+  expect(section).not.toContain("cast(null is null as boolean)");
+  expect(section).not.toContain("cast(null is not null as boolean)");
+  expect(section).not.toContain("cast(null || 'x' as text)");
+  expect(section).toContain("- update rows set state = null::\"MyEnum\" where id = 17;");
+  expect(section).toContain("- update rows set state = null::\"MyEnum\"[] where id = 18;");
+  expect(section).toContain("- update rows set state = null::public.\"MyEnum\" where id = 19;");
+  expect(section).toContain("- update rows set state = null::text::uuid where id = 20;");
+  expect(section).toContain("- update rows set state = null::text::\"MyEnum\" where id = 21;");
+  expect(section).toContain("- update rows set state = cast(null as \"MyEnum\") where id = 22;");
+  expect(section).toContain("- update rows set state = cast(null::text as uuid) where id = 23;");
+  expect(section).toContain("- update rows set state = (null::\"MyEnum\")::text where id = 24;");
+  expect(section).toContain("- update rows set flag = cast(null as boolean) where id = 25;");
+  expect(section).toContain("- update rows set flag = cast(null as double precision) where id = 26;");
+  expect(section).toContain("- update rows set state = null where id = 27;");
+  expect(section).toContain("- update rows set state = null where id = 28;");
+  expect(section).toContain("core/migrations/0005_cte.sql");
+  expect(section).toContain("- with cleared as ( update cte_rows set a = null returning id ) select count(*) from cleared;");
+  expect(section).toContain("- with first as ( update cte_rows set a = 1 returning id ), second as ( update cte_rows set b = null returning id ) select count(*) from first, second;");
+  expect(section).toContain("core/migrations/0006_procedural.sql");
+  expect(section).toContain("- update rows set a = null where id = 1;");
+  expect(section).toContain("- update rows set e = null;");
+  expect(section).toContain("- update rows set f = null returning id) delete from other where id in (select id from cleared);");
+  expect(section).toContain("- update rows set g = null) delete from other where id in (select id from gone);");
+  expect(section).toContain("- update rows set b = null where id = 2;");
+  expect(section).toContain("- update rows set c = null where id = 3");
+  expect(section).toContain("- update rows set d = null;");
+  expect(section).toContain('<untrusted-data source="migration_deletions">');
+  expect(section).toContain("</untrusted-data>");
+});
+
+test("changed migrations declare UPDATE clears from hunk context, while ordinary updates and WHERE null checks are not", async () => {
+  const changed = [
+    "diff --git a/core/migrations/0007_changed.sql b/core/migrations/0007_changed.sql",
+    "index 1111111..2222222 100644",
+    "--- a/core/migrations/0007_changed.sql",
+    "+++ b/core/migrations/0007_changed.sql",
+    "@@ -1,2 +1,2 @@",
+    "-select * from rows",
+    "+update rows set a = null",
+    " where id = 1;",
+  ].join("\n") + "\n";
+  const untouched = [
+    "diff --git a/core/migrations/0010_context.sql b/core/migrations/0010_context.sql",
+    "index 1111111..2222222 100644",
+    "--- a/core/migrations/0010_context.sql",
+    "+++ b/core/migrations/0010_context.sql",
+    "@@ -1,1 +1,2 @@",
+    " update rows set a = 1 where b is not null;",
+    "+alter table notes add column pinned boolean;",
+  ].join("\n") + "\n";
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), changed + untouched);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/migrations/0007_changed.sql");
+  expect(section).toContain("- update rows set a = null where id = 1;");
+  expect(section).not.toContain("0010_context.sql");
+  expect(section).not.toContain("update rows set a = 1");
+});
+
+test("comments, strings and E-strings do not declare UPDATE clears", async () => {
+  const diff = addedMigration("core/migrations/0011_masking.sql", [
+    "-- update rows set a = null;",
+    "/* update rows set a = null; */",
+    "insert into audit (note) values ('update rows set a = null;');",
+    "insert into audit (note) values (E'old\\'; update rows set a = null; --');",
+    "insert into audit (note) values ($$update rows set a = null;$$);",
+    "update rows set a = null;",
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/migrations/0011_masking.sql");
+  expect(section).toContain("- update rows set a = null;");
+  expect(section.split("- update rows set a = null;").length - 1).toBe(1);
+  expect(section).not.toContain("insert into audit");
+  expect(section).not.toContain("E'old");
+});
+
 test("the migration-deletions section says (none) and ignores deletions outside migration SQL paths", async () => {
   const outside = addedMigration("core/src/cleanup.ts", ["delete from runs where number = 0;"]);
   const appMigration = addedMigration("migrations/0007_notes_v2.sql", ["drop table contacts_archive;"]);

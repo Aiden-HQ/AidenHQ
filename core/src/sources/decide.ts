@@ -449,7 +449,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A retired scope or one whose source tables hold no rows: keep its live position (a fresh one from now when it has
       // none) and walk history when the source keeps one. A source with no history (a feed) just reads forward from it.
       // A kept cursor keeps its checkpoints.
-      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, history: e.history, pageRestarts: [], baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to, startedAt: now.toISOString() } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+      // A starting scope keeps any range it already owes (Day 0, or created after activation): its rebuild is a silent
+      // baseline, and the recovery walk reads the debt afterward.
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, history: e.history, pageRestarts: [], baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to, startedAt: now.toISOString() } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept || s.state === "starting" ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
     }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };

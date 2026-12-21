@@ -299,6 +299,26 @@ test("a run the progress watchdog stopped is the machinery's: its item resumes b
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("needs both");
 }, 30_000);
 
+test("an interrupted turn with no error resumes the item on its saved thread, unsaid", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("designer");
+  const task = await l.task(agent, { title: "Check in on open work" });
+  const b = await box(l, task, 1);
+  await ends(l, b, { exit: "harness_failed", final: "NO_REPLY", why: "the turn was interrupted", interrupted: true, harnessSession: "thread-i", steered: [] }, { calls: 1, worked: true, created: 0 });
+  await l.settled(task);
+  expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "the turn was interrupted", outcome: { kind: "failed", why: "the turn was interrupted", code: "lost" } }]);
+  // Not parked and not acked: the same item resumes by itself after its backoff, with no notice.
+  const p = await l.pending(agent, task);
+  expect([p?.failed_rev, p?.acked, p?.item !== null, new Date(p?.due_at).getTime() > Date.now()]).toEqual([null, "0", true, true]);
+  expect(await l.comments(task)).toEqual([]);
+  // The next execution resumes the same thread on the same volume.
+  await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
+  await l.core.pass();
+  const resumed = await box(l, task, 2);
+  expect(resumed.spec.fresh).toBe(false);
+  expect(resumed.volume).toBe(b.volume);
+}, 30_000);
+
 test("a second no-progress stop of an item in a row parks it with one report; a change made in between resumes it again", async () => {
   const l = await codexWorld();
   const agent = await l.agent("designer");

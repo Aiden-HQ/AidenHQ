@@ -44,6 +44,8 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   Module API 3.14 adds `tools.alternates` (`<primary>: [<alternate>, ...]`): read tools a vendor offers under different
   names in some sessions (Linear's snake_case and PascalCase sets) form one capability, and drift is reported only when the
   vendor lists none of its names.
+  Module API 3.15 adds `sources.<name>.coverage` (`settings: [<setting key>, ...]`): the module settings that say what bulk
+  warehouse coverage the source copies, named by a resync refusal and the Connections page when none is set.
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

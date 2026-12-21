@@ -16,7 +16,7 @@ import { z } from "zod";
 import { Actor, AgentId, AttemptId, TaskId, refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { lockHead } from "../events/index.ts";
-import { loadScope, type SourcesDeps } from "../sources/index.ts";
+import { bulkIngestOn, loadScope, scopeAbsentRefusal, type SourcesDeps } from "../sources/index.ts";
 import { emit, notice, stop, type W, type WorkDeps } from "../work/index.ts";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { claimedWrite } from "./claimed-write.ts";
@@ -237,10 +237,15 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
       if (data.op === "resync_source") {
         const deps = d.sources?.();
         if (!deps) return refuse("not_wired", "the source runner is not up yet: file it again");
-        if (!deps.source(data.source)) return refuse("unknown_source", `source ${data.source} is not loaded`);
+        const src = deps.source(data.source);
+        if (!src) return refuse("unknown_source", `source ${data.source} is not loaded`);
         const live = await d.store.tx((tx) => loadScope(tx, ref.ws, data, { lock: false }));
-        if (!live) return refuse("unknown_scope", `no scope ${data.scope} for ${data.source}/${data.account}`);
-        const sentence = `Resync source ${place(data)}: re-read its uncovered range if it has one, else rebuild it silently from its live cursor, restoring bulk ingest for the connection where the source walks history.`;
+        // No vendor listing here: the executor reconciles the account's scopes, so a scope its current settings declare
+        // (feature-required even with bulk off, or bulk coverage) is created; the sentence names the stored cause if it is
+        // still absent, from the bulk switch alone.
+        const sentence = live
+          ? `Resync source ${place(data)}: re-read its uncovered range if it has one, else rebuild it silently from its live cursor, restoring bulk ingest for the connection where the source walks history.`
+          : `Resync source ${place(data)}: reconcile the source's scopes under its current settings (creating and re-baselining this scope if declared). If it stays absent: ${scopeAbsentRefusal(src, data.account, data.scope, await bulkIngestOn({ store: d.store }, ref.ws, src.connection)).why}`;
         return { args: { ...data, bound: { agent: ref.agent, sentence } } };
       }
       const target = data.target;

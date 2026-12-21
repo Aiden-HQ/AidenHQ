@@ -51,7 +51,7 @@ export const DECLARED = {
   meetings: {
     meetings_scan: {
       description:
-        "The meeting sources waiting for work, oldest first, each with its next_step: a Drive revision to match (fetch calendar events in its calendar_window as its drive_account, then meeting_match), a matched one to publish, an unmatched one to read and resolve off-calendar, or one waiting on the owner's choice. Page with after = next.",
+        "The meeting sources waiting for work, oldest first, each with its next_step: a Drive revision to match (fetch calendar events in its calendar_window as its drive_account, then meeting_match), a matched one to publish, an unmatched one to read and resolve off-calendar, or one waiting on the owner's choice. A work run's claim also lists the Drive files it was handed (file_id, account, title, listed_revision, listed_at): register each with source_register_drive_document, or set aside one deliberately left without a note with source_set_aside_file. Page with after = next.",
       input_schema: objectSchema({ after: { type: "integer", minimum: 0 }, claim: text(100) }),
     },
     source_register_drive_document: {
@@ -97,8 +97,21 @@ export const DECLARED = {
     },
     source_set_aside: {
       description:
-        "Set aside an unmatched source revision as deliberately left without a note: reason required. It is never handed again; a changed revision of the same file is still processed.",
+        "Set aside a pending, matched or unmatched source revision as deliberately left without a note: reason required. A matched revision is unlinked from its meeting; the decision is kept as the agent's. It is never handed again; a changed revision of the same file is still processed. Refused for needs_review (including a pending revision holding a needs_review decision: the owner answers that) and settled revisions (processed, superseded, ignored, failed).",
       input_schema: objectSchema({ source_id: id, reason: { type: "string", minLength: 1, maxLength: 500 } }, ["source_id", "reason"]),
+    },
+    source_set_aside_file: {
+      description:
+        "Set aside a due Drive file as deliberately left without a note, without reading it from Drive: pass its file_id, the listed_revision and listed_at from meetings_scan and a short reason. Refused if no announced file exists or the file changed since the scan (scan again). A later announcement of a newer revision, or of a newer modified time when the file has no revision, is due again. A file announced with neither a revision nor a modified time must be registered to settle it.",
+      input_schema: objectSchema(
+        {
+          file_id: id,
+          listed_revision: { type: ["string", "null"], maxLength: 300 },
+          listed_at: { type: ["string", "null"], maxLength: 40 },
+          reason: { type: "string", minLength: 1, maxLength: 500 },
+        },
+        ["file_id", "listed_revision", "reason"],
+      ),
     },
     meeting_notes_search: {
       description: "Search published meeting notes by words in their title or text, newest first: each with its id and an excerpt.",

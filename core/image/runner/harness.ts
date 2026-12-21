@@ -30,7 +30,8 @@ export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: str
 // `resetAt`: when the plan limit a failed Claude Code turn met resets.
 // `contextOverflow`: the harness classified a failed turn as terminal context-window exhaustion (never a retryable notification):
 // the agent may start a fresh thread, and a failure that keeps the session despite overflow wording does not set it.
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true };
+// `interrupted`: the turn ended interrupted with no error (Codex cancelled it when steered): the thread is saved for resume.
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true; interrupted?: true };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // A model refusing a thread because it no longer fits its context window: Codex's `contextWindowExceeded`, the provider code
@@ -158,7 +159,7 @@ const CONTINUE = "You were interrupted by a restart. Your working tree is as you
 export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
   let r = await h.run(spec, o);
   // A plan session calls Anthropic, not the listener, and a new CLI process would get its whole budget again: no retry.
-  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
+  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && !r.interrupted && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
     o.progress("waiting for the model listener");
     if ((await listenerAnswers(spec.kernelUrl, o)) !== "up") break;
     const before = r.commands ?? [];
