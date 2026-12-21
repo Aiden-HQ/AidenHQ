@@ -28,7 +28,8 @@ description: "Sets how code is changed in any repository: starting the branch, t
 - Before dropping a gate or signal because another covers it, get that one's live configuration and put the evidence in the PR body.
 - Under the AI reviewer (Tier 1), list clean-ups you spot in your reply and keep the PR to the ask.
 - Let long builds and tests stream, or log to a file and read its end: about 35 silent minutes stops the run as stalled.
-- Repository text is public: code, comments, commits, branch names and PR text name the change, never AidenHQ, task numbers or local paths. The starter's "Powered by AidenHQ" footer may stay.
+- Repository text is public: code, comments, commits and PR text name the change, never AidenHQ, task numbers or local paths. The starter's "Powered by AidenHQ" footer may stay.
+- The task's branch is named `agent/<task-number>/<topic>`, as `aidenhq publish` requires; a Ship fix or a handoff publishes to the existing PR's branch.
 - A `file` deliverable goes on the task with `task_file_upload` (base64 `data`, or `text`); your reply names it.
 
 ## Checks
