@@ -94,7 +94,7 @@ function prepareHome(home: string, handbook: string, skillsFrom: string, skills:
  * never reads them unless the agent looks. Nothing when the repo has neither `AGENTS.md` nor `CLAUDE.md`.
  */
 export function repoInstructions(repo: string, dest: string): string | undefined {
-  const files = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"].filter((f) => existsSync(join(dest, f)));
+  const files = (existsSync(join(dest, "AGENTS.override.md")) ? ["AGENTS.override.md", "CLAUDE.md"] : ["AGENTS.md", "CLAUDE.md"]).filter((f) => existsSync(join(dest, f)));
   return files.length ? `\`${repo}\` at ${dest} has its own instructions: read ${files.map((f) => `${dest}/${f}`).join(" and ")} first; a nested AGENTS.md applies to its folder.` : undefined;
 }
 
