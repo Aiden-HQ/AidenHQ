@@ -52,7 +52,7 @@ type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, 
 type CoreDeps = {
   // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
   body?: AttemptBody;
-  loop?(x: { store: Store; billing: Billing; host?: HostPorts; runs?: AgentRuns }): LoopParts;
+  loop?(x: { store: Store; billing: Billing; host?: HostPorts; runs?: AgentRuns; settleWrite?: Writes["settleByAgent"] }): LoopParts;
   secret(name: string): string;
   /** The vault's data key wrapped under the owner's password (the kernel's vault; absent in tests that open none). */
   wrapKey?: KeyWrapper;
@@ -420,7 +420,9 @@ export async function startCore(
   const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => log("error", "runtime", msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   // The same module-wait checker serves the unarmed sweep and the settler's fleet read.
   const waits = host ? moduleWaits(host, (msg, f) => log("error", "runtime", msg, f ?? {})) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(waits ? { waits } : {}), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
+  // The write record is built with the engine below; an agent's settle reaches it once it exists.
+  const settleWrite: Writes["settleByAgent"] = async (...a) => (writes ? writes.settleByAgent(...a) : refuse("not_wired", "the write record is not started yet"));
+  const loop = deps.loop?.({ store, billing, settleWrite, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(waits ? { waits } : {}), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const body = loop?.body ?? deps.body;
   if (!body) throw new Error("runtime: startCore needs a body or a loop");
   // A hook the caller supplies wins; otherwise the loop's own one decides.

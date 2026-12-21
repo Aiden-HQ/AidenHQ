@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { askForm, type UserId, type WorkspaceId, FAILED } from "../../kinds/index.ts";
+import { askForm, type UserId, type WorkspaceId, FAILED, OPEN_TASK } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { NeedRow, Needs } from "../contract.ts";
 import { decisionRows } from "./decisions.ts";
@@ -7,12 +7,13 @@ import { identifier, iso, Num, PER_CARD } from "./common.ts";
 import { blocksAgentWork, unarmedSql } from "../../work/index.ts";
 
 const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), wait: z.string().nullable(), total: Num });
+// A delivery row's `wait` holds its write's connection and tool, joined by a dot.
 
-// Not snoozed: a snooze names `task:<id>` or `decision:<id>` until a time.
+// Not snoozed: a snooze names `task:<id>`, `decision:<id>` or `write:<id>` until a time.
 export const awake = (ref: string) => `not exists (select 1 from core.snoozes z where z.workspace_id = $1 and z.user_id = $2 and z.ref = ${ref} and z.until > $3)`;
 
 // What waits on the owner: asks (a reply wait on the owner), cards (pending decisions), the owner's tasks labelled
-// needs-response, failed work awaiting a retry on owner-created tasks, and handed-back deliveries. A task waiting on a
+// needs-response, failed work awaiting a retry on owner-created tasks, and unknown writes no agent can settle. A task waiting on a
 // decision shows as its card only, and a task waiting on another agent's reply is that agent's to answer.
 const NEEDS_BODY = `with n as (
     select 'answer' as kind, t.id::text as id, t.updated_at as since, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name, q.body as extra,
@@ -54,9 +55,13 @@ const NEEDS_BODY = `with n as (
       left join lateral (select coalesce(a.ended_at, a.started_at) as at, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.state = 'failed' order by a.started_at desc limit 1) f on true
     where p.workspace_id = $1 and ${FAILED("p")} and t.status = 'open' and t.created_by->>'kind' = 'user' and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
-    select 'delivery', t.id::text, t.updated_at, t.id, t.number, t.title, g.key, g.name, t.waiting_on->>'write', null
-    from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
-    where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'delivery' and t.merged_into is null and ${awake("'task:' || t.id")}
+    -- An unknown write the owner was asked about, or one whose checks ended with no open task an agent holds. A system receipt is never the owner's.
+    select 'delivery', x.id::text, coalesce(x.owner_needed_at, x.proof_ended_at), t.id, t.number, t.title, g.key, g.name, x.id::text, x.connection || '.' || x.tool
+    from core.writes x left join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+      left join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
+    where x.workspace_id = $1 and x.state = 'unknown' and x.origin->>'kind' is distinct from 'system'
+      and (x.owner_needed_at is not null or (x.proof_ended_at is not null and not (t.assignee_agent_id is not null and ${OPEN_TASK("t")})))
+      and ${awake("'write:' || x.id")}
   )`;
 const NEEDS = `${NEEDS_BODY} select *, count(*) over () as total from n where ($6::text is null or agent_key = $6) order by since desc, id offset $4 limit $5`;
 const NEEDS_COUNT = `${NEEDS_BODY} select count(*) as count from n where ($4::text is null or agent_key = $4)`;
@@ -80,7 +85,10 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
     }
     else if (task && r.kind === "open") out.push({ kind: "open", id: r.id, since, task, agent });
     else if (task && agent && r.kind === "failed") out.push({ kind: "failed", id: r.id, since, task, agent, why: r.extra ? { text: r.extra, untrusted: true } : null });
-    else if (task && r.kind === "delivery" && r.extra) out.push({ kind: "delivery", id: r.id, since, task, agent, write: r.extra });
+    else if (r.kind === "delivery" && r.extra && r.wait) {
+      const dot = r.wait.indexOf(".");
+      out.push({ kind: "delivery", id: r.id, since, task, agent, write: r.extra, connection: r.wait.slice(0, dot), tool: r.wait.slice(dot + 1) });
+    }
   }
   // Past the last row the window count is gone with the rows: count again so a late page still says how many there are.
   const total = list[0]?.total ?? (page.offset ? Num.parse((await tx.query(NEEDS_COUNT, [ws, user, now, agentKey])).rows[0]?.count) : 0);

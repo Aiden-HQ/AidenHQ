@@ -12,9 +12,11 @@ export const needKey = (r: NeedRow) => `${r.kind}:${r.id}`;
 /** The id of the row's element on the page. */
 export const needDom = (r: NeedRow) => `need-${r.kind}-${r.id}`;
 /** Where the row goes: a card to its own page in Home's drawer (which reads the write), every other kind to its task. */
-export const needHref = (r: NeedRow) => (r.kind === "approval" ? `#/approvals/${r.decision.id}` : `#/t/${r.task.id}`);
-/** The row's Later reference: a card is put off by its decision, every other kind by its task. */
-export const laterRef = (r: NeedRow) => (r.kind === "approval" ? `decision:${r.id}` : `task:${r.task.id}`);
+export const needHref = (r: NeedRow) => (r.kind === "approval" ? `#/approvals/${r.decision.id}` : r.task ? `#/t/${r.task.id}` : "#/");
+/** The row's Later reference: a card is put off by its decision, a delivery by its write, every other kind by its task. */
+export const laterRef = (r: NeedRow) => (r.kind === "approval" ? `decision:${r.id}` : r.kind === "delivery" ? `write:${r.write}` : `task:${r.task.id}`);
+/** What a delivery row is about: its task, else the write's own connection and tool. */
+export const deliveryTitle = (r: Extract<NeedRow, { kind: "delivery" }>) => r.task?.title ?? `${r.connection} ${r.tool}`;
 
 const firstLine = (s: string) => s.trim().split("\n", 1)[0] ?? "";
 /** An ask with one single-choice question: answered on the row. */
@@ -26,7 +28,7 @@ export function needText(row: NeedRow): string {
     : row.kind === "answer" ? (oneTap(row) ? row.questions[0]!.question : firstLine(row.question.text)) || row.task.title
     : row.kind === "approval" ? `Approve ${asks(row.decision)}?`
     : row.kind === "failed" ? `Couldn't finish: ${row.task.title}`
-    : `Did it arrive? ${row.task.title}`;
+    : `Did it arrive? ${deliveryTitle(row)}`;
 }
 
 /** What E does to a row: mark an open task done, retry failed work; null opens the drawer (a card is approved only where its
