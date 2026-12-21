@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { comment } from "../../src/work/index.ts";
 import { until } from "../until.ts";
 import { aidenhq, freePort } from "./cli.ts";
+import { gateWaits } from "./gate-kit.ts";
 import { gate, type Gate } from "./kill.ts";
 
 let g: Gate | undefined;
@@ -12,6 +13,7 @@ afterEach(async () => {
   g = undefined;
 });
 
+const { settled } = gateWaits(() => g);
 const extra = join(fileURLToPath(new URL(".", import.meta.url)), "migrations-extra");
 
 // The upgrade as the updater runs it: SIGTERM the old kernel, `aidenhq migrate` from the new image (with one more migration),
@@ -33,7 +35,7 @@ test("upgrade mid run", async () => {
   // The drain's grace is short here: the latch holds B's step, so the kernel leaves at the limit (the drain test covers 20 s).
   kernel = await g.start({ AIDENHQ_RELEASE: "cur", HTTP_PORT: String(freePort()), DRAIN_MS: "1000" });
   await until("C unknown", async () => (await g?.q("select 1 from core.writes where task_id = $1 and state = 'unknown'", [c]))?.[0]);
-  await until("C's run ended past its unknown write", async () => (await g?.q("select 1 from core.attempts where task_id = $1 and state = 'done'", [c]))?.length === 1, 30_000);
+  expect(new Set(await settled(c))).toEqual(new Set(["done"]));
 
   // A: suspended on an owner reply. B: mid-step in a model call held by a latch, with a comment adding revision r2.
   const a = await g.task("sendask a");

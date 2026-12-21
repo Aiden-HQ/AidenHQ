@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { until } from "../until.ts";
 import { gateWaits } from "./gate-kit.ts";
 import { gate, type Gate } from "./kill.ts";
 
@@ -9,7 +8,7 @@ afterEach(async () => {
   g = undefined;
 });
 
-const { ended, writeIn, writeOf } = gateWaits(() => g);
+const { ended, writeIn, writeOf, settled } = gateWaits(() => g);
 
 const STEPS = ["model#1", "read#1", "model#2", "read#2", "model#3"];
 
@@ -50,8 +49,9 @@ test("crash after send never re-sends", async () => {
     await release();
     const second = await g.start();
     await writeIn(task, "unknown");
-    // The write stays unknown, the run goes on (nothing waits on the owner), and recovery never sends it again.
-    await until("the run ended past its unknown write", async () => (await g?.q("select 1 from core.attempts where task_id = $1 and state = 'done'", [task]))?.length === 1, 30_000);
+    // The write stays unknown, the run goes on (nothing waits on the owner), and recovery never sends it again. Every attempt
+    // ends done: the resumed run, and the agent's settle wake once the checks end.
+    expect(new Set(await settled(task))).toEqual(new Set(["done"]));
     expect([trial, await g.vendorCalls(), (await writeOf(task)).state]).toEqual([trial, trial + 1, "unknown"]);
     await g.stop(second);
   }
