@@ -5,6 +5,7 @@ import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
 import { Selector } from "@aidenhq/core-sdk";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
 import { gapMs, kernelHeartbeat, type Gap } from "./heartbeat.ts";
+import { failureKey } from "./failure-key.ts";
 
 // The Fleet Steward detector's rules that no core mechanism owns, read from
 // the core's own rows at each `fleet_status`. Each list holds at most LIMIT rows (`more` when cut)
@@ -51,7 +52,7 @@ const age = (t: Date, now: Date) => now.getTime() - t.getTime();
 const normalizeError = (e: string): string =>
   e.toLowerCase().replace(/[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{7,}\b|[a-z]{2,5}-\d+|\d+/g, (m) => (/^[1-5]\d\d$/.test(m) ? m : "#")).replace(/\s+/g, " ").trim().slice(0, 160);
 
-const Ended = z.object({ number: z.coerce.number(), agent: z.string(), why: z.string().nullable(), ended_at: z.date() });
+const Ended = z.object({ number: z.coerce.number(), agent: z.string(), why: z.string().nullable(), code: z.string().nullable(), ended_at: z.date() });
 const Started = z.object({ number: z.coerce.number(), agent: z.string(), started_at: z.date() });
 
 type FeedLag = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date };
@@ -405,10 +406,11 @@ function sharedFailures(rows: z.infer<typeof Ended>[]) {
   for (const r of rows) {
     if (!r.why) continue;
     const why = normalizeError(r.why);
-    const g = by.get(why) ?? { why, tasks: new Set<number>(), since: r.ended_at };
+    const key = failureKey(r.code, why);
+    const g = by.get(key) ?? { why, tasks: new Set<number>(), since: r.ended_at };
     g.tasks.add(r.number);
     if (r.ended_at < g.since) g.since = r.ended_at;
-    by.set(why, g);
+    by.set(key, g);
   }
   return [...by.values()].filter((g) => g.tasks.size >= SHARED_FAIL.n).map((g) => ({ why: g.why, tasks: [...g.tasks].slice(0, 10), count: g.tasks.size, since: g.since }));
 }
@@ -416,7 +418,10 @@ function sharedFailures(rows: z.infer<typeof Ended>[]) {
 /** The newest run of three or more failed runs of one task that ended the same way within 30 minutes of each other, the newest within the last hour. */
 function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
   const by = new Map<string, z.infer<typeof Ended>[]>();
-  for (const r of rows) by.set(`${r.number}\u0000${r.why ?? ""}`, [...(by.get(`${r.number}\u0000${r.why ?? ""}`) ?? []), r]);
+  for (const r of rows) {
+    const key = `${r.number}\u0000${failureKey(r.code, r.why ?? "")}`;
+    by.set(key, [...(by.get(key) ?? []), r]);
+  }
   const out: { task: number; agent: string; ending: string; runs: number; since: Date }[] = [];
   for (const list of by.values()) {
     const e = list.sort((a, b) => b.ended_at.getTime() - a.ended_at.getTime());
@@ -520,7 +525,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
   const ended = async (sinceMs: number, limit: number) =>
     (
       await tx.query(
-        `select t.number, a.key as agent, left(x.why, 300) as why, x.ended_at from core.attempts x
+        `select t.number, a.key as agent, left(x.why, 300) as why, x.outcome->>'code' as code, x.ended_at from core.attempts x
          join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
          where x.workspace_id = $1 and x.state = 'failed' and x.ended_at > $2 order by x.ended_at desc limit ${limit}`,
         [ws, before(sinceMs)],

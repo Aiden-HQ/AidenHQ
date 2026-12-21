@@ -24,7 +24,7 @@ afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
 });
 
-async function codexWorld(o: { local?: string[]; sandbox?: NonNullable<Parameters<typeof loopWorld>[0]>["sandbox"]; provider?: () => ProviderId; pauseMs?: number } = {}) {
+async function codexWorld(o: { local?: string[]; sandbox?: NonNullable<Parameters<typeof loopWorld>[0]>["sandbox"]; provider?: () => ProviderId; pauseMs?: number; logs?: string[] } = {}) {
   // The world's own stub launcher keeps every box launching; `local` names bare repos a local code host serves.
   const sandbox = { ...o.sandbox };
   if (o.local) {
@@ -33,7 +33,7 @@ async function codexWorld(o: { local?: string[]; sandbox?: NonNullable<Parameter
     for (const name of o.local) Bun.spawnSync(["git", "init", "-q", "--bare", join(dir, "local", `${name}.git`)]);
     sandbox.codeHost = codeHostFor({ local: localCodeHost(join(dir, "local")) });
   }
-  w = await loopWorld({ manualBoxes: true, sandbox, ...(o.provider ? { provider: o.provider } : {}), ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}) });
+  w = await loopWorld({ manualBoxes: true, sandbox, ...(o.provider ? { provider: o.provider } : {}), ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}), ...(o.logs ? { logs: o.logs } : {}) });
   return w;
 }
 
@@ -449,29 +449,56 @@ test("a chat whose run fails is told so in the chat, and an untrusted task's com
   expect((await box(l, task, 2)).spec.web).toBe(false);
 }, 30_000);
 
-test("a final that wrote a tool call as DSML markup goes back once saying the call wasn't run, and its markup is never posted", async () => {
-  const l = await codexWorld();
+test("a final that wrote a tool call as DSML markup goes back up to twice saying the call wasn't run, and its markup is never posted", async () => {
+  const logs: string[] = [];
+  const l = await codexWorld({ logs });
   const agent = await l.agent("aiden");
   const leak = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="mcp__aidenhq__core__task_comment">\n<｜DSML｜ parameter name="body" string="true">Reopened</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>';
   const task = await l.task(agent, { title: "Nudge the fix" });
   const first = await box(l, task, 1);
-  // The leaking turn had closed its task: the close stands through the turn sent back.
+  // The leaking turn had closed its task: the close stands through the turns sent back.
   await ends(l, first, { exit: "done", final: `Posting the nudge.\n\n${leak}`, harnessSession: "t" }, { close: "done", closeNote: "Nudged.", worked: true, created: 0 });
   const second = await box(l, task, 2);
   expect(second.spec.prompt).toStartWith("Your last answer held tool-call markup as text, so that call was not run.");
-  await ends(l, second, { exit: "done", final: "Nudged the fix on its task.", harnessSession: "t", steps: 1 });
+  // It leaks again: a second re-prompt goes back on the same thread, carrying the first turn's close.
+  await ends(l, second, { exit: "done", final: leak, harnessSession: "t" }, { calls: 1, worked: true, created: 0 });
+  const third = await box(l, task, 3);
+  expect(third.spec.prompt).toStartWith("Your last answer held tool-call markup as text, so that call was not run.");
+  expect(third.volume).toBe(first.volume);
+  await ends(l, third, { exit: "done", final: "Nudged the fix on its task.", harnessSession: "t", steps: 1 });
   await l.settled(task);
   expect((await l.comments(task)).map((c) => c.body)).toEqual(["Nudged the fix on its task."]);
   expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("done");
 
-  // A second leak ends the run with a notice that says so; the markup is never posted.
-  const t2 = await l.task(agent, { title: "Again" });
+  // A third leak ends the run, naming the collected box's route, model and leaked text in its record and log; the markup is
+  // never posted, including to the requester that hears the delegated task failed.
+  const steward = await l.agent("steward");
+  const parent = await l.tx((t) => createTask(t, { title: "Parent work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
+  const t2 = await l.tx((t) => createTask(t, { title: "Again", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
   await ends(l, await box(l, t2, 1), { exit: "done", final: leak, harnessSession: "t2" });
   await ends(l, await box(l, t2, 2), { exit: "done", final: leak, harnessSession: "t2" });
+  const last = await box(l, t2, 3);
+  // The collected box's stored route is reported even when the settings would resolve another one now.
+  await l.q("update core.sandboxes set provider = 'chatgpt', spec = spec || '{\"model\":\"other/model\",\"effort\":\"low\"}'::jsonb where id = $1", [last.id]);
+  await ends(l, last, { exit: "done", final: leak, harnessSession: "t2" });
   await l.settled(t2);
   const said = (await l.comments(t2)).map((c) => c.body).join("\n");
   expect(said).toContain("wrote a tool call as text instead of making it");
   expect(said).not.toContain("DSML");
+  expect(said).not.toContain("<｜");
+  const why = String((await l.q("select why from core.attempts where task_id = $1", [t2]))[0]?.why);
+  expect(why).toContain("provider chatgpt, model other/model, effort low");
+  expect(why).toContain("<｜DSML｜ calls");
+  const logged = logs.find((line) => line.includes("codex: the model wrote a tool call as text after re-prompts"));
+  expect(logged).toContain("chatgpt");
+  expect(logged).toContain("other/model");
+  expect(logged).toContain("low");
+  expect(logged).toContain("<｜DSML｜ calls");
+  const toParent = await l.q("select body from core.inputs where agent_id = $1 and task_id = $2 and body->>'kind' = 'child.failed'", [steward, parent]);
+  expect(toParent).toHaveLength(1);
+  expect(z.object({ why: z.string() }).parse(toParent[0]?.body).why).toBe("wrote a tool call as text instead of making it");
+  expect(JSON.stringify(toParent[0]?.body)).not.toContain("DSML");
+  expect((await l.events("notice.owner")).map((e) => JSON.stringify(e.body)).join("\n")).not.toContain("DSML");
 }, 30_000);
 
 test("a run that looped on a tool call fails even when a later turn of it ends on words", async () => {
@@ -908,6 +935,24 @@ test("a chat turn sent back for only promising keeps what it already learned of 
   await ends(l, second, { exit: "done", final: "Revenue was up 12%.", harnessSession: "thread-k" }, { calls: 1 });
   await l.settled(made.task);
   expect(await l.q("select state, why from core.attempts where task_id = $1", [made.task])).toEqual([{ state: "failed", why: `its tool calls looped: ${looped}` }]);
+}, 30_000);
+
+test("a chat answer that only promises is still checked after DSML re-prompts", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  l.replyAs(agent, { events: answer("DEFERRED") });
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "how did revenue do?"));
+  if ("code" in made) throw new Error(made.why);
+  const leak = '<｜DSML｜ calls id="1">';
+  await ends(l, await box(l, made.task, 1), { exit: "done", final: leak, harnessSession: "thread-m" });
+  await ends(l, await box(l, made.task, 2), { exit: "done", final: leak, harnessSession: "thread-m" });
+  await ends(l, await box(l, made.task, 3), { exit: "done", final: "On it, I will get back to you.", harnessSession: "thread-m" });
+  const fourth = await box(l, made.task, 4);
+  expect(fourth.spec.prompt).toContain("Answer now, or file the work with task_create");
+  await ends(l, fourth, { exit: "done", final: "Revenue was up 12%.", harnessSession: "thread-m" });
+  await l.settled(made.task);
+  expect(l.bodies(agent)).toHaveLength(1);
+  expect((await l.comments(made.task)).map((c) => c.body)).toContain("Revenue was up 12%.");
 }, 30_000);
 
 test("a chat's next execution gets its own promise verdict: the earlier one's never judges new words", async () => {
