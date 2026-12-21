@@ -262,7 +262,7 @@ async function roundTrip(tier: "local" | "third-party") {
   const keeper = await agentOf(b, "note-keeper");
   expect(await call(b, keeper, { connection: "notes", tool: "notes_add", args: { text: "first" } })).toEqual({ kind: "ok", result: { added: "first" } });
   expect(await b.q("select count(*)::int as n from core.module_receipts where workspace_id = $1", [b.ws])).toEqual([{ n: 1 }]);
-  expect(await call(b, keeper, { connection: "notes", tool: "notes_list", args: {} })).toEqual({ kind: "ok", result: ["first"] });
+  expect(await call(b, keeper, { connection: "notes", tool: "notes_list", args: {} })).toEqual({ kind: "ok", result: ["first"], account: "default" });
 }
 
 test("a shared stateful module round-trips as a local module", () => roundTrip("local"), 90_000);

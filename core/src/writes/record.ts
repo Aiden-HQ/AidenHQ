@@ -1397,7 +1397,9 @@ export function createWrites(d: WriteDeps) {
       }
       if (!evidence) return refuse("no_readback", "delivered needs evidence: quote the read that shows the write arrived");
       if (collapse(evidence.quote).length < 8) return refuse("bad_args", "the quote needs at least 8 characters of the write's own words");
-      if (!quotedFromWrite(evidence.quote, w.rendered ?? w.args)) return refuse("quote_not_sent", "the quote is not from this write's own text");
+      const signs = w.rules?.signs;
+      const texts = signs ? signedFieldsIn(w.args, signs).flatMap((at) => { const t = fieldAt(w.args, at); return typeof t === "string" ? [t] : []; }) : [];
+      if (!quotedFromWrite(evidence.quote, w.rendered ?? w.args, texts)) return refuse("quote_not_sent", "the quote is not from this write's own text");
       const reads = await tx.query(
         `select c.text from core.tool_calls c join core.sandboxes s on s.workspace_id = c.workspace_id and s.id = c.sandbox
          where c.workspace_id = $1 and s.launched_by = $2 and c.at > $3 and c.connection = $4 and c.access = 'read' and not c.is_error and c.account = $5

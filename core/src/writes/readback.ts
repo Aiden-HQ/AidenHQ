@@ -14,8 +14,6 @@ const hasToken = (text: string, token: string) => new RegExp(`(?<![A-Za-z0-9._-]
 
 // A record's own message time, under the keys vendors' read results use for it.
 const TIME_KEYS = ["ts", "time", "timestamp", "date", "created_at", "createdAt", "created", "sent_at", "sentAt", "internalDate"];
-// A vendor clock a little behind the kernel's still counts as at or after the send.
-const SKEW_MS = 5_000;
 
 function timeOf(v: unknown): number | undefined {
   if (typeof v === "number" && Number.isFinite(v)) return v < 1e11 ? v * 1000 : v;
@@ -101,14 +99,18 @@ export function proves(text: string, quote: string, sentAt: Date, target: { reso
   if (!quoted.length) return { ok: false, code: "no_readback", why: "the quote is not in one record of the read's result" };
   const onTarget = quoted.filter((r) => tokens.every((t) => [...r.ids, ...r.context].some((s) => hasToken(s, t))));
   if (!onTarget.length) return { ok: false, code: "readback_off_target", why: "the record holding the quote does not name the write's conversation" };
-  const since = Math.floor(sentAt.getTime() / 1000) * 1000 - SKEW_MS;
-  if (!onTarget.some((r) => r.times.some((t) => t >= since))) return { ok: false, code: "readback_not_fresh", why: "the record holding the quote has no message time at or after this write was made" };
+  // No allowance for a vendor clock behind the kernel's: an ambiguous time is the owner's to judge.
+  if (!onTarget.some((r) => r.times.some((t) => t >= sentAt.getTime()))) return { ok: false, code: "readback_not_fresh", why: "the record holding the quote has no message time at or after this write was made" };
   return { ok: true };
 }
 
-/** Whether the quote is part of the write's own text (every string it sent). */
-export function quotedFromWrite(quote: string, sent: unknown): boolean {
+/**
+ * Whether the quote is part of the write's own words: its signed message fields when it declares them (`texts`), else its prose
+ * strings, never an id, link or other token it names.
+ */
+export function quotedFromWrite(quote: string, sent: unknown, texts?: readonly string[]): boolean {
   const q = collapse(quote);
+  if (texts?.length) return texts.some((s) => collapse(s).includes(q));
   const strings: string[] = [];
   const walk = (v: unknown) => {
     if (typeof v === "string") strings.push(v);
@@ -116,5 +118,5 @@ export function quotedFromWrite(quote: string, sent: unknown): boolean {
     else if (v !== null && typeof v === "object") Object.values(v).forEach(walk);
   };
   walk(sent);
-  return strings.some((s) => collapse(s).includes(q));
+  return strings.some((s) => /\s/.test(s.trim()) && collapse(s).includes(q));
 }

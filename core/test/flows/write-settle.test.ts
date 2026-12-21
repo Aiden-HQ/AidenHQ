@@ -29,7 +29,8 @@ async function settling(o: { destination?: string; status?: Executor["status"] }
   const executor: Executor = { execute: async () => ({ outcome: "unknown", why: "the answer was lost" }), status: o.status ?? (async () => "unsupported") };
   w = await world({ executor });
   const agent = await w.agent("mailer");
-  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [w.ws]);
+  // The tool signs its `text`: that field is the write's own words a quote is checked against.
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', 'write', 'text')", [w.ws]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const held: AttemptRef[] = [];
   let release = () => {};
@@ -40,7 +41,7 @@ async function settling(o: { destination?: string; status?: Executor["status"] }
       if (gate.hold) await new Promise<void>((r) => holding.push((release = r)));
       return {};
     }
-    await a.tool("send", { connection: "chat", tool: "send", args: { text: SENT }, ...(o.destination ? { destination: o.destination } : {}) });
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: SENT, ...(o.destination ? { thread: o.destination.split("|")[3] ?? "" } : {}) }, ...(o.destination ? { destination: o.destination } : {}) });
     return {};
   });
   const task = await w.task(agent, { title: "Send the numbers" });
@@ -137,6 +138,8 @@ test("a read-back is bound to the write's own thread, its own text and a message
   // An older identical message in the thread (a recurring update) is not this write.
   await journal(ref.attempt, { text: JSON.stringify({ messages: [{ ts: "1700000000.0001", thread_ts: "1700000000.0001", text: SENT }, { ts: later, thread_ts: "1700000000.0001", text: "a later reply" }] }) });
   no(await settle(ref, s.write, "delivered", SENT), "readback_not_fresh");
+  // A target id the write names is not its words: a fresh record naming the thread cannot stand in for the message.
+  no(await settle(ref, s.write, "delivered", "1700000000.0001"), "quote_not_sent");
   // A different message in the same thread, and the vendor's reformatted text, are not this write's words.
   no(await settle(ref, s.write, "delivered", "a later reply"), "quote_not_sent");
   // A message dated before the write was claimed for sending (its intent waited on review meanwhile) is not this write.
