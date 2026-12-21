@@ -1,3 +1,4 @@
+import { CODE_AGENT_DEFAULT } from "../kinds/index.ts";
 import { PROVIDER_IDS } from "../models/index.ts";
 import type { SettingDecl } from "./decide.ts";
 
@@ -306,6 +307,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     writers: ["owner"],
     // Who counts as team widens what outsiders' requests may reach: an agent's change to it is an authority change.
     authority: true,
+  },
+  code_agent: {
+    title: "Agent that takes code work",
+    doc: "The key of the agent that writes code: pull-request fixes (Ship), issue fixes (Maintainer) and code the owner or another agent asks for go to it. The fleet catalog names it for the agents that delegate. A change takes effect for new work at once; work already filed stays with the agent it was filed to until it is reassigned.",
+    default: CODE_AGENT_DEFAULT,
+    pattern: "^[a-z0-9][a-z0-9_-]{0,62}$",
+    writers: ["owner"],
   },
   model_picks: {
     title: "Model picks",

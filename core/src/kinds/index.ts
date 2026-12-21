@@ -29,6 +29,8 @@ export function onceEvery(ms: number, clock: () => number = Date.now): () => boo
 /** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
 export const RECORD_DAYS = 62;
 /** The catalog's sections, as `fleet_catalog` takes them. */
+/** The key `code_agent` (the agent that takes code work) holds until the owner sets another: the setting's default, and what the fleet catalog names before that. */
+export const CODE_AGENT_DEFAULT = "engineer";
 export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
 // `filed`: task references (an identifier, a number with or without its hash).
 export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;

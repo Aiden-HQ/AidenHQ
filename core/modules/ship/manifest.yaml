@@ -1,5 +1,5 @@
-# The subscriber returns keyed effects applied with its checkpoint, state is in mod_ship, and the Engineer
-# takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
+# The subscriber returns keyed effects applied with its checkpoint, state is in mod_ship, and the code agent
+# (the core setting `code_agent`, the Engineer by default) takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 version: 1.0.0
 core: ^3.13.0
@@ -10,7 +10,6 @@ license: MIT
 requires:
   - github
   - code-review
-  - engineering
   - board
 connections:
   ship:

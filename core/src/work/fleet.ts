@@ -6,7 +6,7 @@ import { NEVER_RUNS } from "../schedule/index.ts";
 import { detectorLists, HOUR, TITLE, type DetectorLists } from "./fleet-detector.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
-import { AGENT_ENDED, OPEN_TASK, OWED, PARKED, TaskId } from "../kinds/index.ts";
+import { AGENT_ENDED, CODE_AGENT_DEFAULT, OPEN_TASK, OWED, PARKED, TaskId } from "../kinds/index.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
@@ -835,6 +835,11 @@ const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(
 const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean(), enabled_by: z.string() });
 const CatalogApp = z.object({ name: z.string(), module: z.string(), owner: z.string(), enabled: z.boolean() });
 const CatalogConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
+/** The key of the agent that takes code work (the setting `code_agent`), as committed: its row, else the declaration's default. */
+export async function codeAgentIn(tx: Tx, ws: string): Promise<string> {
+  const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = 'code_agent'", [ws]);
+  return z.string().min(1).catch(CODE_AGENT_DEFAULT).parse(rows[0]?.value);
+}
 /** What the fleet can do and who owns what: its agents (with their routines), modules, apps and connections. */
 export async function fleetCatalog(tx: Tx, ws: string) {
   const agents = await tx.query(

@@ -5,7 +5,7 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { BUILD_LABEL, DECISION_LABEL, labelIs, readMaintainedRepos } from "@aidenhq/core-sdk/official";
 import { github } from "./github.ts";
-import { DUE, ENGINEER, issueTask, ONE_RUN, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
+import { DUE, issueTask, ONE_RUN, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
 
 // A pass starts new items for this long, then asks for the next pass (well inside the kernel's 30 s per call).
 const PASS_MS = 8_000;
@@ -32,13 +32,34 @@ async function openTask(ctx: HostApi, markers: string[], accept?: (t: FoundTask)
   return found.tasks.some((t) => open(t.status) && (accept === undefined || accept(t)));
 }
 
-/** An Engineer's task: the template agent itself or a member copied from its template. */
-const isEngineerTask = (t: FoundTask) => t.assignee === ENGINEER || (t.assignee_module === "engineering" && t.assignee_template === "engineer");
+/**
+ * The agent that takes code work now (the core setting `code_agent`, read each pass) and every agent that took it before, kept in
+ * `code_agents` (the historical default, `engineer`, is its first row). A fix filed to a former one stays in flight after the
+ * selection changes.
+ */
+async function codeAgents(ctx: HostApi): Promise<{ current: string; held: string[] }> {
+  // Once a call (a pass checks many items): the selection read at its start is the one it files by.
+  const known = passAgents.get(ctx);
+  if (known) return known;
+  const got = z.object({ code_agent: z.object({ value: z.string().min(1) }) }).parse(await ctx.host("settings.read", { keys: ["code_agent"] }));
+  const current = got.code_agent.value;
+  await ctx.db.query("insert into code_agents (agent) values ($1) on conflict do nothing", [current]);
+  const agents = { current, held: (await ctx.db.query("select agent from code_agents")).rows.map((r) => String(r.agent)) };
+  passAgents.set(ctx, agents);
+  return agents;
+}
+const passAgents = new WeakMap<HostApi, { current: string; held: string[] }>();
 
-/** The fix in flight on an issue, if any: an open Engineer task the Maintainer filed (or an older one naming the issue), or an open PR from the repo saying it closes the issue. `closed`: the issue itself is closed now. */
+/** A code agent's task: the agent itself (the selected one or an earlier one) or a member copied from its template. */
+async function isCodeTask(ctx: HostApi): Promise<(t: FoundTask) => boolean> {
+  const { held } = await codeAgents(ctx);
+  return (t) => held.includes(t.assignee ?? "") || held.includes(t.assignee_template ?? "");
+}
+
+/** The fix in flight on an issue, if any: an open code-agent task the Maintainer filed (or an older one naming the issue), or an open PR from the repo saying it closes the issue. `closed`: the issue itself is closed now. */
 export async function fixInFlight(ctx: HostApi, repo: string, number: number): Promise<{ closed: boolean; task: boolean; prs: number[] }> {
   const ref = `${repo}#${number}`;
-  const task = (await openTask(ctx, [`maintainer-fix:${ref}`])) || (await openTask(ctx, [`issue:${ref.toLowerCase()}`], isEngineerTask));
+  const task = (await openTask(ctx, [`maintainer-fix:${ref}`])) || (await openTask(ctx, [`issue:${ref.toLowerCase()}`], await isCodeTask(ctx)));
   const fixes = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo, number, prs: true }));
   return { closed: fixes.state !== "open", task, prs: fixes.open_prs ?? [] };
 }
@@ -48,11 +69,11 @@ async function activeFix(ctx: HostApi, repo: string, number: number): Promise<{ 
   return task || prs.length ? { task, prs } : undefined;
 }
 
-/** The Engineer's fix task, from the Maintainer's brief. `refs`: a bundle's bug part, whose merge must leave the issue open on its decision. */
-export function fixTask(position: string, repo: string, number: number, brief: string, refs: boolean, of: string[]): Effect {
+/** The code agent's fix task, from the Maintainer's brief. `refs`: a bundle's bug part, whose merge must leave the issue open on its decision. */
+export function fixTask(position: string, agent: string, repo: string, number: number, brief: string, refs: boolean, of: string[]): Effect {
   const ref = `${repo}#${number}`;
   const line = refs ? `whose body says \`Refs ${ref}\` and not \`Fixes\`: the issue stays open on its decision after the merge` : `whose body says \`Fixes ${ref}\`, so its merge closes the issue`;
-  return { position, kind: "create_task", agent: ENGINEER, title: `Fix ${ref}`, body: `${brief}\n\nOpen a pull request on ${repo} ${line}.`, key: `maintainer-fix:${ref}`, ...(refs ? { markers: [`maintainer-refs:${ref}`] } : {}), of };
+  return { position, kind: "create_task", agent, title: `Fix ${ref}`, body: `${brief}\n\nOpen a pull request on ${repo} ${line}.`, key: `maintainer-fix:${ref}`, ...(refs ? { markers: [`maintainer-refs:${ref}`] } : {}), of };
 }
 
 /** The latest label event of `label` (case-insensitive for the repo's own label), trusted and still on. */
@@ -173,7 +194,7 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
     case "brief": {
       const fix = await fixInFlight(ctx, r.repo, it.number);
       if (fix.closed || fix.task || fix.prs.length || (await unapprovedBuild(ctx, r, it.number))) return [];
-      return [fixTask(position, r.repo, it.number, String(it.data.brief ?? ""), it.data.refs === true, of)];
+      return [fixTask(position, (await codeAgents(ctx)).current, r.repo, it.number, String(it.data.brief ?? ""), it.data.refs === true, of)];
     }
     case "sweep_repo":
       return sweepRepo(q, ctx, r, position, Number(it.data.page ?? 1));
@@ -234,7 +255,7 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
  */
 async function quiet(q: Query, ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
   const verdict = it.data.verdict === "no_reply" ? "no_reply" : "quiet";
-  if ((await openTask(ctx, [`maintainer-fix:${r.repo}#${it.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${it.number}`], isEngineerTask))) return [];
+  if ((await openTask(ctx, [`maintainer-fix:${r.repo}#${it.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${it.number}`], await isCodeTask(ctx)))) return [];
   // Any labeled or unlabeled needs-decision event ever, and an unreadable timeline, mirror the verdict's own check (sweepStep).
   const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION_LABEL }));
   if (events.unreadable || events.events.length > 0) return [];
@@ -320,7 +341,7 @@ async function recheckIssue(ctx: HostApi, r: Repo, it: Item, position: string): 
   const release = String(it.data.release ?? "");
   const ref = `${r.repo}#${it.number}`;
   const held = ["maintainer-issue", "maintainer-triage", "maintainer-build", "maintainer-review", "maintainer-fix"].map((m) => `${m}:${ref}`);
-  if ((await openTask(ctx, held)) || (await openTask(ctx, [`issue:${ref.toLowerCase()}`], isEngineerTask))) return [];
+  if ((await openTask(ctx, held)) || (await openTask(ctx, [`issue:${ref.toLowerCase()}`], await isCodeTask(ctx)))) return [];
   return [issueTask(position, "maintainer-recheck", `${ref}@${release}`, `Maintainer: recheck ${ref} on ${release}`, `${ref} is a product-bug report this install's fleet filed, and release ${release} now runs healthy. Follow "A fleet-filed issue after an update".`, [it.position])];
 }
 

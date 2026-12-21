@@ -29,7 +29,7 @@ When the owner (or the chief of staff for them) asks for an app that doesn't exi
 4. **Who builds.** With the design module on (`team` lists the UI/UX Designer), `task_create` for the UI/UX Designer (`ui-designer`) with
    the plan and the build brief: a child of this request, so its finish wakes you; set `stage: "design"`. It makes the mockups,
    gets the owner's one pick, records it and delegates the one build to an Engineer from its own task. Without it, set
-   `stage: "build"` and `task_create` the build brief to the Engineer. Send `pr` when the build's pull request opens, and
+   `stage: "build"` and `task_create` the build brief to the code agent (`fleet_catalog` names it as `code_agent`). Send `pr` when the build's pull request opens, and
    `checks` as each row turns true: `code` (written and merged), `review` (checks and review passed), `setup` (the module's
    apply landed). The module lands through `aidenhq apply` like any local module: the Engineer's, reviewed by the AI reviewer.
 5. **Run.** Once the module's apply lands the app deploys by itself: check it with `app_status`, `app_check` and `app_view` (with

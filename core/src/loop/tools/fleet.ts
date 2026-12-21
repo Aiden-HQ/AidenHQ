@@ -4,7 +4,7 @@ import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import { within } from "../../proc/index.ts";
 import { LIMIT, type Tx } from "../../store/index.ts";
-import { agentReview, fleetStatus, isAgentReviewCursor, unarmedTaskIds, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { agentReview, fleetStatus, isAgentReviewCursor, unarmedTaskIds, type AttemptCtx, claimOnce, codeAgentIn, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
 import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools
@@ -183,7 +183,9 @@ export const FLEET_HANDLERS = {
     const keep = (rows: unknown[]) => (q ? rows.filter((r) => valuesText(r).toLowerCase().includes(q)) : rows);
     const sections = p.section ? [p.section] : CATALOG_SECTIONS;
     const catalog = z.record(z.string(), z.array(z.unknown())).parse(all);
-    return ok(JSON.stringify(Object.fromEntries(sections.map((s) => [s, keep(catalog[s] ?? [])]))));
+    // The agent that takes code work (the setting `code_agent`), for an agent that delegates code to say whom to give it to.
+    const codeAgent = p.section ? {} : { code_agent: await read((tx) => codeAgentIn(tx, ws)) };
+    return ok(JSON.stringify({ ...codeAgent, ...Object.fromEntries(sections.map((s) => [s, keep(catalog[s] ?? [])])) }));
   }),
   fleet_control: task(async ({ a, ws, name, read, act }, p) => {
     return answer(

@@ -73,25 +73,9 @@ const LEGACY = [
 // Names another module's port still owes, each with why: none is a task tool, and each line goes when its port lands.
 const OWED: Record<string, string> = {
   "architect skill agent-builder.agent-definition: app_api": "the apps platform's agent tools are still being ported",
-  "architect skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "engineer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "ui-designer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "ui-reviewer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "architect skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "engineer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "ui-designer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "ui-reviewer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  // The standards skill carries docs/conventions-core-*.md, which names core tools as code.
-  "app-maintainer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "architect skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "engineer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "ui-designer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "ui-reviewer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "app-maintainer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "architect skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "engineer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "ui-designer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "ui-reviewer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
+  // The product skill carries docs/conventions-core-*.md, which names core tools as code.
+  "engineer skill engineering.aidenhq-product: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
+  "engineer skill engineering.aidenhq-product: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
   // The shared Google skills name every Gmail and Drive write; each agent holds the ones it is granted.
   "aria skill google.gmail-writes: gmail_archive": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_label": "Aria sends and drafts only (legacy granted the same)",

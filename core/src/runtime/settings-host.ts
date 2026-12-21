@@ -8,8 +8,9 @@ import { manifestFacts, reposAt, type ModuleFacts, type Settings, type SettingsP
 // and a module reaches its own settings through `settings.read` (its own keys, plus the core settings it may phrase its
 // answers in) and `settings.save` (a writer tool's change, `moduleSave`'s rules; or its own subscriber's, `moduleCodeSave`'s).
 
-// The core settings any module may read, settings of its own or none: how times read to the owner, and who the owner is.
-const CORE_READS: readonly string[] = ["timezone", "time_format", "owner_name", "owner_email", "agent_signature"];
+// The core settings any module may read, settings of its own or none: how times read to the owner, who the owner is, and
+// `code_agent` (the delegation key: the agent that takes code work, read by any module that files such work).
+const CORE_READS: readonly string[] = ["timezone", "time_format", "owner_name", "owner_email", "agent_signature", "code_agent"];
 
 const Read = HostFns["settings.read"].args;
 // `base`: the revision the tool computed its value from, so a change made since is refused rather than overwritten.
