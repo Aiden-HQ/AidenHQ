@@ -53,7 +53,7 @@ behind or has a gap.
 - **Coverage (C1).** A scope keeps three facts apart: activation (`live_since`, which a reconnect never moves), verified
   coverage (`covered_to`, where the last complete, read live page sequence began) and owed (`owed_from`, one merged range
   to now). Every gap widens the owed range from the last proven boundary: a disconnect or reconnect, a dead cursor (a fresh
-  cursor from now replaces it; a refused pagination cursor instead restarts its walk's listing from page 1 with no gap), a
+  cursor from now replaces it; a refused pagination cursor instead restarts its walk's listing from page 1 with no gap, once per listing), a
   paused account, a connector's `sources.gap` signal, an owner's or agent's replay "from T". The scope's own pass claims the debt into a recovery walk (a history walk with a frozen `[from, to]`, `resync.owed`)
   before any vendor call; the walk pages the source's bounded history read, takes turns with live reads and backs off on
   its own clock, announces every item in its range that was never announced (`events.keys` dedupes; the event carries

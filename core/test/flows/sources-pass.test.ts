@@ -142,6 +142,39 @@ test("a vendor that refuses every page cursor restarts once, then fails naming t
     expect(Number((await s.w.q("select count(*) as n from src_meta.ingest_run where status = 'gap'"))[0].n)).toBe(0);
   }), 30_000);
 
+test("a page restart attempt survives a pass that yields before retrying the refused cursor", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const t = s.now().getTime();
+    for (const id of ["a", "b"]) v.add("c1", id, t + 1000);
+    // Page 2's cursor is always refused, and each restarted listing yields on page 1 (a paced walk) so the pass ends before
+    // page 2 is read again. The restart attempt persists across the pass, so the next refusal fails and backs off instead of
+    // restarting again every pass.
+    let refused = 0;
+    const refusePage = (from: FetchFrom, mode: "live" | "history") => {
+      v.script.unshift(refusePage);
+      if (mode !== "live") return undefined;
+      if (from.page !== undefined) {
+        refused++;
+        return { cursorInvalid: true as const };
+      }
+      if (refused > 0) return { page: { items: [], done: false, next: { kind: "time" as const, high: s.now().toISOString(), page: "1" }, yieldMs: MIN } };
+      return undefined;
+    };
+    v.script.push(refusePage);
+    await s.nextPass();
+    expect(refused).toBe(1);
+    expect((await s.scope()).fails).toBe(0);
+    await s.nextPass();
+    const sc = await s.scope();
+    expect(sc.fails).toBe(1);
+    expect(sc.last_error).toBe("the vendor refused the page cursor 1");
+    expect(sc.live_run).toBeNull();
+    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(1);
+    expect((await s.dispositions()).map((x) => x.outcome)).toEqual(["repaired"]);
+  }), 30_000);
+
 test("a refused history page cursor restarts the walk inside the same frozen range", () =>
   run({ historyDays: 7, pageSize: 1 }, async (s, v) => {
     await s.connect();
@@ -189,7 +222,10 @@ test("a vendor that refuses every history page cursor backs off the owed walk an
     v.script.push(refusePage);
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
     await s.api.due();
-    await until("the owed walk backs off", async () => (((await s.scope()).resync?.fails ?? 0) >= 1 ? true : (await s.nextPass(), false)));
+    await until("the owed walk backs off", async () => {
+      const cur = await s.scope();
+      return cur.live_run === null && (cur.resync?.fails ?? 0) >= 1;
+    });
     const sc = await s.scope();
     expect(sc.state).toBe("history");
     expect(sc.fails).toBe(0);

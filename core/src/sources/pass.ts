@@ -77,8 +77,6 @@ type StepOut = {
   measured?: { total?: number; fetched?: number };
   // The step replaced a dead live cursor: a second refusal in the same pass is the vendor refusing a fresh one.
   relived?: Walk;
-  // The step restarted the walk's listing from page 1 after a refused pagination cursor: one per walk per pass.
-  pageRestart?: true;
   // The step committed a page for the walk, proving the cursor it last read.
   committed?: true;
   // A live step: the doorbell count read before its fetch.
@@ -291,7 +289,6 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
     let liveDone = false;
     let last: Walk | undefined;
     const relived = new Set<Walk>();
-    const pageRestarts = new Set<Walk>();
     let delayMs: number | undefined;
     let walkYieldMs: number | undefined;
     let measured: StepOut["measured"];
@@ -302,11 +299,10 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
     const heldWalks = (): Walk[] => (["live", "history"] as const).filter((w) => (holds[w] ?? 0) > deps.now().getTime());
     for (let k = 0; ; k++) {
       if (overrun()) return void (await recordOverrun());
-      const out = await pageStep(deps, ctx, input.ws, src, key, { liveDone, last, relived, pageRestarts, held: heldWalks() }, began, k === 0);
+      const out = await pageStep(deps, ctx, input.ws, src, key, { liveDone, last, relived, held: heldWalks() }, began, k === 0);
       rows += out.rows;
       last = out.walk;
       if (out.relived) relived.add(out.relived);
-      if (out.pageRestart && out.walk) pageRestarts.add(out.walk);
       if (out.committed && out.walk) relived.delete(out.walk);
       if (out.stop) return;
       if (out.walk === "live" && out.done) liveDone = true;
@@ -380,7 +376,7 @@ const sameCursor = (a: Cursor | null, b: Cursor | undefined): boolean => {
   return (a.page ?? "") === (b.page ?? "");
 };
 
-async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; relived: ReadonlySet<Walk>; pageRestarts: ReadonlySet<Walk>; held: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
+async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; relived: ReadonlySet<Walk>; held: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false, state: true }));
   if (!s || s.liveRun !== ctx.runId) return stop;
@@ -482,15 +478,16 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
     if ("cursorInvalid" in r) {
       // A refused pagination cursor restarts this walk's listing from page 1 with the same head; only a refused head relives
-      // or repairs as before. One restart per walk per pass bounds a vendor that refuses every page cursor.
+      // or repairs as before. The restart is kept in the scope row until the listing completes, so a vendor that refuses
+      // every page cursor fails and backs off instead of restarting again each pass.
       if (readCursor?.page !== undefined) {
-        if (turn.pageRestarts.has(walk)) {
+        if (s.pageRestarts.includes(walk)) {
           const error = `the vendor refused the page cursor ${readCursor.page}`;
           if (walk === "history" && s.resync?.owed) return walkFail(error);
           return fail(error);
         }
         const restarted = await apply({ kind: "restarted", run: ctx.runId, walk, page: readCursor.page });
-        return "kind" in restarted ? stop : { walk, done: false, stop: false, rows: 0, pageRestart: true };
+        return "kind" in restarted ? stop : { walk, done: false, stop: false, rows: 0 };
       }
       return await repair(deps, ctx, ws, src, key, s, walk, deadline(), turn.relived.has(walk) || (walk === "live" && s.lastError === RELIVED));
     }

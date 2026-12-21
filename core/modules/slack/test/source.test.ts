@@ -1384,36 +1384,75 @@ test("a listing that is not whole proves nothing: a failing page changes no stat
   await expect(fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(one.page.state, { "pin:C9:1.000100": true }))).rejects.toThrow("ratelimited");
 });
 
-test("pins: a page restart keeps the listing's accumulated set and read time, and completion clears them", async () => {
+test("pins: a restarted listing discards pins seen on the abandoned pages", async () => {
   const C1 = "1701000400.000100";
   const C2 = "1701000500.000100";
   let clock = NOW;
-  let calls = 0;
+  let listing = 0;
   const env: Env = {
     ...tapeEnv(),
     now: () => clock,
-    api: async (method) => {
+    api: async (method, params = {}) => {
       if (method !== "reactions.list") throw new Error(`no ${method}`);
-      calls++;
-      // Page 1, then the restarted listing's page 1: the kernel cleared the refused page token and kept the scope state.
-      return calls === 1
-        ? { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" }, paging: { page: 1, pages: 2, count: 1 } }
-        : { ok: true, items: [pin("C2", C2)], paging: { page: 2, pages: 2, count: 1 } };
+      if (params.cursor === "p3") throw new SlackError(method, "invalid_cursor");
+      if (params.cursor === "p2") return { ok: true, items: [pin("C2", C2)], response_metadata: { next_cursor: "p3" } };
+      listing++;
+      // The abandoned listing saw C1 then C2; C2 is unpinned before the restarted listing reads C1 alone.
+      return listing === 1
+        ? { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" } }
+        : { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "" } };
     },
   };
-  const first = await fetchScope(env, "reactions:T1", from("reactions:T1"), {});
+  const was = { [`pin:C1:${C1}`]: true, [`pin:C2:${C2}`]: true, pinsRead: [String(NOW)] };
+  const first = await fetchScope(env, "reactions:T1", from("reactions:T1"), was);
   if (!("page" in first)) throw new Error("no page");
   expect(first.page).toMatchObject({ done: false, items: [], next: { page: "c:p2" } });
+  const second = await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(first.page.state, was));
+  if (!("page" in second)) throw new Error("no page");
+  expect(second.page).toMatchObject({ done: false, items: [], next: { page: "c:p3" } });
+  // Page 3's cursor is refused; the kernel clears the page token and restarts the listing.
+  expect(await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p3"), held(second.page.state, was))).toEqual({ cursorInvalid: true });
   clock += 60_000;
-  const restarted = await fetchScope(env, "reactions:T1", from("reactions:T1"), held(first.page.state));
+  const restarted = await fetchScope(env, "reactions:T1", from("reactions:T1"), held(second.page.state, was));
   if (!("page" in restarted)) throw new Error("no page");
   expect(restarted.page.done).toBe(true);
-  // Both pins are announced, at the listing's original read time.
-  expect(restarted.page.items.map((i) => i.events?.[0]?.id)).toEqual([
-    `C1:${C1}:reaction_added:seen:${tsAt(NOW)}`,
-    `C2:${C2}:reaction_added:seen:${tsAt(NOW)}`,
+  // C2 was only on the abandoned listing, so the completed listing reports it removed at the restarted listing's read time.
+  expect(restarted.page.items.map((i) => [i.events?.[0]?.kind, i.events?.[0]?.data?.target, i.at])).toEqual([
+    ["reaction_removed", { channel: "C2", ts: C2 }, ISO(clock)],
   ]);
-  expect(restarted.page.state).toEqual({ set: { pinsRead: [String(NOW)], [`pin:C1:${C1}`]: true, [`pin:C2:${C2}`]: true }, del: ["live.found", "live.readAt", "live.paging"] });
+  expect(restarted.page.state).toEqual({
+    set: { pinsRead: [String(clock)] },
+    del: ["live.found", "live.readAt", "live.paging", `pin:C2:${C2}`],
+  });
+});
+
+test("pins: a restarted listing never announces a pin the live feed already removed", async () => {
+  const C1 = "1701000400.000100";
+  const C2 = "1701000500.000100";
+  let listing = 0;
+  const env: Env = {
+    ...tapeEnv(),
+    api: async (method, params = {}) => {
+      if (method !== "reactions.list") throw new Error(`no ${method}`);
+      if (params.cursor === "p2") return { ok: true, items: [pin("C2", C2)], response_metadata: { next_cursor: "p3" } };
+      if (params.cursor === "p3") throw new SlackError(method, "invalid_cursor");
+      listing++;
+      return listing === 1
+        ? { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" } }
+        : { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "" } };
+    },
+  };
+  // C2 was seen on the abandoned page 2, and the live feed removed it meanwhile: the held state has no C2.
+  const was = { [`pin:C1:${C1}`]: true, pinsRead: [String(NOW)] };
+  const first = await fetchScope(env, "reactions:T1", from("reactions:T1"), was);
+  if (!("page" in first)) throw new Error("no page");
+  const second = await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(first.page.state, was));
+  if (!("page" in second)) throw new Error("no page");
+  expect(await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p3"), held(second.page.state, was))).toEqual({ cursorInvalid: true });
+  const restarted = await fetchScope(env, "reactions:T1", from("reactions:T1"), held(second.page.state, was));
+  if (!("page" in restarted)) throw new Error("no page");
+  expect(restarted.page.done).toBe(true);
+  expect(restarted.page.items).toEqual([]);
 });
 
 test("pins: a refused cursor page continues through numbered paging and completes the listing", async () => {

@@ -756,7 +756,10 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
   const key = (k: string) => `${walk}.${k}`;
   // Slack pages this listing by cursor or by number; the page token says which (`c:<cursor>`, `p:<number>`).
   const at = from.page?.slice(2) ?? "";
-  const saved = pagingOf(state[key("paging")]);
+  // A listing with no page token starts a fresh observation set: a kernel restart clears a refused page to re-read from page
+  // 1, and the abandoned listing's pins, read time and paging belong to it, not to the replacement.
+  const resumed = from.page !== undefined;
+  const saved = resumed ? pagingOf(state[key("paging")]) : undefined;
   const list = (cursor?: string, page?: { page: number; count: number }) =>
     env.api("reactions.list", { full: "true", ...(cursor !== undefined ? { limit: String(PIN_PAGE_SIZE), cursor } : page ? { count: String(page.count), page: String(page.page) } : { limit: String(PIN_PAGE_SIZE) }) });
   // The numbered page this request represents, when the listing is known to page by number.
@@ -781,8 +784,8 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
   }
   // A listing that is not whole proves nothing: a pin missing from it is not a pin removed.
   if (!Array.isArray(r.items)) throw new SlackError("reactions.list", "no_items");
-  // A page restart keeps what earlier pages of this listing found; a complete listing clears the progress (see `del`).
-  const found = new Set(strings(state[key("found")]));
+  // Continuing a listing keeps what its earlier pages found; a fresh listing starts empty (see `del` on completion).
+  const found = new Set(resumed ? strings(state[key("found")]) : []);
   for (const x of objs(r.items)) {
     const m = isObj(x.message) ? x.message : {};
     const mine = objs(m.reactions).some((e) => e.name === TASK_EMOJI && strings(e.users).includes(me.user));
@@ -792,7 +795,7 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
   const paging = pagingOf(r.paging) ?? (saved && requestedPage !== undefined ? { ...saved, page: requestedPage } : undefined);
   const numbered = paging && paging.page < paging.pages ? `p:${paging.page + 1}` : undefined;
   const more = next ? `c:${next}` : numbered;
-  const readAt = Number(strings(state[key("readAt")])[0] ?? now);
+  const readAt = resumed ? Number(strings(state[key("readAt")])[0] ?? now) : now;
   if (more) return { items: [], done: false as const, cursor: more, state: { set: { [key("found")]: [...found], [key("readAt")]: [String(readAt)], ...(paging ? { [key("paging")]: paging } : {}) } } };
   const held = new Set(Object.keys(state).filter((k) => k.startsWith(PIN)).map((k) => k.slice(PIN.length)));
   const initial = state.pinsRead === undefined;
