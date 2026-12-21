@@ -408,7 +408,7 @@ export function createToolHost(d: Deps): ToolHost {
     if (o.m.bundle && o.c.tools.answer?.includes(c.tool)) {
       const r = await d.workers.invoke(o.m.name, "hook:answer", { connection: c.connection, tool: c.tool, args: p.args, account: bound.account }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...(outside ? { outside } : {}), ...signal });
       if ("ok" in r && isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", capBytes(r.value.refuse, c));
-      if ("ok" in r && isMap(r.value) && "result" in r.value) return { kind: "ok", result: c.uncapped ? r.value.result : capBytes(r.value.result, c) };
+      if ("ok" in r && isMap(r.value) && "result" in r.value) return { kind: "ok", result: c.uncapped ? r.value.result : capBytes(r.value.result, c), account: bound.account };
       if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: capBytes(`${c.connection}'s hook:answer: ${r.why}`, c) };
     }
     let out: ToolResult;
@@ -461,7 +461,8 @@ export function createToolHost(d: Deps): ToolHost {
       if ("ok" in r && isMap(r.value) && "result" in r.value) result = r.value.result;
       else if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: `${c.connection}'s hook:result: ${r.why}` };
     }
-    return { kind: "ok", result: c.uncapped ? result : capBytes(result, c) };
+    // The account the read actually went as, so a run's read-back is bound to it (never the address or default it named).
+    return { kind: "ok", result: c.uncapped ? result : capBytes(result, c), account: bound.account };
   };
 
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into

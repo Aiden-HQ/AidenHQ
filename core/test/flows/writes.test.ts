@@ -41,8 +41,8 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; signA
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
-    // A run woken by the end of a wait only looks; it never sends again.
-    if (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "wait.ended")) return {};
+    // A run woken by the end of a wait, or to settle a write, only looks; it never sends again.
+    if (a.inputs.some((i) => ["wait.ended", "write.unresolved"].includes((i.body as { kind?: string } | null)?.kind ?? ""))) return {};
     results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" }, ...(o.detach ? { detachDecision: true } : {}) }));
     await a.step("after-send", async () => void (await w.mark("after-send")));
     return {};
@@ -678,7 +678,7 @@ const stepTool = (agent: AgentId, task: TaskId, attempt: string, item: string, o
 // What an earlier kernel left: a task waiting on a delivery with no run, an agent's "Confirm whether" self-task, and a write
 // operation carried from before the operation table. The migration settles them, so no code drains them.
 test("the settling migration opens a delivery wait with a notice and arms the proof, ends confirm tasks and drops the old operations of ended work", async () => {
-  const { v, task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "lost" }) });
+  const { v, task } = await setup({ access: "write", proof: "unknown", execute: async () => ({ outcome: "unknown", why: "lost" }) });
   const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
   await done(task);
   const mk = (title: string, waiting?: unknown) =>

@@ -4,11 +4,12 @@ import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, AttemptId, Authority, refuse, ToolOutside, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
-import { actionOf, holds, normalizedArgs, PolicyRefused, provenanceOfWrite, type Authorized, type Verdict } from "../policy/index.ts";
+import { actionOf, holds, holdsUnderTaskLock, normalizedArgs, PolicyRefused, provenanceOfWrite, type Authorized, type Verdict } from "../policy/index.ts";
 import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt, SIGN_AS, type SignAs } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
+import { collapse, proves, quotedFromWrite, targetOf } from "./readback.ts";
 import { defaultPorts, type AskSeams, type Executor, type ResumeCheck, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 import { isOwner, ownerId } from "../identity/index.ts";
 import { toPersonProblem } from "../text/index.ts";
@@ -65,7 +66,10 @@ const INTENT_ABANDONED_MS = 60 * 60_000;
 const deliveryKey = (id: string) => `write:${id}`;
 /** The typed wait's source for the write record's own facts: a module name never holds a colon. */
 const WRITES_SOURCE = "core:writes";
-const PROOF_RETRY_S = 120;
+/** Automatic checks of an unknown write end this long after it became unknown. */
+const PROOF_WINDOW_DAYS = 7;
+/** An agent's `write.unresolved` input no run holds still owes the write this long after it arrived; then the owner is asked. */
+const UNRESOLVED_IDLE_MS = 60 * 60_000;
 
 const WriteRow = z.object({
   id: WriteId,
@@ -85,6 +89,9 @@ const WriteRow = z.object({
   state: z.enum(["intent", "awaiting_decision", "sending", "delivered", "failed", "unknown", "refused", "cancelled"]),
   outcome: z.unknown(),
   updated_at: z.date(),
+  created_at: z.date(),
+  unknown_at: z.date().nullable(),
+  proof_ended_at: z.date().nullable(),
   wait_task: TaskId.nullable(),
   rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), pin: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional() }).nullable(),
   unreached: z.boolean(),
@@ -197,7 +204,7 @@ async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: stri
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, created_at, unknown_at, proof_ended_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -209,7 +216,8 @@ async function moveRow(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteSta
   const t = writeStep(w.state, e);
   if (t.kind === "refused") throw new Error(`write ${w.id}: ${t.why}`);
   const r = await tx.query(
-    "update core.writes set state = $4, outcome = coalesce($5, outcome), updated_at = now() where workspace_id = $1 and id = $2 and state = $3",
+    // `unknown_at` is set once, on the first move to `unknown`: a resume claim or a re-entry never restarts its window.
+    "update core.writes set state = $4, outcome = coalesce($5, outcome), updated_at = now(), unknown_at = case when $4 = 'unknown' then coalesce(unknown_at, now()) else unknown_at end where workspace_id = $1 and id = $2 and state = $3",
     [ws, w.id, t.from, t.state, outcome === undefined ? null : JSON.stringify(outcome)],
   );
   if (!r.rowCount) throw new Error(`write ${w.id} moved away from ${t.from} concurrently`);
@@ -688,15 +696,16 @@ export function createWrites(d: WriteDeps) {
   }
 
   // What the executor proves about a claim no process is sending, with the vendor's result when it kept one. The
-  // workspace goes with it, so an executor serving several workspaces proves only its own writes.
-  async function statusOf(ws: WorkspaceId, w: WriteRow, appLive?: (tx: Tx) => Promise<Refusal | undefined>): Promise<{ status: "delivered" | "failed" | "unknown" | "unsupported"; result?: unknown }> {
+  // workspace goes with it, so an executor serving several workspaces proves only its own writes. `observe`: a background
+  // check of an attempt's write, which only looks: it gives no resume, so the attempt's unsent remainder is never sent from here.
+  async function statusOf(ws: WorkspaceId, w: WriteRow, appLive?: (tx: Tx) => Promise<Refusal | undefined>, observe = false): Promise<{ status: "delivered" | "failed" | "unknown" | "unsupported"; result?: unknown }> {
     const resume: ResumeCheck = async (tx) => {
       const fresh = await loadWrite(tx, ws, w.id);
       const refused = await reauthorize(tx, ws, fresh, appLive);
       if (refused) return refused.why;
       return claimResume(tx, ws, fresh.id);
     };
-    const s = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }, resume) : "unsupported";
+    const s = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }, observe ? undefined : resume) : "unsupported";
     if (typeof s === "string") return { status: s };
     return s.state === "failed" ? { status: "failed", result: s.error } : { status: s.state, result: s.result };
   }
@@ -1203,7 +1212,7 @@ export function createWrites(d: WriteDeps) {
     );
     if (!rows[0]) return refuse("not_unknown", "the write's delivery is not unknown");
     const resuming = z.string().nullable().parse(rows[0].claimed_by)?.startsWith("resume:") === true && Date.now() - z.coerce.date().parse(rows[0].updated_at).getTime() < ABANDONED_MS;
-    if (actor.kind === "user" && resuming) return refuse("in_flight", "this write's missing request is being resumed");
+    if (actor.kind !== "system" && resuming) return refuse("in_flight", "this write's missing request is being resumed");
     const task = TaskId.nullable().parse(rows[0].task_id);
     const waitTask = TaskId.nullable().parse(rows[0].wait_task);
     const origKey = z.string().nullable().parse(rows[0].origin_key);
@@ -1266,13 +1275,15 @@ export function createWrites(d: WriteDeps) {
   // The owning module's proof for an unknown write (its `hook:status`, through the executor): a proven outcome moves the write through
   // the same transition as the owner's word and reaches its waiters, once. An answer that proves nothing (inconclusive, no handler, a
   // vendor error) changes nothing, sends nothing and makes no task. Read outside any transaction; the move re-checks the state under the locks.
-  async function proveUnknown(ws: WorkspaceId, id: WriteId, appLive?: (tx: Tx) => Promise<Refusal | undefined>): Promise<"delivered" | "failed" | "unknown" | "unsupported"> {
+  // `background`: the periodic pass, which only observes an attempt's write (no resume of its remainder).
+  async function proveUnknown(ws: WorkspaceId, id: WriteId, appLive?: (tx: Tx) => Promise<Refusal | undefined>, background = false): Promise<"delivered" | "failed" | "unknown" | "unsupported"> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state !== "unknown") return w.state === "delivered" || w.state === "failed" ? w.state : "unknown";
-    const s = await statusOf(ws, w, appLive).catch((err: unknown) => (log("error", "writes", `proving ${id} failed`, err), { status: "unknown" as const }));
+    const s = await statusOf(ws, w, appLive, background && w.origin === null).catch((err: unknown) => (log("error", "writes", `proving ${id} failed`, err), { status: "unknown" as const }));
     if (s.status === "unknown" || s.status === "unsupported") {
-      // Tried and nothing proven: the backlog pass tries each write once, the retry pass spaces the ones a task still waits on.
+      // Tried and nothing proven: the next check follows the write's backoff. A module with no way to prove it ends the checks.
       await store.pool.query("update core.writes set proved_at = now() where workspace_id = $1 and id = $2 and state = 'unknown'", [ws, id]);
+      if (s.status === "unsupported") await store.tx((tx) => exhaust(tx, ws, id));
       return s.status;
     }
     const proved = s.status;
@@ -1287,28 +1298,123 @@ export function createWrites(d: WriteDeps) {
     });
   }
 
-  // The periodic pass: an unknown write nobody has tried to prove yet (the backlog from before proofs settled anything), and one a task
-  // still waits on, again once a while after its last try.
+  // Automatic checks of an unknown write end, once: on an `unsupported` answer or 7 days after it became unknown. Locks the
+  // write's task, then the write, then the event head (as `resolve`). The write's open task with an agent gets one
+  // `write.unresolved` input to settle it; with none, it waits in Needs You. Answers whether this call ended them.
+  async function exhaust(tx: Tx, ws: WorkspaceId, id: string): Promise<boolean> {
+    const of = await tx.query("select task_id from core.writes where workspace_id = $1 and id = $2", [ws, id]);
+    const task = TaskId.nullable().parse(of.rows[0]?.task_id ?? null);
+    if (task) await lockTask(tx, ws, task);
+    const { rows } = await tx.query(
+      "update core.writes set proof_ended_at = now() where workspace_id = $1 and id = $2 and state = 'unknown' and proof_ended_at is null returning connection, tool",
+      [ws, id],
+    );
+    if (!rows[0]) return false;
+    await event(tx, ws, "write.unresolved", id, { kind: "system" }, task, { connection: z.string().parse(rows[0].connection), tool: z.string().parse(rows[0].tool) });
+    if (task) await d.taskWaits.unresolved(tx, ws, WriteId.parse(id));
+    return true;
+  }
+
+  // The owner is asked, once, about an exhausted write no agent still owes (a run that ended without settling it, a Stop, a
+  // reassignment, a closed task, a disabled agent, an input left unread past UNRESOLVED_IDLE_MS). An input a live run claimed
+  // stays owed whatever its age. A system receipt is never the owner's.
+  async function askOwner(): Promise<void> {
+    const { rows } = await store.pool.query(
+      `update core.writes w set owner_needed_at = now()
+       where w.state = 'unknown' and w.proof_ended_at is not null and w.owner_needed_at is null and w.origin->>'kind' is distinct from 'system'
+         and not exists (
+           select 1 from core.tasks t
+             join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id and g.enabled
+             join core.inputs i on i.workspace_id = t.workspace_id and i.agent_id = g.id and i.task_id = t.id and i.body->>'kind' = 'write.unresolved' and i.body->>'write' = w.id::text
+             join core.pending p on p.workspace_id = t.workspace_id and p.agent_id = g.id and p.task_id = t.id
+             left join core.work_items wi on wi.workspace_id = p.workspace_id and wi.id = p.item
+           where t.workspace_id = w.workspace_id and t.id = w.task_id and ${OPEN_TASK("t")}
+             and ((p.live_run is not null and i.revision > wi.from_rev and i.revision <= wi.to_rev)
+               or (p.acked < i.revision and i.at > now() - make_interval(secs => $1))))
+       returning w.workspace_id, w.id, w.task_id, w.connection, w.tool`,
+      [UNRESOLVED_IDLE_MS / 1000],
+    );
+    for (const r of rows) {
+      await store.tx((tx) => event(tx, WorkspaceId.parse(r.workspace_id), "write.unresolved", `${String(r.id)}:owner`, { kind: "system" }, TaskId.nullable().parse(r.task_id), { connection: r.connection, tool: r.tool, owner: true }))
+        .catch((err: unknown) => log("error", "writes", `announcing ${String(r.id)} to the owner failed`, err));
+    }
+  }
+
+  // The periodic pass. Writes past their window end first (whatever their connection's state: no vendor is called). Then each
+  // unknown write still being checked is checked again on its own backoff: a quarter of the time since it became unknown,
+  // at least 2 minutes and at most an hour apart; a disabled connection is not called. Then the owner hears of what no agent owes.
   async function proveUnknowns(): Promise<void> {
+    const old = await store.pool.query(
+      `select workspace_id, id from core.writes where state = 'unknown' and proof_ended_at is null
+         and coalesce(unknown_at, updated_at) < now() - make_interval(days => $1) limit 100`,
+      [PROOF_WINDOW_DAYS],
+    );
+    for (const r of old.rows) {
+      await store.tx((tx) => exhaust(tx, WorkspaceId.parse(r.workspace_id), z.string().parse(r.id))).catch((err: unknown) => log("error", "writes", `ending the checks of ${String(r.id)} failed`, err));
+    }
     const { rows } = await store.pool.query(
       `select w.workspace_id, w.id from core.writes w
-       where w.state = 'unknown'
+       where w.state = 'unknown' and w.proof_ended_at is null
+         and not exists (select 1 from core.connections c where c.workspace_id = w.workspace_id and c.name = w.connection and c.status = 'disabled')
          and (w.proved_at is null
-           or (w.proved_at < now() - make_interval(secs => $1) and exists (
-                select 1 from core.fact_waits f join core.tasks t on t.workspace_id = f.workspace_id and t.id = f.task_id
-                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and ${OPEN_TASK("t")})
-             -- a run an earlier kernel suspended on this write's delivery waits for the same proof
-             or exists (select 1 from core.tasks t where t.workspace_id = w.workspace_id and t.id = w.task_id and t.waiting_on->>'kind' = 'delivery' and t.waiting_on->>'write' = w.id::text)))
+           or now() - w.proved_at >= least(greatest((w.proved_at - coalesce(w.unknown_at, w.proved_at)) / 4, interval '2 minutes'), interval '1 hour'))
        order by coalesce(w.proved_at, '-infinity'::timestamptz) limit 100`,
-      [PROOF_RETRY_S],
     );
     for (const r of rows) {
       try {
-        await proveUnknown(WorkspaceId.parse(r.workspace_id), WriteId.parse(r.id));
+        await proveUnknown(WorkspaceId.parse(r.workspace_id), WriteId.parse(r.id), undefined, true);
       } catch (err) {
         log("error", "writes", `proving ${String(r.id)} failed`, err);
       }
     }
+    await askOwner();
+  }
+
+  // The agent holding an exhausted write's task settles it ([R:core.delivery-unknown]): `delivered`, citing a read its own run
+  // made after the write became unknown, on the write's connection and account, whose result shows this write's own text in
+  // its target; or `unverifiable`, which asks the owner. An agent never records `not_delivered`: a wrong one would lead to a
+  // resend. Locks the task, then the write, then the event head.
+  async function settleByAgent(ref: AttemptRef, id: WriteId, outcome: "delivered" | "unverifiable", evidence?: { quote: string }): Promise<{ outcome: "delivered" | "owner" } | Refusal> {
+    return store.tx(async (tx) => {
+      const of = await tx.query("select task_id from core.writes where workspace_id = $1 and id = $2", [ref.ws, id]);
+      if (!of.rows[0]) return refuse("not_found", "no such write");
+      if (of.rows[0].task_id !== ref.task) return refuse("stale_authority", "that write is not on the task this run holds");
+      await lockTask(tx, ref.ws, ref.task);
+      await tx.query("select 1 from core.writes where workspace_id = $1 and id = $2 for update", [ref.ws, id]);
+      if (!(await holdsUnderTaskLock(tx, ref))) return refuse("stale_authority", "this attempt no longer holds the task");
+      const w = await loadWrite(tx, ref.ws, id);
+      if (w.state !== "unknown") return refuse("not_unknown", "the write's delivery is not unknown");
+      if (!w.proof_ended_at) return refuse("not_exhausted", "the write is still being checked automatically: leave it to its checks");
+      if (w.claimed_by?.startsWith("resume:") && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write's missing request is being resumed");
+      const actor: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
+      if (outcome === "unverifiable") {
+        await tx.query("update core.writes set owner_needed_at = now() where workspace_id = $1 and id = $2 and owner_needed_at is null", [ref.ws, id]);
+        await event(tx, ref.ws, "write.unresolved", `${id}:owner`, actor, w.task_id, { connection: w.connection, tool: w.tool, owner: true });
+        return { outcome: "owner" as const };
+      }
+      if (!evidence) return refuse("no_readback", "delivered needs evidence: quote the read that shows the write arrived");
+      if (!quotedFromWrite(evidence.quote, w.rendered ?? w.args)) return refuse("quote_not_sent", "the quote is not from this write's own text");
+      const reads = await tx.query(
+        `select c.text from core.tool_calls c join core.sandboxes s on s.workspace_id = c.workspace_id and s.id = c.sandbox
+         where c.workspace_id = $1 and s.launched_by = $2 and c.at > $3 and c.connection = $4 and c.access = 'read' and not c.is_error and c.account = $5
+         order by c.at desc limit 50`,
+        [ref.ws, ref.attempt, w.unknown_at ?? w.updated_at, w.connection, w.account ?? "default"],
+      );
+      const target = targetOf(w.rules?.destination);
+      let best: Exclude<ReturnType<typeof proves>, { ok: true }> | undefined;
+      const rank = { no_readback: 0, readback_off_target: 1, readback_not_fresh: 2 } as const;
+      for (const r of reads.rows) {
+        const p = proves(z.string().parse(r.text), evidence.quote, w.created_at, target);
+        if (p.ok) {
+          const out = await resolve(tx, ref.ws, id, "delivered", actor, { detail: { resolvedBy: "agent", evidence: collapse(evidence.quote) } });
+          if ("kind" in out) return out;
+          await deliver(tx, ref.ws, id, out, "delivered", actor);
+          return { outcome: "delivered" as const };
+        }
+        if (!best || rank[p.code] > rank[best.code]) best = p;
+      }
+      return best ? refuse(best.code, best.why) : refuse("no_readback", "no successful read on this write's connection and account, made by this run after the write became unknown");
+    });
   }
 
   // The system's word on an unknown delivery, from proof read at the vendor: the same transition as the owner's, with the proof as its
@@ -1368,7 +1474,7 @@ export function createWrites(d: WriteDeps) {
       const ws = WorkspaceId.parse(r.workspace_id);
       try {
         const w = await store.tx((tx) => loadWrite(tx, ws, z.string().parse(r.id)));
-        const s = await statusOf(ws, w);
+        const s = await statusOf(ws, w, undefined, w.origin === null);
         await store.tx((tx) =>
           s.status === "failed"
             ? failed(tx, ws, w, "sending", { kind: "lost", status: "failed" }, { kind: "system" }, s.result, false)
@@ -1381,6 +1487,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, releaseParked, notifyNextLegRefused };
+  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, settleByAgent, reconcileSends, proveUnknown, proveUnknowns, releaseParked, notifyNextLegRefused };
 }
 export type Writes = ReturnType<typeof createWrites>;

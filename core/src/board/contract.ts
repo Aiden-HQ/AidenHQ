@@ -371,7 +371,8 @@ export const NeedRow = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("approval"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), decision: DecisionRow }),
   z.object({ kind: z.literal("open"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable() }),
   z.object({ kind: z.literal("failed"), id: Id, since: At, task: TaskRef, agent: FaceRef, why: Fenced.nullable() }),
-  z.object({ kind: z.literal("delivery"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), write: Id }),
+  // A write whose delivery no check or agent could confirm: `id` is the write's, `task` its task when it has one.
+  z.object({ kind: z.literal("delivery"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), write: Id, connection: z.string(), tool: z.string() }),
 ]);
 export type NeedRow = z.infer<typeof NeedRow>;
 export const Waiting = z.object({ id: Id, task: TaskRef, ageDays: z.number(), quietDays: z.number() });

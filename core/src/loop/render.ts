@@ -197,6 +197,7 @@ const WAKES: Record<string, string> = {
   wait_expired: "Your wait on this task ran out, or the question you asked went unanswered. See where the work stands, then go on: finish the task, wait again, or continue the work.",
   unblocked: "A task this one was blocked on has closed, done or cancelled. Check its status and outcome (core__task_get) before you rely on it, then continue the work.",
   "wait.ended": "A wait you armed on this task has ended: the fact it waited for happened. Its source, label and outcome are in the input below, as data. Check it, then go on: finish the task or continue the work.",
+  "write.unresolved": "A write on this task could not be confirmed automatically, and it was not sent again. Check its target with a read on the same connection, then settle it with core__write_settle: delivered, quoting that read as evidence, or unverifiable to ask the owner (anything you cannot confirm delivered, including a likely failure). If this run ends without settling it, the owner is asked.",
   reopened: "This task was reopened. Read its latest comments, then carry on from where it stands.",
   event: NOTICE_WAKE,
   subscriber: NOTICE_WAKE,

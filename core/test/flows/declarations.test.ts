@@ -377,7 +377,7 @@ test("a recipe run is held to its uses on every route", async () => {
   expect(results.digest).toMatchObject(refused);
   expect(results.child).toMatchObject(refused);
   expect(results.other2).toMatchObject(refused);
-  expect(results.list).toEqual({ kind: "ok", result: ["first note"] });
+  expect(results.list).toEqual({ kind: "ok", result: ["first note"], account: "default" });
   expect((await h.q("select tools from core.tasks where id = $1", [child]))[0]?.tools).toEqual(["core.task_create", "kit.kit_list", "web.fetch", "web.search"]);
   // `write` expands as a grant does, to the write tools the agent holds.
   const recipe = mod(h, "kit-recipe");

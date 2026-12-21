@@ -103,7 +103,7 @@ type Said = { text: string; isError: boolean; images?: string[] };
 // answered without dispatch (a tail tool's own answer), journaled with its count. `failure`: why an error answer failed, named
 // where it was given (an error answer with none is the tool's own refusal); `ms`: how long a dispatched call took; `access`: the
 // offered tool's (read, write or destructive) as it was when called.
-type Rec = { connection?: string; tool: string; args: unknown; step?: string; failure?: ToolFailure; ms?: number; access?: string };
+type Rec = { connection?: string; tool: string; args: unknown; step?: string; failure?: ToolFailure; ms?: number; access?: string; account?: string };
 /** A call's failure as recorded: a refused repeat (no answer), the class its answer named, or the tool's own refusal. */
 const failureOf = (out: Said | undefined, rec: Rec): ToolFailure | null => (!out ? "repeated" : out.isError ? (rec.failure ?? "refused") : null);
 
@@ -325,9 +325,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     await tx.query("savepoint tool_call");
     try {
       await tx.query(
-        `insert into core.tool_calls (workspace_id, sandbox, seq, gen, work_item, connection, tool, args, text, digest, is_error, images, failure, ms, access)
-         select $1, $2, $3, $4, work_item, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14 from core.sandboxes where workspace_id = $1 and id = $2`,
-        [caller.ws, caller.sandbox, s.calls, caller.gen, rec.connection ?? null, rec.tool, JSON.stringify(rec.args ?? {}), said.text, createHash("sha256").update(said.text).digest("hex"), said.isError, out?.images?.length ?? 0, failureOf(out, rec), rec.ms ?? null, rec.access ?? null],
+        `insert into core.tool_calls (workspace_id, sandbox, seq, gen, work_item, connection, tool, args, text, digest, is_error, images, failure, ms, access, account)
+         select $1, $2, $3, $4, work_item, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15 from core.sandboxes where workspace_id = $1 and id = $2`,
+        [caller.ws, caller.sandbox, s.calls, caller.gen, rec.connection ?? null, rec.tool, JSON.stringify(rec.args ?? {}), said.text, createHash("sha256").update(said.text).digest("hex"), said.isError, out?.images?.length ?? 0, failureOf(out, rec), rec.ms ?? null, rec.access ?? null, rec.account ?? null],
       );
       await tx.query("release savepoint tool_call");
     } catch (e) {
@@ -393,7 +393,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // An answer carrying images is not kept: a retried one runs again, and its journaled step keeps its effect from landing twice.
       if (id !== undefined && !(await journal(tx, caller, s, step, r.images?.length ? undefined : { text: r.output, isError: !r.moved }))) return false;
       // Counted and recorded with its journal entry: a retry after a crash finds both or neither.
-      await counts(tx, caller, s, { call: c.call, out: { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) }, rec: { ...c.rec, ms, ...(r.failure ? { failure: r.failure } : {}) } });
+      await counts(tx, caller, s, { call: c.call, out: { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) }, rec: { ...c.rec, ms, ...(r.failure ? { failure: r.failure } : {}), ...(r.account !== undefined ? { account: r.account } : {}) } });
       // The latest outcome stands whole: retry-later and close clear each other, and a close with no note drops its earlier note.
       if (r.close || r.retryLater !== undefined) setRunOutcome(s, { close: r.close, closeNote: r.closeNote, retryLater: r.retryLater });
       if (flush) delete s.reported;

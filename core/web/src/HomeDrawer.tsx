@@ -11,6 +11,7 @@ import { homeApi, type Explanation, type NeedRow, type Waiting } from "./kernel-
 import type { IssueView } from "./kernel-tasks";
 import type { DecisionRow } from "./kernel-ops";
 import { LaterMenu } from "./LaterMenu";
+import { deliveryTitle } from "./needs";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
 import { agoLabel, errText } from "./util";
@@ -117,7 +118,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
       {later}
     </>
   );
-  const title = row.kind === "approval" ? (summary?.why ?? "Approve this request?") : (row.task?.title ?? "");
+  const title = row.kind === "approval" ? (summary?.why ?? "Approve this request?") : row.kind === "delivery" ? deliveryTitle(row) : (row.task?.title ?? "");
   return (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
       <DetailBody title={title} actions={actions} facts={row.task ? <TaskFacts task={row.task} issue={task} /> : <Facts items={[row.kind === "approval" && row.decision.task ? ["Chat", <a href={`#/t/${row.decision.task.identifier}`}>{row.decision.task.identifier} · Open the chat</a>] : ["Task", "Not tied to a task"]]} />}>

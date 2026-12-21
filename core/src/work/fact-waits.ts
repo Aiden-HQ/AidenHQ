@@ -4,6 +4,7 @@ import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, WriteId } from "../
 import type { Tx } from "../store/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
+import { tellUnresolved } from "./write-unresolved.ts";
 import { applyTask, authorityFor, close, createTask, enqueue, notice, tellRequester, waitOn, WaitOnRow, type W, type WorkDeps } from "./tasks.ts";
 
 // A task waits on a fact its source will report: a module's (a deploy built, a build finished) or the write record's (a write's
@@ -139,5 +140,6 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
     arm: (tx, ws, task, o) => armFactWait(at(tx, ws), task, o),
     end: (tx, ws, o) => endFactWaits(at(tx, ws), o),
     retire: (tx, ws, task) => close(at(tx, ws), task, "cancelled", { kind: "system" }),
+    unresolved: (tx, ws, id) => tellUnresolved(at(tx, ws), id),
   };
 }
