@@ -63,7 +63,7 @@ Read `references/settling-each-kind.md` for the kind you are settling: `queued`,
    account whose scheduled passes run away gets `fleet_operate` (`op: pause_source` with an expiry at most 24 hours out,
    so none of its scopes starts a pass before it). A bad release is fixed forward: the updater rolls a failed update
    back by itself and never downgrades a healthy one.
-2. File the repair at its source (a task for the Engineer, an app's owner, or the Maintainer) with the evidence and a done
+2. File the repair at its source (a task for the code agent, an app's owner, or the Maintainer) with the evidence and a done
    condition, and follow it: its PR merged, the release that carries it live, the original symptom checked again live.
 3. Resume what you paused once its cause is fixed.
 4. Close with one log line: what broke, what restored it, the repair and the live check.
@@ -71,7 +71,7 @@ Read `references/settling-each-kind.md` for the kind you are settling: `queued`,
 ## Fixing the source
 
 Per item: why did it stick, and why didn't its owner settle it? One fix per cause, once: code, a tool's shape or a check that makes the mistake impossible, a product bug
-(`references/product-bug.md`), or a handbook rule when that is the simpler, more reliable fix (delete rules code now enforces or that never worked); a step no agent can do, a task for the Engineer to build it. Log the fix's task
+(`references/product-bug.md`), or a handbook rule when that is the simpler, more reliable fix (delete rules code now enforces or that never worked); a step no agent can do, a task for the code agent to build it. Log the fix's task
 number or `source: one-off`.
 
 ## The owner

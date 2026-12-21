@@ -1,6 +1,6 @@
 ---
 name: agent-design
-description: "How to size an agent's work, handbook, schedules and settings so it stays sharp. Use while designing a new agent or a change to one, before the Engineer builds it."
+description: "How to size an agent's work, handbook, schedules and settings so it stays sharp. Use while designing a new agent or a change to one, before the code agent builds it."
 ---
 
 # Designing an agent that stays sharp

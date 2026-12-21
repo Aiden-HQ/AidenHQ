@@ -6,7 +6,7 @@ version: 1.0.0
 core: ^3.0.0
 name: design
 title: Design
-description: "A designer for your agents' work: mockups the Engineer builds from, design advice, and a reviewer who checks pull requests and apps against the design system."
+description: "A designer for your agents' work: mockups the code agent builds from, design advice, and a reviewer who checks pull requests and apps against the design system."
 requires:
   - board
 connections:

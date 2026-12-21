@@ -59,24 +59,24 @@ building; say so in chat to reopen it.", and a Revisions task for that doc is th
   from a Primer review, also the locked version number and the doc's link), and the done condition "the commit adds
   `modules/<key>/manifest.yaml` and `modules/<key>/agents/<key>/AGENTS.md` with exactly this content, and nothing else". Use
   `markers: ["new-agent-<key>"]`.
-- A change to an existing agent is the same task, titled "Change agent: <name>": the agent's key (the Engineer finds its
+- A change to an existing agent is the same task, titled "Change agent: <name>": the agent's key (the code agent finds its
   module under `modules/` in the instance repo), the exact edits, and the done condition "the commit changes only these
   lines".
 - When its task wakes you, read the diff it shows (`task_get`) and compare it line by line with your design: grants,
   `reports_to`, the handbook text, schedules. If anything differs, comment on that same task with the exact correction; its
   next commit replaces the card. At most **3 rounds**; then tell the person what is stuck in one sentence.
 - Its change waits as an approval card, filed when its turn ends and tiered by code; the AI reviewer decides it, and if it
-  reaches the person the card itself tells them. Compare the diff before it lands either way, on the Engineer's task, and
+  reaches the person the card itself tells them. Compare the diff before it lands either way, on the code agent's task, and
   comment the exact correction there when it differs from your design (its next commit replaces the card): the approval card
   is not this check.
 - **A module or product capability** is built in slices: the first is the smallest version the owner can use end to end,
-  walked through in a browser before the next. Delegate each slice as `delegate-work` says. Each Engineer task lists the
+  walked through in a browser before the next. Delegate each slice as `delegate-work` says. Each code agent task lists the
   locked design's promises as checks, and when a slice merges you confirm the code keeps each one.
 
 ### 4. Applied (ready for your OK)
 
 When the diff matches, tell the person in plain words what the new agent will be ("<name>: it can read …, it can change …,
-it reports to the chief of staff."). Ask them to approve or tap nothing, and say the agent exists only once the Engineer's
+it reports to the chief of staff."). Ask them to approve or tap nothing, and say the agent exists only once the code agent's
 task reports it applied.
 
 ### 5. Onboard (trying it on your examples)

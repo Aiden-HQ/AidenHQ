@@ -7,7 +7,7 @@ description: "What an agent's design contains: its definition, grants, handbook 
 
 Start from the closest build kit (`core/modules/agent-builder/templates/README.md` lists the teammate templates; each is a folder under
 `core/modules/library-hub/kits/<kind>/` in the product, a complete protocol 2 module (`manifest.yaml`) and handbook the
-Engineer can copy) and the closest agents in `team`. An existing local module still on `core: ^2.x` loads through
+code agent can copy) and the closest agents in `team`. An existing local module still on `core: ^2.x` loads through
 its translation; to change it, start from `build_kit` with `module`, which hands it down moved to the current module API
 (docs/design/module-api-3.md). The design has:
 
@@ -35,7 +35,7 @@ its translation; to change it, start from `build_kit` with `module`, which hands
 - **A capability the agent needs goes in its local module:** a local module has an official module's schema, so a tool of
   its own is a connection and a service in the same module, built from its code in a build box (core/AGENTS.md). Only
   what the product itself must change (a grant type, a kernel feature, a control-plane power) is a product PR by the
-  Engineer: tell the person exactly what's missing and wait for them to want it. A new connection or module follows
+  code agent: tell the person exactly what's missing and wait for them to want it. A new connection or module follows
   [core/AGENTS.md](../../../../AGENTS.md).
 - **The handbook states the mission; how-to lives in a skill the agent lists** (`[R:design.rules-once]`). Reuse an existing agent,
   skill or tool before adding one (`[R:design.one-way]`).
@@ -67,13 +67,13 @@ its translation; to change it, start from `build_kit` with `module`, which hands
   of the time.
 - **Test cases**: the examples, each as input and what a good result contains, at the end of the handbook under "Examples".
 - **An app** only if the job truly needs a page people use. Its code lives in its own private repo in the agents org
-  (`<agents org>/<app-name>`; the Engineer's task asks it to create it with its repo-creation tool, which needs no approval),
+  (`<agents org>/<app-name>`; the code agent's task asks it to create it with its repo-creation tool, which needs no approval),
   never the AidenHQ product repo. The task also asks it to start from the app starter (`core/modules/apps-platform/starter/`),
   and publish with `aidenhq publish` (the runner
-  merges the PR itself once its named checks are green; review it while CI runs, and ask for fixes on the Engineer's task).
+  merges the PR itself once its named checks are green; review it while CI runs, and ask for fixes on the code agent's task).
   The app builder then creates and runs the app from the merged repo: hand that step to the chief of staff
   (`task_create`, naming the repo), who routes it to the app builder; you don't create apps yourself. Sharing an app is
   the owner's (`share:`), never set by agents. The design lists the app's **critical paths** (reads of the owner's data,
-  auth and identity, public intake, payments, outbound sends), and the Engineer's task asks for them as sensitive paths in
+  auth and identity, public intake, payments, outbound sends), and the code agent's task asks for them as sensitive paths in
   the repo's code review tier rules. An agent that writes to its app does it through the app's own API (`api:` on its
   registry entry, `apps: [app_api]` for the agent), never its database, and its handbook says where the API's schema is.

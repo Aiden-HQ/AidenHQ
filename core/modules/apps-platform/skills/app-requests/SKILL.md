@@ -20,7 +20,7 @@ description: "How the App builder handles an `app-incident` (diagnose, restart o
 2. Fix the smallest thing that works, in this order: a crash or hung process, `app_restart`; a bad release (healthy before
    the last deploy), `app_rollback`; a config or code defect, a code change (skill `app-code-changes`). A `rolled_back` incident is a bad
    auto-deploy the platform already rolled back (its detail names the commit, why and the commit now running): the app is
-   healthy on the previous commit. Find the cause in `app_logs` and hand the fix to an Engineer; the incident closes when a
+   healthy on the previous commit. Find the cause in `app_logs` and hand the fix to the code agent; the incident closes when a
    fixed commit deploys healthy.
 3. **Verify.** `app_status` healthy, `app_check` no hard finding, and the logs stop showing the error. An action that ran is
    not a fix. A failed deploy says why in its `detail`.

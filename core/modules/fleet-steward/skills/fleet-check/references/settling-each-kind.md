@@ -62,7 +62,7 @@
 - `degraded_modules` (a module that is up but whose own work keeps failing, e.g. every PR pass of Ship failing for 15
   minutes; `detail` names the latest error): the core already filed its incident task ("<module> keeps failing"), so it is not
   one of your memory's open items; work it there. It explains that module's stale items (Ship's unmerged PRs), so settle those
-  under it. Find the failing call in `detail` and route the fix to the Engineer (module code) or a product bug; its task closes
+  under it. Find the failing call in `detail` and route the fix to the code agent (module code) or a product bug; its task closes
   itself once the module reports a pass that works. Ship's "PR merge refused
   by GitHub" quotes GitHub: a missing App permission or a branch rule is the owner's setting (name it exactly); Ship asks again
   on a backoff (at most hourly, sooner when the default branch moves) and the row leaves once each merges. An agent's own Slack app that stopped connecting is reported here: its
@@ -91,7 +91,7 @@
   agents' owner-facing lead what is lost, and the fix is the agent's own credential on its module page. It recovers when the
   connection reads connected again (the row leaves the list).
 - An incident task (an alert, a stopped service, a model the canary found refusing, CI runners down): name the rule and container, never the label text. Read the series with `prometheus_query` or
-  `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
+  `alerts` when you hold them; route the repair to the code agent (host or module code), an app's owner, or a product bug.
   A disk alert: `fleet_status`'s `deploy.disk_used_by` breaks down the data disk (/var/lib/aidenhq) only; another mount's cause is read on that mount (its `mountpoint`, `du -x`), never on timings.
   Every incident task closes itself when its source sees it recovered (no reminder or check-back needed); filing the repair does not end it. A critical one already told the owner: say nothing more to them.
 - A security report or fix task: skill `route-security-fix`.

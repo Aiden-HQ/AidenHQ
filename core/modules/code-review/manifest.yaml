@@ -22,7 +22,7 @@ connections:
         - code_review_config
         # The board page's view: each watched repo's open pull requests with the gate's verdict and the findings still open.
         - code_review_overview
-        # The reviews the gate runs on a change, for an Engineer's self-review.
+        # The reviews the gate runs on a change, for a code agent's self-review.
         - code_review_combos
         - code_review_findings
         # Whether a PR head may merge: the verdict the merge rule and the aidenhq/review status read.

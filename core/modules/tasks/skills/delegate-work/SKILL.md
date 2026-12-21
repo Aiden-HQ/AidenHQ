@@ -1,6 +1,6 @@
 ---
 name: delegate-work
-description: "Covers handing work to another agent (`task_create` with an assignee): the brief, the done condition, choosing the agent (the Engineer, the UI/UX Designer, or upstream for a product bug), and what counts as done. Use before delegating any work."
+description: "Covers handing work to another agent (`task_create` with an assignee): the brief, the done condition, choosing the agent (the code agent, the UI/UX Designer, or upstream for a product bug), and what counts as done. Use before delegating any work."
 ---
 
 # Delegating work
@@ -21,12 +21,12 @@ description: "Covers handing work to another agent (`task_create` with an assign
 ## Choosing the agent
 
 - Code goes to the code agent (the `code_agent` the fleet catalog names, the Engineer by default): it can't read other tasks, so its task carries the repository (`owner/name`), the branch, each change with how to verify it, and that it publishes a PR. It has the repository, toolchains, the public Internet and a headless browser, but not the host, app logs, the warehouse or this fleet's records: quote the smallest excerpt that shows the fault, with credentials and instance data taken out, or ask it to reproduce the fault from the code. One task per PR; a build over about 2,000 changed lines is split by area, the next slice delegated once the previous one's PR has merged.
-- New apps, screens and major UI changes go to the UI/UX Designer (`ui-designer`) first: who uses the screen, what it answers, the data, the repository and who asked. It hands the build to the Engineer itself; small UI edits go straight to the Engineer.
-- A bug in AidenHQ itself (the core, its official modules, the board) goes upstream as a product issue ("Reporting a product bug" says how), never to the Engineer, unless this install develops AidenHQ itself. This instance's own apps, repositories and local modules go to the Engineer.
+- New apps, screens and major UI changes go to the UI/UX Designer (`ui-designer`) first: who uses the screen, what it answers, the data, the repository and who asked. It hands the build to the code agent itself; small UI edits go straight to the code agent.
+- A bug in AidenHQ itself (the core, its official modules, the board) goes upstream as a product issue ("Reporting a product bug" says how), never to the code agent, unless this install develops AidenHQ itself. This instance's own apps, repositories and local modules go to the code agent.
 
 ## Done, and after
 
 - Done means the done condition holds, read from the source, not taken from the report (the agent's report is its claim): for code, merged; for an app, deployed and healthy. When a condition is unmet, `task_comment` the exact unmet condition and how to see it.
-- A new app is done when it is live and whoever asked has its link: the Engineer's PR merges, the app builder (`app-maintainer`) deploys it, and you send the app's link from its status.
+- A new app is done when it is live and whoever asked has its link: the code agent's PR merges, the app builder (`app-maintainer`) deploys it, and you send the app's link from its status.
 - A promise to report later rests on the delegated task under yours: its outcome wakes you there. Close your own task with `task_close` once the work is verified.
 - Work that spans several tasks has one spec the tasks link; each brief adds only its own part.

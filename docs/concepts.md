@@ -14,7 +14,7 @@ beside it. New agents and apps are designed, deployed and maintained by agents, 
 to Aiden; a fleet works behind it.
 
 **Agents.** Specialist agents under Aiden: the Researcher (long research and drafts, recurring reports), the Agent
-Architect (designs new agents), Engineers (change the instance and the product), the Maintainer (issues on the repos you
+Architect (designs new agents), the code agent (changes the instance and the product), the Maintainer (issues on the repos you
 list), Ship (merges pull requests once checks pass), code review, Intake (turns your inbox, Slack and meetings into
 tasks), and whatever modules add (Open Loops, Aria, Security Watch, ...). Each agent is defined by a module's manifest
 plus an `AGENTS.md` handbook ([agent anatomy](../core/modules/agent-anatomy.md)). Agents wake on schedules, on events or when
@@ -36,7 +36,7 @@ connection that holds one sign-in in the kernel. Agents never see the credential
 call is checked in code against those grants before it runs (`policy.authorize`).
 
 **Code host.** The `github` module (and `codehost-local`) owns every git write: pushes, pull requests and merges, and checks
-each in code before it happens. Engineer coding jobs run in agent computers.
+each in code before it happens. Code agent coding jobs run in agent computers.
 
 **Writes and approvals.** Every write that leaves the system is a record: the exact request, a digest over its signed
 arguments, one decision bound to that digest and an outcome (`delivered` or `unknown`). A send carries the agent's signature,

@@ -111,7 +111,7 @@ agents:
   app-maintainer:
     name: Iris
     title: Deploys and runs apps; fixes outages.
-    description: "Builds and runs the fleet's apps: new apps (a mockup from the UI/UX Designer, the code from an Engineer, then created and deployed here), deploys, restarts, rollbacks, outages, one-off commands and shared-source ingest health."
+    description: "Builds and runs the fleet's apps: new apps (a mockup from the UI/UX Designer, the code from the code agent, then created and deployed here), deploys, restarts, rollbacks, outages, one-off commands and shared-source ingest health."
     reports_to: chief-of-staff
     skills: [apps-platform.app-requests, apps-platform.app-code-changes, apps-platform.new-app, apps-platform.design-system, tasks.supply-chain, tasks.engineering-standards, tasks.write-code]
     max_parallel: 2

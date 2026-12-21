@@ -84,7 +84,7 @@ For each finding, two tasks:
   requests) and what came back; impact in one paragraph; what you could not confirm.
 - **Fix:** find it first with `task_search`, trying `red-team:fix:<target>:<short-slug>`, then legacy `source:red-team:fix:<target>:<short-slug>`; take the first open hit. When none exists, `task_create` with `marker: "red-team:fix:<target>:<short-slug>"` (atomic dedupe) and `markers: ["red-team:fix:<target>:<short-slug>"]` (the canonical plain marker), title
   `Security fix: <target>: <issue>` ("critical" or "high" in the title when it is one), `assignee: { agent: chief-of-staff }` (Aiden routes the task): the repo (`owner/name`), the change needed and
-  how to verify it (re-run the PoC), a link to the finding task, and who should do the work (an Engineer for app code, the
+  how to verify it (re-run the PoC), a link to the finding task, and who should do the work (the code agent for app code, the
   Agent Architect for an agent's handbook or grants).
 
 Notify the owner only when the call is theirs: a credential only they can create, or accepting exposure we cannot fix.
