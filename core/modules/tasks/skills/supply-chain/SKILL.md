@@ -32,7 +32,7 @@ security fix (step 4).
    prints a warning when it cannot and passes it, so CI cannot confirm the age and a green check never proves the image is
    old enough. The entry is the owner's recorded decision at review — an advisory covering the exact digest, or the
    owner's approval of that exact digest, at most 14 days out, for a release of code already running in the product that
-   waiting would block — and it is not something an Engineer records on its own.
+   waiting would block — and it is not something the code agent records on its own.
 4. A newer version is allowed only for a security fix: the script returns it with the advisory (the lowest fixing
    release). List it in `.github/supply-chain-exceptions.yaml` (`ecosystem`, `package`, `version`, `advisory`, `reason`) in
    the same PR as the pin. An app repo's CI runs the checker from its base commit, so until its default branch carries the

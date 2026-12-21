@@ -21,7 +21,7 @@ tasks a run; the rest wait (say how many are left in the summary). Verify indivi
 medium: cleared by the same upgrade" without per-CVE research.
 
 **Exploited first.** An exploited finding leads its target's task ("exploited" in the title, filed before
-plain-severity targets). On an open task, comment which findings are exploited so the Engineer does them first; on a closed
+plain-severity targets). On an open task, comment which findings are exploited so the code agent does them first; on a closed
 one, file a new task naming them (marker `security:finding:<finding_id>`) when a finding came back (`present` false to true in `changes`), the
 signal it recorded is met, or (with no signal recorded) the task doesn't list them. Exploited means present, not already judged (no verdict, or one whose `at_kev` or `at_kev_added` differs from the current KEV listing, or a verdict older than the finding's last material change
 or than a matching briefing ingested since) and verified (`references/verify.md`) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the last 30 days whose

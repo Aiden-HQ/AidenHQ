@@ -39,13 +39,13 @@ See [design/access.md](design/access.md#exposure-modes).
 - **Changing the fleet:** "make the brief shorter", "add a Friday check on X", "use a cheaper model for the scout". A
   setting change is saved as a revision (undo is the previous one) and applies at once, within the review and approval your
   autonomy setting calls for (see [concepts](concepts.md)); a change to a local module's code is a reviewed change to your
-  instance repo that an Engineer makes.
+  instance repo that the code agent makes.
 - **"Install X"** means turn on module X: its settings are saved on the board, and a module that needs a sign-in waits for
   its Connect. Turning one off pauses the module's agents and routines; nothing is deleted.
 - **Upgrading the product** is the updater's job: it checks for a release hourly and installs it at night, or at once from
   Update now in the board's Settings ([core releases](design/core-releases.md)).
 - **New agents:** ask the Agent Architect for one; it designs the agent (a local module of your instance repo) and hands
-  the change to an Engineer. A new agent starts with its designed grants once its change has passed that review and approval.
+  the change to the code agent. A new agent starts with its designed grants once its change has passed that review and approval.
 - **Product code or a module's handbook** is not instance config: a fix there is a product issue (Aiden or the Maintainer
   files it), never an edit to your instance.
 

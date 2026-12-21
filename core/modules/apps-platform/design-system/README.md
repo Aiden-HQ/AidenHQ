@@ -10,7 +10,7 @@ components wear (in the starter's `src/styles/`), the rules, and the review chec
 | `starter/src/styles/presets.json` | Theme presets as data (`warm`, `contrast`, `data`, `crisp`, `polished`, `editorial`, `dense`, `ops`, `indigo`, `soft`, `slate`, `minimal`, `graphite`): palette in light and dark, accent, radius, fonts and density. Vite writes each as `src/styles/presets/<name>.css` (not committed) whenever it starts; an app imports one after `shadcn.css` and sets `<html data-palette="<name>">`. A starting point, not a rule; all AA. |
 | `starter/src/styles/shadcn.css` | Maps the tokens onto shadcn's variables (`--background`, `--primary`, `--muted-foreground`, `--sidebar`…) and Tailwind's colour names, plus status (`ok`, `warn`, `danger`, `info`), `link`, `page` and `chart-1…6`. Points Tailwind's `dark:` at `<html data-theme>`. |
 | `guidelines.md` | The floors every app meets (readable contrast in both themes, visible focus, details at a URL that opens them on load, empty, loading and error states) and the stack. The look is the UI/UX Designer's, per app. |
-| `review-checklist.md` | What blocks a UI pull request (obvious, major breakage only; the rest is a non-blocking note), plus the Engineer's self-review. |
+| `review-checklist.md` | What blocks a UI pull request (obvious, major breakage only; the rest is a non-blocking note), plus the code agent's self-review. |
 
 The catalog is the starter's dev-only `catalog.html` (`bun run catalog`): every block, component, variant, shell and
 preset, themed, with palette and mode pickers (`?palette=crisp&mode=dark`). Apps never ship it. The starter's `src/styles/` is the one
@@ -36,7 +36,7 @@ missing or older file from the current starter's `src/components/blocks/` and `s
 
 ## Migrating an existing server-rendered app
 
-For an app that renders HTML on the server (with or without the old kit). One Engineer PR per step where possible; the
+For an app that renders HTML on the server (with or without the old kit). One code-agent PR per step where possible; the
 UI Reviewer reviews each with `ui-review capture --baseline` against the version before. The data layer, the API, auth, the
 gate check and migrations stay as they are: only the UI moves.
 

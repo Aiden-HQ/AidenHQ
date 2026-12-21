@@ -21,7 +21,7 @@ connections:
         - maintainer_brief_fix
       destructive: []
     sends:
-      maintainer_brief_fix: { none: "files an Engineer's task in the workspace; nothing leaves it" }
+      maintainer_brief_fix: { none: "files a code agent's task in the workspace; nothing leaves it" }
 migrations: true
 retention:
   - { table: deliveries, time_column: at, days: 21 }
@@ -49,7 +49,7 @@ agents:
   maintainer:
     name: Mia
     title: Validates issues labelled for a fix on the maintained repos, hands the fixes over, sees each through to its merge and what follows, and waits only on decisions that need the owner's authority.
-    description: Validates issues labelled for a fix on the maintained repositories, hands the fixes to Engineers, follows each through its merge, labels owner-authority decisions needs-decision and carries out a trusted collaborator's decision.
+    description: Validates issues labelled for a fix on the maintained repositories, hands the fixes to the code agent, follows each through its merge, labels owner-authority decisions needs-decision and carries out a trusted collaborator's decision.
     reports_to: chief-of-staff
     skills:
       - maintainer.report-product-bug
@@ -143,7 +143,7 @@ subscribes:
         - issue_comment.created
         - github.resync
       resource: "*"
-  # The Engineer tasks the Maintainer filed for a fix: their end re-reads the issue. A settled deploy
+  # The code agent tasks the Maintainer filed for a fix: their end re-reads the issue. A settled deploy
   # (`deploy.settled`, once per release) rechecks the open issues this install's fleet filed.
   core:
     handler: on_core

@@ -14,7 +14,7 @@ integrated and checked once at the end:
 - Parts that must deploy together (a contract and its callers) stay in one PR. Split only where each slice is safe on the
   default branch alone, and merge the slices in dependency order.
 - One task has one open PR at a time (a PR to replace another is published to that PR's own branch, or the old one is closed explicitly), so publish its slices one after another, each once the
-  one before has merged; slices meant to land side by side go to separate Engineer tasks.
+  one before has merged; slices meant to land side by side go to separate code agent tasks.
 
 A task is one PR; past about 2,000 changed lines (a file past 1,000 lines is presumed wrong, `[R:code.reader-load]`) it is split by area into as few PRs as the areas need. A brief that needs more than one PR (the CI code review gate refuses a diff
 much over ~2,000 lines) goes back to the delegator with `ask`, a question proposing the split at file

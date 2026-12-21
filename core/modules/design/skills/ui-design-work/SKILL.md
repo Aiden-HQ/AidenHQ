@@ -38,23 +38,23 @@ answer on this task; record it with `picked` (the option's name) and `stage: "bu
 5. **Hand off.** Attach the screenshots (named as `ui-review` names them, `<page>-1280-light.png`) and every source file
    needed to rebuild it (the page's `.tsx`, and any shell, `theme.css` or block you changed; as `<file>.txt` if the upload
    refuses the extension). Comment with the file names, the plan, the direction and the interactions that show only in use
-   (hover, focus, what slides or fades). Then delegate the build to an Engineer from this task (`task_create` with `parent` this task, so your
+   (hover, focus, what slides or fades). Then delegate the build to the code agent from this task (`task_create` with `parent` this task, so your
    attachments land in its workspace, and this one build is the build): the repo, the mockup's files, where the real data
    comes from and what it means, the dropped, merged and added functions, the interactions, and the done condition: "side by
    side with the mockup's screenshots at the widths and modes they show, the build has the same theme colours, type scale,
    spacing, depth and detail, and the interactions it lists; usable on a phone and in dark mode; meets the guidelines'
-   floors; renders styled under the CSP". A large redesign may go as one Engineer task per screen. The UI Reviewer checks
+   floors; renders styled under the CSP". A large redesign may go as one code agent task per screen. The UI Reviewer checks
    each PR against your mockup; answer its questions about intent on the PR's task, and look at the deployed result once.
 
-Small edits (a column, a label, a fix) go straight to an Engineer.
+Small edits (a column, a label, a fix) go straight to the code agent.
 
 ## App design audits
 
 Once when an app moves to the starter (its migration's last PR has merged), and whenever someone asks. `repo-checkout` its
 default branch, run it on seed data, `ui-review` its main pages and `app_view` the live app. Check it against
 `review-checklist.md`, the guidelines' floors (Clarity included) and the stack (the starter's shadcn/ui + Tailwind, the
-current `design-system version:` line in its vendored `tokens.css` and `shadcn.css`). Delegate one Engineer task "Design
+current `design-system version:` line in its vendored `tokens.css` and `shadcn.css`). Delegate one code agent task "Design
 audit: <app>" with every blocking defect and the three most valuable improvements, each with its screenshot, why it matters
 to the people using the app and a done condition checkable on the page; a screen that needs rethinking gets a redesign
 instead, and an app still on the old kit gets "migrate to shadcn/ui" (the README's migration guide). When all is well, one
-line in your report covers it. Report: blocking count, improvements filed, the Engineer task.
+line in your report covers it. Report: blocking count, improvements filed, the code agent task.
