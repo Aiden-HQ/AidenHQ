@@ -577,8 +577,9 @@ export type NewTask = { title: string; body?: string; assignee: Assignee; parent
 
 // A filing (C4): the producer's own key for the work, on the task it filed. `role` 'owner' (the producer, which may close it) or
 // 'evidence' (attached to another producer's task). `closed`: a closed task carrying the key also counts, so nothing the owner
-// closed is filed again. The key is opaque to the kernel; its evidence (origin, counterparty, due, action) is the producer's.
-export type Filing = { key: string; filer: string; closed?: boolean; evidence?: Record<string, unknown> };
+// closed is filed again. `reconcile` updates the open task's body, priority and producer evidence when filed again. The key is
+// opaque to the kernel; its evidence (origin, counterparty, due, action) is the producer's.
+export type Filing = { key: string; filer: string; closed?: boolean; reconcile?: boolean; evidence?: Record<string, unknown> };
 type FilingRef = { key: string; filer: string; role: "owner" | "evidence" };
 
 // The recipe scope of the run an agent acts in: work it starts (a task, a comment's input) is narrowed the same way.
@@ -745,6 +746,31 @@ export async function createTask(
         }
         await w.tx.query("update core.tasks set policy_id = $3 where workspace_id = $1 and id = $2 and policy_id is null", [w.ws, prior.id, b.provenance.policy]);
         await w.tx.query("update core.work_items set policy_id = $3 where workspace_id = $1 and task_id = $2 and state = 'open' and policy_id is null and not exists (select 1 from core.attempts a where a.workspace_id = $1 and a.work_item = core.work_items.id)", [w.ws, prior.id, b.provenance.policy]);
+      }
+      if (b.file.reconcile && (prior.status === "open" || prior.status === "waiting_owner")) {
+        const changed = await w.tx.query(
+          `update core.tasks t set body = coalesce($4::text, t.body), priority = coalesce($5::text, t.priority)
+            where t.workspace_id = $1 and t.id = $2 and ${OPEN_TASK("t")}
+              and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id
+                          and m.marker = $3 and m.filer = $6 and m.role = 'owner')
+              and (($4::text is not null and t.body is distinct from $4::text) or ($5::text is not null and t.priority is distinct from $5::text))
+            returning t.number`,
+          [w.ws, prior.id, b.file.key, b.body ?? null, b.priority ?? null, b.file.filer],
+        );
+        const evidence = b.file.evidence === undefined ? null : JSON.stringify(b.file.evidence);
+        const filing = await w.tx.query(
+          `update core.task_markers m set evidence = $4::jsonb
+             from core.tasks t
+            where m.workspace_id = $1 and m.task_id = $2 and m.marker = $3 and m.filer = $5 and m.role = 'owner'
+              and t.workspace_id = m.workspace_id and t.id = m.task_id and ${OPEN_TASK("t")}
+              and $4::jsonb is not null and m.evidence is distinct from $4::jsonb
+            returning m.marker`,
+          [w.ws, prior.id, b.file.key, evidence, b.file.filer],
+        );
+        if (changed.rowCount || filing.rowCount) {
+          await w.tx.query("update core.tasks set updated_at = now() where workspace_id = $1 and id = $2", [w.ws, prior.id]);
+          await emit(w, "task.filed", { actor: b.by, task: prior.id, body: { number: prior.number, ...(await filingFacts(w, prior.id)) } });
+        }
       }
       if (b.effect) await recordEffect(w, b.effect.key, prior.id);
       return prior.id;

@@ -159,6 +159,57 @@ test("a create_task under a filing key with dedupe_closed files one task per key
     expect(await s.w.q("select 1 from core.task_markers where marker = 'finding:f2'")).toHaveLength(2);
   }));
 
+test("a reconciling filing updates the same open task and its evidence, leaving closed tasks unchanged", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    const sub = await s.sub();
+    const file = (body: string, priority: "low" | "medium" | "high", due: string, reconcile: boolean) => {
+      s.ref.handle = async (events) =>
+        events.map((e) => ({
+          kind: "create_task" as const,
+          position: e.position,
+          agent: "worker",
+          title: "Fix f1",
+          body,
+          key: "finding:f1",
+          dedupe_closed: true as const,
+          ...(reconcile ? { reconcile: true as const } : {}),
+          priority,
+          evidence: { due },
+        }));
+    };
+    const task = async () =>
+      (await s.w.q(
+        `select t.id, t.body, t.priority, t.status, m.evidence
+           from core.task_markers m join core.tasks t on t.id = m.task_id
+          where m.marker = 'finding:f1'`,
+      ))[0];
+    file("Deadline: Friday", "high", "2026-12-11", false);
+    await s.send({ id: "r1" });
+    await drained(s, sub);
+    const before = await task();
+    expect(before).toMatchObject({ body: "Deadline: Friday", priority: "high", evidence: { due: "2026-12-11" } });
+    // Without the opt-in, a repeated filing still keeps the existing task untouched.
+    file("Deadline: Monday", "low", "2026-12-14", false);
+    await s.send({ id: "r2" });
+    await drained(s, sub);
+    expect(await task()).toEqual(before);
+    file("Deadline: Monday", "medium", "2026-12-14", true);
+    await s.send({ id: "r3" });
+    await drained(s, sub);
+    const after = await task();
+    expect(after).toMatchObject({ id: before?.id, body: "Deadline: Monday", priority: "medium", status: "open", evidence: { due: "2026-12-14" } });
+    expect(await s.w.q("select 1 from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'finding:f1'")).toHaveLength(1);
+    expect(await s.w.q("select 1 from events.log where kind = 'task.filed' and task_id = $1", [before?.id])).toHaveLength(1);
+    // A closed task stays as filed.
+    await s.w.q("update core.tasks set status = 'done' where id = $1", [before?.id]);
+    file("Deadline: Tuesday", "high", "2026-12-15", true);
+    await s.send({ id: "r4" });
+    await drained(s, sub);
+    expect(await task()).toMatchObject({ body: "Deadline: Monday", priority: "medium", status: "done", evidence: { due: "2026-12-14" } });
+    expect(await s.w.q("select 1 from events.log where kind = 'task.filed' and task_id = $1", [before?.id])).toHaveLength(1);
+  }));
+
 test("comment_marked words each open task carrying the marker, and no one when none is open", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");
