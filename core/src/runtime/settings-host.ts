@@ -2,7 +2,7 @@ import { HostFns, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, pasteableSecrets, serviceSettings, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { manifestFacts, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
+import { manifestFacts, reposAt, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 
 // The settings service bound to the module registry: its catalog reads each loaded manifest (`registrySettingsPorts`),
 // and a module reaches its own settings through `settings.read` (its own keys, plus the core settings it may phrase its
@@ -78,6 +78,19 @@ export function bindSettingsHostFns(host: ModuleHost, settings: Settings, ws: Wo
     },
     () => true,
     true,
+  );
+  // The repos a feed covers: each loaded module's setting that names the caller in `read_by` and says where it lists repos (`feed_repos`).
+  host.registerHostFn(
+    "settings.feed_repos",
+    HostFns["settings.feed_repos"].args,
+    async (call) => {
+      const loaded = new Set(host.loaded());
+      const lists = [...host.registry.modules.values()].filter((m) => loaded.has(m.name)).flatMap((m) => Object.entries(m.manifest.settings ?? {}).filter(([, d]) => d.feed_repos !== undefined && d.read_by?.includes(call.module.name) === true).map(([key, d]) => ({ key, pointer: d.feed_repos ?? "" })));
+      if (!lists.length) return [];
+      const rows = new Map((await settings.read(ws, lists.map((l) => ({ kind: "setting" as const, key: l.key })))).map((r) => [r.key.replace(/^setting:/, ""), r.value]));
+      return [...new Set(lists.flatMap((l) => reposAt(rows.get(l.key), l.pointer)))];
+    },
+    () => true,
   );
   host.registerHostFn(
     "settings.save",

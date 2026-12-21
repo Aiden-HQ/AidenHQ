@@ -16,9 +16,8 @@ import { velocityFetch } from "./velocity.ts";
 //   branch:<repo>@<branch>  an auto-deploying app's branch (the kernel's `codehost.deploy_branches`): its moves, as `push`
 // Mapping only: the host owns the store, cursors, backoff and history. `config` says what to cover; `http` is the host's.
 
-// The feature modules whose enablement needs the feed: code review (repos listed for review), Ship, the Maintainer, approval
-// carry-forward, and the chief of staff (its github_wait ends on the feed). Everything else ingests only with the connection's bulk toggle on.
-const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer", "approval-carry", "chief-of-staff"];
+// The feed runs for the loaded modules that declare `feeds: [github.feed]`, over the repos their settings list (`feed_repos`); everything
+// else ingests only with the connection's bulk toggle on.
 const FEED_EVERY_MS = 30_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -51,18 +50,18 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       // A few listing pages per account, read like a tool's: holding them off would drop the account's scopes for the pass.
       const gh = client(deps, rates, "call");
       const out: ScopeDecl[] = [];
-      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
+      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["@feeds"] });
       // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
       // the apps platform takes a commit once). A lookup that fails costs only these scopes this time (`keep` holds their tips).
       try {
-        for (const b of (await deps.config.deployBranches?.()) ?? []) if (onGitHub(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["apps-platform"] });
+        for (const b of (await deps.config.deployBranches?.()) ?? []) if (onGitHub(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["@feeds"] });
       } catch (err) {
         deps.warn?.(`github: no app branch scopes this time: ${err instanceof Error ? err.message : String(err)}`);
       }
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
       for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
       // People's emails, read through the first org's commits, for the apps platform's people matching.
-      if (orgs[0] && deps.config.noEmail) out.push({ scope: `emails:${orgs[0].toLowerCase()}`, retire: "keep", historyDays: 0, requiredBy: ["apps-platform"] });
+      if (orgs[0] && deps.config.noEmail) out.push({ scope: `emails:${orgs[0].toLowerCase()}`, retire: "keep", historyDays: 0, requiredBy: ["@feeds"] });
       // A failed read costs only the cadence this time: every repo keeps the source's.
       const active = new Map<string, { baselined: boolean; last_at: string | null }>();
       try {

@@ -7,6 +7,7 @@ import { PolicyRefused, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx, ModuleGate, WorkDeps } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
+import type { Writes } from "../writes/index.ts";
 import type { Facts, ToolView } from "./render.ts";
 import type { SkillIndex } from "../modhost/index.ts";
 import type { CORE_DECLS, CoreToolName, Questions } from "../tool-rows/index.ts";
@@ -64,6 +65,8 @@ export type Ports = {
   fleet?: ModuleGate;
   // Whether a loaded module holds a wait for a task (`hook:waits`), so fleet_status's unarmed list agrees with the sweep.
   waits?: WorkDeps["waits"];
+  // The write record's agent settle (`write_settle`); absent, no write is settled by an agent.
+  settleWrite?: Writes["settleByAgent"];
 };
 /** The ports `d` holds, and only those (an absent one stays absent). */
 export const pickPorts = (d: { [K in keyof Ports]?: Ports[K] | undefined }): Ports => ({
@@ -77,6 +80,7 @@ export const pickPorts = (d: { [K in keyof Ports]?: Ports[K] | undefined }): Por
   ...(d.runLog ? { runLog: d.runLog } : {}),
   ...(d.fleet ? { fleet: d.fleet } : {}),
   ...(d.waits ? { waits: d.waits } : {}),
+  ...(d.settleWrite ? { settleWrite: d.settleWrite } : {}),
 });
 
 export type ToolEnv = Ports & {

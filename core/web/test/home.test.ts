@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { HomeView } from "../src/Home";
+import { laterRef } from "../src/needs";
 import { clearCache, load, readAgain } from "../src/cache";
 import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
@@ -125,7 +126,7 @@ describe("Home", () => {
         }
         return undefined;
       },
-      () => ({ ...base, needs: { ...base.needs, rows: base.needs.rows.filter((r) => !hidden.has(r.kind === "approval" ? `decision:${r.id}` : `task:${r.task.id}`)) } }),
+      () => ({ ...base, needs: { ...base.needs, rows: base.needs.rows.filter((r) => !hidden.has(laterRef(r))) } }),
     );
     await key("j");
     await key("j");

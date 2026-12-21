@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.13.0
 name: maintainer
 title: Maintainer
 description: "Looks after the GitHub repositories you list: checks each issue labelled for a fix, hands it to an engineer and follows it to a merged pull request. Only what needs your authority waits for your answer."
@@ -107,6 +107,7 @@ routines:
   maintainer-improve:
     title: Improve Maintainer
     agent: maintainer
+    catch_up: latest
     description: |
       Today is {{date}}. Follow "Getting better" in your instructions: read your own recent runs and file at most one task proposing a change to
       this handbook or its checks (task_create; you edit nothing yourself). Then close this task with one line.
@@ -125,6 +126,8 @@ events:
   kinds: [maintainer.brief, maintainer.due]
 # Every repo's issue events reach the handler, which keeps the repos `maintainer_repos` lists (the runtime binds no setting
 # to a selector yet; the handler reads the github module's setting and parses it with the SDK's `parseRepos`). The handlers do database work only; what needs GitHub is the work pass's (`maintainer.due`).
+# The change feed covers the repos this module's settings list while it is loaded (`feed_repos` on those settings).
+feeds: [github.feed]
 subscribes:
   github:
     handler: on_github

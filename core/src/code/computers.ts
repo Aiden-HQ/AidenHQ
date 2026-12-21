@@ -5,6 +5,7 @@ import { z } from "zod";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope } from "../sandbox/index.ts";
+import { reposAt } from "../settings/index.ts";
 import { isRepo, secretValues, type WorkspaceId } from "../kinds/index.ts";
 import { moduleSecretName, type AppMint, type AppMints, type Vault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
@@ -46,7 +47,7 @@ export type SandboxOpts = {
   classify?: GatewayDeps["classify"];
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory and usable vCPUs within 4..64.
+  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory and usable vCPUs within 1..64.
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
   backstopMs?: number;
@@ -85,10 +86,7 @@ export function listedRepos(host: Pick<ModuleHost, "registry" | "loaded">, value
     if (!loaded.has(name)) continue;
     for (const [key, decl] of Object.entries(m.manifest.settings ?? {})) {
       if (decl.repos === undefined || (decl.repos_while !== undefined && !loaded.has(decl.repos_while))) continue;
-      let at: unknown = value(key);
-      for (const part of decl.repos.split("/").slice(1)) at = z.record(z.string(), z.unknown()).safeParse(at).data?.[part.replace(/~1/g, "/").replace(/~0/g, "~")];
-      const names = Array.isArray(at) ? at.map((e) => (typeof e === "object" && e !== null && "repo" in e ? e.repo : e)) : typeof at === "object" && at !== null ? Object.keys(at) : [];
-      for (const r of names) if (typeof r === "string" && isRepo(r) && !/^local\//i.test(r)) out.set(r.toLowerCase(), r);
+      for (const r of reposAt(value(key), decl.repos)) if (isRepo(r) && !/^local\//i.test(r)) out.set(r.toLowerCase(), r);
     }
   }
   return [...out.values()];

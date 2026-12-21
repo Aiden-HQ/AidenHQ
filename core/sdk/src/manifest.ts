@@ -46,7 +46,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.11.0";
+export const MODULE_API = "3.13.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -552,6 +552,9 @@ export const SettingDecl = z.strictObject({
   repos: z.string().regex(/^(\/[^/]*)*$/, "a JSON pointer such as /repos").optional(),
   // The module whose being loaded the listing also needs (the Maintainer's list sits in the github module's settings).
   repos_while: z.string().min(1).optional(),
+  // Where this setting lists the repositories a feed should cover (`owner/name`, at this JSON pointer, `""` for the whole value): a
+  // module named in `read_by` reads them through `settings.feed_repos`. Unlike `repos`, it gives no fleet reach.
+  feed_repos: z.string().regex(/^(\/[^/]*)*$/, "a JSON pointer such as /repos").optional(),
   when: z.record(z.string(), SettingScalar).optional(),
 });
 export type SettingDecl = z.infer<typeof SettingDecl>;
@@ -759,7 +762,7 @@ const Agent = z.strictObject({
   reports_to: name.optional(),
   skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*\??$/, "a skill id is <module>.<skill>, or <module>.<skill>? to hold it only while that skill is loaded")).optional(),
   connections: Grants.optional(),
-  max_parallel: z.number().int().min(1).max(10).optional(),
+  max_parallel: z.number().int().min(1).max(2_147_483_647).optional(),
   // What the agent does for people outside its team, by offer name.
   offers: z.record(name, Offer).optional(),
   // Every agent may search and read the web (web.search, web.fetch) unless this says `disabled`: an agent that reads
@@ -836,6 +839,9 @@ export const Routine = z.strictObject({
   // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
   // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
   concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(),
+  // What a pass does with several slots due at once (a kernel down across them): `each` (default) files one run per slot, each rendering its own
+  // date, for work specific to its period; `latest` files only the newest (a digest); `none` files a slot only when it is on time (a reminder).
+  catch_up: z.enum(["latest", "each", "none"]).optional(),
   // A slot files a run only while its pre-check finds something to do (`OnlyIf`); otherwise the slot passes with one
   // `schedule.skipped` event saying so, so a routine that has nothing to do costs no model run.
   only_if: OnlyIf.optional(),
@@ -1123,6 +1129,9 @@ export const Manifest = z.strictObject({
   setup_flows: z.array(SetupFlow).optional(),
   http: z.strictObject({ hosts: z.array(Host), read_posts: z.array(z.strictObject({ host: Host, path: text, graphql: z.array(text).optional() })).optional() }).optional(),
   events: z.strictObject({ kinds: z.array(text) }).optional(),
+  // The streams this module needs ingested while it is loaded and enabled, as `<connection>.<stream>` (a source's table name, or a
+  // scope's name before its `:`), even with bulk ingest off. Counts only where the module's agents or subscriptions can read the connection.
+  feeds: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[A-Za-z_][A-Za-z0-9_]*$/, "a connection and a stream, such as github.feed")).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
   worker: z.strictObject({ entry: text }).optional(),

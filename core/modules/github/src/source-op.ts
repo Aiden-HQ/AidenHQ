@@ -1,5 +1,4 @@
 import { readOwn, z, type HostApi } from "@aidenhq/core-sdk";
-import { entriesOf } from "@aidenhq/core-sdk/official";
 import { client as sourceClient, type Config } from "./api.ts";
 import type { GitHub } from "./client.ts";
 import { watched } from "./needs.ts";
@@ -32,21 +31,15 @@ export function configOf(ctx: HostApi): Config {
       throw err;
     }
   };
-  // The repos approval-carry turned on are read by the feed too: the module takes its events from it.
+  // The repos approval-carry turned on are read by the feed too: the module takes its events from it. Its `mode:model` is data the
+  // fetch reads (`queued`), and only an enabled entry counts, so this one setting stays a named read; every other consumer declares its repos.
   const enabled = async (): Promise<Record<string, string>> => {
     const row = await one("approval_carry");
     const repos = z.object({ repos: z.record(z.string(), z.object({ enabled: z.boolean().optional(), mode: z.string().optional(), model: z.string().optional() }).loose()) }).safeParse(row);
     return repos.success ? Object.fromEntries(Object.entries(repos.data.repos).filter(([, v]) => v.enabled === true).map(([k, v]) => [k.toLowerCase(), `${v.mode ?? ""}:${v.model ?? ""}`])) : {};
   };
-  // The repos the install's features name:
-  // the product repo, the Maintainer's, and those code review and Ship list.
-  const named = async (): Promise<string[]> => {
-    const [product, maintained, review, ship] = await Promise.all(["github_product_repo", "maintainer_repos", "code_review", "ship"].map(one));
-    const reviewed = z.object({ repos: z.array(z.object({ repo: z.string() }).loose().catch({ repo: "" })) }).loose().safeParse(review).data?.repos.map((r) => r.repo) ?? [];
-    const shipped = Object.keys(z.object({ repos: z.record(z.string(), z.unknown()) }).loose().safeParse(ship).data?.repos ?? {});
-    const listed = entriesOf(maintained).map((e) => (typeof e === "string" ? e : z.object({ repo: z.string() }).loose().catch({ repo: "" }).parse(e).repo));
-    return [...(typeof product === "string" ? [product] : []), ...listed, ...reviewed, ...shipped].map((r) => r.trim()).filter(Boolean);
-  };
+  // The repos the loaded modules' settings list for the feed (`feed_repos`, read through the host): the product repo, the Maintainer's, code review's, Ship's, and any other consumer's.
+  const named = async (): Promise<string[]> => z.array(z.string()).parse(await ctx.host("settings.feed_repos", {}));
   const deployBranches = async () => z.array(z.object({ repo: z.string(), branch: z.string() })).parse(await ctx.host("codehost.deploy_branches", {}));
   const fleetOrg = async () => {
     const v = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: ["github_fleet_org"] }))["github_fleet_org"]?.value;

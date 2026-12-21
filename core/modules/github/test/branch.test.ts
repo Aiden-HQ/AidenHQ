@@ -7,7 +7,7 @@ test("an app's deploy branch is its own scope: the first read is a baseline, a m
   const gh = fakeGithub();
   const source = githubSource({ http: gh.http, now: () => Date.parse("2026-12-01T12:00:00Z"), config: config({ deployBranches: [{ repo: "acme/dash", branch: "release/v2" }, { repo: "bad repo", branch: "main" }, { repo: "acme/dash", branch: "bad name" }] }) });
   // Kept while the apps platform is loaded (a loaded module's name is a feature), whatever the bulk ingest toggle says.
-  expect((await source.scopes("default")).map((s) => ({ scope: s.scope, requiredBy: s.requiredBy }))).toEqual([{ scope: "branch:acme/dash@release/v2", requiredBy: ["apps-platform"] }]);
+  expect((await source.scopes("default")).map((s) => ({ scope: s.scope, requiredBy: s.requiredBy }))).toEqual([{ scope: "branch:acme/dash@release/v2", requiredBy: ["@feeds"] }]);
   // A lookup that fails leaves the other scopes listed.
   const failing = githubSource({ http: gh.http, now: () => Date.parse("2026-12-01T12:00:00Z"), config: { ...config({ repos: ["acme/api"] }), deployBranches: async () => Promise.reject(new Error("apps down")) } });
   expect((await failing.scopes("default")).map((s) => s.scope)).toEqual(["feed:acme/api"]);

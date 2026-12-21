@@ -81,7 +81,11 @@ behind or has a gap.
   the same namespace announce an item once.
 
 - **Bulk intent.** A scope a feature requires runs while bulk ingest is off; an optional one (org, velocity, a whole
-  repository) runs only with bulk ingest on. A new connection starts bulk-off.
+  repository) runs only with bulk ingest on. A new connection starts bulk-off. A feature names itself in the source's `requiredBy`;
+  a source that should serve any module declares `requiredBy: ["@feeds"]` instead, and a loaded, enabled module asks for the stream in
+  its manifest `feeds: [<connection>.<stream>]` (a table name, or a scope's name before `:`). The entry counts only where that module's
+  agents or subscriptions can read the connection (an open table, like `users`, needs no read). Which repos the GitHub feed covers
+  come the same way: a setting that names `github` in `read_by` and gives `feed_repos` (a JSON pointer to its list).
 - **Empty.** A running scope reads Empty when its own recent finished pass reported warehouse rows and its rows are now
   gone, so a view serving nothing is a contradiction rather than "nothing yet". A scope's rows are the rows of the
   source's tables whose text scope column holds the source's scheduler scopes (Slack's channel ids); a source with no such
