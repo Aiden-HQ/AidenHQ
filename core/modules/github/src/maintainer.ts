@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, labelIs, parseRepos, readMaintainedRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, type MaintainedRepo } from "@aidenhq/core-sdk/official";
-import { HttpError, MEMBERS, Refused, REOPEN, request, type GitHub } from "./client.ts";
+import { HttpError, MEMBERS, rawOf, Refused, reopenFor, request, type GitHub, type IssueStatus } from "./client.ts";
 import { decisionGate, CITE_HELP } from "./decision-gate.ts";
 import { filedReport, instanceOrigin, signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
@@ -142,7 +142,7 @@ const latestLabel = (events: LabelEvent[], label: string): LabelEvent | undefine
   return e?.action === "labeled" ? e : undefined;
 };
 
-type GhIssue = { number: number; title: string; html_url: string; updated_at: string; state: string; state_reason?: string | null; body?: string | null; labels: (string | { name: string })[]; pull_request?: unknown };
+type GhIssue = { number: number; title: string; html_url: string; updated_at: string; state: string; state_reason?: string | null; status?: IssueStatus; body?: string | null; labels: (string | { name: string })[]; pull_request?: unknown };
 
 /** The issue's current fix-label state; an untrusted label refuses, so nothing acts on a stranger's word. */
 export async function assertTrusted(gh: GitHub, r: MaintainedRepo, number: number): Promise<{ labels: string[]; pull_request: boolean }> {
@@ -649,14 +649,16 @@ export const maintainerWrites: Record<string, Write> = {
       const trusted = await assertTrusted(gh, r, a.number);
       if (trusted.pull_request) throw new Refused(`#${a.number} is a pull request; only issues may be closed or reopened (github_issue_comment answers pull requests)`);
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
-      const cur = await gh.get<GhIssue>(base);
+      const read = await rawOf(gh, base);
+      // as: GitHub's documented issue answer.
+      const cur = read.body as GhIssue;
       // Only a real state change is sent: a note alone would be an unreviewed comment, and changing a closed issue's reason
       // means reopening it, which the Maintainer reads as a new request for work.
       if (cur.state === a.state) throw new Refused(`#${a.number} is already ${a.state}${cur.state_reason ? ` (${cur.state_reason})` : ""}: comment on it with github_issue_comment instead`);
       const requests = [];
       if (a.note !== undefined) outside(a.note, "comment");
       if (a.note !== undefined) requests.push(request("POST", `${base}/comments`, { body: a.note }));
-      requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : REOPEN));
+      requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : (await reopenFor(gh, ctx, { owner: r.owner, name: r.name, number: a.number, status: cur.status, app: read.app })).body));
       return { requests };
     },
     // The note as it will be posted: owner data replaced, as on every maintained repo's public text.

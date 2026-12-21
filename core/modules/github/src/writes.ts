@@ -1,6 +1,5 @@
 import { RepoInput, z } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, NAME, parseRef, ref, Refused, REOPEN, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
-import { parse } from "./json.ts";
+import { HttpError, NAME, parseRef, rawOf, ref, Refused, reopenFor, request, splitRepo, writtenBy, type GitHub, type IssueStatus, type Ref } from "./client.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
@@ -20,7 +19,7 @@ export const MUTATIONS = {
   resolve: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }",
 } as const;
 
-type Issue = { number: number; html_url: string; state: string; body?: string | null; user?: { login: string }; labels: (string | { name: string })[]; pull_request?: unknown; performed_via_github_app?: { id: number } | null };
+type Issue = { number: number; html_url: string; state: string; status?: IssueStatus; body?: string | null; user?: { login: string }; labels: (string | { name: string })[]; pull_request?: unknown; performed_via_github_app?: { id: number } | null };
 
 /** "🔍  Triage" and "triage" are the same status. */
 const statusKey = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -189,14 +188,13 @@ export const writes: Record<string, Write> = {
   github_issue_update: write(
     "Change a GitHub issue: replace its body (signed by you; only on an issue AidenHQ wrote whose first line is the new body's marker, an HTML comment), close it (as completed or not planned) or reopen it, add or remove labels, assign or unassign people. Labels and assignees also work on pull requests; closing one or replacing its text doesn't. Labels must already exist.",
     updateInput,
-    async (a, { gh }) => {
+    async (a, { gh, ctx }) => {
       if (a.body !== undefined) outside(a.body, "issue");
       const r = parseRef(a);
       const base = `/repos/${r.owner}/${r.repo}/issues/${r.number}`;
-      const read = await gh.raw(base);
-      if (read.status >= 300) throw new HttpError(read.status, `GitHub ${read.status} for GET ${base}: ${errorDetail(parse(read.body))}`);
+      const read = await rawOf(gh, base);
       // as: GitHub's documented issue answer.
-      const issue = parse(read.body) as Issue;
+      const issue = read.body as Issue;
       if (a.state && issue.pull_request) throw new Refused("pull requests aren't closed or reopened from here");
       if (a.body !== undefined && issue.pull_request) throw new Refused("a pull request's text isn't replaced from here");
       // A refresh never overwrites someone else's issue: only an AidenHQ-signed one opening with the new body's marker line.
@@ -207,7 +205,7 @@ export const writes: Record<string, Write> = {
       if (a.body !== undefined && !(mine && marker && endsLinkingUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));
-      const stateChange = a.state && a.state !== issue.state ? (a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : REOPEN) : {};
+      const stateChange = a.state && a.state !== issue.state ? (a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : (await reopenFor(gh, ctx, { owner: r.owner, name: r.repo, number: r.number, status: issue.status, app: read.app })).body) : {};
       // A pull request's label write needs `pull_requests` too; an ordinary issue's needs only `issues`.
       const labelPermissions = issue.pull_request ? ["issues", "pull_requests"] : ["issues"];
       const requests = [];
