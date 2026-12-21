@@ -197,13 +197,13 @@ const emitEnd = (w: W, ref: AttemptRef, actor: Actor, o: Outcome) =>
     ? emit(w, "attempt.done", { actor, task: ref.task, sourceId: `attempt.done:${ref.attempt}` })
     : emit(w, `attempt.${o.kind}`, { actor, task: ref.task, body: { why: o.why }, sourceId: `attempt.${o.kind}:${ref.attempt}:${ref.fence}` });
 
+/** What a requester or notice hears: model markup stays in the attempt record, never in the outward message. */
+const toldWhy = (why: string, code?: RunEndCode) => (code === "text_as_call" ? "wrote a tool call as text instead of making it" : why);
+
 /**
  * A run that did not finish gives its item back: it parks (or, `resume`, runs again by itself), and a parked one is reported once
  * (`reportEpisode`; input already owed runs it again at once, and that run reports if it parks). Without `item` nothing is reported.
  */
-/** What a requester or notice hears: model markup stays in the attempt record, never in the outward message. */
-const toldWhy = (why: string, code?: RunEndCode) => (code === "text_as_call" ? "wrote a tool call as text instead of making it" : why);
-
 async function parkItem(w: W, ref: AttemptRef, o: { item: string | null | undefined; kind: "parked" | "refused"; why: string; code?: RunEndCode; by: Actor; recovery: Recovery; reply?: string }): Promise<{ parked: boolean; module: boolean }> {
   const after = await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery: o.recovery });
   const parked = after.failedRev !== null;
