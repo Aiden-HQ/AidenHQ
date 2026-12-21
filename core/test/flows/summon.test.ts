@@ -1252,12 +1252,18 @@ test("a withheld event holds only its own connection: routed events still reach 
     expect(idsOf(await h.inputs())).toEqual(["y0"]);
     await h.drain(3);
     expect((await withheld(h.w)).map((r) => r.position)).toEqual([await at(h.w, CONN, "x1")]);
-    await h.send({ id: "x2" }, { id: "y1", connection: OTHER });
+    // x3 is an event routing does nothing with: it still waits behind the held connection.
+    await h.send({ id: "x2" }, { id: "x3", kind: "reaction" }, { id: "y1", connection: OTHER });
     await h.drain(2);
     expect(idsOf(await h.inputs())).toEqual(["y0", "y1"]);
     expect(h.seen.map((e) => idOf(e.body))).toEqual(["y0", "y1"]);
     expect(await routeAt(h.w, await at(h.w, CONN, "x2"))).toBe("withheld");
-    expect((await withheld(h.w)).map((r) => [r.queue, r.open])).toEqual([[CONN, true], [CONN, true]]);
+    expect(await routeAt(h.w, await at(h.w, CONN, "x3"))).toBe("withheld");
+    expect((await withheld(h.w)).map((r) => [r.queue, r.open])).toEqual([[CONN, true], [CONN, true], [CONN, true]]);
+    await h.f.off();
+    expect(await h.replay(await at(h.w, CONN, "x1"))).toBeUndefined();
+    await h.drain(3);
+    expect(h.seen.map((e) => idOf(e.body))).toEqual(["y0", "y1", "x1", "x2", "x3"]);
   }));
 
 test("one replay drains a held connection in original order, one copy in flight, with later arrivals at the tail", () =>
@@ -1285,6 +1291,9 @@ test("one replay drains a held connection in original order, one copy in flight,
     await h.drain(2);
     expect(idsOf(await h.inputs())).toEqual(["a1", "b1", "c1", "d1"]);
     expect(h.seen.map((e) => idOf(e.body))).toEqual(["a1", "b1", "c1", "d1"]);
+    // Each copy is read at its original's time.
+    const times = await h.w.q("select source_id, at from events.log where source = $1 and source_id in ('a1', 'b1', 'c1', 'd1')", [CONN]);
+    expect(h.seen.map((e) => e.at)).toEqual(["a1", "b1", "c1", "d1"].map((id) => z.date().parse(times.find((t) => t.source_id === id)?.at).toISOString()));
   }));
 
 test("an ask that came in by another door while its first door is held is delivered once, and the replayed copy is a duplicate", () =>

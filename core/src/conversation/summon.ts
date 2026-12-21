@@ -612,11 +612,12 @@ const Snapshot = z.object({
   actor: Actor,
   taskId: TaskId.nullable(),
   body: z.unknown(),
+  at: z.coerce.date(),
   sender: z.object({ actor: Actor, at: z.coerce.date() }).optional(),
   release: z.object({ claim: z.uuid(), original: z.coerce.bigint() }).optional(),
 });
 async function snapshotOf(tx: Tx, ws: WorkspaceId, e: Logged): Promise<Record<string, unknown>> {
-  const event = { source: e.source, sourceId: e.sourceId, kind: e.kind, actor: e.actor, taskId: e.taskId, body: e.body };
+  const event = { source: e.source, sourceId: e.sourceId, kind: e.kind, actor: e.actor, taskId: e.taskId, body: e.body, at: e.at.toISOString() };
   if (!releaseCopy(e)) return event;
   const sender = (await originalsOf(tx, ws, [e])).get(e.position) ?? { actor: e.actor, at: e.at };
   const rel = await tx.query("select claim_id, original_position from core.summon_releases where workspace_id = $1 and copy_position = $2", [ws, e.position.toString()]);
@@ -624,11 +625,12 @@ async function snapshotOf(tx: Tx, ws: WorkspaceId, e: Logged): Promise<Record<st
   return { ...event, sender: { actor: sender.actor, at: sender.at.toISOString() }, ...(release ? { release } : {}) };
 }
 const routerSubject = (id: string) => `subscription:${id}`;
-const ReplayLink = z.object({ original_position: z.coerce.bigint(), queue: z.string().nullable() });
+const ReplayLink = z.object({ original_position: z.coerce.bigint(), queue: z.string().nullable(), at: z.date() });
 const replayLink = async (tx: Tx, ws: WorkspaceId, position: bigint) =>
-  ReplayLink.optional().parse((await tx.query("select original_position, queue from core.event_replays where workspace_id = $1 and copy_position = $2", [ws, position.toString()])).rows[0]);
-const queueHeld = async (tx: Tx, ws: WorkspaceId, queue: string) =>
-  ((await tx.query("select 1 from core.dispositions where workspace_id = $1 and outcome = 'withheld' and resolved_at is null and detail->>'queue' = $2 limit 1", [ws, queue])).rowCount ?? 0) > 0;
+  ReplayLink.optional().parse((await tx.query("select original_position, queue, at from core.event_replays where workspace_id = $1 and copy_position = $2", [ws, position.toString()])).rows[0]);
+// The connections the router holds now: normally none, one read of the partial index.
+const heldQueues = async (tx: Tx, ws: WorkspaceId): Promise<Set<string>> =>
+  new Set((await tx.query("select distinct detail->>'queue' as queue from core.dispositions where workspace_id = $1 and outcome = 'withheld' and resolved_at is null and detail->>'queue' is not null", [ws])).rows.map((r) => z.string().parse(r.queue)));
 
 // Withholds one event: no reader takes it. An original stays open in its queue (holding the connection) with the snapshot its
 // replay copies; a replay copy that failed again is resolved at once, so its original stays the queue's head.
@@ -657,7 +659,8 @@ async function copyHead(tx: Tx, ws: WorkspaceId, router: string, queue: string |
   const at = z.coerce.bigint().parse(row.position);
   const snap = Snapshot.parse(row.event);
   const n = z.number().parse((await tx.query("select count(*)::int as n from core.event_replays where workspace_id = $1 and original_position = $2", [ws, at.toString()])).rows[0]?.n) + 1;
-  // A release copy's copy is its original message's sender at its time, so readers see the real sender even once that message is pruned.
+  // A release copy's copy is its original message's sender, so readers see the real sender even once that message is pruned. The
+  // copy is logged now (retention keeps it as new); routing and readers take the original's time from its link.
   const sender = releaseCopy(snap) ? snap.sender : undefined;
   const r = await append(tx, ws, {
     source: snap.source,
@@ -666,10 +669,9 @@ async function copyHead(tx: Tx, ws: WorkspaceId, router: string, queue: string |
     actor: sender?.actor ?? snap.actor,
     ...(snap.taskId ? { taskId: snap.taskId } : {}),
     body: snap.body,
-    ...(sender ? { at: sender.at } : {}),
   });
   if (!("position" in r)) throw new Error(`the replay copy of event ${at} was already logged`);
-  await tx.query("insert into core.event_replays (workspace_id, original_position, copy_position, queue) values ($1, $2, $3, $4)", [ws, at.toString(), r.position.toString(), queue]);
+  await tx.query("insert into core.event_replays (workspace_id, original_position, copy_position, queue, at) values ($1, $2, $3, $4, $5)", [ws, at.toString(), r.position.toString(), queue, sender?.at ?? snap.at]);
   // Rule 0 marks the copy released only through the host's release row; it names the owner's real message, never the withheld copy.
   if (sender && snap.release) await tx.query("insert into core.summon_releases (workspace_id, claim_id, original_position, copy_position) values ($1, $2, $3, $4)", [ws, snap.release.claim, snap.release.original.toString(), r.position.toString()]);
   return true;
@@ -677,18 +679,19 @@ async function copyHead(tx: Tx, ws: WorkspaceId, router: string, queue: string |
 
 // Routes the next routable event: a copy is routed and resolves its original, then copies the queue's next row (one copy in
 // flight per queue, in original order); an event whose connection is held joins that queue without being routed.
-async function routeNext(d: RouterDeps, w: W, router: string, e: Logged): Promise<void> {
+async function routeNext(d: RouterDeps, w: W, router: string, e: Logged, held: Set<string>): Promise<void> {
   const { tx, ws } = w;
   // Only an event named as a copy can be one: every other event skips the lookup.
   const link = REPLAY_COPY.test(e.sourceId) ? await replayLink(tx, ws, e.position) : undefined;
   if (!link) {
     const queue = queueOf(e);
-    if (queue !== null && (await queueHeld(tx, ws, queue))) {
+    if (queue !== null && held.has(queue)) {
       await withhold(tx, ws, router, e, `withheld (${queue}): the connection is held behind an event the router could not route; a replay delivers its events in order`);
       return;
     }
   }
-  await routeOne(d, w, e);
+  // A copy routes as its original did: at the original's time.
+  await routeOne(d, w, link ? { ...e, at: link.at } : e);
   if (!link) return;
   const original = link.original_position.toString();
   await tx.query("update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and outcome = 'withheld' and position = $3 and resolved_at is null", [ws, routerSubject(router), original]);
@@ -734,13 +737,17 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?:
         const peek = await read(tx, ws, after, { limit: 1 });
         const first = peek.rows[0];
         const w: W = { ...d, tx, ws };
+        // An event of a held connection joins its queue even when routing would do nothing with it, so nothing of the
+        // connection overtakes the withheld event: the bulk skip stops at it, and it takes the single path.
+        const held = first ? await heldQueues(tx, ws) : new Set<string>();
+        const skips = (e: Logged) => noRouting(d.attests, e) && !held.has(queueOf(e) ?? "");
         let skipped = 0;
         let routed = 0;
         let to: bigint | undefined;
-        if (first && !noRouting(d.attests, first)) {
+        if (first && !skips(first)) {
           trying.e = first;
           trying.after = after;
-          await routeNext(d, w, router, first);
+          await routeNext(d, w, router, first, held);
           routed = 1;
           to = first.position;
         } else if (first) {
@@ -756,7 +763,7 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?:
             if (bulk.rows.length === 0) break;
             let complete = true;
             for (const event of bulk.rows) {
-              if (!noRouting(d.attests, event)) {
+              if (!skips(event)) {
                 complete = false;
                 break;
               }

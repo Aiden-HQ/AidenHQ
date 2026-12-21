@@ -172,20 +172,32 @@ export async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise
 }
 
 // A released copy reaches a reader as its original's sender, with the authority that sender has.
-// It carries the original's time too: the message arrived then, not when its summons was released. A copy whose original
-// retention pruned reads as its own actor and time (a replayed copy is appended as its original's sender, at its time).
+// It carries the original's time too: the message arrived then, not when its summons was released. A replay's copy carries its
+// original's time (`core.event_replays.at`); a released copy whose original retention pruned reads as its own actor (a replayed
+// one is appended as its original's sender) at that time.
 export async function originalsOf(tx: Pick<Tx, "query">, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, { actor: Actor; at: Date }>> {
   const copies = rows.filter((e) => e.source.startsWith(RELEASE));
-  if (!copies.length) return new Map();
-  const { rows: r } = await tx.query(
-    `select r.copy_position, l.actor, l.at from core.summon_releases r join events.log l on l.workspace_id = r.workspace_id and l.position = r.original_position
-     where r.workspace_id = $1 and r.copy_position = any($2::bigint[])`,
-    [ws, copies.map((e) => e.position.toString())],
-  );
-  const found = new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), { actor: Actor.parse(x.actor), at: z.date().parse(x.at) }]));
-  for (const e of copies) if (!found.has(e.position)) found.set(e.position, { actor: e.actor, at: e.at });
+  const replays = rows.filter((e) => REPLAY_COPY.test(e.sourceId));
+  const found = new Map<bigint, { actor: Actor; at: Date }>();
+  if (!copies.length && !replays.length) return found;
+  const replayed = new Map<bigint, Date>();
+  if (replays.length) {
+    const { rows: r } = await tx.query("select copy_position, at from core.event_replays where workspace_id = $1 and copy_position = any($2::bigint[])", [ws, replays.map((e) => e.position.toString())]);
+    for (const x of r) replayed.set(z.coerce.bigint().parse(x.copy_position), z.date().parse(x.at));
+  }
+  if (copies.length) {
+    const { rows: r } = await tx.query(
+      `select r.copy_position, l.actor, l.at from core.summon_releases r join events.log l on l.workspace_id = r.workspace_id and l.position = r.original_position
+       where r.workspace_id = $1 and r.copy_position = any($2::bigint[])`,
+      [ws, copies.map((e) => e.position.toString())],
+    );
+    for (const x of r) found.set(z.coerce.bigint().parse(x.copy_position), { actor: Actor.parse(x.actor), at: z.date().parse(x.at) });
+  }
+  for (const e of [...copies, ...replays]) if (!found.has(e.position)) found.set(e.position, { actor: e.actor, at: replayed.get(e.position) ?? e.at });
   return found;
 }
+// A replay's copy of a withheld event: `<original source id>#r<position>.<n>`.
+const REPLAY_COPY = /#r\d+\.\d+$/;
 
 // Routes no reader takes: an event the router withheld (its replay copy is delivered instead), and a same-ask copy that came in
 // by another door (the ask's first arrival is delivered).
@@ -541,7 +553,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         kind: e.kind,
         actor: copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor,
         body: settings ?? (e.source === "core" ? e.body : strip(e.body, source !== undefined && deps.attests(source))),
-        at: ((copy ? originals.get(e.position)?.at : undefined) ?? e.at).toISOString(),
+        at: (originals.get(e.position)?.at ?? e.at).toISOString(),
         ...(e.taskId ? { taskId: e.taskId } : {}),
         ...(route === "held" || route === "pending" ? { route } : {}),
         ...(copy ? { released: true as const } : {}),

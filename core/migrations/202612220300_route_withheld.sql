@@ -8,11 +8,14 @@ alter table core.dispositions drop constraint dispositions_outcome_check,
 
 -- Each copy a replay appended of a withheld event, in its queue (null: a withheld event that holds nothing else). An original
 -- may have several copies over time (a copy that fails again is withheld itself); at most one per queue is unrouted at once.
+-- `at`: when the original happened (a release copy's: its message's), what routing and readers take as the copy's time; the
+-- copy's own log time is its append, so retention keeps it like any new event.
 create table core.event_replays (
   workspace_id uuid not null references core.workspaces(id) on delete cascade,
   original_position bigint not null,
   copy_position bigint not null,
   queue text,
+  at timestamptz not null,
   primary key (workspace_id, original_position, copy_position),
   unique (workspace_id, copy_position)
 );
