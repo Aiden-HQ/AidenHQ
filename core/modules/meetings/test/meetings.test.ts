@@ -178,13 +178,18 @@ test("an ambiguous match waits for the owner's pick, and an off-calendar meeting
 
   const [empty] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-empty" } }]);
   const eid = String(empty?.source_id);
-  const [noNote, off, stub] = await run(h, [
+  const [noNote, off] = await run(h, [
     { tool: "meeting_resolve", args: { source_id: eid, choice: "unscheduled" } },
     { tool: "meeting_resolve", args: { source_id: eid, choice: "unscheduled", note: "Coffee with Dana about the offsite" } },
-    { tool: "meeting_publish", args: { source_id: eid, title: "Coffee with Dana" } },
   ]);
   expect(String(noNote?.refused)).toMatch(/note/);
   expect(off).toMatchObject({ status: "matched", unscheduled: true });
+  expect(await store(h, `select user_note from mod_meetings.sources where id = '${eid}'`)).toEqual([{ user_note: "Coffee with Dana about the offsite" }]);
+  expect(await store(h, `select status, event_id, decided_by from mod_meetings.decisions where source_id = '${eid}'`)).toEqual([
+    { status: "matched", event_id: `unscheduled:${eid}`, decided_by: "owner" },
+  ]);
+  expect(await store(h, `select title from mod_meetings.meetings where id = 'unscheduled:${eid}'`)).toEqual([{ title: "Coffee with Dana about the offsite" }]);
+  const [stub] = await run(h, [{ tool: "meeting_publish", args: { source_id: eid, title: "Coffee with Dana" } }]);
   expect(stub).toMatchObject({ title: "Coffee with Dana", actions: 0, state: "published" });
   // The owner's words for an off-calendar meeting are content: an extraction built from them is kept, not stubbed.
   const [emptySecond] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-empty-second" } }]);

@@ -50,7 +50,7 @@ export type Source = {
   seq: number;
 };
 export type StoredCandidate = ScoredCandidate & { event: CalendarEvent };
-export type Decision = { source_id: string; status: "matched" | "needs_review" | "unmatched" | "ignored"; score: number | null; event_id?: string; candidates: StoredCandidate[]; explanation: string; decided_by: "matcher" | "owner" | "agent" };
+export type Decision = { source_id: string; status: "matched" | "needs_review" | "unmatched" | "ignored"; score: number | null; event_id?: string; candidates: StoredCandidate[]; explanation: string; decided_by: "matcher" | "owner" | "agent"; calendar_complete?: boolean };
 export type Meeting = {
   id: string;
   series_id?: string;
@@ -150,15 +150,16 @@ export async function decision(q: Query, sourceId: string): Promise<Decision | u
     candidates: Array.isArray(r.candidates) ? stored<StoredCandidate[]>(r.candidates) : [],
     explanation: String(r.explanation ?? ""),
     decided_by: r.decided_by === "owner" || r.decided_by === "agent" ? r.decided_by : "matcher",
+    calendar_complete: r.calendar_complete === true,
   };
 }
 
 export async function saveDecision(q: Query, d: Decision): Promise<void> {
   await q(
-    `insert into decisions (source_id, status, score, event_id, candidates, explanation, decided_by) values ($1, $2, $3, $4, $5, $6, $7)
+    `insert into decisions (source_id, status, score, event_id, candidates, explanation, decided_by, calendar_complete) values ($1, $2, $3, $4, $5, $6, $7, $8)
      on conflict (source_id) do update set status = excluded.status, score = excluded.score, event_id = excluded.event_id, candidates = excluded.candidates,
-       explanation = excluded.explanation, decided_by = excluded.decided_by`,
-    [d.source_id, d.status, d.score, d.event_id ?? null, JSON.stringify(d.candidates), d.explanation, d.decided_by],
+       explanation = excluded.explanation, decided_by = excluded.decided_by, calendar_complete = excluded.calendar_complete`,
+    [d.source_id, d.status, d.score, d.event_id ?? null, JSON.stringify(d.candidates), d.explanation, d.decided_by, d.calendar_complete === true],
   );
 }
 

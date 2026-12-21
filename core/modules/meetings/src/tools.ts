@@ -349,7 +349,7 @@ async function describe(q: Query, s: Source, cfg: MatchConfig, ownerName?: strin
     ...(d ? { match: { status: d.status, score: d.score, event_id: d.event_id, ...(m ? { date: localParts(Date.parse(m.start_at), cfg.timezone).date } : {}) } } : {}),
     ...(d?.event_id?.startsWith(UNSCHEDULED) ? { unscheduled: true } : {}),
     ...(s.user_note ? { user_note: s.user_note } : {}),
-    ...(d?.status === "needs_review" ? { candidates: candidateList(d.candidates, cfg) } : {}),
+    ...(d && (d.status === "needs_review" || (d.status === "unmatched" && d.candidates.length > 0)) ? { candidates: candidateList(d.candidates, cfg) } : {}),
     drive_file_id: s.file_id,
     ...(s.account ? { drive_account: s.account } : {}),
     ...(ownerName ? { user_name: ownerName } : {}),
@@ -680,8 +680,9 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     // If re-scoring leaves the stale occurrence, drop only this source's link to it.
     if (staleDecision && staleDecision.event_id !== undefined && finalEventId !== staleDecision.event_id) await unlink(q, s.id);
     const explanation = ownerKept && prior ? prior.explanation : d.explanation;
-    await saveDecision(q, { source_id: s.id, status: d.status, score: d.score, ...(finalEventId ? { event_id: finalEventId } : {}), candidates, explanation, decided_by: ownerKept || ownerReview ? "owner" : "matcher" });
+    await saveDecision(q, { source_id: s.id, status: d.status, score: d.score, ...(finalEventId ? { event_id: finalEventId } : {}), candidates, explanation, decided_by: ownerKept || ownerReview ? "owner" : "matcher", calendar_complete: calendarComplete });
     const empty = !hasUsableText(s.content);
+    const ignoredEmpty = empty && d.status === "unmatched";
     if (d.status === "matched" && chosen) {
       await link(q, s.id, await upsertMeeting(q, chosen, cfg.self.emails));
       await setStatus(q, s.id, "matched", empty ? "no usable text; publishes a stub note" : undefined);
@@ -692,14 +693,17 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
       if (empty) await setStatus(q, s.id, "ignored", "no usable content");
       else await setStatus(q, s.id, "unmatched", explanation.slice(0, 500));
     }
+    const unmatchedNext = calendarComplete
+      ? "read the source with source_read, then call meeting_resolve with choice off_calendar if it is a real meeting note; ask the owner if it is too thin, a later revision or a duplicate of a published note"
+      : "the calendar was incomplete (calendar_complete: false): split its window into days and call meeting_match again with calendar_complete: true before resolving off-calendar or asking the owner";
     return {
       source_id: s.id,
-      status: d.status,
+      status: ignoredEmpty ? "ignored" : d.status,
       score: d.score,
       event_id: finalEventId,
       explanation,
       candidates: candidateList(candidates, cfg),
-      next_step: d.status === "matched" ? "read the source and call meeting_publish" : d.status === "needs_review" ? "ask the owner which meeting this is (your skill), then call meeting_resolve" : "none (write nothing for this source)",
+      next_step: d.status === "matched" ? "read the source and call meeting_publish" : d.status === "needs_review" ? "ask the owner which meeting this is (your skill), then call meeting_resolve" : ignoredEmpty ? "none (write nothing for this source)" : unmatchedNext,
     };
   });
 }
@@ -882,7 +886,15 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   return contradicts ? candidates.filter(keep) : candidates;
 }
 
-const OFF_CALENDAR = /^(unscheduled|off[-_ ]?calendar|not[-_ ]on[-_ ](?:the[-_ ])?calendar)$/i;
+const AGENT_OFF_CALENDAR = /^off_calendar$/i;
+const OWNER_OFF_CALENDAR = /^(unscheduled|off[-_ ]?calendar|not[-_ ]on[-_ ](?:the[-_ ])?calendar)$/i;
+const APPLY_REVISION = /^apply\s+(\S+)$/i;
+
+/** An off-calendar meeting's start and whether the document's title dated it (undated meetings file no tasks). */
+function offCalendarTiming(s: Source): { start: string; dated: boolean } {
+  const start = s.hints.start_hint ?? (s.hints.date_hint ? `${s.hints.date_hint}T00:00:00Z` : new Date(Date.parse(s.modified_at) - 30 * MINUTE).toISOString());
+  return { start, dated: s.hints.start_hint !== undefined || s.hints.date_hint !== undefined };
+}
 
 async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ source_id: string; choice: string; note?: string }>(input);
@@ -902,22 +914,45 @@ async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
       await setStatus(q, s.id, "ignored", "the owner said to ignore it");
       return { source_id: s.id, status: "ignored" };
     }
-    if (OFF_CALENDAR.test(choice)) {
+    if (AGENT_OFF_CALENDAR.test(choice)) {
+      if (s.status !== "unmatched") refuse(`this source revision is ${s.status}: only an unmatched revision can be resolved off-calendar`);
+      if (!d?.calendar_complete) refuse("the match behind this unmatched result did not see a complete calendar: list the whole window and call meeting_match with calendar_complete: true before resolving off-calendar");
+      const title = parseMeetDocTitle(s.title, cfg.timezone).title ?? s.title;
+      const { start, dated } = offCalendarTiming(s);
+      const id = `${UNSCHEDULED}${s.id}`;
+      await upsertMeeting(q, { id, title: "", start, end: start, attendees: [], attachments: [] }, cfg.self.emails, { id, title, start, end: new Date(Date.parse(start) + 30 * MINUTE).toISOString(), timezone: cfg.timezone, dated });
+      await link(q, s.id, id);
+      // Off-calendar by document title alone: the title is never the owner's words.
+      await q("update sources set user_note = null where id = $1", [s.id]);
+      await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: id, candidates: d?.candidates ?? [], explanation: "No calendar event or attachment matched; published off-calendar under its document title.", decided_by: "agent" });
+      await setStatus(q, s.id, "matched", "off the calendar under its document title");
+      return { source_id: s.id, status: "matched", event_id: id, unscheduled: true, title, next_step: "read the source with source_read, then call meeting_publish with the extraction" };
+    }
+    if (OWNER_OFF_CALENDAR.test(choice)) {
       const note = inline(a.note ?? "");
       if (!note) refuse("say who it was with and what it was about in note: the owner's own words name the meeting");
-      // Without a date in the document's title the start is only a guess from its edit time, so the meeting files no tasks.
-      const start = s.hints.start_hint ?? (s.hints.date_hint ? `${s.hints.date_hint}T00:00:00Z` : new Date(Date.parse(s.modified_at) - 30 * MINUTE).toISOString());
+      const { start, dated } = offCalendarTiming(s);
       const id = `${UNSCHEDULED}${s.id}`;
-      await upsertMeeting(q, { id, title: "", start, end: start, attendees: [], attachments: [] }, cfg.self.emails, { id, title: note.slice(0, 120), start, end: new Date(Date.parse(start) + 30 * MINUTE).toISOString(), timezone: cfg.timezone, dated: s.hints.start_hint !== undefined || s.hints.date_hint !== undefined });
+      await upsertMeeting(q, { id, title: "", start, end: start, attendees: [], attachments: [] }, cfg.self.emails, { id, title: note.slice(0, 120), start, end: new Date(Date.parse(start) + 30 * MINUTE).toISOString(), timezone: cfg.timezone, dated });
       await link(q, s.id, id);
       await q("update sources set user_note = $2 where id = $1", [s.id, note]);
       await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: id, candidates: d?.candidates ?? [], explanation: "Not on the calendar, as the owner said.", decided_by: "owner" });
       await setStatus(q, s.id, "matched", "off the calendar, as the owner said");
       return { source_id: s.id, status: "matched", event_id: id, unscheduled: true, next_step: "read the source and call meeting_publish (pass a short title)" };
     }
+    const applyId = APPLY_REVISION.exec(choice)?.[1];
+    if (applyId) {
+      if (s.status !== "unmatched" && s.status !== "needs_review") refuse(`this source revision is ${s.status}: only an unresolved revision can be applied to a published note`);
+      const target = await meeting(q, applyId);
+      if (!target || target.deleted) refuse(`no meeting ${applyId}: apply takes the meeting_id of a published note`);
+      await link(q, s.id, target.id);
+      await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: target.id, candidates: d?.candidates ?? [], explanation: `The owner said this revision applies to "${target.title}".`, decided_by: "owner" });
+      await setStatus(q, s.id, "matched", "the owner applied this revision to a published note");
+      return { source_id: s.id, status: "matched", event_id: target.id, next_step: "read the source and call meeting_publish with the extraction to update the note" };
+    }
     const n = /^(?:pick\s+)?(\d+)$/i.exec(choice);
     const c = n ? d?.candidates[Number(n[1]) - 1] : d?.candidates.find((x) => x.event_id === choice);
-    if (!c) refuse("choose `pick <n>` from the candidates, `ignore`, or `unscheduled` with a note");
+    if (!c) refuse("choose `pick <n>` from the candidates, `ignore`, `unscheduled` with a note, `off_calendar` when no calendar event matched, or `apply <meeting_id>` for a published note this revision updates");
     if (!occurrenceFitsSource(s, occurrenceOf(c.start, c.end, c.event), cfg)) {
       refuse("this stored candidate no longer fits this source revision's dates (rematch_required): call meeting_match with the current calendar events first, then resolve");
     }
