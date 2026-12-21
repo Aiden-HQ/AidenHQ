@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fedEntries, required } from "../../src/sources/index.ts";
+import { decl as telegramDecl } from "../../modules/telegram/src/source.ts";
+import { decl as whatsappDecl } from "../../modules/whatsapp/src/source.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -119,3 +121,12 @@ test("required(): `feeds` follows the declared streams of the source, `feeds:<st
   expect(required([], { ...base, fed }, "feed")).toBe(false);
   expect(required(undefined, { ...base, fed }, "feed")).toBe(false);
 });
+
+test("only people tables are open: a module with no read of the connection, whatever else it may read, turns on no message or chat storage", async () => {
+  const { w } = await setup();
+  const open = (connection: string, stream: string) => [["telegram_account", telegramDecl], ["whatsapp_account", whatsappDecl]].some(([c, d]) => c === connection && (d as typeof telegramDecl).tables.some((t) => t.name === stream && t.open === true));
+  for (const [c, d] of [["telegram_account", telegramDecl], ["whatsapp_account", whatsappDecl]] as const) expect(d.tables.filter((t) => t.open === true).map((t) => t.name)).toEqual(["users"]);
+  // `bare` holds no subscription or agent grant on the connection (warehouse.read reaches only open tables).
+  const feeds = ["telegram_account.message", "telegram_account.chat", "whatsapp_account.message", "whatsapp_account.chat", "telegram_account.users"];
+  expect(await w.core.store.tx((tx) => fedEntries(tx, w.ws, [{ module: "bare", feeds, subscribes: [] }], open))).toEqual(["telegram_account.users"]);
+}, 60_000);
