@@ -90,7 +90,7 @@ export function retained(dir: string): string[] {
   return [g.name, ...older.filter((n, i) => n !== g.name && older.indexOf(n) === i && existsSync(inGen(dir, n).dump))];
 }
 
-/** The retained generations with the release each one is a dump of and when it was made, newest first (`restore-dump --list`). */
+/** The retained generations with the release each one is a dump of and when it was made, newest first (`list-dumps`). */
 export function listGenerations(dir: string): { name: string; release: string | null; at: string }[] {
   return retained(dir).map((name) => {
     const rec = readRecord(inGen(dir, name));

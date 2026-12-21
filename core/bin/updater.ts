@@ -7,7 +7,8 @@
 //   update <release> | --build <sha> [--force] [--detach]
 //                                              update to a release, or build a product main commit here and update to it
 //                                              (docs/design/dev-deploy.md); it runs in its own systemd unit and queues
-//   restore-dump                               restore the one pre-upgrade dump
+//   restore-dump [--generation <name>]         restore the current pre-upgrade dump, or a retained older one
+//   list-dumps                                 the retained pre-upgrade dump generations
 //   backup [--password-stdin]                  dump the database now (with its roles, release record and the owner's key wraps) into the backup folder
 //   restore [--password-stdin] <folder>        restore a backup from another server, opened with the owner's password or recovery code
 //   reconcile                                  hosted (Kubernetes): ask the running host for one pass to the release the platform names (exit 0 once it is settled)
@@ -26,7 +27,7 @@ const flag = (name: string) => {
   if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
   return v;
 };
-const usage = "usage: aidenhq-updater install | serve | reconcile | link | reset <email> | status | update <release> | update --build <sha> | restore-dump | backup [--password-stdin] | restore [--password-stdin] <folder> | selftest [--dir <state dir>]";
+const usage = "usage: aidenhq-updater install | serve | reconcile | link | reset <email> | status | update <release> | update --build <sha> | restore-dump [--generation <name>] | list-dumps | backup [--password-stdin] | restore [--password-stdin] <folder> | selftest [--dir <state dir>]";
 
 if (cmd === "selftest") {
   await fileStore(flag("--dir") ?? STATE_DIR).read();
@@ -65,7 +66,7 @@ if (cmd === "selftest") {
 } else if (cmd === "serve") {
   const { serve } = await import("../src/updater/serve.ts");
   await serve();
-} else if (cmd === "link" || cmd === "reset" || cmd === "status" || cmd === "update" || cmd === "restore-dump" || cmd === "backup" || cmd === "restore") {
+} else if (cmd === "link" || cmd === "reset" || cmd === "status" || cmd === "update" || cmd === "restore-dump" || cmd === "list-dumps" || cmd === "backup" || cmd === "restore") {
   process.exit(await ownerVerb(cmd, args));
 } else {
   console.error(usage);
