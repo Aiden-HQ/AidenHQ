@@ -6,11 +6,13 @@ import type { Store } from "../store/index.ts";
 import { ProofSpec, settleProof, type AttemptCtx, type ProofVerdict, type W } from "../work/index.ts";
 import { RunState } from "./codex-tools.ts";
 
-// A release proof's one turn (runtime/box-proof.ts files it): the ordinary launch, wait and collect of an agent run, then a verdict
-// read from what the kernel recorded, never from the model's words. No pause, nudge, retry, reply or alert: whatever happens, the
-// proof closes (done when it passed, cancelled otherwise) and a later occasion files a fresh one.
+// A release proof's turn (runtime/box-proof.ts files it): the ordinary launch, wait and collect of an agent run, then a verdict
+// read from what the kernel recorded, never from the model's words. No pause, nudge, reply or alert: whatever happens, the proof
+// closes (done when it passed, cancelled otherwise) and a later occasion files a fresh one. A capable model now and then answers
+// without the call it was asked for, so a skipped call alone goes again once on a fresh thread; the verdict records the retry.
 
 const STEP = "proof";
+const RETRY = "proof:retry";
 type ProofOutcome = { close: "done" | "cancelled"; note: string; settle: (w: W) => Promise<void> };
 type Refusal = { kind: "refused"; code: string; why: string };
 const Box = z.object({ gen: z.number().int(), stop_reason: z.string().nullable(), catalog_gen: z.number().int().nullable(), run_state: z.unknown(), envelope: z.string().nullable(), open: z.boolean() });
@@ -43,45 +45,46 @@ function proofVerdict(spec: ProofSpec, end: Pick<AgentRunEnd, "exit" | "why" | "
 /** What a proof's launch refusal means: the route's pick is gone (failed), or no room or computer now (inconclusive). */
 const refusalVerdict = (r: Refusal): ProofVerdict => ({ verdict: "inconclusive", detail: r.code, why: r.why.slice(0, 300) });
 
-export async function runProof(
-  a: AttemptCtx,
-  d: { store: Pick<Store, "pool">; provider: ProviderId },
-  spec: ProofSpec,
-  run: (name: string) => Promise<(Pick<AgentRunEnd, "exit" | "why" | "stopReason" | "unreachable"> & { runState: unknown }) | Refusal>,
-): Promise<ProofOutcome> {
+type ProofRun = (name: string) => Promise<(Pick<AgentRunEnd, "exit" | "why" | "stopReason" | "unreachable"> & { runState: unknown }) | Refusal>;
+
+export async function runProof(a: AttemptCtx, d: { store: Pick<Store, "pool">; provider: ProviderId }, spec: ProofSpec, run: ProofRun): Promise<ProofOutcome> {
   const r = spec.route;
   let v: ProofVerdict;
   if (r.unavailable) v = { verdict: "failed", detail: "unavailable", why: r.unavailable };
   else if (r.provider !== d.provider) v = { verdict: "inconclusive", detail: "provider_changed" };
   else {
-    const end = await run(STEP);
-    if ("kind" in end) v = refusalVerdict(end);
-    else {
-      const id = SandboxId.parse(sandboxIdOf(a.item, STEP));
-      const read = z.object({ box: Box, outcomes: Outcomes }).parse(
-        await a.step(`${STEP}:record`, async () => {
-          const { rows } = await d.store.pool.query(
-            `select s.gen, s.stop_reason, (s.spec->>'toolCatalogGen')::int as catalog_gen, s.run_state, s.envelope::text as envelope,
-                    exists (select 1 from core.spend e where e.workspace_id = s.workspace_id and e.id = s.envelope and e.status = 'reserved') as open
-             from core.sandboxes s where s.workspace_id = $1 and s.id = $2`,
-            [a.ws, id],
-          );
-          const box = Box.parse(rows[0]);
-          const calls = box.envelope
-            ? await d.store.pool.query("select outcome from core.spend where workspace_id = $1 and parent_id = $2 and outcome is not null and outcome <> 'ok' order by at", [a.ws, box.envelope])
-            : { rows: [] };
-          return { box, outcomes: calls.rows.map((c) => String(c.outcome)).filter((k) => ModelErrorKind.safeParse(k).success) };
-        }),
-      );
-      v = proofVerdict(spec, end, read.box, read.outcomes);
-    }
+    const turn = async (name: string) => proofTurn(a, d.store, spec, { name, end: await run(name) });
+    v = await turn(STEP);
+    if (v.detail === "model_skipped_call") v = { ...(await turn(RETRY)), retried: true };
   }
   return proofEnd(a, spec, v);
 }
 
+/** One proof turn's verdict: how its run (named for its box and steps) ended, read with the box's record. */
+async function proofTurn(a: AttemptCtx, store: Pick<Store, "pool">, spec: ProofSpec, { name, end }: { name: string; end: Awaited<ReturnType<ProofRun>> }): Promise<ProofVerdict> {
+  if ("kind" in end) return refusalVerdict(end);
+  const id = SandboxId.parse(sandboxIdOf(a.item, name));
+  const read = z.object({ box: Box, outcomes: Outcomes }).parse(
+    await a.step(`${name}:record`, async () => {
+      const { rows } = await store.pool.query(
+        `select s.gen, s.stop_reason, (s.spec->>'toolCatalogGen')::int as catalog_gen, s.run_state, s.envelope::text as envelope,
+                exists (select 1 from core.spend e where e.workspace_id = s.workspace_id and e.id = s.envelope and e.status = 'reserved') as open
+         from core.sandboxes s where s.workspace_id = $1 and s.id = $2`,
+        [a.ws, id],
+      );
+      const box = Box.parse(rows[0]);
+      const calls = box.envelope
+        ? await store.pool.query("select outcome from core.spend where workspace_id = $1 and parent_id = $2 and outcome is not null and outcome <> 'ok' order by at", [a.ws, box.envelope])
+        : { rows: [] };
+      return { box, outcomes: calls.rows.map((c) => String(c.outcome)).filter((k) => ModelErrorKind.safeParse(k).success) };
+    }),
+  );
+  return proofVerdict(spec, end, read.box, read.outcomes);
+}
+
 /** How a proof ends: closed (done only on a pass) with its verdict, which its finish records with the route's incident. */
 function proofEnd(a: Pick<AttemptCtx, "task">, spec: ProofSpec, v: ProofVerdict): ProofOutcome {
-  const note = `Release proof of ${spec.release} on ${spec.route.model} (${spec.route.provider}): ${v.verdict}, ${v.detail}${v.why ? `: ${v.why}` : ""}.`;
+  const note = `Release proof of ${spec.release} on ${spec.route.model} (${spec.route.provider}): ${v.verdict}, ${v.detail}${v.why ? `: ${v.why}` : ""}${v.retried ? " (on its retry: the first turn skipped its call)" : ""}.`;
   return { close: v.verdict === "pass" ? "done" : "cancelled", note, settle: (w) => settleProof(w, a.task, spec, v) };
 }
 

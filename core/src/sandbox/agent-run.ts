@@ -49,6 +49,8 @@ export type AgentRunAsk = {
   // A standing task's (owner chat, subscription) spend window: the owner-day start. The run's envelope and its model calls
   // count toward the task's cap from then, as the loop's own calls do; absent, the cap is the task's whole life.
   since?: Date;
+  // Starts a new thread whatever the task's last run left (a release proof's every turn).
+  fresh?: true;
 };
 export type AgentRunEnd = {
   exit: "done" | "timeout" | "stopped" | "harness_failed" | "lost";
@@ -354,7 +356,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         if ("kind" in env) return env;
         const toolSet = toolSetOf(ask.tools, untrusted);
         const toolCatalog = catalogOf(ask.catalog, untrusted);
-        const thread = await threadOf(tx, a, { provider: ask.provider, handbook: ask.handbook, toolSet, catalog: toolCatalog, volume });
+        const thread = ask.fresh ? { fresh: true, handbook: ask.handbook, billedUsd: 0 } : await threadOf(tx, a, { provider: ask.provider, handbook: ask.handbook, toolSet, catalog: toolCatalog, volume });
         // Claude Code is held to what the envelope could reserve (less than its size near a limit): the CLI's spend is never
         // more than the hold it settles against.
         const held = plan ? z.number().parse((await tx.query("select reserved_usd::float8 as usd from core.spend where workspace_id = $1 and id = $2", [a.ws, env.id])).rows[0]?.usd) : 0;

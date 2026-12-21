@@ -101,7 +101,7 @@ async function boxInventory(d: InventoryDeps): Promise<Inventory> {
 }
 
 type Occasion = { kind: "reopen" } | { kind: "ask" } | { kind: "hour"; episode: string; hour: string };
-type ProofRef = { cause: string; task: TaskId; number: number; verdict?: ProofVerdict["verdict"] | undefined; detail?: string | undefined };
+type ProofRef = { cause: string; task: TaskId; number: number; verdict?: ProofVerdict["verdict"] | undefined; detail?: string | undefined; retried?: boolean | undefined };
 type FiledProof = { ref: ProofRef; created: true; createdAt: Date } | { ref: ProofRef; created: false };
 type OpenIncidentRow = Awaited<ReturnType<typeof openIncidents>>[number];
 
@@ -123,7 +123,7 @@ async function fileProof(w: W, o: { release: string; route: BoxRoute; occasion: 
     [w.ws, FILER, prefix],
   );
   const known = rows.map((r) => ({ marker: String(r.marker), task: TaskId.parse(r.id), number: Number(r.number), open: r.status !== "done" && r.status !== "cancelled", ...Evidence.parse(r.evidence ?? {}) }));
-  const ref = (k: (typeof known)[number]): ProofRef => ({ cause, task: k.task, number: k.number, verdict: k.verdict, detail: k.detail });
+  const ref = (k: (typeof known)[number]): ProofRef => ({ cause, task: k.task, number: k.number, verdict: k.verdict, detail: k.detail, retried: k.retried });
   const joined = (k: (typeof known)[number]): FiledProof => ({ ref: ref(k), created: false });
   let occasion: string;
   if (o.occasion.kind === "hour") {
@@ -190,7 +190,7 @@ export async function proofResults(tx: Tx, ws: WorkspaceId, release: string): Pr
   );
   return rows.map((r) => {
     const e = Evidence.parse(r.evidence ?? {});
-    return { cause: String(r.cause), task: TaskId.parse(r.id), number: Number(r.number), verdict: e.verdict, detail: e.detail };
+    return { cause: String(r.cause), task: TaskId.parse(r.id), number: Number(r.number), verdict: e.verdict, detail: e.detail, retried: e.retried };
   });
 }
 

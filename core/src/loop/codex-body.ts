@@ -187,9 +187,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const bounded = bound !== null || (await store.tx((tx) => scopeOf(tx, a.ws, a.item))) !== null;
     const named = bounded ? { repos: [], notes: [] } : Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed")));
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: bound ? [] : env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
-    // A release proof's one turn, on the route it was filed for (loop/proof.ts): no reply, pause, nudge or retry.
+    // A release proof's turns, on the route it was filed for, each on a fresh thread (loop/proof.ts): no reply, pause or nudge.
     const proof = row.executor?.proof;
-    if (proof) return runProof(a, { store, provider }, proof, (name) => run(a, name, { ...ask, model: proof.route.model, effort: proof.route.effort, prompt: p.prompt, fullPrompt: p.fullPrompt }, { once: true }));
+    if (proof) return runProof(a, { store, provider }, proof, (name) => run(a, name, { ...ask, model: proof.route.model, effort: proof.route.effort, prompt: p.prompt, fullPrompt: p.fullPrompt, fresh: true }, { once: true }));
 
     // The lane's acknowledgement: an answer to the owner's own message still owed after 8 s gets "On it", once, whatever
     // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it
