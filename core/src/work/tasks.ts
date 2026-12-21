@@ -111,8 +111,9 @@ async function loadPending(w: W, agent: AgentId, task: TaskId, at: Date): Promis
   const r = PendingRow.parse({ ...locked.rows[0], ...held.rows[0], ...cap.rows[0] });
   const item = r.item && r.from_rev !== null && r.to_rev !== null && r.origin_key ? { id: r.item, fromRev: r.from_rev, toRev: r.to_rev, originKey: r.origin_key, gen: r.exec_gen } : null;
   // The contiguous due prefix above `acked`: a later-due input blocks the revisions after it until its own slot, and the
-  // first input after the current item says when a finished item waits. Held input (NEVER_RUNS) is not a later slot: any
-  // other wake brings it. The open item's `toRev` is the snapshot already admitted to it, so those revisions stay due when it
+  // first input after the current item that is not held says when a finished item waits (held input never strands a due one
+  // after it; only when every later input is held does the item wait for another wake). Held input (NEVER_RUNS) is not a later
+  // slot: any other wake brings it. The open item's `toRev` is the snapshot already admitted to it, so those revisions stay due when it
   // resumes even if the caller's clock is before their original `due_at` (an explicit retry or resumed interruption); later
   // inputs sit above `toRev` and still have to become due themselves.
   const due = z.object({ due_rev: big, after_due: z.date().nullable() }).parse(
@@ -122,9 +123,13 @@ async function loadPending(w: W, agent: AgentId, task: TaskId, at: Date): Promis
            (select coalesce(min(revision) - 1, $5::bigint) from core.inputs
              where workspace_id = $1 and agent_id = $2 and task_id = $3
                and revision > $4::bigint and revision <= $5::bigint and due_at > $7::timestamptz and due_at <> $8::timestamptz) as due_rev,
-           (select due_at from core.inputs
-             where workspace_id = $1 and agent_id = $2 and task_id = $3
-               and revision > $6::bigint and revision <= $5::bigint order by revision limit 1) as after_due`,
+           coalesce(
+             (select due_at from core.inputs
+               where workspace_id = $1 and agent_id = $2 and task_id = $3
+                 and revision > $6::bigint and revision <= $5::bigint and due_at <> $8::timestamptz order by revision limit 1),
+             (select due_at from core.inputs
+               where workspace_id = $1 and agent_id = $2 and task_id = $3
+                 and revision > $6::bigint and revision <= $5::bigint order by revision limit 1)) as after_due`,
         [w.ws, agent, task, r.acked.toString(), r.revision.toString(), (item ? item.toRev : r.acked).toString(), at, NEVER_RUNS],
       )
     ).rows[0],
@@ -145,9 +150,23 @@ const ITEM_POLICY = `select coalesce(n.policy_id, t.policy_id) as policy_id, k.a
   where t.workspace_id = $1 and t.id = $4`;
 export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, e: PendingEvent, o: { loaded?: PendingState; actor?: Actor; when?: (loaded: PendingState, tx: Tx) => Promise<boolean> } = {}): Promise<PendingState> {
   const { agent, task } = row;
-  const loaded = o.loaded ?? (await loadPending(w, agent, task, e.kind === "retire" ? w.now() : e.now));
+  const loaded = o.loaded ?? (await loadPending(w, agent, task, "now" in e ? e.now : w.now()));
   if (o.when && !(await o.when(loaded, w.tx))) return loaded;
-  const { state, effects } = pendingStep(loaded, e);
+  // Fair slot: a finished or stopped item holding the agent's last slot hands it to an older eligible row of another task
+  // before its own new input runs (the freed-slot hand-off below starts that row). Ties and an idle agent go on at once.
+  let ev = e;
+  if ((e.kind === "finished" || e.kind === "stopped") && e.run !== null && e.run === loaded.liveRun) {
+    const ready = loaded.item && loaded.revision > loaded.item.toRev && loaded.afterDue ? loaded.afterDue : loaded.dueAt;
+    const { rows } = await w.tx.query(
+      `select ${SLOTS("g", "q.task_id <> $3")} = g.max_parallel - 1
+          and exists (select 1 from core.pending o where o.workspace_id = $1 and o.agent_id = $2 and o.task_id <> $3 and ${ELIGIBLE_SQL("o", "$5")} and o.due_at < $4) as contested
+       from core.agents g where g.workspace_id = $1 and g.id = $2`,
+      [w.ws, agent, task, ready, e.now],
+    );
+    if (rows[0]?.contested === true) ev = { ...e, contested: true };
+  }
+  const contested = "contested" in ev && ev.contested === true;
+  const { state, effects } = pendingStep(loaded, ev);
   let liveRun = state.liveRun;
   for (const fx of effects) {
     if (fx.kind === "open_item") {
@@ -194,7 +213,9 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       [w.ws, agent, task, now],
     );
     const next = TaskId.optional().parse(rows[0]?.task_id);
-    if (next) await applyPending(w, { agent, task: next }, { kind: "due", now });
+    const handed = next ? (await applyPending(w, { agent, task: next }, { kind: "due", now })).liveRun !== null : false;
+    // The older row could not start after all: this one takes its slot back, so a slot never sits idle.
+    if (contested && !handed) return applyPending(w, row, { kind: "due", now });
   }
   return { ...state, liveRun };
 }
@@ -433,13 +454,13 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       await supersede(w, fx.run);
       return;
     case "retire_pending":
-      await applyPending(w, { agent: fx.agent, task }, { kind: "retire" });
-      // Its timed wakes go with it, under the task lock fireWake takes first. A chat's follow the agent's chat as it is now, so they stay.
-      const gone = await w.tx.query("delete from core.wakes where workspace_id = $1 and task_id = $2 and agent_id = $3 and not chat returning key, kind", [w.ws, task, fx.agent]);
-      if (gone.rowCount) {
-        const t = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
-        const why = t.rows[0]?.status === "done" || t.rows[0]?.status === "cancelled" ? "task_closed" : "reassigned";
-        for (const r of gone.rows) await emit(w, "wake.dropped", { task, body: { key: r.key, agent: fx.agent, kind: r.kind, why } });
+      await retirePending(w, task, fx.agent);
+      return;
+    case "hand_over":
+      if (fx.from && fx.to) await handOver(w, task, fx.from, fx.to, fx.input, { ...(due ? { due } : {}), ...(hold ? { hold } : {}), ...(provenance ? { provenance } : {}) });
+      else {
+        if (fx.from) await retirePending(w, task, fx.from);
+        if (fx.to && fx.input) await enqueue(w, { agent: fx.to, task, input: fx.input, ...(due ? { due } : {}), ...(hold ? { hold } : {}), ...(provenance ? { provenance } : {}) });
       }
       return;
     case "notice":
@@ -466,6 +487,85 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       return never;
     }
   }
+}
+
+// An agent's work on a task ends (a close, or a move to the owner): its owed input is acked, its open item abandoned, and its
+// timed wakes go with it, under the task lock fireWake takes first. A chat's follow the agent's chat as it is now, so they stay.
+async function retirePending(w: W, task: TaskId, agent: AgentId) {
+  await applyPending(w, { agent, task }, { kind: "retire" });
+  const gone = await w.tx.query("delete from core.wakes where workspace_id = $1 and task_id = $2 and agent_id = $3 and not chat returning key, kind", [w.ws, task, agent]);
+  if (gone.rowCount) {
+    const t = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
+    const why = t.rows[0]?.status === "done" || t.rows[0]?.status === "cancelled" ? "task_closed" : "reassigned";
+    for (const r of gone.rows) await emit(w, "wake.dropped", { task, body: { key: r.key, agent, kind: r.kind, why } });
+  }
+}
+
+const Owed = z.object({ revision: big, key: z.string().nullable(), sender: ActorSchema, authority: Authority, body: z.unknown(), comment_id: z.string().nullable(), tools: z.array(z.string()).nullable(), policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable(), due_at: z.date() });
+/**
+ * A reassignment between agents keeps every obligation. What `from` owed moves to `to` as it came (sender, authority, tools,
+ * request policy and ask, due time); its open item moves too, so the new agent runs it on as its next generation and finds every
+ * effect it already made (no write is sent twice). Then `input` (the `assigned` wake), then the unclaimed input, so input due
+ * later never holds the wake back. Timed wakes and open fact waits name the new agent.
+ */
+async function handOver(w: W, task: TaskId, from: AgentId, to: AgentId, input: Input | undefined, o: { due?: Date; hold?: boolean; provenance?: Provenance }) {
+  const now = w.now();
+  const p = await loadPending(w, from, task, now);
+  const owed = (
+    await w.tx.query(
+      `select revision, key, sender, authority, body, comment_id, tools, policy_id, ask_id, due_at from core.inputs
+       where workspace_id = $1 and agent_id = $2 and task_id = $3 and revision > $4 order by revision`,
+      [w.ws, from, task, p.acked.toString()],
+    )
+  ).rows.map((r) => Owed.parse(r));
+  const item = p.item;
+  await applyPending(w, { agent: from, task }, { kind: "hand_off" }, { loaded: p });
+  const carry = (r: z.infer<typeof Owed>, due: Date) =>
+    enqueue(w, {
+      agent: to,
+      task,
+      // A keyed input keeps its key; an unkeyed one is named by its revision, in a namespace no key can reach.
+      key: r.key === null ? `carried:${from}:rev:${r.revision.toString()}` : `carried:${from}:key:${r.key}`,
+      due,
+      hold: true,
+      input: { sender: r.sender, authority: r.authority, body: r.body },
+      ...(r.comment_id ? { comment: r.comment_id } : {}),
+      ...(r.tools ? { tools: r.tools } : {}),
+      provenance: { policy: r.policy_id, ask: r.ask_id },
+    });
+  const claimedTo = item?.toRev ?? p.acked;
+  if (item) {
+    const base = (await loadPending(w, to, task, now)).acked;
+    let top = base;
+    for (const r of owed.filter((x) => x.revision <= claimedTo)) top = (await carry(r, now)).revision;
+    await w.tx.query("update core.work_items set agent_id = $3, from_rev = $4, to_rev = $5 where workspace_id = $1 and id = $2", [w.ws, item.id, to, base.toString(), top.toString()]);
+    await w.tx.query("update core.pending set item = $4, failed_rev = null where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, to, task, item.id]);
+    // Its context was rendered for the old agent's handbook and grants: the new agent's run renders its own.
+    await w.tx.query("delete from core.contexts where workspace_id = $1 and work_item = $2", [w.ws, item.id]);
+  }
+  if (input) await enqueue(w, { agent: to, task, input, hold: true, ...(o.due ? { due: o.due } : {}), ...(o.provenance ? { provenance: o.provenance } : {}) });
+  for (const r of owed.filter((x) => x.revision > claimedTo)) await carry(r, r.due_at);
+  await w.tx.query("update core.wakes set agent_id = $4 where workspace_id = $1 and task_id = $2 and agent_id = $3 and not chat", [w.ws, task, from, to]);
+  await w.tx.query("update core.fact_waits set agent_id = $4 where workspace_id = $1 and task_id = $2 and agent_id = $3 and ended_at is null", [w.ws, task, from, to]);
+  // Read the clock again: the `assigned` wake took its own time after `now`, and must be due here.
+  if (!o.hold) await applyPending(w, { agent: to, task }, { kind: "due", now: w.now() });
+}
+
+/**
+ * Work under a service or representation policy belongs to the agent the policy names (`boundRule`): a reassignment that would
+ * carry such owed input, or a task filed under one (its later work falls back to it), to another agent is refused before anything
+ * moves, so the outsider's request is never stranded.
+ */
+export async function boundElsewhere(w: W, task: TaskId, to: AgentId): Promise<Refusal | undefined> {
+  const { rows } = await w.tx.query(
+    `select 1 from core.tasks t
+     join core.request_policies r on r.workspace_id = t.workspace_id and (r.id = t.policy_id or r.id in (
+       select i.policy_id from core.pending p join core.inputs i on i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id and i.revision > p.acked
+       where p.workspace_id = t.workspace_id and p.agent_id = t.assignee_agent_id and p.task_id = t.id))
+     where t.workspace_id = $1 and t.id = $2 and r.kind <> 'background' and r.agent_id is distinct from $3 limit 1`,
+    [w.ws, task, to],
+  );
+  return rows.length ? refuse("bound_work", "this task holds a request someone made to its agent's service, which only that agent can answer: let it finish, or cancel the task") : undefined;
 }
 
 const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
@@ -535,9 +635,14 @@ export async function stop(w: W, task: TaskId, by: Actor, why = "stopped by the 
   await lockHead(w.tx, w.ws);
   const held = await w.tx.query("select live_run, item, failed_rev from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update", [w.ws, agent, task]);
   const run = z.string().nullable().catch(null).parse(held.rows[0]?.live_run);
+  const item = z.string().nullable().catch(null).parse(held.rows[0]?.item);
+  // The stopped item's own fact waits stay open, but wake nobody: their end is held news for the next run (`endFactWaits`). A
+  // wait an earlier, finished item armed is a commitment this Stop does not touch.
+  const detach = () => w.tx.query("update core.fact_waits set agent_id = null where workspace_id = $1 and task_id = $2 and ended_at is null and item = $3", [w.ws, task, item]);
   if (!run) {
-    const resuming = held.rows[0]?.item && held.rows[0]?.failed_rev === null && only === undefined;
+    const resuming = item && held.rows[0]?.failed_rev === null && only === undefined;
     if (!resuming) return false;
+    await detach();
     await applyPending(w, { agent, task }, { kind: "stopped", run: null, now: w.now() });
     await emit(w, "attempt.stopped", { actor: by, task, body: { agent }, sourceId: `attempt.stopped:${String(held.rows[0]?.item)}:resume` });
     return true;
@@ -551,6 +656,7 @@ export async function stop(w: W, task: TaskId, by: Actor, why = "stopped by the 
   const named = t.waiting?.run;
   const dead = named !== undefined && named !== run && !(await w.tx.query("select 1 from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, named])).rowCount;
   if (named === run || dead) await applyTask(w, task, { kind: "run_ended", run: named });
+  await detach();
   await applyPending(w, { agent, task }, { kind: "stopped", run, now: w.now() });
   await emit(w, "attempt.stopped", { actor: by, task, body: { agent }, sourceId: `attempt.stopped:${run}` });
   return true;
@@ -1058,10 +1164,16 @@ export async function reopen(w: W, task: TaskId, b: { by: Actor; authority: Auth
  * the request. `needsRequest`: an entry point handed it over, so an empty task is greeted (its asker told) and the input held until
  * someone writes the request, which runs with it. The greeting comes before the assignment's own locks (task number, then event head).
  */
-export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority; withNote?: boolean; needsRequest?: boolean }) {
-  const event = (to: Assignee, quiet?: true) => ({ kind: "assign" as const, to, by: b.by, authority: b.authority, ...(quiet ? { quiet } : {}) });
+export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority; withNote?: boolean; needsRequest?: boolean }): Promise<TaskState | Refusal> {
+  const event = (to: Assignee, parked?: true) => ({ kind: "assign" as const, to, by: b.by, authority: b.authority, ...(parked ? { quiet: parked, parked } : {}) });
   let hold = b.withNote ? true : undefined;
-  if (!hold && b.needsRequest && "agent" in b.to && (await greetEmpty(w, task))) hold = true;
+  // The agent the task really goes to is checked before anything is said or moved: a greeting may already tell someone.
+  const toAgent = async (agent: AgentId): Promise<Refusal | undefined> => {
+    const bound = await boundElsewhere(w, task, agent);
+    if (bound) return bound;
+    if (!hold && b.needsRequest && (await greetEmpty(w, task))) hold = true;
+    return undefined;
+  };
   // A reassignment ends the router's placement (or its parking); routing to a team's address makes a new one. The routing locks
   // come before the route row's, the order the rebalance takes them in.
   // The task's own lock first: its route and its assignee change under one lock, so a concurrent assignment never leaves a stale route.
@@ -1084,10 +1196,14 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
   // A chat stays with the agent it is with.
   if (t.chat) {
+    const refused = await toAgent(b.to.agent);
+    if (refused) return refused;
     await ended();
     return applyTask(w, task, event(b.to), b.by, undefined, hold);
   }
   const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
+  const refused = await toAgent(routed.agent);
+  if (refused) return refused;
   await ended();
   const out = await applyTask(w, task, event({ agent: routed.agent }, routed.blocked ? true : undefined), b.by, undefined, hold);
   await dropStandingMark(w.tx, w.ws, task, was, out.assignee);
@@ -1153,11 +1269,15 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   const told = await deliverClose(w, task, as, by, freed, said);
   // What this close was holding up is looked at right after commit: a dependent left with nothing armed is reported, once.
   await requestUnarmed(w, [...freed.map((f) => f.task), ...(await parentOf(w, task))]);
+  const closed = z.object({ number: z.coerce.number(), merged_into: z.coerce.number().nullable() }).parse(
+    (await w.tx.query("select t.number, m.number as merged_into from core.tasks t left join core.tasks m on m.workspace_id = t.workspace_id and m.id = t.merged_into where t.workspace_id = $1 and t.id = $2", [w.ws, task])).rows[0],
+  );
   for (const f of freed) {
-    if (f.still || f.task === told || !f.agent) continue;
+    if (f.task === told || !f.agent) continue;
     // A chat settled while it waited comes back with the wake.
-    await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, f.task]);
-    const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
+    if (!f.still) await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, f.task]);
+    // Each blocker's end is its own input, saying how it ended. One closing while others stay open is held (NEVER_RUNS): the
+    // last one's wake brings every outcome together.
     // The wake carries the authority of the run that parked the task, and is keyed to this block, so a later one wakes again.
     // A recorded edge carries the waiting run's context, never the closer's. An edge without recorded context falls back to
     // the closer as sender (the pre-PR behavior), so an upgrade cannot widen a wait whose context is unknown.
@@ -1165,9 +1285,10 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
       agent: f.agent,
       task: f.task,
       key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`,
+      ...(f.still ? { due: NEVER_RUNS } : {}),
       ...(f.tools ? { tools: f.tools } : {}),
       ...(f.policy || f.ask ? { provenance: { policy: f.policy, ask: f.ask } } : {}),
-      input: { sender: f.context_recorded ? { kind: "system" } : by, authority: f.authority, body: { kind: "unblocked", last: number } },
+      input: { sender: f.context_recorded ? { kind: "system" } : by, authority: f.authority, body: { kind: "unblocked", blocker: closed.number, status: as, ...(closed.merged_into !== null ? { mergedInto: closed.merged_into } : {}) } },
     });
   }
   if (effect) await recordEffect(w, effect.key, task);
@@ -1201,14 +1322,16 @@ export async function unblock(w: W, task: TaskId): Promise<number> {
   if (gone && agent) {
     const now = w.now();
     await loadPending(w, agent, task, now);
-    await w.tx.query(
+    // Held input is due now, wherever it sits (a later-due input after it may have set the row's time). A stopped run's result
+    // stays held: it is news for the next run, never a run of its own.
+    const held = await w.tx.query(
       `update core.inputs i set due_at = $4 from core.pending p
-        where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 and p.due_at = $5
+        where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3
           and i.workspace_id = p.workspace_id and i.agent_id = p.agent_id and i.task_id = p.task_id
-          and i.revision > p.acked and i.revision <= p.revision and i.due_at = $5`,
+          and i.revision > p.acked and i.revision <= p.revision and i.due_at = $5 and i.body->>'stopped' is null`,
       [w.ws, agent, task, now, NEVER_RUNS],
     );
-    await w.tx.query("update core.pending set due_at = $4 where workspace_id = $1 and agent_id = $2 and task_id = $3 and due_at = $5", [w.ws, agent, task, now, NEVER_RUNS]);
+    if (held.rowCount) await w.tx.query("update core.pending set due_at = least(due_at, $4) where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, agent, task, now]);
     await applyPending(w, { agent, task }, { kind: "due", now });
   }
   return gone;
@@ -1250,7 +1373,9 @@ async function deliverClose(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   if (r.kind !== "agent") return undefined;
   if (by.kind === "agent" && (await attemptTask(w, by.attempt)) === r.task) return undefined;
   const words = said ?? { earlier: await saidOn(w, task) };
-  const t = z.object({ number: z.coerce.number(), created_authority: Authority }).parse((await w.tx.query("select number, created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
+  const t = z.object({ number: z.coerce.number(), created_authority: Authority, merged_into: z.coerce.number().nullable() }).parse(
+    (await w.tx.query("select t.number, t.created_authority, m.number as merged_into from core.tasks t left join core.tasks m on m.workspace_id = t.workspace_id and m.id = t.merged_into where t.workspace_id = $1 and t.id = $2", [w.ws, task])).rows[0],
+  );
   const edge = freed.find((f) => f.task === r.task);
   // Held while the requester waits on any other open task, whether or not this child was one of its blockers.
   const blocked = edge?.still || (await w.tx.query("select 1 from core.task_blockers where workspace_id = $1 and task_id = $2 limit 1", [w.ws, r.task])).rowCount;
@@ -1258,7 +1383,7 @@ async function deliverClose(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   const scopes = (await Promise.all([by, ...words.earlier.map((e) => e.by)].map((a) => scopeOfActor(w, a)))).filter((x): x is string[] => x !== null);
   const tools = scopes.length ? scopes.reduce((a, b) => a.filter((x) => b.includes(x))) : undefined;
   const closedAt = z.date().parse((await w.tx.query("select closed_at from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.closed_at);
-  const body = { kind: "child.done", child: task, number: t.number, status: as, ...(words.reply ? { reply: words.reply } : {}), ...(words.earlier.length ? { earlier: words.earlier.map((e) => e.body) } : {}) };
+  const body = { kind: "child.done", child: task, number: t.number, status: as, ...(t.merged_into !== null ? { mergedInto: t.merged_into } : {}), ...(words.reply ? { reply: words.reply } : {}), ...(words.earlier.length ? { earlier: words.earlier.map((e) => e.body) } : {}) };
   await enqueue(w, { agent: r.agent, task: r.task, key: `closed:${task}:${closedAt.toISOString()}`, ...(blocked ? { due: NEVER_RUNS } : {}), ...(tools ? { tools } : {}), input: { sender: by, authority, body } });
   return r.task;
 }
