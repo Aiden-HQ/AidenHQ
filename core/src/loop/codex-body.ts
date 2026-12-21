@@ -4,7 +4,7 @@ import { recordNotice } from "../events/index.ts";
 import { isBound, refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
 import { AgentModels, PROVIDER_IDS, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, scopeOf } from "../policy/index.ts";
-import { fromComputer, sandboxIdOf, grantOnly, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
+import { fromComputer, sandboxIdOf, grantOnly, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx, Unfinished } from "../work/index.ts";
 import { toPersonProblem } from "../text/index.ts";
@@ -178,11 +178,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       ),
     );
     // An Engineer (one that codes and publishes) gets the repos its task names, the instance repo included; every other run gets
-    // the listed ones its task names, unless a recipe scope or a third-party module holds it to a narrower boundary (which covers
-    // the credential-free bundle too). `spec.repos` enables only the read-only bundle and a read token.
+    // the listed ones its task names, unless a recipe scope holds it to a narrower boundary (which covers the credential-free
+    // bundle too). `spec.repos` enables only the read-only bundle and a read token.
     const engineer = ctx.tools.some((t) => grantOnly(t) || fromComputer(t));
-    // A recipe scope or a third-party module keeps even an Engineer's run from any bundle or read token.
-    const bounded = bound !== null || (await store.tx((tx) => scopeOf(tx, a.ws, a.item))) !== null || (await thirdPartyAgent(store, a));
+    // A recipe scope keeps even an Engineer's run from any bundle or read token.
+    const bounded = bound !== null || (await store.tx((tx) => scopeOf(tx, a.ws, a.item))) !== null;
     const named = bounded ? { repos: [], notes: [] } : Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed")));
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: bound ? [] : env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
     // A release proof's one turn, on the route it was filed for (loop/proof.ts): no reply, pause, nudge or retry.

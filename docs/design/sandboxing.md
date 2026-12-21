@@ -77,7 +77,10 @@ daemon's default build network, not in a gVisor box. Only trusted repos reach it
 A module's code runs in a worker that is a child of the kernel, inside a `bwrap` sandbox: no network, a cleared environment,
 read-only bundles, no vault. Workers hold no credentials and reach the database, events, HTTP, secrets and connections only
 through host calls checked against a capability token ([ADR 0014](../adr/0014-module-host-and-sandbox.md)). A module service
-or third-party code that needs a container runs under gVisor, and stays off where the host has none.
+or third-party code that needs a container runs under gVisor, and stays off where the host has none. A third-party module
+otherwise holds an official module's powers as the owner grants them at install; what keeps it apart is isolation (its own
+worker, a sandboxed build, kernel-made credentialed calls, digest-pinned app images, a check cache volume of its own,
+`aidenhq-check-cache-<module>`) and owner identity (it never attests or speaks to the owner as a kernel notice).
 
 An app's compose file is read at the deployed commit by `core/src/apps/app-compose.ts`, which refuses privileged, host
 namespaces, devices and sockets, host binds, a second published port, `edge-` service names and the platform's or an app's own

@@ -20,8 +20,6 @@ export type SettingsPorts = {
   // gives the owner's own back). Every change to `organisation` runs `switchOrganisation` through these, whatever path saved it.
   organisations?(ws: WorkspaceId): Organisation[];
   shareSecrets?(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
-  // The tools of `tools` (`<connection>.<tool>`) the agent may hold: a third-party module's agent keeps fewer (3a `ceilingOf`).
-  ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[]): Promise<string[]>;
   // The module's own check (`hook:validate`): setting values, or a secret's name and operation, never its value.
   // The fetch a module's declared secret probe goes through (the global one when unset).
   fetch?: typeof fetch;
@@ -252,9 +250,8 @@ const grant: SubjectKind = {
     const { rows } = await tx.query("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 order by tool", [ws, s.agent, s.connection]);
     return { value: rows.map((r) => z.string().parse(r.tool)) };
   },
-  // Every tool exists on the connection, and the agent's ceiling keeps all of them: a third-party module's agent never
-  // gains a tool above it through a save.
-  async check(tx, ws, s, after, ctx) {
+  // Every tool exists on the connection: the owner's grant decides, whatever the agent's module.
+  async check(tx, ws, s, after) {
     if (s.kind !== "grant") return undefined;
     const tools = ToolList.parse(after);
     if (!tools.length) return undefined;
@@ -262,10 +259,6 @@ const grant: SubjectKind = {
     const known = new Set(rows.map((r) => z.string().parse(r.tool)));
     const unknown = tools.filter((t) => !known.has(t));
     if (unknown.length) return refuse("invalid", `${s.connection} has no tool ${unknown.join(", ")}`);
-    const named = tools.map((t) => `${s.connection}.${t}`);
-    const allowed = new Set(await ctx.ports.ceilingOf(tx, ws, s.agent, named));
-    const above = named.filter((t) => !allowed.has(t));
-    if (above.length) return refuse("above_ceiling", `this agent's module may not hold ${above.join(", ")}: its ceiling keeps them out`);
     return undefined;
   },
   async write(tx, ws, s, v) {
