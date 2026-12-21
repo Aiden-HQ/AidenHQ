@@ -184,6 +184,12 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
       "  where id = 1;",
       "update rows set a = 1, b = null where id = 2;",
       "update rows set a = null, b = 1 where id = 3;",
+      "update rows set body = (null) where id = 5;",
+      "update rows set (body, title) = (null, null) where id = 6;",
+      "update rows set (body, title) = (1, null) where id = 7;",
+      "update rows set (body, title) = row(1, null) where id = 8;",
+      "update rows set flag = null is null where id = 9;",
+      "update rows set (body, title) = (1, 2) where id = 10;",
       "update rows set a = 1 where b is null;",
       "update rows set a = 1 where b is not null;",
       "update runs set engine = 'null' where engine = 'codex-native';",
@@ -205,6 +211,8 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
       "  update rows set a = null where id = 1;",
       "  update rows set a = 1 where id = 4;",
       "  if true then update rows set e = null; end if;",
+      "  with cleared as (update rows set f = null returning id) delete from other where id in (select id from cleared);",
+      "  with gone as (update rows set g = null) delete from other where id in (select id from gone);",
       "  execute format($q$update rows set b = null where id = 2;$q$);",
       "  execute 'update rows set c = null where id = 3';",
       "end $$;",
@@ -221,6 +229,12 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
   expect(section).toContain("- update rows set a = null, b = null, c = NULL::jsonb, d = null::text where id = 1;");
   expect(section).toContain("- update rows set a = 1, b = null where id = 2;");
   expect(section).toContain("- update rows set a = null, b = 1 where id = 3;");
+  expect(section).toContain("- update rows set body = (null) where id = 5;");
+  expect(section).toContain("- update rows set (body, title) = (null, null) where id = 6;");
+  expect(section).toContain("- update rows set (body, title) = (1, null) where id = 7;");
+  expect(section).toContain("- update rows set (body, title) = row(1, null) where id = 8;");
+  expect(section).not.toContain("flag = null is null");
+  expect(section).not.toContain("(1, 2)");
   expect(section).not.toContain("update rows set a = 1 where");
   expect(section).not.toContain("update runs set engine");
   expect(section).not.toContain("nullif");
@@ -230,6 +244,8 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
   expect(section).toContain("core/migrations/0006_procedural.sql");
   expect(section).toContain("- update rows set a = null where id = 1;");
   expect(section).toContain("- update rows set e = null;");
+  expect(section).toContain("- update rows set f = null returning id) delete from other where id in (select id from cleared);");
+  expect(section).toContain("- update rows set g = null) delete from other where id in (select id from gone);");
   expect(section).toContain("- update rows set b = null where id = 2;");
   expect(section).toContain("- update rows set c = null where id = 3");
   expect(section).toContain("- update rows set d = null;");
