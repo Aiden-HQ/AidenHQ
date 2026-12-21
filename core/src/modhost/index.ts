@@ -170,8 +170,12 @@ export type ModuleHost = {
   executor: Executor;
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
   refresh(o?: { live?: boolean; module?: string; connection?: string }): Promise<void>;
-  // The digest a local module's folder has at `sha` of the instance repository (fetched into the pin store), for its pinned source.
-  localDigest(name: string, sha: string, url: string): Promise<{ digest: string } | { refused: string }>;
+  // The digest a local module's folder has at `sha` of the instance repository (fetched into the pin store) and where it
+  // was placed, for its pinned source.
+  localDigest(name: string, sha: string, url: string): Promise<{ digest: string; dir: string } | { refused: string }>;
+  // Why the local module fetched at `dir` (its pin's sibling `rules/` its rules) would be refused by the loader against the
+  // modules running now, or undefined when it would load.
+  localRefusal(dir: string): Promise<string | undefined>;
   // A module's setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
   // The install's timezone changed: the routines that run in it move to it.
@@ -932,6 +936,16 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 
+  // A candidate module folder read as the loader reads it and its publish pass rolled back against the modules running now:
+  // the one preview of what installing it would grant, and of whether a local pin may become the live revision.
+  const previewCandidate = async (dir: string, tier: Tier, pinnedRulesDir?: string): Promise<{ m: LoadedModule; access: Access } | { refused: string } | { busy: string }> => {
+    const m = await readCandidate(dir, tier);
+    if ("refused" in m) return m;
+    const candidate = pinnedRulesDir === undefined ? m : { ...m, pinnedRulesDir };
+    const access = await effectiveAccess(store, o.ws, candidate, { ...decl, all: registry.modules, admitted: registry.modules, settled: true, rivals: registry.modules });
+    return "busy" in access ? access : { m: candidate, access };
+  };
+
   return {
     registry,
     loaded: () => [...registry.modules.keys()].sort(),
@@ -958,14 +972,20 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     localDigest: async (name, sha, url) => {
       if (!o.pins) return { refused: "this install keeps no pin store" };
       const got = await fetchLocal(o.pins.fetch, o.pins.root, { url }, name, sha);
-      return "refused" in got ? got : { digest: got.digest };
+      return "refused" in got ? got : { digest: got.digest, dir: got.dir };
+    },
+    localRefusal: async (dir) => {
+      const got = await previewCandidate(dir, "local", join(dirname(dir), "rules"));
+      if ("refused" in got) return got.refused;
+      if ("busy" in got) return got.busy;
+      return got.access.refused;
     },
     settingsChanged,
     consent: async (dir, tier) => {
-      const m = await readCandidate(dir, tier);
-      if ("refused" in m) return m;
-      const access = await effectiveAccess(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true, rivals: registry.modules });
-      return "busy" in access ? access : { consent: consentOf(m.manifest, access), access, manifest: m.manifest };
+      const got = await previewCandidate(dir, tier);
+      if ("refused" in got) return got;
+      if ("busy" in got) return got;
+      return { consent: consentOf(got.m.manifest, got.access), access: got.access, manifest: got.m.manifest };
     },
     timezoneChanged: () => {
       // In turn with module publishes; the saved zone is read in turn too, so the last of two quick saves wins.

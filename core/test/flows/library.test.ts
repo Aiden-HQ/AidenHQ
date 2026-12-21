@@ -1,15 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { checkPinDrift } from "../../src/lifecycle/index.ts";
 import { codePart } from "../../src/code/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { codeHostFor, codePush, gitCache, localCodeHost, openPrFacts } from "../../src/sandbox/index.ts";
 import { grant } from "../grant.ts";
 import { comment, createAgent, type AttemptCtx, type IncidentPort } from "../../src/work/index.ts";
-import type { ReviewHook } from "../../src/writes/index.ts";
+import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
+import { hostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
 
@@ -474,3 +475,162 @@ test("a direct commit to a loaded local module is a fleet task until the Steward
   await check();
   expect((await tasks()).map((t) => t.status)).toEqual(["done"]);
 }, 90_000);
+
+const KIT_MANIFEST = (granted: string[], skills: string[]) => `protocol: 2
+version: 1.0.0
+core: ^3.0.0
+name: kit
+title: Kit
+description: A local module.
+agents:
+  a:
+    name: A
+    description: Keeps the notes.
+    skills: [${skills.join(", ")}]
+    connections:
+      c: [${granted.map((t) => JSON.stringify(t)).join(", ")}]
+connections:
+  c:
+    transport: { kind: http, base: "https://vendor.test/api", auth: { kind: none } }
+    tools: { read: [one, two] }
+`;
+const KIT_TIDY = "---\nname: tidy\ndescription: Keeps notes tidy.\n---\nKeep notes short.\n";
+const KIT_WRITES = "---\nname: writes\ndescription: Writes through two.\ntools: [c.two]\n---\nWrite through the second tool.\n";
+
+test("a pin at a revision the loader refuses leaves the local module running at its previous pin, while a valid revision pins and loads", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pin-load-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const writeTree = async (root: string, files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      await Bun.write(join(root, path), text);
+    }
+  };
+  const remotes = join(dir, "codehost-local");
+  mkdirSync(remotes);
+  const seed = join(dir, "seed");
+  await git(dir, "init", "-q", "-b", "main", seed);
+  await writeTree(seed, {
+    "modules/kit/manifest.yaml": KIT_MANIFEST(["one"], ["kit.tidy"]),
+    "modules/kit/agents/a/AGENTS.md": "# A\n\nKeep notes.\n",
+    "modules/kit/skills/tidy/SKILL.md": KIT_TIDY,
+  });
+  await git(seed, "add", "-A");
+  await git(seed, "commit", "-q", "-m", "A");
+  const a = await git(seed, "rev-parse", "HEAD");
+  const inst = join(remotes, "instance.git");
+  await git(dir, "clone", "-q", "--bare", seed, inst);
+  const work = join(dir, "work");
+  await git(dir, "clone", "-q", inst, work);
+
+  const server = Bun.serve({ port: 0, fetch: (req) => (new URL(req.url).pathname === "/runs" ? Response.json([]) : new Response("{}", { status: 503 })) });
+  cleanup.push(() => void server.stop(true));
+  const official = join(dir, "official");
+  mkdirSync(official);
+  const root = join(dir, "pins");
+  const codeHost = codeHostFor({ local: localCodeHost(remotes) });
+  const h = await hostWorld({
+    dirs: { official },
+    sandbox: { unavailable: "these modules run no worker" },
+    pins: { root, fetch: { cacheDir: join(dir, "pin-cache") }, instance: (repo) => (repo === "local/instance" ? { url: inst } : undefined) },
+    parts: { code: codePart },
+    code: {
+      launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "k", boxUrl: "http://10.231.10.1:8200" },
+      codeHost,
+      dataDir: dir,
+      scope: { listed: (repo) => repo.startsWith("local/"), agentsOrgs: () => [] },
+      publish: { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: () => undefined, holderTools: () => [] },
+      price: () => "unlisted",
+      openrouterKey: () => undefined,
+      image: () => "img",
+      backstopMs: 60_000,
+    },
+    review: async () => ({ decision: "approve", reason: "test" }),
+  });
+  w = h;
+
+  // The module is loaded and pinned at A.
+  const fetched = await h.host.localDigest("kit", a, inst);
+  if ("refused" in fetched) throw new Error(fetched.refused);
+  await h.q("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit', 'local', $2, 'refused', 'pinned: loading') on conflict do nothing", [h.ws, fetched.digest]);
+  const cur = (await h.core.settings.read(h.ws, [{ kind: "module", module: "kit" }]))[0];
+  expect(await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "module", module: "kit" }, value: { on: true, source: { repo: "local/instance", path: "modules/kit", sha: a, digest: fetched.digest } }, base: cur?.rev ?? 0 }], "board")).toMatchObject({ revision: expect.any(String) });
+  await h.host.converge();
+  const moduleRow = async () => (await h.q("select state, enabled, source from core.modules where workspace_id = $1 and name = 'kit'", [h.ws]))[0];
+  expect(await moduleRow()).toMatchObject({ state: "loaded", enabled: true, source: { sha: a } });
+  expect(h.host.registry.modules.get("kit")?.dir).toBe(fetched.dir);
+
+  // B adds a skill whose tool the agent is not granted: the loader refuses it, so the pin must not move.
+  await writeTree(work, {
+    "modules/kit/manifest.yaml": KIT_MANIFEST(["one"], ["kit.tidy", "kit.writes"]),
+    "modules/kit/skills/writes/SKILL.md": KIT_WRITES,
+  });
+  await git(work, "add", "-A");
+  await git(work, "commit", "-q", "-m", "B");
+  await git(work, "push", "-q", "origin", "HEAD:main");
+
+  const steward = await h.tx((t) => createAgent(t, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
+  await h.tx((t) => grant(t, steward, "code", "pin_module"));
+  const answers: ToolResult[] = [];
+  let pinName = "kit";
+  h.bodies.set(steward, async (ctx: AttemptCtx) => {
+    answers.push(await ctx.tool("pin", { connection: "code", tool: "pin_module", args: { name: pinName } }));
+    return {};
+  });
+  const pin = async (name = "kit") => {
+    pinName = name;
+    const n = answers.length;
+    const task = await h.task(steward);
+    await h.settled(task);
+    return await until("the pin answers", async () => answers[n], 30_000);
+  };
+  const refused = await pin();
+  expect(refused).toMatchObject({ kind: "failed", error: expect.stringContaining("agent a lists skill kit.writes, which calls c.two: grant a that tool under connections, or drop the skill") });
+  expect(await moduleRow()).toMatchObject({ state: "loaded", enabled: true, source: { sha: a } });
+  expect(h.host.registry.modules.get("kit")?.dir).toBe(fetched.dir);
+
+  // C grants the tool: the pin lands and the module loads the new files.
+  await writeTree(work, { "modules/kit/manifest.yaml": KIT_MANIFEST(["one", "two"], ["kit.tidy", "kit.writes"]) });
+  await git(work, "add", "-A");
+  await git(work, "commit", "-q", "-m", "C");
+  const c = await git(work, "rev-parse", "HEAD");
+  await git(work, "push", "-q", "origin", "HEAD:main");
+  expect(await pin()).toMatchObject({ kind: "ok", result: { module: "kit", commit: c } });
+  const stored = await moduleRow();
+  expect(stored).toMatchObject({ state: "loaded", enabled: true, source: { sha: c } });
+  const cDigest = String((await h.q("select source->>'digest' as digest from core.modules where workspace_id = $1 and name = 'kit'", [h.ws]))[0]?.digest ?? "");
+  const cDir = join(root, "local", "kit", cDigest.slice("sha256:".length), "module");
+  await h.host.converge();
+  await until("the module loads at C", async () => (h.host.registry.modules.get("kit")?.dir === cDir ? true : undefined), 30_000);
+  expect(h.host.registry.modules.get("kit")?.dir).toBe(cDir);
+  expect((await h.q("select g.connection || '.' || g.tool as t from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and a.key = 'a' order by 1", [h.ws])).map((r) => r.t)).toEqual(["c.one", "c.two"]);
+
+  // A first pin of a module the loader refuses leaves no placeholder row and saves no pin.
+  await writeTree(work, {
+    "modules/broken/manifest.yaml": `protocol: 2
+version: 1.0.0
+core: ^3.0.0
+name: broken
+title: Broken
+description: A new local module.
+agents:
+  b:
+    name: B
+    description: Keeps notes.
+    skills: [broken.writes]
+    connections:
+      broken_c: ["one"]
+connections:
+  broken_c:
+    transport: { kind: http, base: "https://vendor.test/api", auth: { kind: none } }
+    tools: { read: [one, two] }
+`,
+    "modules/broken/agents/b/AGENTS.md": "# B\n\nKeep notes.\n",
+    "modules/broken/skills/writes/SKILL.md": "---\nname: writes\ndescription: Writes through two.\ntools: [broken_c.two]\n---\nWrite through the second tool.\n",
+  });
+  await git(work, "add", "-A");
+  await git(work, "commit", "-q", "-m", "D");
+  await git(work, "push", "-q", "origin", "HEAD:main");
+  expect(await pin("broken")).toMatchObject({ kind: "failed", error: expect.stringContaining("agent b lists skill broken.writes, which calls broken_c.two: grant b that tool under connections, or drop the skill") });
+  expect(await h.q("select 1 from core.modules where workspace_id = $1 and name = 'broken'", [h.ws])).toEqual([]);
+}, 120_000);

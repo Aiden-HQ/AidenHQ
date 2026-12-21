@@ -1206,6 +1206,9 @@ function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: Worksp
     if (!repo) return "this install has no instance repository";
     const got = await host.localDigest(name, sha, remote(repo));
     if ("refused" in got) return got.refused;
+    // A revision the loader would refuse must not become the live pin: the module keeps its running revision.
+    const bad = await host.localRefusal(got.dir);
+    if (bad) return bad;
     // An explicit disable stays: the pin only moves the source. A module never installed is made, on.
     const had = (await store.pool.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, name])).rows[0];
     if (!had) await store.pool.query("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'local', $3, 'refused', 'pinned: loading') on conflict do nothing", [ws, name, got.digest]);
