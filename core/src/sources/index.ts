@@ -7,3 +7,4 @@ export { mountWebhooks, push, replayEnvelopes, startListeners, type Listeners, t
 export { applySchema, recordConnection, grantSourceReads, sourceReader, validateDecl, warehouseReader, type SchemaDeps, type Vault } from "./schema.ts";
 export { whyNot, type WhyNot } from "./why.ts";
 export { fedEntries, type FeedDemand } from "./fed.ts";
+export { required } from "./decide.ts";

@@ -28,7 +28,8 @@ const text = (t: string) => ({ content: [{ type: "text", text: t }] });
 export async function fakeMcp(o: { tools: FakeTool[]; sse?: boolean; headers?: boolean }) {
   const calls: Call[] = [];
   const sessions = new Map<string, StreamableHTTPServerTransport>();
-  const state = { tools: o.tools, answer: (_c: Call): Answer => ({ result: text("ok") }) };
+  // `toolsFor`: a list per sign-in (its Authorization header), or "fail" for a list the vendor cannot give; else everyone sees `tools`.
+  const state = { tools: o.tools, toolsFor: undefined as ((authorization: string | undefined) => FakeTool[] | "fail") | undefined, answer: (_c: Call): Answer => ({ result: text("ok") }) };
   // The answer chosen for a tools/call, by its JSON-RPC id, for the SDK handler to give.
   const chosen = new Map<string | number, { result: unknown } | { rpcError: { code: number; message: string } }>();
 
@@ -39,7 +40,12 @@ export async function fakeMcp(o: { tools: FakeTool[]; sse?: boolean; headers?: b
       onsessioninitialized: (id) => void sessions.set(id, transport),
     });
     const server = new Server({ name: "fake", version: "1" }, { capabilities: { tools: {} } });
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: state.tools }) as never);
+    server.setRequestHandler(ListToolsRequestSchema, async (_req, extra) => {
+      const auth = extra.requestInfo?.headers.authorization;
+      const listed = state.toolsFor?.(typeof auth === "string" ? auth : undefined) ?? state.tools;
+      if (listed === "fail") throw new McpError(-32603, "the list is unavailable");
+      return { tools: listed } as never;
+    });
     server.setRequestHandler(CallToolRequestSchema, async (_req, extra) => {
       const a = chosen.get(extra.requestId);
       chosen.delete(extra.requestId);

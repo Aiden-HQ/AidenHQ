@@ -72,8 +72,8 @@ ticks:
   # People (src/people.ts): links each source's users to people where the sources give the same email, hourly.
   people:
     schedule: "7 * * * *"
-# People matching reads only the users of each account, never its messages.
-feeds: [telegram_account.users, whatsapp_account.users]
+# People matching reads only the users of each account, never its messages; the apps read their auto-deploying branches and the commit emails behind people matching.
+feeds: [telegram_account.users, whatsapp_account.users, github.branch, github.emails]
 subscribes:
   github?:
     handler: on_github
