@@ -152,6 +152,47 @@ test("module prompts and skills reach the agent from any tier", async () => {
   }
 }, 30_000);
 
+test("only the prompts selected for an agent rank its tools and reach its stored context", async () => {
+  await start();
+  // A prompt for agents holding gh.flag names the last of 81 granted tools, all tied at zero calls.
+  await w.q("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, 'kit', 'flag', $2, 'r1', $3, false)", [w.ws, "KIT FLAG RULES: look it up with `t80`.", { when: { tools: ["gh.flag"] } }]);
+  const many = async (key: string, flag: boolean) => {
+    const agent = await worker(key);
+    for (const name of [...Array.from({ length: 81 }, (_, i) => `t${String(i).padStart(2, "0")}`), ...(flag ? ["flag"] : [])]) {
+      if (key === "plain") await tool("gh", name);
+      await grant(agent, "gh", name);
+    }
+    return agent;
+  };
+  const stored = async (agent: AgentId) => {
+    runs(agent, 1);
+    const task = await w.task(agent);
+    await w.settled(task);
+    const [r] = await w.q(
+      `select p.instructions, p.tools from core.context_prefixes p join core.contexts c on c.workspace_id = p.workspace_id and c.prefix_rev = p.rev
+       join core.work_items wi on wi.workspace_id = c.workspace_id and wi.id = c.work_item where wi.task_id = $1`,
+      [task],
+    );
+    const tools = (Array.isArray(r?.tools) ? r.tools : []) as { connection: string; tool: string; tail?: boolean }[];
+    return { instructions: String(r?.instructions), tailed: (t: string) => tools.find((x) => x.connection === "gh" && x.tool === t)?.tail === true };
+  };
+  const plain = await many("plain", false);
+  await tool("gh", "flag");
+  const flagged = await many("flagged", true);
+  const bare = await worker("bare");
+
+  // Not selected: the prompt neither reaches the stored context nor moves the tool it names out of the tail.
+  const a = await stored(plain);
+  expect(a.instructions).not.toContain("KIT FLAG RULES");
+  expect(a.tailed("t80")).toBe(true);
+  // Selected: the same words list it directly.
+  const b = await stored(flagged);
+  expect(b.instructions).toContain("KIT FLAG RULES");
+  expect(b.tailed("t80")).toBe(false);
+  // An agent with only the core tools gets no section from a module whose selector it fails.
+  expect((await stored(bare)).instructions).not.toContain("KIT FLAG RULES");
+}, 30_000);
+
 test("a recipe scope is the intersection of the task's and its inputs' tools", async () => {
   plain = await world();
   const w = plain;

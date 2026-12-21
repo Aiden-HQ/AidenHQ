@@ -55,7 +55,7 @@ Read this before changing an agent, skill, routine or memory.
   detail goes in a reference file it links.
 - **Designing an agent:** the agent-builder's `agent-design` skill.
 - **Memory** is the kernel's: rows in Postgres (`core/src/memory`), one set per agent; the repo and the instance hold
-  no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
+  no memory files. An agent uses `memory_note` (with `replaces` to correct a fact), `memory_forget` and `memory_read`.
 - **Self-change.** `self_change` writes only the caller's own rules (`{ kind: "rules" }`: a module agent's instance rules,
   or a hand-made agent's handbook) as a plain settings revision with Undo (`core/src/settings/executor.ts`). A module agent's
   rules seed `core.agents.rules` from the instance repository's `agents/<key>.md` (or, for a local pin, its own
