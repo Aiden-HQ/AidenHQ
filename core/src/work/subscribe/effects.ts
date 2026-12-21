@@ -282,7 +282,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
       }
       case "create_task": {
         const authority = await effectAuthority(w, s, ev, e.of, ctx);
-        const file = e.key ? { key: e.key, filer: s.module, ...(e.dedupe_closed ? { closed: true } : {}), ...(e.evidence ? { evidence: e.evidence } : {}) } : undefined;
+        const file = e.key ? { key: e.key, filer: s.module, ...(e.dedupe_closed ? { closed: true } : {}), ...(e.reconcile ? { reconcile: true } : {}), ...(e.evidence ? { evidence: e.evidence } : {}) } : undefined;
         if (file && typeof e.attach === "object") {
           // An adoption: an owner filing on one open task that has none of this module's, allowed only for a label the module closes.
           assertLocked(locked, e.attach.task, "create_task attach");
