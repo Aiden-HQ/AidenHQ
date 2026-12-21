@@ -2,7 +2,9 @@ import { z } from "zod";
 import { maskOwnerText, TaskId, UserId, refuse, type Actor, type Refusal } from "../kinds/index.ts";
 import { dayIn, zoneOr } from "../schedule/index.ts";
 import { operatorAskOf } from "./chats.ts";
-import { authorityFor, close, emit, type W } from "./tasks.ts";
+import { authorityFor, close, emit, lockQuestions, type W } from "./tasks.ts";
+import { lockHead } from "../events/index.ts";
+import { lockBlockers } from "../store/index.ts";
 
 // What the Board keeps on a task and per user. Each entry validates under the task locks and returns a Refusal before
 // its first write, so a refusal leaves nothing behind.
@@ -156,8 +158,30 @@ export async function merge(w: W, from: TaskId, into: TaskId, by: Actor): Promis
     w.tx.query("insert into core.comments (workspace_id, task_id, author, authority, body, kind) values ($1, $2, $3, $4, $5, 'notice')", [w.ws, task, JSON.stringify(by), authority, body]);
   await note(into, `Merged #${f.number} into this task: its comments and attachments are here.`);
   await note(from, `Merged into #${i.number}: its comments and attachments moved there.`);
-  await close(w, from, "cancelled", by);
+  // The order block() and close() take: the graph lock, the children a close expires (before the head), the head, then edges.
+  await lockBlockers(w.tx, w.ws);
+  await lockQuestions(w, from);
+  await lockHead(w.tx, w.ws);
+  // Merged before the close, so the dependents it releases hear where the work went.
   await w.tx.query("update core.tasks set merged_into = $3 where workspace_id = $1 and id = $2", [w.ws, from, into]);
+  // The work goes on in `into`: what waited on `from` waits on `into` now, unless it already does, or `into` waits on it (a cycle).
+  // A closed `into`, and each skipped edge, releases through the close below with where the work went.
+  if (i.status !== "done" && i.status !== "cancelled") {
+    const reach = (
+      await w.tx.query(
+        `with recursive up(id) as (select blocker_id from core.task_blockers where workspace_id = $1 and task_id = $2
+           union select b.blocker_id from core.task_blockers b join up on b.workspace_id = $1 and b.task_id = up.id)
+         select id from up`,
+        [w.ws, into],
+      )
+    ).rows.map((r) => TaskId.parse(r.id));
+    await w.tx.query(
+      `update core.task_blockers b set blocker_id = $3 where b.workspace_id = $1 and b.blocker_id = $2 and b.task_id <> $3 and b.task_id <> all($4::uuid[])
+         and not exists (select 1 from core.task_blockers x where x.workspace_id = $1 and x.task_id = b.task_id and x.blocker_id = $3)`,
+      [w.ws, from, into, reach],
+    );
+  }
+  await close(w, from, "cancelled", by);
   await emit(w, "task.merged", { actor: by, task: into, body: { from } });
   return { ok: true };
 }

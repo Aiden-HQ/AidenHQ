@@ -64,7 +64,8 @@ export type AttemptCtx = {
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
   // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
   wake(name: string, b: { due: Date; note: string }): Promise<boolean>;
-  assign(name: string, task: TaskId, to: AgentId): Promise<void>;
+  /** Null when it moved; the refusal when the move is not allowed (nothing moved). */
+  assign(name: string, task: TaskId, to: AgentId): Promise<Refusal | null>;
   // One journaled local action in a transaction that still holds this attempt's task: a replay returns its first result.
   // `by` is who acts and with what authority, and `effect` the step's own effect key, for an op that claims one.
   // The answer comes back as the journal holds it (unknown): the caller parses it.
@@ -156,6 +157,7 @@ const Route = z.object({ first: z.string(), then: z.string() });
 const legOf = (ref: string) => ({ connection: ref.slice(0, ref.indexOf(".")), tool: ref.slice(ref.indexOf(".") + 1) });
 /** Re-send this much after the pacer's instant, so the adapter's own clock has surely passed it. */
 const PACED_MARGIN_MS = 500;
+const RefusalRow = z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() });
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
   join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
 /** The inputs a work item answers, as they stand now (a comment its run read mid-turn is one of them). */
@@ -716,7 +718,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       ),
     wake: (name, b) => local(`wake:${name}`, (w) => wake(w, { agent: i.agent, task: i.task, due: b.due, note: b.note, sender: actor, authority: ref.authority, key: effectKey(i.item, `wake:${name}`) })),
     assign: async (name, task, to) =>
-      void (await local(`assign:${name}`, async (w) => {
+      RefusalRow.nullable().parse(await local(`assign:${name}`, async (w): Promise<Refusal | null> => {
         const k = key(`assign:${name}`);
         // The settler (the agent of the module providing fleet_ops) moves any open agent task (a plain move; an owner-held one moves with its comment, in the tool's own locked step): it settles stuck work.
         const mine = await w.tx.query(
@@ -726,10 +728,11 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           [w.ws, task, i.task, i.agent],
         );
         if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it, unless it is the settler's");
-        if ((await claimEffect(w, k.key, k.item, "assign")).fresh) {
-          await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority, needsRequest: true });
-          await recordEffect(w, k.key, task);
-        }
+        if (!(await claimEffect(w, k.key, k.item, "assign")).fresh) return null;
+        const moved = await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority, needsRequest: true });
+        if ("kind" in moved) return moved;
+        await recordEffect(w, k.key, task);
+        return null;
       })),
     // The step's effect is claimed and its answer recorded in the transaction that acts, so a re-run after a commit the
     // journal missed returns the first answer; the ops inside take a key of their own under it.
