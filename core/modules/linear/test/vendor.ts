@@ -12,7 +12,11 @@ const issue = (id: string, o: { assignee?: string; creator?: string; updated: st
   createdById: o.creator ?? "u2", team: "ENG", createdAt: o.created ?? at(-20 * DAY), updatedAt: o.updated, url: `https://linear.app/i/${id}`,
 });
 
-export function linearVendor(pageSize = 2) {
+export function linearVendor(pageSize = 2, o: { tools?: "snake" | "pascal"; nestedPage?: boolean; me?: "GetUser" | "GetCurrentUser" } = {}) {
+  const pascal = o.tools === "pascal";
+  const names: Record<string, string> = pascal
+    ? { get_user: o.me ?? "GetUser", list_users: "ListUsers", list_teams: "ListTeams", list_cycles: "ListCycles", list_projects: "ListProjects", list_issues: "ListIssues", list_comments: "ListComments" }
+    : { get_user: "get_user", list_users: "list_users", list_teams: "list_teams", list_cycles: "list_cycles", list_projects: "list_projects", list_issues: "list_issues", list_comments: "list_comments" };
   let issues: Obj[] = [
     issue("eng-1", { assignee: ME.id, updated: at(-DAY) }),
     issue("eng-9", { updated: at(-10 * DAY) }),
@@ -22,11 +26,17 @@ export function linearVendor(pageSize = 2) {
   const paged = (key: string, list: Obj[], cursor: unknown) => {
     const from = Number(cursor ?? 0);
     const got = list.slice(from, from + pageSize);
+    if (o.nestedPage) {
+      const more = from + got.length < list.length;
+      return { page: { [key]: got, hasMore: more, pageInfo: { hasNextPage: more, ...(more ? { endCursor: String(from + got.length) } : {}) } } };
+    }
     return from + got.length < list.length ? { [key]: got, hasNextPage: true, endCursor: String(from + got.length) } : { [key]: got };
   };
   return {
     answer(tool: string, args: Obj): unknown {
-      switch (tool) {
+      const name = Object.entries(names).find(([, n]) => n === tool)?.[0];
+      if (!name) throw new Error(`tool ${tool} is gone upstream, and must say again that it only reads`);
+      switch (name) {
         case "get_user":
           return ME;
         case "list_users":

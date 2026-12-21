@@ -12,11 +12,13 @@ const iso = (tool: string, what: string, v: unknown) => {
 export type Page<T> = { items: T[]; next?: string };
 /** A list answer: the array under `key` (or `nodes`, `items`), and the cursor for the next page when the answer says there is one. */
 export function page<T>(tool: string, j: Record<string, unknown>, key: string, one: (x: unknown, i: number) => T): Page<T> {
-  const list = j[key] ?? j.nodes ?? j.items;
+  const pg = obj(j.page) ?? {};
+  const list = j[key] ?? j.nodes ?? j.items ?? pg[key] ?? pg.nodes ?? pg.items;
   if (!Array.isArray(list)) throw new ShapeError(`${tool}: no ${key} list in the answer (keys: ${Object.keys(j).join(", ")})`);
-  const pi = obj(j.pageInfo) ?? {};
-  const next = str(j.cursor) ?? str(j.nextCursor) ?? str(j.endCursor) ?? str(pi.endCursor);
-  const more = j.hasNextPage ?? pi.hasNextPage ?? Boolean(next);
+  const pi = { ...(obj(pg.pageInfo) ?? {}), ...(obj(j.pageInfo) ?? {}) };
+  const next = str(j.cursor) ?? str(j.nextCursor) ?? str(j.endCursor) ?? str(j.after) ?? str(pi.endCursor) ?? str(pi.nextCursor) ?? str(pi.cursor) ?? str(pg.cursor) ?? str(pg.nextCursor) ?? str(pg.endCursor) ?? str(pg.after);
+  const bool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
+  const more = bool(j.hasNextPage) ?? bool(pi.hasNextPage) ?? bool(j.hasMore) ?? bool(pi.hasMore) ?? bool(pg.hasNextPage) ?? bool(pg.hasMore) ?? bool(pg.has_more) ?? Boolean(next);
   if (more && !next) throw new ShapeError(`${tool}: the answer has more pages and no cursor`);
   return { items: list.map(one), ...(more && next ? { next } : {}) };
 }

@@ -40,6 +40,15 @@ connections:
         - get_attachment
         - search_documentation
         - extract_images
+      # Linear's hosted MCP serves some sessions the snake_case names and others PascalCase names of the same reads.
+      alternates:
+        get_user: [GetUser, GetCurrentUser]
+        list_issues: [ListIssues]
+        list_comments: [ListComments]
+        list_projects: [ListProjects]
+        list_teams: [ListTeams]
+        list_users: [ListUsers]
+        list_cycles: [ListCycles]
       write: []
       destructive:
         - save_issue

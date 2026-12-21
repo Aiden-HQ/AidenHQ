@@ -948,6 +948,21 @@
                   "pattern": "^\\S+$"
                 }
               },
+              "alternates": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^\\S+$"
+                },
+                "additionalProperties": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^\\S+$"
+                  }
+                }
+              },
               "write": {
                 "default": [],
                 "type": "array",
@@ -4472,5 +4487,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.13.0)"
+  "title": "AidenHQ module manifest (module API 3.14.0)"
 }

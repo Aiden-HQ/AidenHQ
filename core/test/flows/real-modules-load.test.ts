@@ -115,7 +115,10 @@ const tags = (m: string) => {
       const v: unknown = Reflect.get(t, k);
       return Array.isArray(v) ? v : [];
     };
-    const reads = [...new Set([...list("read"), ...list("named")])];
+    const alternates: unknown[] = [];
+    const family: unknown = Reflect.get(t, "alternates");
+    if (typeof family === "object" && family !== null) for (const names of Object.values(family)) if (Array.isArray(names)) alternates.push(...names);
+    const reads = [...new Set([...list("read"), ...list("named"), ...alternates])];
     return [...reads.map((tool) => `${c}.${String(tool)}:read`), ...(["write", "destructive"] as const).flatMap((a) => list(a).map((tool) => `${c}.${String(tool)}:${a}`))];
   });
 };

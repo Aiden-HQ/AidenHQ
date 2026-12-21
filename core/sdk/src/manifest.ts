@@ -46,7 +46,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.13.0";
+export const MODULE_API = "3.14.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -316,6 +316,9 @@ const Send = z
 
 const Tools = z.strictObject({
   read: z.array(ToolName).default([]),
+  // Read tools the vendor may offer under another name in some sessions (Linear's snake_case and PascalCase sets): each
+  // `primary: [alternate, ...]` family is one capability, and an absent name is not drift while any name of the family is listed.
+  alternates: z.record(ToolName, z.array(ToolName).min(1)).optional(),
   write: z.array(ToolName).default([]),
   destructive: z.array(ToolName).default([]),
   // Read tools a grant reaches only by name (a bare `read` grant leaves them out): listed here alone, they join `read`.
@@ -461,12 +464,18 @@ const Connection = z
     const lists = { read, write, destructive };
     const where = new Map<string, string[]>();
     for (const [access, tools] of Object.entries(lists)) for (const t of tools) where.set(t, [...(where.get(t) ?? []), access]);
+    for (const [primary, alts] of Object.entries(c.tools.alternates ?? {})) {
+      if (!read.includes(primary)) fail(["tools", "alternates", primary], `alternate family ${primary} must be a read tool`);
+      if (alts.includes(primary)) fail(["tools", "alternates", primary], `alternate family ${primary} lists itself: name another tool`);
+      if (new Set(alts).size !== alts.length) fail(["tools", "alternates", primary], `alternate family ${primary} repeats an alternate: keep each name once`);
+      for (const t of alts) where.set(t, [...(where.get(t) ?? []), `alternates.${primary}`]);
+    }
     for (const [t, accesses] of where) if (accesses.length > 1) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
     for (const t of c.tools.sweep ?? []) if (!read.includes(t)) fail(["tools", "sweep"], `sweep tool ${t} must be a read tool: a write acts as exactly one account`);
     for (const t of c.tools.answer ?? []) if (!read.includes(t)) fail(["tools", "answer"], `answer tool ${t} must be a read tool: a write is sent as signed`);
     if (c.tools.sweep?.length && c.accounts !== "many") fail(["tools", "sweep"], "sweep runs across several accounts: set accounts: many");
     for (const t of Object.keys(review)) if (!destructive.includes(t)) fail(["tools", "review", t], `review applies to destructive tools only, and ${t} is not one: remove it or move the tool to destructive`);
-    for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
+    for (const t of [...read, ...Object.values(c.tools.alternates ?? {}).flat(), ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
     for (const t of [...write, ...destructive]) if (!Object.hasOwn(c.sends, t)) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
     for (const t of Object.keys(c.sends)) if (!write.includes(t) && !destructive.includes(t)) fail(["sends", t], `sends.${t} names a tool that is not a write or destructive tool: remove it`);
     for (const [t, actions] of Object.entries(c.tools.owner_actions ?? {})) {
@@ -1464,5 +1473,10 @@ export function toolsOf(c: Connection): { tool: string; access: Access; signs: s
     review: access === "destructive" && c.tools.review && Object.hasOwn(c.tools.review, tool) ? (c.tools.review[tool] ?? "ai") : "ai",
     named: named.has(tool),
   });
-  return [...c.tools.read.map((t) => row(t, "read")), ...c.tools.write.map((t) => row(t, "write")), ...c.tools.destructive.map((t) => row(t, "destructive"))];
+  return [
+    ...c.tools.read.map((t) => row(t, "read")),
+    ...Object.values(c.tools.alternates ?? {}).flatMap((names) => names.map((t) => row(t, "read"))),
+    ...c.tools.write.map((t) => row(t, "write")),
+    ...c.tools.destructive.map((t) => row(t, "destructive")),
+  ];
 }
