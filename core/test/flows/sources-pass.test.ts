@@ -175,6 +175,30 @@ test("a refused history page cursor restarts the walk inside the same frozen ran
     expect((await s.dispositions()).map((x) => x.outcome)).toContain("resynced");
   }), 30_000);
 
+test("a vendor that refuses every history page cursor backs off the owed walk and leaves live alone", () =>
+  run({ historyDays: 7, pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const t0 = s.now().getTime();
+    for (const [id, days] of [["old1", 3], ["old2", 2]] as const) v.add("c1", id, t0 - days * DAY);
+    const from = new Date(t0 - 5 * DAY).toISOString();
+    const refusePage = (f: FetchFrom, mode: "live" | "history") => {
+      v.script.unshift(refusePage);
+      return mode === "history" && f.page !== undefined ? { cursorInvalid: true as const } : undefined;
+    };
+    v.script.push(refusePage);
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    await s.api.due();
+    await until("the owed walk backs off", async () => (((await s.scope()).resync?.fails ?? 0) >= 1 ? true : (await s.nextPass(), false)));
+    const sc = await s.scope();
+    expect(sc.state).toBe("history");
+    expect(sc.fails).toBe(0);
+    expect(sc.last_error).toBe("the vendor refused the page cursor 1");
+    expect(sc.resync).toMatchObject({ from, owed: true, fails: 1 });
+    expect(sc.resync.retryAt).toBeDefined();
+    expect(sc.live_run).toBeNull();
+  }), 30_000);
+
 test("a live page run cut off mid-way still moves coverage to where it began once a later pass finishes it", () =>
   run({ pageSize: 1 }, async (s, v) => {
     await s.connect();
