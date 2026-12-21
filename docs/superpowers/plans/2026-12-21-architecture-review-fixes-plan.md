@@ -28,8 +28,6 @@ GitHub Actions in `aidenhq-distro`.
 - The owner decisions and cross-lane decisions at the top of the spec are fixed. A lane that wants to cut or reverse one
   stops and reports instead.
 - Telemetry contract (`core/src/kinds/telemetry.ts`) is not changed by this plan.
-- Before building, give Aiden a heads-up (`node ~/.aidenhq-watch/aidenhq-ops.mjs msg chief-of-staff`) listing the
-  areas below so the fleet holds work there; post each PR when it merges.
 
 ## Lanes
 

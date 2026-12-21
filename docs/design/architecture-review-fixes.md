@@ -55,7 +55,7 @@ smallest change to an existing seam: no new service, broker, scheduler or memory
   (not L9), so main never loses it between merges. Chief-of-Staff's core-tool guidance sections move to `tasks` as a
   follow-up (not this build).
 - **Replay appends (L3, after Astra round 1):** replaying a withheld event appends a new event that copies the
-  original and names it (`replay_of`, unique), so readers consume it in order with no separate fan-out; the original
+  original and links it in `core.event_replays` (at most one copy in flight per queue; a failed copy may be followed by another copy of the same original), so readers consume it in order with no separate fan-out; the original
   stays withheld. The hold stays in force until the router routes the copy (round 2).
 - **Holds are per connection (L3, before round 4):** three rounds found ordering and duplication holes in per-event
   identity matching, so a routing failure now holds only its own connection. A copy of the same ask arriving through
@@ -79,6 +79,15 @@ smallest change to an existing seam: no new service, broker, scheduler or memory
 
 Each lane section below is the full design for that lane: current behaviour with file:line, design, files, tests,
 acceptance and tasks. Where a lane section and the cross-lane decisions above disagree, the cross-lane decision wins.
+
+## Build-time amendments (docs-PR review, 2026-12-21)
+
+These override the lane text below where they differ.
+
+- **L4 consent:** the check is skipped only for a revision that was admitted with a matching consent, never because a refused digest matches. Consent entries carry the access class (`connection.tool:read|write`), so a tool reclassified from read to write refuses with `access_changed`.
+- **L2 settle:** `delivered` needs the quote and the target in the same result record, and that record's own time must be at or after the send attempt. Anything else cannot settle `delivered`. This replaces the "mixed-result page" accepted risk. The live-run exception applies only when the `write.unresolved` input is inside that run's claimed range.
+- **L1 hand-over:** agent-bound policy work (service or representation policies) is refused at reassignment with a clear error, or moved through a policy-checked transfer, before the original pending row is retired.
+- **L6 catch-up:** an omitted `catch_up` keeps per-period catch-up, with the date fixed so each run shows its own slot's date. Shipped routines opt into `latest` explicitly. Module API 3 behaviour is unchanged.
 
 ---
 
