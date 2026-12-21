@@ -85,6 +85,18 @@ test("a fresh install applies the baseline and the files after it", async () => 
   expect((await ledger(db)).map((r) => r.name)).toEqual([BASELINE_MIGRATION, "202601010200_c.sql"]);
 });
 
+// Every shipped sidecar names its file's current sha first: a stale one would refuse the hosts it exists to let through.
+test("each packaged .accepted names its migration's current sha", () => {
+  const stale = readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql.accepted"))
+    .filter((f) => {
+      const file = f.replace(/\.accepted$/, "");
+      const lines = readFileSync(new URL(f, migrationsDir), "utf8").split("\n").map((l) => l.trim()).filter((l) => /^[0-9a-f]{64}$/.test(l));
+      return lines[0] !== sha(readFileSync(new URL(file, migrationsDir), "utf8")) || lines.length < 2;
+    });
+  expect(stale).toEqual([]);
+});
+
 // A shipped file fixed in place declares the sha it shipped with in `<file>.accepted`: a host that applied that form takes the
 // fixed file as applied and its ledger row moves to the fixed sha. Only entry lines count, never a digest inside a comment.
 test("an applied file's shipped sha listed in its .accepted counts as applied, and the ledger takes the current sha", async () => {

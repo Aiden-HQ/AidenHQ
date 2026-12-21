@@ -134,7 +134,7 @@ test("the packaged schema is the migration count, with no database", async () =>
   const extra = new URL("../restart/migrations-extra/", import.meta.url);
   const merged = migrationsDir({ AIDENHQ_MIGRATIONS_EXTRA: extra.pathname });
   expect(packagedSchema(merged)).toBe(count + 1);
-  expect(readdirSync(merged).length).toBe(readdirSync(dir).filter((f) => f.endsWith(".sql")).length + 1);
+  expect(readdirSync(merged).length).toBe(readdirSync(dir).length + 1);
   expect(readFileSync(new URL("0100_upgrade_probe.sql", merged), "utf8")).toContain("upgrade_probe");
 });
 
