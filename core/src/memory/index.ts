@@ -143,6 +143,7 @@ const olderLine = (n: number) => `(${n} older fact${n === 1 ? "" : "s"} not show
  */
 export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date): Promise<string> {
   const all = (await live(tx, ws, agent, now)).reverse().map(lineOf);
+  if (all.join("\n").length <= PROMPT_MEMORY) return all.join("\n");
   const lines: string[] = [];
   let size = 0;
   for (const line of all) {

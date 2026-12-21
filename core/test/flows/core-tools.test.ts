@@ -280,6 +280,13 @@ test("memory has no storage ceiling: every note is kept and read, and the contex
   const more = shown.pop() ?? "";
   expect(shown[0]).toContain("Fact number 29:");
   expect(more).toBe(`(${30 - shown.length} older facts not shown: memory_read lists them all.)`);
+  // A memory that fits whole is shown whole, with no count line, however short its oldest fact.
+  const other = await w.agent("b");
+  // "Ok." then eight lines of 507 characters: 4,086 in all, too little room left for a count line before the last.
+  for (const fact of ["Ok.", ...Array.from({ length: 8 }, (_, i) => `${i}${"x".repeat(478)}`)]) expect(await w.tx((x) => note(x.tx, ws, other, { fact, src: "WOR-1", day: "2026-12-06", ends: "never" }, key(now)))).toEqual({ ok: true });
+  const whole = await w.tx((x) => view(x.tx, ws, other, now));
+  expect(whole.split("\n").at(-1)).toContain(") Ok.");
+  expect(whole).not.toContain("older fact");
   // Nothing is forgotten by the cut; a merge is a new note and a forget, and the forgotten fact stays forgotten.
   expect(Number((await w.q("select count(*)::int as n from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]))[0]?.n)).toBe(30);
   expect(await noted("Facts 0 and 1 were the same detail.")).toEqual({ ok: true });
