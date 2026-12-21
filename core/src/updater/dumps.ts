@@ -86,7 +86,7 @@ export function retained(dir: string): string[] {
   const file = join(dir, GENERATIONS);
   const listed = existsSync(file) ? readFileSync(file, "utf8").split("\n").map((l) => l.trim()).filter((l) => GEN.test(l)) : [];
   const at = listed.indexOf(g.name);
-  const older = at < 0 ? listed : listed.slice(at + 1);
+  const older = at < 0 ? [] : listed.slice(at + 1);
   return [g.name, ...older.filter((n, i) => n !== g.name && older.indexOf(n) === i && existsSync(inGen(dir, n).dump))];
 }
 

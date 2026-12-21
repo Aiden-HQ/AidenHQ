@@ -81,6 +81,20 @@ test("a crash between the list and the pointer: the unpublished head is discarde
   expect(gens(d)).toEqual([good]);
 });
 
+test("a listed generation that was never published stays unrestorable after an older updater publishes past it", () => {
+  const d = folder();
+  const b = make(d, KEEP, T(1));
+  const lost = newGeneration(d, T(2));
+  mkdirSync(lost.dump);
+  writeFileSync(join(d, "generations"), `${lost.name}\n${b}\n`);
+  // An older updater publishes C: it moves the pointer and leaves the list alone.
+  const c = newGeneration(d, T(3));
+  mkdirSync(c.dump);
+  writeFileSync(join(d, "current"), `${c.name}\n`);
+  expect(retained(d)).toEqual([c.name as string]);
+  expect(() => generationIn(d, lost.name as string)).toThrow();
+});
+
 test("a named generation restores, a bad or unknown name is refused, and the listing names each release", () => {
   const d = folder();
   const a = make(d, KEEP, T(1), "core-2026.12.10");
