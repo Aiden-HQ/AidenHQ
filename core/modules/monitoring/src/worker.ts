@@ -12,6 +12,8 @@ const FRESH_S = 120;
 /** A node-exporter textfile older than this is stale (the updater rewrites them every 30 s): what reads it says nothing. */
 const TEXTFILE_S = 180;
 const PIPELINE = "monitoring:pipeline";
+/** A rollout restarts Prometheus: defer the pipeline incident for the scrape freshness window plus a minute for it to start. */
+const STARTUP_MS = (FRESH_S + 60) * 1000;
 /** A poll's prometheus may still be starting: its calls share this grace rather than each waiting it out. */
 const GRACE_MS = 10_000;
 /** Backoff after a transient connect failure: once spent, retries continue each second until the poll's grace ends. */
@@ -106,13 +108,30 @@ type Open = { cause: string; episode: string; facts: Record<string, string> };
 const raise = (ctx: HostApi, r: Record<string, unknown>) => ctx.host("incident.raise", r);
 const resolve = (ctx: HostApi, r: { cause: string; episode: string; evidence: string }) => ctx.host("incident.resolve", r);
 
+// The startup window is anchored to Prometheus's own process start in the scope's state, so a replaced worker keeps its deadline and a
+// restarted Prometheus opens a new one only after the checks passed. An open window is never renewed, so a crash loop cannot defer raising.
+const Startup = z.object({ at: z.number(), passed: z.boolean() });
+type StartupState = z.infer<typeof Startup>;
+const startupOf = (state: Record<string, unknown>): StartupState | undefined => {
+  const r = Startup.safeParse(state.startup);
+  return r.success ? r.data : undefined;
+};
+const duringStartup = (startup: StartupState | undefined, at: number): boolean => startup !== undefined && !startup.passed && at < startup.at + STARTUP_MS;
+
+/** When Prometheus's own process started: the monitoring service's restart, never a worker replacement. */
+async function prometheusStart(ctx: HostApi, deadline: number): Promise<number | undefined> {
+  const info = await prometheus(ctx, "/api/v1/status/runtimeinfo", deadline).catch(() => undefined);
+  const started = isMap(info) && typeof info.startTime === "string" ? Date.parse(info.startTime) : NaN;
+  return Number.isFinite(started) ? started : undefined;
+}
+
 /**
  * Each firing alert is one incident (cause its fingerprint, episode the moment this poll first saw it), for the fleet's settler; a
  * critical one also pages the owner. An open one resolves only when Prometheus vouches for its silence and a whole list, read
  * after that check, no longer holds it (firing or pending); while it cannot, nothing resolves and the pipeline is its own incident
  * until it can. Returns that list, which an unreadable one makes an error.
  */
-async function settle(ctx: HostApi): Promise<ParsedAlerts | Error> {
+async function settle(ctx: HostApi, at: number, kept: StartupState | undefined): Promise<{ read: ParsedAlerts | Error; startup: StartupState | undefined }> {
   const now = Date.now();
   const deadline = now + GRACE_MS;
   const open: Open[] = z.object({ open: z.array(z.object({ cause: z.string(), episode: z.string(), facts: z.record(z.string(), z.string()) })) }).parse(await ctx.host("incident.open", {})).open;
@@ -126,27 +145,40 @@ async function settle(ctx: HostApi): Promise<ParsedAlerts | Error> {
     const t = taskFor(a);
     await raise(ctx, { cause: cause(a.fingerprint), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts: { alertname: a.alertname.slice(0, 500) } });
   }
-  const why = unvouchedBy ?? (read instanceof Error ? read.message : read.skipped > 0 ? `${read.skipped} entr${read.skipped === 1 ? "y" : "ies"} of Prometheus's alert list could not be read` : undefined);
+  const why = unvouchedBy ?? (read instanceof Error ? read.message || "Prometheus's alert list could not be read" : read.skipped > 0 ? `${read.skipped} entr${read.skipped === 1 ? "y" : "ies"} of Prometheus's alert list could not be read` : undefined);
   const pipeline = open.find((o) => o.cause === PIPELINE);
+  const started = await prometheusStart(ctx, deadline);
   if (why) {
-    if (!pipeline) await raise(ctx, { cause: PIPELINE, episode: String(now), title: "Monitoring cannot vouch for the host's alerts", body: `Prometheus cannot tell whether an alert that went away has cleared: ${why}. No alert is closed until it can. Find why (the monitoring services, their scrape targets, node-exporter's textfiles) and fix it.` });
-    return read;
+    let startup = kept;
+    if (startup === undefined || startup.passed) {
+      // An open window is never renewed. A new episode opens one anchored to Prometheus's own start; unable to answer, only while the
+      // pipeline is not already raised, since a failed poll commits no state and an open incident needs no deferral.
+      if (started !== undefined && started === startup?.at) startup = { at: started, passed: true };
+      else if (started !== undefined || !pipeline) startup = { at: started ?? at, passed: false };
+    }
+    if (!pipeline && !duringStartup(startup, at)) await raise(ctx, { cause: PIPELINE, episode: String(now), title: "Monitoring cannot vouch for the host's alerts", body: `Prometheus cannot tell whether an alert that went away has cleared: ${why}. No alert is closed until it can. Find why (the monitoring services, their scrape targets, node-exporter's textfiles) and fix it.` });
+    return { read, startup };
   }
+  const startup = { at: started ?? kept?.at ?? at, passed: true };
   if (pipeline) await resolve(ctx, { cause: PIPELINE, episode: pipeline.episode, evidence: "every scrape target is up, every rule group evaluates, and the host textfiles are fresh" });
-  if (read instanceof Error) return read;
+  if (read instanceof Error) return { read, startup };
   for (const o of open) {
     if (!o.cause.startsWith("alert:") || read.held.has(o.cause.slice("alert:".length))) continue;
     await resolve(ctx, { cause: o.cause, episode: o.episode, evidence: `Prometheus, scraping and evaluating every rule, no longer fires ${o.facts.alertname ?? "the alert"}` });
   }
-  return read;
+  return { read, startup };
 }
 
 // A complete list each pass: every alert still firing (a `replace` retires the rows of alerts that cleared), and the incidents settled on it.
 // A list that cannot be read files the pipeline incident and fails the poll, so no stored row is replaced; one with an unreadable entry
 // keeps the pipeline incident and replaces nothing (the readable alerts still upsert).
-async function fetchAlerts(ctx: HostApi) {
+async function fetchAlerts(ctx: HostApi, at: number, state: Record<string, unknown>) {
   const now = new Date().toISOString();
-  const read = await settle(ctx);
+  const kept = startupOf(state);
+  const { read, startup } = await settle(ctx, at, kept);
+  const statePatch = startup !== undefined && (kept === undefined || kept.at !== startup.at || kept.passed !== startup.passed) ? { state: { set: { startup } } } : {};
+  // A startup poll that could not read the list still has to stay on its cadence, or the source's failure backoff would delay raising past the deadline.
+  if (read instanceof Error && duringStartup(startup, at)) return { page: { items: [], done: true, unread: true, next: { kind: "time", high: now }, ...statePatch } };
   if (read instanceof Error) throw read;
   const alerts = read.firing;
   const items: Record<string, unknown>[] = alerts.map((a) => ({ at: now, table: "alert", row: row(a) }));
@@ -155,6 +187,7 @@ async function fetchAlerts(ctx: HostApi) {
       items: [...items, ...(read.skipped > 0 ? [] : [{ at: now, replace: { table: "alert", where: { source: SCOPE }, keys: alerts.map((a) => ({ source: SCOPE, fingerprint: a.fingerprint, starts_at: a.starts_at })) } }])],
       done: true,
       next: { kind: "time", high: now },
+      ...statePatch,
     },
   };
 }
@@ -167,7 +200,11 @@ const source = (rest: string, input: unknown, ctx: HostApi): unknown => {
     const since = isMap(input) && typeof input.since === "string" && input.since !== "now" ? input.since : new Date().toISOString();
     return { kind: "time", high: since };
   }
-  if (op === "fetch") return fetchAlerts(ctx);
+  if (op === "fetch") {
+    const at = isMap(input) && typeof input.now === "string" ? Date.parse(input.now) : NaN;
+    const state = isMap(input) && isMap(input.state) ? input.state : {};
+    return fetchAlerts(ctx, Number.isFinite(at) ? at : Date.now(), state);
+  }
   throw new Error(`monitoring has no source op ${op}`);
 };
 

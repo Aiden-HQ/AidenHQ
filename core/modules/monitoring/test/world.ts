@@ -8,11 +8,13 @@ import { until } from "../../../test/until.ts";
 // `alerts`: what Prometheus's `/api/v1/alerts` lists, as it writes them.
 // `failNext`: how many service calls reach a closed port first, as on a restart before the service resolves.
 // `evalAgeMs`: how long ago the rule groups last evaluated. `laterEvalAgeMs`: a second rule group, evaluated that long ago. `staleFromMs`/`freshSinceMs`: the textfiles' mtime series read stale in between (an evaluation then saw them stale).
-export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; alertsDown: boolean; failNext: number; evalAgeMs: number; laterEvalAgeMs?: number; staleFromMs: number; freshSinceMs: number };
+// `promStartedAt`: Prometheus's own process start (its runtimeinfo), which anchors the monitoring worker's startup window.
+export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; alertsDown: boolean; failNext: number; evalAgeMs: number; laterEvalAgeMs?: number; staleFromMs: number; freshSinceMs: number; promStartedAt: number; runtimeInfoDown: boolean };
 export type MonitoringWorld = HostWorld & { fakes: Fakes; stop(): void };
 
-export async function monitoringWorld(): Promise<MonitoringWorld> {
-  const fakes: Fakes = { alerts: [], asked: [], healthy: true, alertsDown: false, failNext: 0, evalAgeMs: 0, staleFromMs: 0, freshSinceMs: 0 };
+/** `initial`: Prometheus's state before the kernel's start-up poll, for a test of the worker's own startup. */
+export async function monitoringWorld(initial: Partial<Pick<Fakes, "healthy" | "alerts" | "alertsDown" | "promStartedAt" | "runtimeInfoDown">> = {}): Promise<MonitoringWorld> {
+  const fakes: Fakes = { alerts: initial.alerts ?? [], asked: [], healthy: initial.healthy ?? true, alertsDown: initial.alertsDown ?? false, failNext: 0, evalAgeMs: 0, staleFromMs: 0, freshSinceMs: 0, promStartedAt: initial.promStartedAt ?? Date.now() - 10 * 60_000, runtimeInfoDown: initial.runtimeInfoDown ?? false };
   const server = Bun.serve({
     port: 0,
     fetch(req) {
@@ -21,6 +23,7 @@ export async function monitoringWorld(): Promise<MonitoringWorld> {
       const now = new Date().toISOString();
       if (url.pathname === "/api/v1/targets") return Response.json({ status: "success", data: { activeTargets: [{ labels: { job: "node" }, health: fakes.healthy ? "up" : "down", lastScrape: now }, { labels: { job: "cadvisor" }, health: "up", lastScrape: now }] } });
       if (url.pathname === "/api/v1/alerts") return fakes.alertsDown ? new Response("down", { status: 500 }) :  Response.json({ status: "success", data: { alerts: fakes.alerts } });
+      if (url.pathname === "/api/v1/status/runtimeinfo") return fakes.runtimeInfoDown ? new Response("down", { status: 500 }) : Response.json({ status: "success", data: { startTime: new Date(fakes.promStartedAt).toISOString() } });
       if (url.pathname === "/api/v1/rules") return Response.json({ status: "success", data: { groups: [{ name: "host", lastEvaluation: new Date(Date.now() - fakes.evalAgeMs).toISOString(), rules: [{ health: "ok" }] }, ...(fakes.laterEvalAgeMs === undefined ? [] : [{ name: "services", lastEvaluation: new Date(Date.now() - fakes.laterEvalAgeMs).toISOString(), rules: [{ health: "ok" }] }])] } });
       if (url.pathname === "/api/v1/query") {
         const q = url.searchParams.get("query") ?? "";

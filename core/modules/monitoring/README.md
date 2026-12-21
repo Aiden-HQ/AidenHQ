@@ -12,7 +12,11 @@ Prometheus evaluates the rules in `prometheus/rules.yml` every 30 s: `MemoryPres
 Each firing alert opens one fleet incident: a task for the Fleet Steward, or Aiden when the Fleet Steward is off. It closes only
 when Prometheus vouches that the alert has cleared — every scrape target up and recently scraped, every rule group healthy and
 evaluated, and both host textfiles fresh. A critical alert also sends the owner a one-line notice. When Prometheus cannot vouch,
-the module raises its own pipeline incident and holds alerts open until it can.
+the module raises its own pipeline incident and holds alerts open until it can. After Prometheus starts, a failing poll defers
+that pipeline incident until the checks pass or a deadline (the 120 s freshness window plus a minute for Prometheus to start)
+passes; the window lives in the scope's state and is anchored to Prometheus's own start (or the first failing poll when it
+cannot answer), so a replaced worker keeps the deadline, an open window is never renewed, and a Prometheus restart after the
+checks pass opens a new one.
 
 ## Connections
 
