@@ -827,7 +827,7 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
     await w.settled(task);
     const [from, into] = [await w.task(b), await w.task(b)];
     for (const x of [from, into]) await w.settled(x);
-    await w.tx((x) => block(x, task, [from], { actor: w.owner, authority: "owner" }));
+    expect(await w.tx((x) => block(x, task, [from], { actor: w.owner, authority: "owner" }))).toEqual({ ok: true });
     expect(await w.tx((x) => merge(x, from, into, w.owner))).toEqual({ ok: true });
     await w.core.pass();
     expect(await w.attempts(task)).toHaveLength(1);
@@ -835,6 +835,59 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
     await w.tx((x) => close(x, into, "done", w.owner));
     await w.settled(task, 2);
     expect((await unblocks(a, task)).map((u) => u.status)).toEqual(["done"]);
+  });
+
+  test("a block waits out a task row another transaction holds, as the unarmed check does after a run, and then takes the edge", async () => {
+    w = await shared();
+    const [a, b] = [await w.agent("a"), await w.agent("b")];
+    w.bodies.set(b, async () => ({}));
+    const task = await w.task(a);
+    const blocker = await w.task(b);
+    for (const x of [task, blocker]) await w.settled(x);
+    const locked = Promise.withResolvers<number>();
+    const release = latch();
+    const holder = w.core.store.tx(async (tx) => {
+      await tx.query("select 1 from core.tasks where id = any($1::uuid[]) for no key update", [[task, blocker]]);
+      locked.resolve(Number((await tx.query("select pg_backend_pid() as pid")).rows[0]?.pid));
+      await release.promise;
+    });
+    const pid = await locked.promise;
+    let answered = false;
+    const blocked = w.tx((x) => block(x, task, [blocker], { actor: w.owner, authority: "owner" })).finally(() => (answered = true));
+    // Released only once the block has answered or waits on the row, so it never simply runs after the holder.
+    try {
+      await until("the block waits on the held row", async () => answered || (await w.q("select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid))", [pid])).length > 0 || undefined);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([holder, blocked]);
+    }
+    expect(await blocked).toEqual({ ok: true });
+    expect(await w.q("select blocker_id::text as b from core.task_blockers where task_id = $1", [task])).toEqual([{ b: blocker }]);
+  });
+
+  test("two blocks that each hold their own task and wait on the other's both refuse busy, never abort, and a retry is the cycle refusal", async () => {
+    w = await shared();
+    const [a, b] = [await w.agent("a"), await w.agent("b")];
+    w.bodies.set(b, async () => ({}));
+    const [x, y] = [await w.task(a), await w.task(b)];
+    for (const t of [x, y]) await w.settled(t);
+    const [held, answered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let [h, n] = [0, 0];
+    // As the tool path does: each call's transaction holds its own task (`auth`) before it blocks, and keeps it until both answered.
+    const call = (own: TaskId, on: TaskId) =>
+      w.tx(async (t) => {
+        await t.tx.query("select 1 from core.tasks where id = $1 for no key update", [own]);
+        if (++h === 2) held.resolve();
+        await held.promise;
+        const r = await block(t, own, [on], { actor: w.owner, authority: "owner" });
+        if (++n === 2) answered.resolve();
+        await answered.promise;
+        return r;
+      });
+    const out = await Promise.all([call(x, y), call(y, x)]);
+    expect(out.map((r) => ("code" in r ? r.code : "ok"))).toEqual(["busy", "busy"]);
+    expect(await w.tx((t) => block(t, x, [y], { actor: w.owner, authority: "owner" }))).toEqual({ ok: true });
+    expect(await w.tx((t) => block(t, y, [x], { actor: w.owner, authority: "owner" }))).toMatchObject({ code: "cycle" });
   });
 
   test("a child merged into a task already closed tells its requester where the work went", async () => {
