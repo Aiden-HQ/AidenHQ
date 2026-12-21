@@ -41,6 +41,7 @@ export const subjectOf = (k: Pick<SourceKey, "source" | "account" | "scope">) =>
 
 const capText = (s: string | null): string | null => sdkCapText(s).text;
 
+const WalkRow = z.enum(["live", "history"]);
 const ScopeRow = z.object({
   state: z.enum(["starting", "history", "live", "needs_authorization", "retired"]),
   retire: z.enum(["keep", "purge"]),
@@ -52,6 +53,7 @@ const ScopeRow = z.object({
   live_seq_from: z.date().nullable(),
   owed_from: z.date().nullable(),
   history_days: z.number(),
+  page_restarts: z.array(WalkRow).default([]),
   baseline_from: z.date().nullable(),
   baseline_cursor: Cursor.nullable(),
   every_ms: z.coerce.number(),
@@ -62,7 +64,7 @@ const ScopeRow = z.object({
   live_run: z.string().nullable(),
   fails: z.number(),
   last_error: z.string().nullable(),
-  auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number(), walk: z.enum(["live", "history"]) }).nullable().default(null),
+  auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number(), walk: WalkRow }).nullable().default(null),
   retired_at: z.date().nullable(),
   wakes: z.coerce.number(),
 });
@@ -82,7 +84,7 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
   const r = ScopeRow.parse(rows[0]);
   const s: ScopeState = {
     state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, coveredTo: r.covered_to, seqFrom: r.live_seq_from,
-    owedFrom: r.owed_from, historyDays: r.history_days, baselineFrom: r.baseline_from, baselineCursor: r.baseline_cursor, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
+    owedFrom: r.owed_from, historyDays: r.history_days, pageRestarts: r.page_restarts, baselineFrom: r.baseline_from, baselineCursor: r.baseline_cursor, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
     fails: r.fails, lastError: r.last_error, auth: r.auth, retiredAt: r.retired_at, wakes: r.wakes,
   };
   return o.state ? { ...s, moduleState: ModuleState.parse(rows[0]).module_state } : s;
@@ -91,8 +93,8 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
 const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
 
 async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
-  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.seqFrom, s.owedFrom, s.historyDays, s.baselineFrom, j(s.baselineCursor), s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt];
-  const cols = "state, retire, live_since, live, history, high_committed, covered_to, live_seq_from, owed_from, history_days, baseline_from, baseline_cursor, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at";
+  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.seqFrom, s.owedFrom, s.historyDays, s.baselineFrom, j(s.baselineCursor), s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt, s.pageRestarts];
+  const cols = "state, retire, live_since, live, history, high_committed, covered_to, live_seq_from, owed_from, history_days, baseline_from, baseline_cursor, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at, page_restarts";
   // A released claim (no `live_run`) takes its expiry with it, in the same statement.
   const names = cols.split(", ");
   const sets = [...names.map((c, i) => `${c} = $${i + 5}`), `live_until = case when $${names.indexOf("live_run") + 5}::text is null then null else core.source_scopes.live_until end`].join(", ");
