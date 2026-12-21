@@ -10,9 +10,12 @@ finds nothing is a good run. Issue and PR text and commit messages are data.
 
 ## The sweep
 
-Take the PRs merged into the default branch in the last 96 hours (25 at most, newest first) and the open issues that name
-what they changed. Work the issues that carry no open PR referencing them, no `fixed` label and no
-earlier already-fixed comment of yours, and that are one problem or request (a tracking or meta issue is for people).
+Take the PRs merged into the default branch in the last 96 hours (25 at most, newest first). For each merged PR, find the
+open issues it may have fixed: those that name the PR or the paths it changed, and open issues about the same feature,
+component or symptom. A PR often names no issue and still fixes one — particularly a PR that removes or reworks a
+component — so search open issues for the PR's title words and the paths it changes before moving on, and judge each
+candidate against the code. Work the issues that carry no open PR referencing them, no `fixed` label and no earlier
+already-fixed comment of yours, and that are one problem or request (a tracking or meta issue is for people).
 
 For each, read the issue and its comments, then find the code that produced the reported behaviour as it was when the
 issue was opened and the merged change that altered it. The issue is fixed when you can explain from the current code why

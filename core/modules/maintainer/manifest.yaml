@@ -68,6 +68,7 @@ agents:
         - github_maintained_issues
         - github_issue_fixes
         - github_pr_fixes
+        - github_pr_files
         - github_label_events
         - github_decision_comment
         - github_issue_verdict

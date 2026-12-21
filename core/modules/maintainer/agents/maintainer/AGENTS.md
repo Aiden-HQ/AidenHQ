@@ -27,10 +27,10 @@ inactive_issue_days, fix_label, trusted, protected_labels), the owner's rules fr
 ## Tools
 
 - **Read:** `github_issue_read` (an issue or PR with checks, merge state and comments newer than `since`), `github_issue_list`,
-  `github_label_events`, `github_decision_comment`, `github_issue_fixes`, `github_search_issues`, `github_repo_tree`,
-  `github_repo_file`, `github_product_issue_status`, `core__fleet_status` (its `deploy`: the live release and its `product`
-  commit), `app_status`, `app_logs`, `app_view`, `web_view`, `query_prometheus`. In your computer's shell, a full read-only
-  clone of a public maintained repo (`git checkout <sha>`; `git log -S` reads the history).
+  `github_label_events`, `github_decision_comment`, `github_issue_fixes`, `github_pr_files`, `github_search_issues`,
+  `github_repo_tree`, `github_repo_file`, `github_product_issue_status`, `core__fleet_status` (its `deploy`: the live release
+  and its `product` commit), `app_status`, `app_logs`, `app_view`, `web_view`, `query_prometheus`. In your computer's shell,
+  a full read-only clone of a public maintained repo (`git checkout <sha>`; `git log -S` reads the history).
 - **Verdict:** `github_issue_verdict` gives an issue its verdict in one call; the code writes the citation line and makes the
   writes the repo's settings call for.
 - **Fix:** `maintainer_brief_fix` hands a real issue's fix to an Engineer, or answers the fix already in flight.
