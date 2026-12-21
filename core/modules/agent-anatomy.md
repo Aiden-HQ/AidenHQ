@@ -29,6 +29,10 @@ Read this before changing an agent, skill, routine or memory.
   - A schedule the owner switches on starts `status: paused`. A routine whose work needs a connection declares
     `needs: [<connection>]` (`name?` when the connection is optional): its schedules wait until that connection is ready (docs/design/featureful-start.md). On/off is the routine's live Resume/Pause, and the time is the `overrides.routines.<key>.schedules` field.
   - User-written instructions reach the run through `${settings.<key>}` in the routine's `description`.
+  - `catch_up` says what a pass does with several slots due at once (a kernel down across them): `each` (default) files one run
+    per slot, for work specific to its period (accounting); `latest` files only the newest (a digest); `none` files a slot only when
+    it is on time (a reminder). The description may use `{{date}}` (the slot's day in the schedule's zone), `{{timestamp}}`
+    (when the run was filed) and `{{slot}}` (the slot's time).
   - A service runs its own scheduler only for many dynamic slots that one fixed routine can't express: server-manager's
     per-machine windows, design's always-on passes per app.
 - **One output path per run type.** A run's words go to one place, and code routes them:

@@ -70,13 +70,13 @@ function Parallel({ page, live }: { page: AgentPage; live: ReturnType<typeof use
   const [n, setN] = useState(String(value));
   useEffect(() => setN(String(value)), [value]);
   const num = Number(n);
-  const bad = !Number.isInteger(num) || num < 1 || num > 10;
+  const bad = !Number.isInteger(num) || num < 1;
   return (
-    <Section title="Parallel jobs" hint="How many jobs it runs at once, 1 to 10. More finish sooner and spend faster.">
+    <Section title="Parallel jobs" hint="How many jobs it runs at once. More finish sooner and spend faster.">
       <div className="agp-field">
-        <Input type="number" aria-label="Parallel jobs" min={1} max={10} step={1} aria-invalid={bad} value={n} onChange={(e) => setN(e.target.value)} />
+        <Input type="number" aria-label="Parallel jobs" min={1} step={1} aria-invalid={bad} value={n} onChange={(e) => setN(e.target.value)} />
         <Button variant="primary" disabled={!row || live.busy || bad || num === value} onClick={() => row && void live.save([{ subject: row.subject, value: num, base: row.rev }])}>Save</Button>
-        {bad && <span className="live-note live-bad" role="alert">Use a whole number from 1 to 10.</span>}
+        {bad && <span className="live-note live-bad" role="alert">Use a whole number, 1 or more.</span>}
       </div>
     </Section>
   );

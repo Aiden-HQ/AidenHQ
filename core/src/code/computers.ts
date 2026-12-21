@@ -46,7 +46,7 @@ export type SandboxOpts = {
   classify?: GatewayDeps["classify"];
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory and usable vCPUs within 4..64.
+  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory and usable vCPUs within 1..64.
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
   backstopMs?: number;

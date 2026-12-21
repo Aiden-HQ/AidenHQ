@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.12.0
 name: "kit"
 title: Review Chaser
 description: Chases pull requests waiting on review.
@@ -24,6 +24,7 @@ routines:
   kit-sweep:
     title: Chase waiting PR reviews
     agent: kit
+    catch_up: latest
     description: |
       Today is {{date}}. Follow "Each run" in your instructions for pull requests waiting on review.
     concurrency: skip_if_active
