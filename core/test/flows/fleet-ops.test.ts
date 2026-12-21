@@ -1228,13 +1228,14 @@ async function silentWorld() {
        values ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)`,
       [x.ws, name, `acme/${o.scope ?? "org"}`, new Date(finished.getTime() - 60_000), finished, o.status ?? null, o.error ?? null, o.done === undefined ? true : o.done, o.next ?? null],
     );
-  const beat = (o: { readAt?: Date; age?: number; boot?: number; suspendedAt?: Date } = {}) => {
+  const beat = (o: { readAt?: Date; age?: number; boot?: number; suspendedAt?: Date; suspendedMs?: number } = {}) => {
     const readAt = o.readAt ?? view;
     const boot = o.boot ?? 7200;
+    const suspend = o.suspendedAt ? [{ at: o.suspendedAt.toISOString(), kind: "suspend", ...(o.suspendedMs === undefined ? {} : { ms: o.suspendedMs }) }] : [];
     return q(
       `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, $5)
        on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
-      [x.ws, new Date(readAt.getTime() - (o.age ?? 30) * 1000), new Date(readAt.getTime() - boot * 1000), boot * 1000, JSON.stringify(o.suspendedAt ? [{ at: o.suspendedAt.toISOString(), kind: "suspend" }] : [])],
+      [x.ws, new Date(readAt.getTime() - (o.age ?? 30) * 1000), new Date(readAt.getTime() - boot * 1000), boot * 1000, JSON.stringify(suspend)],
     );
   };
   const silent = async (readAt = view) => (await x.tx((t) => fleetStatus(t.tx, t.ws, readAt))).all_sources_silent.items;
@@ -1251,6 +1252,12 @@ test("an all-sources gap is named when the kernel ticked straight through it; a 
   expect(stalled[0]?.gap_ms).toBe(30 * 60_000);
   await g.beat({ suspendedAt: g.at(300) });
   expect(await g.silent()).toEqual([expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") })]);
+  // A suspend mark older than ten minutes does not excuse an open gap, even when its sleep span reaches it.
+  await g.beat({ suspendedAt: g.at(900), suspendedMs: 20 * 60_000 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: null })]);
+  // A suspend mark after the read time (a clock set back) is not evidence either.
+  await g.beat({ suspendedAt: g.at(-300), suspendedMs: 20 * 60_000 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: null })]);
   await g.beat({ boot: 300 });
   expect(await g.silent()).toEqual([expect.objectContaining({ expected: true, reason: "the kernel started inside the gap" })]);
   // A heartbeat gone stale on a kernel that kept running, with no suspend or boot mark to explain it: a real stall.
@@ -1258,6 +1265,23 @@ test("an all-sources gap is named when the kernel ticked straight through it; a 
   expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: expect.stringContaining("scheduler is not ticking") })]);
   await g.beat({ age: 900, suspendedAt: g.at(300) });
   expect(await g.silent()).toEqual([expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") })]);
+}, 60_000);
+
+test("a suspend mark at the wake beat explains a closed gap that ended just before it, while a non-overlapping span does not", async () => {
+  const g = await silentWorld();
+  await g.source("github", { since: g.at(3600), live: g.at(3600), next: g.at(600) });
+  await g.pass("github", g.at(1200));
+  await g.pass("github", g.at(120));
+  // The first post-wake pass closed the gap at at(120); the wake beat's suspend mark lands later at at(60),
+  // recording the 20-minute sleep that began before the gap.
+  await g.beat({ suspendedAt: g.at(60), suspendedMs: 20 * 60_000 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1200), until: g.at(120), expected: true, reason: expect.stringContaining("suspended") })]);
+  // The same wake mark with a span that starts after the gap closed explains nothing.
+  await g.beat({ suspendedAt: g.at(60), suspendedMs: 30_000 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1200), until: g.at(120), expected: false, reason: null })]);
+  // A sleep that ended before the gap started explains nothing either.
+  await g.beat({ suspendedAt: g.at(1500), suspendedMs: 60_000 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1200), until: g.at(120), expected: false, reason: null })]);
 }, 60_000);
 
 test("a recent finished pass is no all-sources gap; a gap that closes still lists once, and a failed pass or a gap marker is no pass", async () => {
