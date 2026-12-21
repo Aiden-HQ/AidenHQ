@@ -34,11 +34,10 @@ async function settling(o: { destination?: string; status?: Executor["status"] }
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const held: AttemptRef[] = [];
   let release = () => {};
-  const gate = { hold: true };
   w.bodies.set(agent, async (a: AttemptCtx) => {
     if (a.inputs.some((i) => kindOf(i) === "write.unresolved")) {
       held.push({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
-      if (gate.hold) await new Promise<void>((r) => holding.push((release = r)));
+      await new Promise<void>((r) => holding.push((release = r)));
       return {};
     }
     await a.tool("send", { connection: "chat", tool: "send", args: { text: SENT, ...(o.destination ? { thread: o.destination.split("|")[3] ?? "" } : {}) }, ...(o.destination ? { destination: o.destination } : {}) });
@@ -46,7 +45,7 @@ async function settling(o: { destination?: string; status?: Executor["status"] }
   });
   const task = await w.task(agent, { title: "Send the numbers" });
   const write = WriteId.parse((await until("an exhausted write", async () => (await w.q("select id from core.writes where task_id = $1 and state = 'unknown' and proof_ended_at is not null", [task]))[0]))?.id);
-  return { agent, task, write, held, gate, release: () => release() };
+  return { agent, task, write, held, release: () => release() };
 }
 
 let seq = 0;
@@ -64,6 +63,8 @@ async function journal(attempt: string, c: { text: string; connection?: string; 
     [w.ws, sandbox, seq, c.connection ?? "chat", JSON.stringify(c.args ?? {}), c.text, createHash("sha256").update(c.text).digest("hex"), c.isError ?? false, c.access ?? "read", c.account === undefined ? "default" : c.account, c.at ?? null],
   );
 }
+// Every input on the task was taken by a run that has ended.
+const acked = (task: string) => until("the settling run to be acked", async () => (await w.q("select 1 from core.pending p where p.task_id = $1 and p.live_run is null and p.acked >= (select max(revision) from core.inputs i where i.task_id = $1)", [task]))[0]);
 const nowTs = () => (Date.now() / 1000).toFixed(6);
 const settle = (ref: AttemptRef, write: WriteId, outcome: "delivered" | "unverifiable", quote?: string) => w.core.writes.settleByAgent(ref, write, outcome, quote === undefined ? undefined : { quote });
 const stateOf = async (id: string) => z.object({ state: z.string(), owner_needed_at: z.date().nullable() }).parse((await w.q("select state, owner_needed_at from core.writes where id = $1", [id]))[0]);
@@ -210,10 +211,9 @@ test("the owner's word, the agent's settle and a late proof race to one outcome"
 test("a run that ends without settling, a Stop or a reassignment hands the write to the owner; a carried input or a live run keeps it", async () => {
   // The run ends without settling: the input was acked, so the owner is asked on the next pass.
   const s = await settling();
-  s.gate.hold = false;
-  s.release();
   await until("the settling run", async () => s.held[0]);
-  await w.settled(s.task);
+  s.release();
+  await acked(s.task);
   await w.core.writes.proveUnknowns();
   expect((await stateOf(s.write)).owner_needed_at).not.toBeNull();
   expect(await w.q("select 1 from events.log where kind = 'write.unresolved' and source_id = $1", [`write.unresolved:${s.write}:owner`])).toHaveLength(1);
@@ -242,21 +242,27 @@ test("a run that ends without settling, a Stop or a reassignment hands the write
   expect((await stateOf(stopped.write)).owner_needed_at).not.toBeNull();
   await w.close();
 
-  // Reassigned between the input and the settle: the old agent's settle is refused, and the new one holds no input, so the owner is asked.
+  // Reassigned between the input and the settle: the old agent's settle is refused; the input is carried (re-keyed) to the new
+  // assignee, so a pass before its run leaves the owner out, and the new assignee's settle succeeds.
   const moved = await settling();
   const old = await until("the settling run", async () => moved.held[0]);
   const next = await w.agent("helper");
-  w.bodies.set(next, async () => ({}));
+  const nextHeld: AttemptRef[] = [];
+  w.bodies.set(next, async (a: AttemptCtx) => {
+    nextHeld.push({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
+    await new Promise<void>((r) => holding.push(r));
+    return {};
+  });
   await w.tx((x) => assign(x, moved.task, { to: { agent: next }, by: { kind: "user", user: w.ownerId }, authority: "owner" }));
   moved.release();
   await journal(old.attempt, { text: JSON.stringify({ messages: [{ ts: nowTs(), text: SENT }] }) });
   expect(await settle(old, moved.write, "delivered", SENT)).toMatchObject({ kind: "refused", code: "stale_authority" });
-  await w.settled(moved.task);
-  const carried = await w.q("select 1 from core.inputs where agent_id = $1 and body->>'kind' = 'write.unresolved' and body->>'write' = $2", [next, moved.write]);
+  expect(await w.q("select key from core.inputs where agent_id = $1 and body->>'kind' = 'write.unresolved' and body->>'write' = $2", [next, moved.write])).toEqual([{ key: expect.stringMatching(/^carried:/) }]);
   await w.core.writes.proveUnknowns();
-  // An input carried to the new assignee (its key re-keyed) still owes the write until that agent's run acks it.
-  if (carried.length) expect((await stateOf(moved.write)).state).toBe("unknown");
-  else expect((await stateOf(moved.write)).owner_needed_at).not.toBeNull();
+  expect((await stateOf(moved.write)).owner_needed_at).toBeNull();
+  const nref = await until("the new assignee's run", async () => nextHeld[0]);
+  await journal(nref.attempt, { text: JSON.stringify({ messages: [{ ts: nowTs(), text: SENT }] }) });
+  expect(await settle(nref, moved.write, "delivered", SENT)).toEqual({ outcome: "delivered" });
 });
 
 test("a disabled assignee, a wedged input and a closed task hand the write to the owner", async () => {
@@ -291,9 +297,8 @@ test("a settlement run that ended leaves the owner asked even while unrelated wo
   const s = await settling();
   await until("the settling run", async () => s.held[0]);
   // The settling run ends without settling, and a new comment's run (not holding the input) is live.
-  s.gate.hold = true;
   s.release();
-  await until("the settling run to be acked", async () => (await w.q("select 1 from core.pending p where p.task_id = $1 and p.live_run is null and p.acked >= (select max(revision) from core.inputs i where i.task_id = $1)", [s.task]))[0]);
+  await acked(s.task);
   const item = randomUUID();
   await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) select workspace_id, $2, agent_id, task_id, acked, acked + 1, $2, 'open' from core.pending where task_id = $1", [s.task, item]);
   await w.q("update core.pending set live_run = 'run-other', item = $2, revision = acked + 1 where task_id = $1", [s.task, item]);
