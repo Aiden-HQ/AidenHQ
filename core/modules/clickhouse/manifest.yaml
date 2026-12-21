@@ -42,7 +42,7 @@ signins:
     label: ClickHouse
     connection: clickhouse
     route: {}
-    missing: The code agent can't query it until it is.
-    stopped: The code agent can't query it.
+    missing: Agents granted it can't query it until it is.
+    stopped: Agents granted it can't query it.
 worker:
   entry: src/worker.ts

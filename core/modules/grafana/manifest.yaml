@@ -7,7 +7,7 @@ version: 1.0.0
 core: ^3.0.0
 name: grafana
 title: Grafana
-description: "Lets the code agent look at your Grafana Cloud dashboards and data."
+description: "Lets the agents granted it look at your Grafana Cloud dashboards and data."
 requires:
   - board
 connections:
@@ -103,8 +103,8 @@ signins:
     label: Grafana
     connection: grafana
     route: {}
-    missing: The code agent can't read logs and metrics until it is.
-    stopped: The code agent can't read logs and metrics.
+    missing: Agents granted it can't read logs and metrics until it is.
+    stopped: Agents granted it can't read logs and metrics.
 settings:
   # Your Grafana Cloud stack, as in the browser once you open it (e.g. https://acme.grafana.net).
   grafana_url:
