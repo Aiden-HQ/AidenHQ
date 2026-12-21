@@ -1207,19 +1207,19 @@ function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: Worksp
     const got = await host.localDigest(name, sha, remote(repo));
     if ("refused" in got) return got.refused;
     // A revision the loader would refuse must not become the live pin: the module keeps its running revision.
-    const bad = await host.localRefusal(got.dir);
-    if (bad) return bad;
-    // An explicit disable stays: the pin only moves the source. A module never installed is made, on.
-    const had = (await store.pool.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, name])).rows[0];
-    if (!had) await store.pool.query("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'local', $3, 'refused', 'pinned: loading') on conflict do nothing", [ws, name, got.digest]);
-    const subject = { kind: "module" as const, module: name };
-    const [cur] = await settings.read(ws, [subject]);
-    // The caller's check holds after the revision was read: a pin moved meanwhile keeps its commit, and says so (a pin landing
-    // after this read moves the revision, and the save below then conflicts).
-    if (current && !(await current())) return "the module was pinned at another commit meanwhile";
-    const on = had ? had.enabled === true : true;
-    const saved = await settings.save(ws, { changes: [{ subject, value: { on, source: { repo, path: `modules/${name}`, sha, digest: got.digest } }, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "import" });
-    return "why" in saved ? saved.why : undefined;
+    return host.pinLocal(got.dir, async () => {
+      // An explicit disable stays: the pin only moves the source. A module never installed is made, on.
+      const had = (await store.pool.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, name])).rows[0];
+      if (!had) await store.pool.query("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'local', $3, 'refused', 'pinned: loading') on conflict do nothing", [ws, name, got.digest]);
+      const subject = { kind: "module" as const, module: name };
+      const [cur] = await settings.read(ws, [subject]);
+      // The caller's check holds after the revision was read: a pin moved meanwhile keeps its commit, and says so (a pin landing
+      // after this read moves the revision, and the save below then conflicts).
+      if (current && !(await current())) return "the module was pinned at another commit meanwhile";
+      const on = had ? had.enabled === true : true;
+      const saved = await settings.save(ws, { changes: [{ subject, value: { on, source: { repo, path: `modules/${name}`, sha, digest: got.digest } }, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "import" });
+      return "why" in saved ? saved.why : undefined;
+    });
   };
 }
 
