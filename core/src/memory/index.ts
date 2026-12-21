@@ -231,7 +231,7 @@ export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: s
   await lockMemory(tx, ws, agent);
   const { cond: ends, given } = await endsFor(tx, ws, endsIn(n.ends), n.fact, w.now);
   const lines = await live(tx, ws, agent, w.now);
-  const old = n.replaces === undefined ? undefined : norm(n.replaces).length >= 3 ? pick(lines, n.replaces) : refuse("bad_fact", "quote at least 3 characters of the fact to replace");
+  const old = n.replaces === undefined ? undefined : pick(lines, n.replaces, "replace");
   const replaced = old && !("kind" in old) ? old : undefined;
   const line = { day: replaced?.day ?? n.day, src: redactLine(srcIn(n.src)), fact: redactLine(n.fact), ends: "kind" in ends ? null : shown(ends, given) };
   const answer = ("kind" in ends ? ends : undefined) ?? (old && "kind" in old ? old : undefined) ?? (await check(tx, ws, agent, line, lines.filter((m) => m !== replaced), replaced));
@@ -270,11 +270,12 @@ async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, l: { fact: string;
 }
 
 /** The one live line whose fact contains `match` (normalised): the fact quoted in full wins, so a short fact inside a longer one can
- *  still be forgotten. A match that names several is refused, since a forgotten fact is never noted again. */
-function pick<T extends Line>(lines: T[], match: string): T | Refusal {
+ *  still be forgotten or corrected. A quote under 3 characters must be a whole fact; one that names several is refused. */
+function pick<T extends Line>(lines: T[], match: string, doing: "forget" | "replace"): T | Refusal {
   const m = norm(match);
+  const exact = lines.filter((r) => norm(r.fact) === m);
+  if (m.length < 3 && !exact.length) return refuse("bad_fact", `quote at least 3 characters of the fact to ${doing}, or the whole fact`);
   const matches = lines.filter((r) => norm(r.fact).includes(m));
-  const exact = matches.filter((r) => norm(r.fact) === m);
   const gone = exact.length ? exact : matches;
   if (gone.length > 1) return refuse("ambiguous", `"${m.slice(0, 60)}" matches ${gone.length} facts: quote more of the one you mean`);
   return gone[0] ?? refuse("not_found", `no fact in memory matches "${m.slice(0, 60)}"`);
@@ -290,16 +291,9 @@ export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: str
   const Forgot = z.union([z.object({ ok: z.literal(true), forgotten: z.number() }), Refused]);
   if (!c.fresh) return Forgot.parse(c.result);
   await lockMemory(tx, ws, agent);
-  const m = norm(match);
-  let result: { ok: true; forgotten: number } | Refusal = m.length >= 3 ? { ok: true, forgotten: 0 } : refuse("bad_fact", "quote at least 3 characters of the fact to forget");
-  if ("ok" in result) {
-    const one = pick(await live(tx, ws, agent, w.now), m);
-    if ("kind" in one) result = one;
-    else {
-      await dropFact(tx, ws, agent, one);
-      result = { ok: true, forgotten: 1 };
-    }
-  }
+  const one = pick(await live(tx, ws, agent, w.now), match, "forget");
+  if (!("kind" in one)) await dropFact(tx, ws, agent, one);
+  const result: { ok: true; forgotten: number } | Refusal = "kind" in one ? one : { ok: true, forgotten: 1 };
   await record(tx, ws, w, result);
   return result;
 }

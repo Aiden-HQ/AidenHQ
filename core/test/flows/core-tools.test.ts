@@ -244,6 +244,10 @@ test("`replaces` corrects one fact in place: it keeps its date, and only text th
   expect(m.facts.map((f) => [f.fact, f.date])).toEqual([["A lesson on the hold.", "2026-12-06"], ["Merges wait for the review hold.", "2026-12-06"]]);
   expect(await marks()).toBe(1);
   expect(await noted("Merges wait for the hold.", "never")).toMatchObject({ code: "forgotten" });
+  // A short fact is corrected by quoting it whole; a short quote of part of a fact is refused.
+  expect(await noted("Ok.", "never")).toEqual({ ok: true });
+  expect(await noted("Ok.", "never", { replaces: "ok", src: "#3" })).toEqual({ ok: true });
+  expect(await noted("Something new.", "never", { replaces: "Me" })).toMatchObject({ code: "bad_fact" });
 });
 
 test("memory has no storage ceiling: every note is kept and read, and the context shows the newest that fit", async () => {

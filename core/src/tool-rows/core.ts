@@ -191,7 +191,7 @@ export const CORE_DECLS = {
   memory_note: {
     access: "write", fenced: false,
     text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source `src` (a task id or an https link; several separated by commas) and `ends`, when it stops holding: `never` for a lesson or how something works; a task (`#12`) for a state that ends when that task is done or cancelled (a hold, a freeze, an incident, a pending fix: name the task that tracks it); or a UTC instant (`2026-12-10T09:00Z`) when it ends at a time. A `never` fact whose text names a task (`#12`, `T-12`) ends with that task, and one naming a closed task is refused. Once it ends the fact leaves your memory by itself. A note about how a tool or person behaves has as its source the run or tool result that showed it. It is in your context from your next run. Memory holds facts; a standing rule goes in your handbook. To correct a fact (its text, source or end), pass `replaces` quoting it; it keeps its date.",
-    schema: z.object({ fact: z.string().min(1), src: z.string().min(1).optional(), source: z.string().min(1).optional(), ends: z.string().min(1), replaces: z.string().min(3).optional() }),
+    schema: z.object({ fact: z.string().min(1), src: z.string().min(1).optional(), source: z.string().min(1).optional(), ends: z.string().min(1), replaces: z.string().min(1).optional() }),
   },
   memory_forget: {
     access: "write", fenced: false,
