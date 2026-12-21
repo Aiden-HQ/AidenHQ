@@ -186,6 +186,8 @@ export function linear(now: () => Date = callNow): SourceImpl {
       const call = caller(ctx);
       const stamp = now().toISOString();
       const set: Record<string, Json> = {};
+      const del: string[] = [];
+      const commentSince = typeof state.comment_since === "string" ? state.comment_since : undefined;
       const kept = Me.safeParse(state.me);
       let me: Person | undefined = kept.success ? kept.data : undefined;
       if (!me) {
@@ -234,8 +236,11 @@ export function linear(now: () => Date = callNow): SourceImpl {
         if (i.assignee_id === owner.id || i.creator_id === owner.id) mine.push(i);
       }
       const commentItems: Item[] = [];
-      try {
-        for (const i of mine) {
+      // Comments skipped while the tool is unavailable stay owed at the earliest window start, so a later pass reads them back
+      // even after their issues age out of the ordinary listing.
+      const commentFloor = commentSince !== undefined && Date.parse(commentSince) < Date.parse(from.since) ? commentSince : from.since;
+      const collectComments = async (issues: Issue[]) => {
+        for (const i of issues) {
           for (const c of await all(async (cursor) => page("list_comments", await call("list_comments", { issueId: i.issue_id, ...cursorArg(cursor) }), "comments", (x, n) => comment("list_comments", x, n)))) {
             const byOwner = c.author_id ? c.author_id === owner.id : c.author === owner.name;
             commentItems.push({
@@ -243,16 +248,39 @@ export function linear(now: () => Date = callNow): SourceImpl {
               table: "comment",
               row: { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url },
               // News is a comment made inside this read's window and after the connect: an issue newly relevant to the owner brings its older discussion to the warehouse alone.
-              ...(!byOwner && Date.parse(c.created_at) >= Math.max(Date.parse(from.since), baselineAt ?? 0) ? { events: [commentEvent(i, c, owner)] } : {}),
+              ...(!byOwner && Date.parse(c.created_at) >= Math.max(Date.parse(commentFloor), baselineAt ?? 0) ? { events: [commentEvent(i, c, owner)] } : {}),
             });
           }
         }
+      };
+      const oweComments = () => {
+        if (commentSince === undefined || Date.parse(from.since) < Date.parse(commentSince)) set.comment_since = from.since;
+      };
+      let commentsRead = true;
+      try {
+        await collectComments(mine);
       } catch (err) {
-        // A connection that cannot read comments still ingests its issues.
+        // A connection that cannot read comments still ingests its issues; the unread interval is checkpointed for the next pass.
         if (!unavailable(err)) throw err;
+        commentsRead = false;
+        oweComments();
+      }
+      if (commentsRead && commentSince !== undefined) {
+        try {
+          // The owed interval starts a little before the checkpoint so an issue updated just before it is still listed.
+          const catchUpFrom = new Date(Math.max(0, Date.parse(commentSince) - OVERLAP_MS)).toISOString();
+          const seen = new Set(mine.map((i) => i.issue_id));
+          const owed = (await all((cursor) => issueRows(call, { updatedAt: catchUpFrom, orderBy: "updatedAt" }, limit, cursor))).filter((i) => until === undefined || Date.parse(i.source_updated_at) < until);
+          await collectComments(owed.filter((i) => !seen.has(i.issue_id) && (i.assignee_id === owner.id || i.creator_id === owner.id)));
+          del.push("comment_since");
+        } catch (err) {
+          // Access dropped again before the owed comments were read: the checkpoint stays for the next pass.
+          if (!unavailable(err)) throw err;
+          oweComments();
+        }
       }
       items.push(...commentItems);
-      const state_ = Object.keys(set).length ? { state: { set } } : {};
+      const state_ = Object.keys(set).length || del.length ? { state: { ...(Object.keys(set).length ? { set } : {}), ...(del.length ? { del } : {}) } } : {};
       if (next) return { items, done: false, next: { kind: "time", high: new Date(Date.parse(from.since) + (live ? OVERLAP_MS : 0)).toISOString(), page: next }, ...state_ };
       // The cursor is where this pass started, never the newest item it saw: the next pass re-reads the overlap behind it, so an update the vendor's list showed late is still read.
       return live ? { items, done: true, next: { kind: "time", high: stamp }, ...state_ } : { items, done: true, ...state_ };

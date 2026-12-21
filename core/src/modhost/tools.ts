@@ -144,6 +144,13 @@ const READS = "only reads";
 // not the vendor's removal of the tool. The list says what the sign-in sees, not why, so the connection's problem text words
 // the fix as a try (reconnect with write access) and names the other cause.
 const HIDDEN = "is not offered to this sign-in";
+/** A declared read tool's family: its primary name and alternates, or itself alone. */
+function familyOf(c: Connection, tool: string): { primary: string; names: string[] } {
+  const alternates = c.tools.alternates ?? {};
+  if (Object.hasOwn(alternates, tool)) return { primary: tool, names: [tool, ...(alternates[tool] ?? [])] };
+  for (const [primary, names] of Object.entries(alternates)) if (names.includes(tool)) return { primary, names: [primary, ...names] };
+  return { primary: tool, names: [tool] };
+}
 function drift(c: Connection, t: { tool: string; access: string; signs: string | null }, up: Listed | undefined, before: Listed | undefined, held: string | null, hidden: boolean): string | undefined {
   const sticky = t.access === "read" && c.read_hint === "trust" && (before?.annotations?.readOnlyHint === true || Boolean(held?.includes(READS)));
   if (!up && hidden && t.access !== "read") return `tool ${t.tool} ${HIDDEN}`;
@@ -601,7 +608,7 @@ export function createToolHost(d: Deps): ToolHost {
     if (!got.rows[0]) return;
     const was = StatusRow.parse(got.rows[0]);
     if (was.status === "disabled") return;
-    const all = rows.map((r) => String(r.drift));
+    const all = [...new Set(rows.map((r) => String(r.drift)))];
     const hidden = all.filter((x) => x.includes(HIDDEN)).map((x) => x.replace(/^tool (\S+) .*$/, "$1"));
     const rest = all.filter((x) => !x.includes(HIDDEN));
     const parts = [
@@ -652,10 +659,25 @@ export function createToolHost(d: Deps): ToolHost {
         const hidden = vendor && writes.length > 0 && writes.every((t) => !has(t.tool)) && declared.some((t) => t.access === "read" && has(t.tool));
         if (vendor && listedNow) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
         const rows: { tool: string; drift: string | null; description: string; schema: string; account: string | null }[] = [];
-        for (const t of toolsOf(c)) {
+        const familyDrift = new Map<string, string | undefined>();
+        for (const t of declared) {
           const up = listed.find((l) => l.name === t.tool);
           // A code connection declares its own tools, so only a vendor's list can drift under the manifest.
-          const why = vendor ? drift(c, t, up, before.find((l) => l.name === t.tool), held.get(t.tool) ?? null, hidden) : undefined;
+          let why: string | undefined;
+          if (vendor) {
+            const family = familyOf(c, t.tool);
+            const present = family.names.some((n) => listed.some((l) => l.name === n));
+            if (!up && family.names.length > 1 && present) why = undefined;
+            else if (!up && family.names.length > 1) {
+              // The vendor lists none of a family's names: every member carries the primary's one "gone upstream" reason,
+              // so none is offered and the connection warning names the capability once.
+              const primary = declared.find((x) => x.tool === family.primary) ?? t;
+              if (!familyDrift.has(family.primary)) {
+                familyDrift.set(family.primary, drift(c, primary, listed.find((l) => l.name === primary.tool), before.find((l) => l.name === primary.tool), held.get(primary.tool) ?? null, hidden));
+              }
+              why = familyDrift.get(family.primary);
+            } else why = drift(c, t, up, before.find((l) => l.name === t.tool), held.get(t.tool) ?? null, hidden);
+          }
           const lead = c.lead?.[t.tool];
           let schema = isMap(up?.inputSchema) ? normaliseToolSchema(up.inputSchema) : undefined;
           // The kernel's own account selector, for a connection holding several accounts, unless the vendor takes an

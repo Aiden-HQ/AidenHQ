@@ -115,16 +115,39 @@ test("a reference tool unavailable under both names skips its table and the issu
 
 test("comments unavailable under both names skip comments and still ingest issues", () =>
   withWorld(suite, async (w, v) => {
+    const checkpoint = async () => (await w.w.q("select module_state from core.source_scopes where scope = 'issues'"))[0]?.module_state;
     await suite.play(w, v);
     expect(await w.rows("comment")).toEqual([]);
     expect((await w.rows("issue")).length).toBe(4);
     expect((await w.events()).map((e) => `linear:${String(e.source_id)}`).sort()).toEqual(["linear:assigned:eng-2:2026-12-06T12:31:00.000Z"]);
+    expect((await checkpoint())?.comment_since).toEqual(expect.any(String));
   }, {
     wrap: (vendor) => (tool, args) => {
       if (tool === "list_comments" || tool === "ListComments") throw new Error("unknown tool");
       return vendor(tool, args);
     },
   }), 120_000);
+
+test("a comment outage is checkpointed and the next pass with access reads the missed comments and events back", () => {
+  let down = true;
+  return withWorld(suite, async (w, v) => {
+    const checkpoint = async () => (await w.w.q("select module_state from core.source_scopes where scope = 'issues'"))[0]?.module_state;
+    await suite.play(w, v);
+    expect(await w.rows("comment")).toEqual([]);
+    expect((await w.rows("issue")).length).toBe(4);
+    expect((await checkpoint())?.comment_since).toEqual(expect.any(String));
+    down = false;
+    await w.advance(6 * MIN);
+    expect((await w.rows("comment")).length).toBe(2);
+    expect((await w.events()).map((e) => String(e.source_id))).toContain("comment:c1");
+    expect((await checkpoint())?.comment_since).toBeUndefined();
+  }, {
+    wrap: (vendor) => (tool, args) => {
+      if (down && (tool === "list_comments" || tool === "ListComments")) throw new Error("unknown tool");
+      return vendor(tool, args);
+    },
+  });
+}, 120_000);
 
 test("both issue-list names unavailable fails the issues pass", async () => {
   const vendor = linearVendor();

@@ -26,7 +26,7 @@ const tool = (name: string, properties: Record<string, unknown> = { query: text 
 const ONE = "Bearer token-one";
 const TWO = "Bearer token-two";
 
-async function setup(lists: { one: FakeTool[]; two: FakeTool[] }) {
+async function setup(lists: { one: FakeTool[]; two: FakeTool[] }, manifestTools = "{ read: [search, lookup], write: [post] }") {
   vendor = await fakeMcp({ tools: [] });
   const v = vendor;
   v.state.toolsFor = (auth) => (auth === TWO ? lists.two : lists.one);
@@ -44,10 +44,10 @@ connections:
   chat:
     transport: { kind: mcp, url: "${v.url}", auth: { kind: oauth, register: dynamic, scopes: { always: [] } } }
     accounts: many
-    tools: { read: [search, lookup], write: [post] }
-    sends:
+    tools: ${manifestTools}
+${manifestTools.includes("post") ? `    sends:
       post: { none: "a test write" }
-`,
+` : ""}`,
   );
   h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }), credentials: { "chat/default": { authorization: ONE }, "chat/one": { authorization: ONE }, "chat/two": { authorization: TWO } } });
   const w = h;
@@ -108,6 +108,40 @@ test("a vendor's own account argument: the default's tool keeps its schema unmar
   expect(r.lookup?.drift).toEqual(expect.stringContaining("gone upstream"));
   expect(r.lookup?.account).toBeNull();
   expect(r.post?.account).toBe("two");
+}, 60_000);
+
+test("an alternate tool name is not drift while the vendor lists a name of its family, and none is offered when the family is gone", async () => {
+  const { w, v, rows, read } = await setup(
+    { one: [tool("list_issues")], two: [tool("list_issues")] },
+    "{ read: [list_issues], alternates: { list_issues: [ListIssues] } }",
+  );
+  const lines = async () => (await w.q("select lines from core.connections where workspace_id = $1 and name = 'chat'", [w.ws]))[0]?.lines ?? null;
+  const pascalOnly = [tool("ListIssues")];
+  // Snake_case session: both names are in the catalog, one works, and neither is reported as gone upstream.
+  expect(Object.keys(await rows()).sort()).toEqual(["ListIssues", "list_issues"]);
+  expect((await rows()).ListIssues?.drift).toBeNull();
+  expect((await rows()).list_issues?.drift).toBeNull();
+  expect(await lines()).toBeNull();
+  expect((await read("list_issues")).kind).toBe("ok");
+  // PascalCase session: the same, either way round.
+  v.state.toolsFor = () => pascalOnly;
+  await w.host.refresh();
+  expect((await rows()).list_issues?.drift).toBeNull();
+  expect((await rows()).ListIssues?.drift).toBeNull();
+  expect(await lines()).toBeNull();
+  expect((await read("ListIssues")).kind).toBe("ok");
+  // Neither name listed: the family is gone upstream, reported once under its primary, and both names are held off.
+  v.state.toolsFor = () => [tool("unrelated")];
+  await w.host.refresh();
+  expect((await rows()).list_issues?.drift).toBe("tool list_issues is gone upstream");
+  expect((await rows()).ListIssues?.drift).toBe("tool list_issues is gone upstream");
+  expect(await lines()).toEqual([expect.objectContaining({ key: expect.stringMatching(/^drift-/), state: "warn", value: expect.stringContaining("tool list_issues is gone upstream") })]);
+  expect((await read("ListIssues")).kind).toBe("refused");
+  // The vendor restoring either name clears the drift.
+  v.state.toolsFor = () => pascalOnly;
+  await w.host.refresh();
+  expect((await rows()).ListIssues?.drift).toBeNull();
+  expect(await lines()).toBeNull();
 }, 60_000);
 
 test("the binding survives a start that reads only the stored list, and a failed live list", async () => {

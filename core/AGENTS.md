@@ -41,6 +41,9 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name until
   it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`
   (ADR 0026).
+  Module API 3.14 adds `tools.alternates` (`<primary>: [<alternate>, ...]`): read tools a vendor offers under different
+  names in some sessions (Linear's snake_case and PascalCase sets) form one capability, and drift is reported only when the
+  vendor lists none of its names.
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented
