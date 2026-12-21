@@ -105,7 +105,7 @@ RUN npm i -g @openai/codex@0.174.0 && npm cache clean --force \
 # The OpenRouter default alias's metadata, so Codex does not fall back for it; the same binary parses it at build time.
 COPY core/image/codex-model-catalog.json /opt/aidenhq/codex-model-catalog.json
 RUN codex debug models -c 'model_catalog_json="/opt/aidenhq/codex-model-catalog.json"' >/tmp/catalog.json \
- && jq -e --arg slug '~deepseek/deepseek-flash-latest' '.models[] | select(.slug == $slug)' /tmp/catalog.json >/dev/null
+ && jq -e --arg slug '~z-ai/glm-flash-latest' '.models[] | select(.slug == $slug)' /tmp/catalog.json >/dev/null
 # Claude Code 2.1.337 (published 2026-12-04, dependencies as of 2026-12-05): the Claude harness and the claude box, where it runs
 # signed in with the owner's plan. The claude box needs no entry of its own: the launcher runs `claude` from this image.
 ENV DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
