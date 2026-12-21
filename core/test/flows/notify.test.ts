@@ -548,14 +548,7 @@ test("an owner task that first blocks agent work pages once, and the digest says
   const pages = async () => (await x.events("notice.owner")).filter((e) => String(e.body.text).startsWith("Waiting on you"));
   expect(await pages()).toHaveLength(0);
   // The agent's task blocks on it: that is when the wait starts, and the owner is paged once, however often it is blocked again.
-  // `block` skips a task another transaction is changing and asks the caller to try again, so wait for that state to clear.
-  const blockParent = () =>
-    until("the agent's task takes the blocker", async () => {
-      const r = await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
-      if ("ok" in r) return true;
-      if (r.code === "not_found" || r.code === "not_open") return undefined;
-      throw new Error(r.why);
-    });
+  const blockParent = async () => expect(await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }))).toEqual({ ok: true });
   await blockParent();
   // The page is a delivered event, not part of the block's transaction: wait for it.
   await until("the owner is paged", async () => (await pages()).length === 1 || undefined);

@@ -39,17 +39,17 @@ export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor:
   const want = [...new Set(blockers)];
   if (!want.length || want.length > MAX_BLOCKERS) return refuse("bad_blockers", `block on 1 to ${MAX_BLOCKERS} tasks`);
   if (want.includes(task)) return refuse("self_block", "a task cannot wait on itself");
+  // The task and each blocker are share-locked, in id order, so a close waits for this edge (and releases it). Rows come
+  // before the graph lock, the order merge takes them, so a block holding the graph lock never waits on a row.
+  const { rows } = await w.tx.query("select id, number, status from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for share", [w.ws, [task, ...want]]);
   // One graph change at a time per workspace: two blocks on disjoint tasks could otherwise each pass the cycle check.
   await lockBlockers(w.tx, w.ws);
-  // Each blocker is share-locked so a close waits for this edge (and releases it); one being changed right now is skipped,
-  // never waited on, so a block holding the graph lock never waits on a row and two blocks can't deadlock.
-  const { rows } = await w.tx.query("select id, number, status from core.tasks where workspace_id = $1 and id = any($2::uuid[]) for share skip locked", [w.ws, [task, ...want]]);
   const found = rows.map((r) => z.object({ id: TaskId, number: z.coerce.number(), status: z.string() }).parse(r));
   const self = found.find((r) => r.id === task);
   if (!self || self.status === "done" || self.status === "cancelled") return refuse("not_open", "only an open task waits on others");
   for (const id of want) {
     const b = found.find((r) => r.id === id);
-    if (!b) return refuse("not_found", "no such task, or it is changing right now: try again");
+    if (!b) return refuse("not_found", "no such task");
     if (b.status === "done" || b.status === "cancelled") return refuse("closed_blocker", `task #${b.number} is already ${b.status}`);
   }
   // A blocker that already waits on this task, directly or through others, would never close: refused.
