@@ -647,7 +647,7 @@ async function claudeCode({ model, effort, root, base, head, minutes, scratch }:
   const review = answer === undefined ? undefined : skillFindings(answer, relTo(rootsOf(cwd)));
   if (review) return review;
   // An answer in no shape we read is an incomplete review, never a failed run: the gate fails open on a reviewer's own output.
-  if (answer) return { findings: [], incomplete: `Claude Code's /code-review answer was not in its output format (it said: ${answer.slice(0, 200)})` };
+  if (answer) return { findings: [], incomplete: `Claude Code's /code-review answer was not in its output format (it said: ${[...answer].slice(0, 200).join("")})` };
   return failed("Claude Code's /code-review gave no answer");
 }
 
