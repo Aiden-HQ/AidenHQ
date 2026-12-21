@@ -4,10 +4,12 @@ import { z } from "zod";
 import { disposition } from "../../src/models/index.ts";
 import { AgentId, AttemptId, TaskId, type Actor } from "../../src/kinds/index.ts";
 import { NEVER_RUNS } from "../../src/schedule/index.ts";
-import { assign, block, close, comment, reopen, createTask, enqueue, resumeWait, stop, unblock, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
+import { assign, block, close, comment, reopen, createTask, enqueue, merge, resumeWait, stop, unblock, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
+import { recordPolicy } from "../../src/policy/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
+import { answer, loopWorld } from "../loop-world.ts";
 
 // The work lifecycle's invariants, each pinned by a flow: a stale wake starts nothing, failed input stays owed and is
 // told once, a close delivers once per real close, a batch wakes once, a Stop stays stopped, module news merges only while unclaimed,
@@ -202,9 +204,10 @@ test("unblock makes held input due now and leaves a later-due input for its slot
   );
   release.resolve();
   await w.settled(task, 1);
+  // Held input never strands the input due after it: the row waits for the slot, not for another wake.
   const held = await w.pending(a, task);
   expect(String(held?.acked)).toBe("1");
-  expect(new Date(String(held?.due_at)).getTime()).toBe(NEVER_RUNS.getTime());
+  expect(new Date(String(held?.due_at)).getTime()).toBe(slot.getTime());
 
   expect(await w.tx((x) => unblock(x, task))).toBe(1);
   await w.settled(task, 2);
@@ -285,7 +288,7 @@ test("a spawn its task closed before the claim leaves no attempt and no attempt 
   expect((await w.events("wake.dropped")).map((e) => e.body.why)).toEqual(["task_gone"]);
 });
 
-test("a close or a reassignment takes the task's timed wakes with it; a chat's stay", async () => {
+test("a close takes the task's timed wakes with it; a reassignment moves them to the new agent", async () => {
   w = await shared();
   const a = await w.agent("a");
   const b = await w.agent("b");
@@ -298,7 +301,7 @@ test("a close or a reassignment takes the task's timed wakes with it; a chat's s
   for (const [task, key] of [[t1, "w1"], [t2, "w2"]] as const) await w.q("insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, chat, kind) values ($1, $2, $3, $4, $5, $6, 'owner', 'check', false, 'reminder')", [w.ws, key, a, task, later, JSON.stringify(w.owner)]);
   await w.tx((x) => close(x, t1, "done", w.owner));
   await w.tx((x) => assign(x, t2, { to: { agent: b }, by: w.owner, authority: "owner" }));
-  expect(await w.q("select key from core.wakes")).toEqual([]);
+  expect(await w.q("select key, agent_id::text as agent from core.wakes")).toEqual([{ key: "w2", agent: b }]);
 });
 
 test("a child the Board closes wakes its requester once, with nothing it said; a reopen and a second close wake it again", async () => {
@@ -652,4 +655,241 @@ test("an unanswered sandbox wait expires, and the expiry is the item's result: a
   expect((await w.q("select waiting from core.attempts where task_id = $1", [task]))[0].waiting).toBeNull();
   // A retry or successor sees what its predecessor acted on.
   expect(await w.tx((x) => resumeWait(x, `${origKey}:sandbox:sbx_z`, { exit: "done" }))).toBe("already");
+});
+
+// Reassignment, blockers, merge and the fair slot (architecture review L1): a move keeps every obligation, a dependent hears how
+// each prerequisite ended, a merge never releases work still going on elsewhere, and a busy task never keeps the last slot.
+describe("hand-over, blocker outcomes, merge and the fair slot", () => {
+  const unblocks = async (agent: AgentId, task: TaskId) => (await inputsOf(agent, task)).filter((i) => i.body.kind === "unblocked").map((i) => i.body);
+
+  test("a reassignment after a write landed never sends it again: the new agent runs the same item", async () => {
+    const sent: unknown[] = [];
+    const own = await world({ executor: { execute: async (c) => (sent.push(c.args), { outcome: "delivered", result: { id: "m1" } }), status: async () => "unsupported" } });
+    try {
+      const [a, b] = [await own.agent("sender-a"), await own.agent("sender-b")];
+      await own.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [own.ws]);
+      for (const g of [a, b]) await own.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [own.ws, g]);
+      const landed = latch();
+      const release = latch();
+      const send = (ctx: AttemptCtx) => ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hello" } });
+      own.bodies.set(a, async (ctx) => {
+        await send(ctx);
+        landed.resolve();
+        await release.promise;
+        return {};
+      });
+      own.bodies.set(b, async (ctx) => (await send(ctx), {}));
+      const task = await own.task(a);
+      await landed.promise;
+      expect(await own.tx((x) => assign(x, task, { to: { agent: b }, by: own.owner, authority: "owner" }))).not.toHaveProperty("code");
+      release.resolve();
+      await own.settled(task, 2);
+      expect(sent).toHaveLength(1);
+      const items = await own.q("select agent_id::text as agent, work_item from core.attempts where task_id = $1 order by started_at", [task]);
+      expect(items.map((r) => r.agent)).toEqual([a, b]);
+      expect(items[1]?.work_item).toBe(items[0]?.work_item);
+    } finally {
+      await own.close();
+    }
+  });
+
+  test("a hand-over between agents renders the moved item's context again, for the new agent's handbook and tools", async () => {
+    const l = await loopWorld();
+    try {
+      const [a, b] = [await l.agent("hand-a"), await l.agent("hand-b")];
+      await l.q("update core.agents set handbook = 'Handbook of A.' where id = $1", [a]);
+      await l.q("update core.agents set handbook = 'Handbook of B.' where id = $1", [b]);
+      await l.tool(a, "chat", "only_a");
+      await l.tool(b, "chat", "only_b");
+      const gate = latch();
+      l.replyAs(a, { events: answer("A's answer."), headersGate: gate.promise });
+      l.replyAs(b, { events: answer("B's answer.") });
+      const task = await l.task(a);
+      const item = await until("A's run renders its context", async () => z.string().optional().parse((await l.q("select c.work_item from core.contexts c join core.work_items wi on wi.id = c.work_item where wi.task_id = $1", [task]))[0]?.work_item));
+      await l.tx((x) => assign(x, task, { to: { agent: b }, by: l.owner, authority: "owner" }));
+      gate.resolve();
+      await l.settled(task, 2);
+      expect((await l.q("select work_item from core.attempts where task_id = $1 and agent_id = $2", [task, b]))[0]?.work_item).toBe(item);
+      expect((await l.specs(b)).at(-1)?.handbook).toContain("Handbook of B.");
+      const served = l.served(b).at(-1) ?? [];
+      expect(served.some((n) => n.includes("only_b"))).toBe(true);
+      expect(served.some((n) => n.includes("only_a"))).toBe(false);
+    } finally {
+      await l.close();
+    }
+  }, 30_000);
+
+  test("a reassignment carries owed and future input with its time, after the new agent's assignment", async () => {
+    w = await shared();
+    const [a, b] = [await w.agent("a"), await w.agent("b")];
+    const seen: string[][] = [];
+    w.bodies.set(a, async () => ({}));
+    w.bodies.set(b, async (ctx) => (seen.push(ctx.inputs.map((n) => Kind.safeParse(n.body).data?.kind ?? z.object({ label: z.string() }).parse(n.body).label)), {}));
+    const task = await w.task(a);
+    await w.settled(task);
+    const slot = new Date(Math.ceil((Date.now() + w.clock.offsetMs) / 1_000) * 1_000 + 120_000);
+    await w.tx((x) => enqueue(x, { agent: a, task, key: "later", due: slot, input: { sender: w.owner, authority: "owner", body: { label: "later" } } }));
+    const before = (await w.q("select due_at, policy_id, ask_id from core.inputs where agent_id = $1 and task_id = $2 and key = 'later'", [a, task]))[0];
+    await w.tx((x) => assign(x, task, { to: { agent: b }, by: w.owner, authority: "owner" }));
+    await w.settled(task, 2);
+    expect(seen).toEqual([["assigned"]]);
+    expect((await w.q("select due_at, policy_id, ask_id from core.inputs where agent_id = $1 and task_id = $2 and key = $3", [b, task, `carried:${a}:key:later`]))[0]).toEqual(before);
+    w.clock.offsetMs += slot.getTime() - (Date.now() + w.clock.offsetMs) + 1_000;
+    await w.core.pass();
+    await w.settled(task, 3);
+    expect(seen).toEqual([["assigned"], ["later"]]);
+  });
+
+  test("a reassignment of work an outsider asked an agent's service for is refused, and nothing moves", async () => {
+    w = await shared();
+    const [a, b] = [await w.agent("svc-a"), await w.agent("svc-b")];
+    const release = latch();
+    const inside = latch();
+    w.bodies.set(a, async () => (inside.resolve(), await release.promise, {}));
+    await w.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'scheduling', 1, 'svc', 'addressed', 'anyone', 'Help them.', 'none', 'conversation')", [w.ws, a]);
+    const policy = await w.tx((x) =>
+      recordPolicy(x.tx, x.ws, {
+        kind: "service",
+        provenance: "claim",
+        principal: { subject: { issuer: "slack:T1", id: "U-asker" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null },
+        agent: a,
+        offer: { name: "scheduling", version: 1 },
+        uses: [],
+        gate: "none",
+        context: "conversation",
+        conversation: "slack|T1|C1|1.0",
+        budget: { sender: "slack:T1:U-asker", conversation: "slack|T1|C1|1.0" },
+      }),
+    );
+    const task = await w.tx((x) => createTask(x, { title: "asked", body: "Book it.", assignee: { agent: a }, by: { kind: "system" }, authority: "external", provenance: { policy: policy.id, ask: null } }));
+    await inside.promise;
+    const owed = await w.pending(a, task);
+    expect(await w.tx((x) => assign(x, task, { to: { agent: b }, by: w.owner, authority: "owner" }))).toMatchObject({ kind: "refused", code: "bound_work" });
+    expect((await w.q("select assignee_agent_id::text as agent from core.tasks where id = $1", [task]))[0]?.agent).toBe(a);
+    expect(await w.pending(a, task)).toEqual(owed);
+    release.resolve();
+    await w.settled(task);
+  });
+
+  test("two blockers closing done and cancelled give one run that sees how each ended", async () => {
+    w = await shared();
+    const [a, b] = [await w.agent("a"), await w.agent("b")];
+    w.bodies.set(b, async () => ({}));
+    const task = await w.task(a);
+    await w.settled(task);
+    const [x1, x2] = [await w.task(b), await w.task(b)];
+    for (const x of [x1, x2]) await w.settled(x);
+    await w.tx((x) => block(x, task, [x1, x2], { actor: w.owner, authority: "owner" }));
+    await w.tx((x) => close(x, x1, "done", w.owner));
+    await w.core.pass();
+    expect(await w.attempts(task)).toHaveLength(1);
+    await w.tx((x) => close(x, x2, "cancelled", w.owner));
+    await w.settled(task, 2);
+    const n = new Map<string, number>((await w.q("select id, number from core.tasks where id = any($1::uuid[])", [[x1, x2]])).map((r) => [String(r.id), Number(r.number)]));
+    expect(await unblocks(a, task)).toEqual([
+      { kind: "unblocked", blocker: n.get(x1), status: "done" },
+      { kind: "unblocked", blocker: n.get(x2), status: "cancelled" },
+    ]);
+    expect(await w.attempts(task)).toHaveLength(2);
+  });
+
+  test("a held blocker outcome never strands the due one after it: the next run starts at once and sees both", async () => {
+    w = await shared();
+    const [a, b] = [await w.agent("a"), await w.agent("b")];
+    w.bodies.set(b, async () => ({}));
+    const inside = latch();
+    const release = latch();
+    const seen: string[][] = [];
+    w.bodies.set(a, async (ctx) => {
+      seen.push(kinds(ctx));
+      if (seen.length === 2) (inside.resolve(), await release.promise);
+      return {};
+    });
+    const task = await w.task(a);
+    await w.settled(task);
+    const [x1, x2] = [await w.task(b), await w.task(b)];
+    for (const x of [x1, x2]) await w.settled(x);
+    await w.tx((x) => block(x, task, [x1, x2], { actor: w.owner, authority: "owner" }));
+    await w.tx((x) => comment(x, task, { body: "keep going", by: w.owner }));
+    await inside.promise;
+    await w.tx((x) => close(x, x1, "done", w.owner));
+    await w.tx((x) => close(x, x2, "done", w.owner));
+    release.resolve();
+    await w.settled(task, 3);
+    expect(seen.at(-1)).toEqual(["unblocked", "unblocked"]);
+  });
+
+  test("a merge moves what waited on the merged task to the one it merged into", async () => {
+    w = await shared();
+    const [a, b] = [await w.agent("a"), await w.agent("b")];
+    w.bodies.set(b, async () => ({}));
+    const task = await w.task(a);
+    await w.settled(task);
+    const [from, into] = [await w.task(b), await w.task(b)];
+    for (const x of [from, into]) await w.settled(x);
+    await w.tx((x) => block(x, task, [from], { actor: w.owner, authority: "owner" }));
+    expect(await w.tx((x) => merge(x, from, into, w.owner))).toEqual({ ok: true });
+    await w.core.pass();
+    expect(await w.attempts(task)).toHaveLength(1);
+    expect(await w.q("select blocker_id::text as b from core.task_blockers where task_id = $1", [task])).toEqual([{ b: into }]);
+    await w.tx((x) => close(x, into, "done", w.owner));
+    await w.settled(task, 2);
+    expect((await unblocks(a, task)).map((u) => u.status)).toEqual(["done"]);
+  });
+
+  test("a child merged into a task already closed tells its requester where the work went", async () => {
+    w = await shared();
+    const f = await family();
+    const [kid] = f.kids;
+    if (!kid) throw new Error("no kid");
+    await w.settled(kid);
+    const into = await w.task(f.child);
+    await w.settled(into);
+    await w.tx((x) => close(x, into, "done", w.owner));
+    expect(await w.tx((x) => merge(x, kid, into, w.owner))).toEqual({ ok: true });
+    const intoNumber = Number((await w.q("select number from core.tasks where id = $1", [into]))[0]?.number);
+    expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind === "child.done").map((i) => [i.body.status, i.body.mergedInto])).toEqual([["cancelled", intoNumber]]);
+  });
+
+  test("a merge racing the close of a dependent that shares the edge: both commit", async () => {
+    w = await shared();
+    const [a, b] = [await w.agent("a"), await w.agent("b")];
+    w.bodies.set(a, async () => ({}));
+    w.bodies.set(b, async () => ({}));
+    const dep = await w.task(a);
+    const [from, into] = [await w.task(b), await w.task(b)];
+    for (const x of [from, into]) await w.settled(x);
+    await w.settled(dep);
+    await w.tx((x) => block(x, dep, [from], { actor: w.owner, authority: "owner" }));
+    const out = await Promise.all([w.tx((x) => merge(x, from, into, w.owner)), w.tx((x) => close(x, dep, "done", w.owner))]);
+    expect(out[0]).toEqual({ ok: true });
+    expect(await status(dep)).toBe("done");
+    expect(await w.q("select 1 from core.task_blockers where task_id = $1", [dep])).toEqual([]);
+  });
+
+  test("with one slot, an older waiting task runs before the busy task's newer input; with nothing waiting it goes on at once", async () => {
+    w = await shared();
+    const a = await w.agent("a");
+    await w.q("update core.agents set max_parallel = 1 where id = $1", [a]);
+    const inside = latch();
+    const release = latch();
+    let first = true;
+    w.bodies.set(a, async () => {
+      if (first) (first = false, inside.resolve(), await release.promise);
+      return {};
+    });
+    const busy = await w.task(a, { title: "busy" });
+    await inside.promise;
+    const older = await w.task(a, { title: "older" });
+    w.clock.offsetMs += 1_000;
+    await w.tx((x) => comment(x, busy, { body: "more", by: w.owner }));
+    release.resolve();
+    await w.settled(busy, 2);
+    await w.settled(older);
+    const order = await w.q("select t.title from core.attempts a join core.tasks t on t.id = a.task_id where a.agent_id = $1 order by a.started_at", [a]);
+    expect(order.map((r) => r.title)).toEqual(["busy", "older", "busy"]);
+    // Nothing waits: the task's new input runs right after its run.
+    await w.tx((x) => comment(x, busy, { body: "again", by: w.owner }));
+    await w.settled(busy, 3);
+  });
 });

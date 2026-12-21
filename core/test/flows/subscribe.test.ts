@@ -38,7 +38,7 @@ const routedSubscribers = (invoke: WorkerInvoke) => {
   if (!subscribers) throw new Error("routing returned no module subscribers");
   return subscribers;
 };
-async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: boolean; invoke?: WorkerInvoke } = {}) {
+async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: boolean; invoke?: WorkerInvoke; ownerVoice?: boolean; closesLabelled?: string[] } = {}) {
   const sent: { tool: string; args: unknown }[] = [];
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
@@ -67,6 +67,8 @@ async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: bo
     consumer: {
       subscribers: o.invoke ? routedSubscribers(o.invoke) : { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
       callsOf: () => ref.calls,
+      ...(o.ownerVoice !== undefined ? { ownerVoice: () => o.ownerVoice === true } : {}),
+      ...(o.closesLabelled ? { closesLabelled: () => o.closesLabelled ?? [] } : {}),
       ...(o.workMs ? { workMs: o.workMs } : {}),
     },
   });
@@ -108,7 +110,7 @@ async function setup(o: { review?: ReviewHook; workMs?: number; otherSource?: bo
   return { w, sent, handled, asked, ref, send, position, subId, subscribe, sub, subRow, head, ownSub, emitOwn, pushed, grantRead, readsAs, writer, poison, refused, status };
 }
 type S = Awaited<ReturnType<typeof setup>>;
-async function run(fn: (s: S) => Promise<void>, o: { review?: ReviewHook; workMs?: number; otherSource?: boolean; invoke?: WorkerInvoke } = {}) {
+async function run(fn: (s: S) => Promise<void>, o: Parameters<typeof setup>[0] = {}) {
   const s = await setup(o);
   try {
     await fn(s);
@@ -157,6 +159,57 @@ test("a create_task under a filing key with dedupe_closed files one task per key
     await s.send({ id: "o3" });
     await drained(s, sub);
     expect(await s.w.q("select 1 from core.task_markers where marker = 'finding:f2'")).toHaveLength(2);
+  }));
+
+test("a reconciling filing updates the same open task and its evidence, leaving closed tasks unchanged", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    const sub = await s.sub();
+    const file = (body: string, priority: "low" | "medium" | "high", due: string, reconcile: boolean) => {
+      s.ref.handle = async (events) =>
+        events.map((e) => ({
+          kind: "create_task" as const,
+          position: e.position,
+          agent: "worker",
+          title: "Fix f1",
+          body,
+          key: "finding:f1",
+          dedupe_closed: true as const,
+          ...(reconcile ? { reconcile: true as const } : {}),
+          priority,
+          evidence: { due },
+        }));
+    };
+    const task = async () =>
+      (await s.w.q(
+        `select t.id, t.body, t.priority, t.status, m.evidence
+           from core.task_markers m join core.tasks t on t.id = m.task_id
+          where m.marker = 'finding:f1'`,
+      ))[0];
+    file("Deadline: Friday", "high", "2026-12-11", false);
+    await s.send({ id: "r1" });
+    await drained(s, sub);
+    const before = await task();
+    expect(before).toMatchObject({ body: "Deadline: Friday", priority: "high", evidence: { due: "2026-12-11" } });
+    // Without the opt-in, a repeated filing still keeps the existing task untouched.
+    file("Deadline: Monday", "low", "2026-12-14", false);
+    await s.send({ id: "r2" });
+    await drained(s, sub);
+    expect(await task()).toEqual(before);
+    file("Deadline: Monday", "medium", "2026-12-14", true);
+    await s.send({ id: "r3" });
+    await drained(s, sub);
+    const after = await task();
+    expect(after).toMatchObject({ id: before?.id, body: "Deadline: Monday", priority: "medium", status: "open", evidence: { due: "2026-12-14" } });
+    expect(await s.w.q("select 1 from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'finding:f1'")).toHaveLength(1);
+    expect(await s.w.q("select 1 from events.log where kind = 'task.filed' and task_id = $1", [before?.id])).toHaveLength(1);
+    // A closed task stays as filed.
+    await s.w.q("update core.tasks set status = 'done' where id = $1", [before?.id]);
+    file("Deadline: Tuesday", "high", "2026-12-15", true);
+    await s.send({ id: "r4" });
+    await drained(s, sub);
+    expect(await task()).toMatchObject({ body: "Deadline: Monday", priority: "medium", status: "done", evidence: { due: "2026-12-14" } });
+    expect(await s.w.q("select 1 from events.log where kind = 'task.filed' and task_id = $1", [before?.id])).toHaveLength(1);
   }));
 
 test("comment_marked words each open task carrying the marker, and no one when none is open", () =>
@@ -2936,3 +2989,29 @@ test("an event whose notification was missed is delivered on the backstop pass, 
       await consumer.close();
     }
   }));
+
+// Closing another module's task by key is open to every tier; an owner filing (an adoption) and a notice to the owner are the
+// owner's own voice, which a module whose words can't reach the owner (third-party) never has.
+test("a module without the owner's voice closes a labelled task by key, and is refused an adoption as the owner and a notify", () =>
+  run(
+    async (s) => {
+      const worker = await s.w.agent("worker");
+      const sub = await s.sub();
+      const waiting = await s.w.task(worker, { title: "waiting on Marc" });
+      const adopted = await s.w.task(worker, { title: "waiting on Ada" });
+      await s.w.q("update core.tasks set labels = '{waiting-on}' where id = any($1)", [[waiting, adopted]]);
+      await s.w.q("insert into core.task_markers (workspace_id, marker, task_id, filer, role) values ($1, 'loop:1', $2, 'open-loops', 'owner')", [s.w.ws, waiting]);
+      s.ref.handle = async (events) =>
+        events.flatMap((e) => [
+          { kind: "close_keyed", position: e.position, key: "loop:1", as: "done", body: "Marc answered." },
+          { kind: "create_task", position: e.position, agent: "worker", title: "adopt", key: "adopt:1", attach: { task: adopted }, role: "owner" },
+          { kind: "notify", position: e.position, notice: { kind: "info", text: "Something for the owner." } },
+        ]);
+      await s.send({ id: "m1" });
+      await drained(s, sub);
+      expect(await s.status(waiting)).toBe("done");
+      expect(await s.w.q("select 1 from core.task_markers where marker = 'adopt:1'")).toEqual([]);
+      expect(await s.refused()).toEqual([expect.stringContaining("only an official or local module makes"), expect.stringContaining("notify refused")]);
+    },
+    { ownerVoice: false, closesLabelled: ["waiting-on"] },
+  ));

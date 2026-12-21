@@ -86,7 +86,7 @@ describe("the checks.* host functions", () => {
         throw new Error("checks.heads must not call git.resolve");
       },
     };
-    bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: (r) => r === "acme/notes", git, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: (id) => keptRead(id) } });
+    bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, git, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: (id) => keptRead(id) } });
   });
   afterAll(async () => {
     await h?.close();
@@ -124,9 +124,10 @@ describe("the checks.* host functions", () => {
     expect(await tool("keeper", "apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "dev" }, { app: "own", repo: "acme/own", branch: "main" }] });
   });
 
-  test("a module that is not official sees only the app repos its checks may read", async () => {
+  test("a module that is not official sees every app repo, as an official one does", async () => {
+    await h.core.store.pool.query("delete from core.apps where workspace_id = $1", [h.ws]);
     for (const [name, repo] of [["notes", "acme/notes"], ["secret", "acme/private"]] as const) await h.core.store.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, enabled) values ($1, $2, 'localscan', 'owner', $3, true)", [h.ws, name, JSON.stringify({ repo })]);
-    expect(await tool("localscan", "apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "main" }] });
+    expect(await tool("localscan", "apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "main" }, { app: "secret", repo: "acme/private", branch: "main" }] });
   });
 
   // `checks.stop`: a module stops its own running check (a review of a head the PR has left); the box's desired run then reads the

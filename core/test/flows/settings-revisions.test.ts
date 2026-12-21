@@ -226,18 +226,16 @@ test("a repeated effect key returns the stored revision", async () => {
   expect(await x.q("select count(*)::int as n from core.revisions")).toEqual([{ n: 1 }]);
 });
 
-test("a grant save keeps the third-party ceiling", async () => {
+test("a grant save holds no ceiling: any agent's module may hold what the owner grants", async () => {
   const x = await open();
   await x.tool("code", "session", "destructive");
   await x.tool("code", "read_file", "read");
   const thirdParty = await x.agent("kit-agent");
   const official = await x.agent("engineer");
-  x.ceilings.set(thirdParty, new Set(["code.read_file"]));
   const grant = (agent: typeof official) => ({ subject: { kind: "grant" as const, agent, connection: "code" }, value: ["session"], base: 0 });
-  expect(await x.s.ownerSave(x.ws, x.ownerId, [grant(thirdParty)], "board")).toMatchObject({ code: "above_ceiling" });
-  expect(await x.q("select * from core.grants where agent_id = $1", [thirdParty])).toEqual([]);
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [grant(thirdParty)], "board")).toMatchObject({ rev: { [`grant:${thirdParty}:code`]: 1 } });
+  expect((await x.q("select tool from core.grants where agent_id = $1", [thirdParty])).map((r) => r.tool)).toEqual(["session"]);
   expect(await x.s.ownerSave(x.ws, x.ownerId, [grant(official)], "board")).toMatchObject({ rev: { [`grant:${official}:code`]: 1 } });
-  expect((await x.q("select tool from core.grants where agent_id = $1", [official])).map((r) => r.tool)).toEqual(["session"]);
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ ...grant(official), value: ["nope"], base: 1 }], "board")).toMatchObject({ code: "invalid" });
 });
 

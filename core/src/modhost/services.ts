@@ -14,7 +14,7 @@ const DEFAULT_PIDS = 512;
 // A `${settings.<key>}` reference in a service's environment.
 const settingRefs = () => /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
 
-/** The core settings an official module's service may read besides its own (Primer seeds its owner by email). */
+/** The core settings any module's service may read besides its own (Primer seeds its owner by email). */
 export const SERVICE_CORE_SETTINGS = SERVICE_OWNER_SETTINGS;
 
 /** The settings a module's declared services read (in their environment, and the keys of a `when`): a change to one is pushed to the updater. */
@@ -46,22 +46,30 @@ export const asEnv = (v: unknown) => (typeof v === "string" ? v : v === undefine
 
 /**
  * The host-apply body's `module_services`: every service of the named local and third-party modules that are loaded,
- * with each `${settings.<key>}` in its environment resolved through `setting` (the module's own setting, or nothing). An official module's services are never
- * here: they are the release's foreign runtimes, switched by `foreign_enabled`.
+ * with each `${settings.<key>}` in its environment and each `when` key resolved as an official module's are: the module's
+ * own setting (`setting`), the owner's name and email (`owner`), or whether a connection is connected
+ * (`connected_<name>`). An official module's services are never here: they are the release's foreign runtimes, switched by
+ * `foreign_enabled`.
  */
-export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[], setting: (module: string, key: string) => Promise<unknown>): Promise<ModuleServiceSpec[]> {
+export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[], setting: (module: string, key: string) => Promise<unknown>, owner: (key: string) => Promise<unknown>): Promise<ModuleServiceSpec[]> {
+  const valueOf = async (module: string, key: string): Promise<unknown> => {
+    const own = await setting(module, key);
+    if (own !== undefined) return own;
+    if (SERVICE_CORE_SETTINGS.includes(key)) return owner(key);
+    return connectedValue(tx, ws, key);
+  };
   const { rows } = await tx.query("select name, tier, services from core.modules where workspace_id = $1 and name = any($2) and state = 'loaded' and tier <> 'official' order by name", [ws, modules]);
   const out: ModuleServiceSpec[] = [];
   for (const r of rows.map((x) => Row.parse(x))) {
     for (const [service, s] of Object.entries(r.services).sort(([a], [b]) => a.localeCompare(b))) {
       // A service whose `when` does not hold for the module's settings is not placed.
       let held = true;
-      for (const [key, want] of Object.entries(s.when ?? {})) if (asEnv(await setting(r.name, key)) !== want) held = false;
+      for (const [key, want] of Object.entries(s.when ?? {})) if (asEnv(await valueOf(r.name, key)) !== want) held = false;
       if (!held) continue;
       // Every referenced value first, then one substitution over the template: a value's text is never read as a pattern.
       const refs = settingRefs();
       const values = new Map<string, string>();
-      for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(refs)) if (!values.has(key)) values.set(key, asEnv(await setting(r.name, key)));
+      for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(refs)) if (!values.has(key)) values.set(key, asEnv(await valueOf(r.name, key)));
       const env = Object.fromEntries(Object.entries(s.env ?? {}).map(([k, v]) => [k, v.replace(refs, (_m, key: string) => values.get(key) ?? "")]));
       out.push(
         ModuleServiceSpec.parse({
