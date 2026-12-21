@@ -129,10 +129,11 @@ test("a run checking its authority while its task is handed over waits for the h
   try {
     const f = await fixture(db.store);
     let checked: Promise<unknown> | undefined;
-    // A reassignment's order: the task row, then the attempt it supersedes.
+    // A reassignment's order (the real one runs in the work flow's hand-over test): the task row, then the attempt it supersedes.
     await db.store.tx(async (tx) => {
       await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [f.ws, f.task]);
-      checked = db.store.tx((t) => authorize(t, f.ref, send, limits));
+      // Settled at once, so a deadlock here is this test's failure, not an unhandled rejection.
+      checked = db.store.tx((t) => authorize(t, f.ref, send, limits)).catch((err: unknown) => err);
       await until("the check waits on the hand-over", async () =>
         (await db.store.pool.query("select 1 from pg_locks l join pg_stat_activity s on s.pid = l.pid where s.datname = current_database() and not l.granted")).rowCount ? true : undefined,
       );
