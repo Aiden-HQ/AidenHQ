@@ -976,3 +976,93 @@ test("a task carrying an extra conversation marker is found on every conversatio
   ]);
   expect(await sql(h, "select 1 from intake.items where id like 'route:%'")).toEqual([]);
 }, 60_000);
+
+test("a task chunk commits the rows it resolved before a later task lookup cuts the pass", async () => {
+  h = await fresh();
+  const reply = (id: string, n: number) => ({
+    position: String(900001 + n),
+    source: "core",
+    kind: "task.owner_replied",
+    taskId: id,
+    actor: { kind: "user", user: h.ownerId },
+    body: { module: "intake", number: 40 + n, comment: "Done" },
+  });
+  const events = [reply("t-chunk-1", 0), reply("t-chunk-2", 1), reply("t-chunk-3", 2)];
+  for (const e of events) await sql(h, "insert into intake.inbox (position, handler, event) values ($1, 'on_task', $2)", [e.position, JSON.stringify(e)]);
+  let cut = true;
+  const host = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "points.read" || fn === "agents.directory") return [];
+    if (fn === "tasks.find") {
+      const id = String(args["task"] ?? "");
+      if (id === "t-chunk-3" && cut) throw new PassCut("the chunk cut");
+      const n = events.findIndex((e) => e.taskId === id);
+      if (n < 0) return { tasks: [] };
+      return { tasks: [{ task: id, number: 40 + n, title: "Reply to Dana", status: "open", created_at: T0, assignee: null, filings: [] }] };
+    }
+    throw new Error(`unexpected host call ${fn}`);
+  };
+  const ctx = {
+    call: { id: "task-chunk-cut", signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: moduleDb(h, "intake"),
+    host,
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  const wake = (position: string) => handle("work", { events: [{ position, source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} }] }, ctx);
+  const first = await wake("910001");
+  // The two rows resolved before the cut committed; the third stayed queued and the pass asked for the rest.
+  expect(first.filter((e) => e.kind === "enqueue").map((e) => e.of)).toEqual([["900001"], ["900002"]]);
+  expect(first).toContainEqual({ position: "910001", kind: "emit", event: "intake.due", body: {} });
+  expect(await sql(h, "select position, claim from intake.inbox")).toEqual([{ position: "900003", claim: null }]);
+  // With room the next pass settles the remaining row.
+  cut = false;
+  const second = await wake("910002");
+  expect(second.filter((e) => e.kind === "enqueue").map((e) => e.of)).toEqual([["900003"]]);
+  expect(await sql(h, "select 1 from intake.inbox")).toEqual([]);
+}, 60_000);
+
+test("the dispatcher reads filing keys in bounded groups and commits what it dispatched when a later lookup cuts", async () => {
+  h = await fresh();
+  const total = 25;
+  for (let i = 0; i < total; i++) {
+    const op = { op: "create", key: `intake:route:disp${i}`, position: String(950000 + i), owner: true, title: `Item ${i}`, body: "", markers: [], evidence: {} };
+    await sql(h, "insert into intake.items (id, conv, ev, state, outcome, filings, next_at) values ($1, $2, $3, 'decided', 'owner', $4, now())", [
+      `route:disp${i}`,
+      `gmail:disp${i}`,
+      JSON.stringify({ connection: "google_workspace", resource: "owner@example.com", id: `disp${i}`, kind: "message", thread: `disp${i}`, author: "dana@acme.com", at: T0 }),
+      JSON.stringify([op]),
+    ]);
+  }
+  let calls = 0;
+  let cut = true;
+  const host = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "points.read" || fn === "agents.directory") return [];
+    if (fn === "tasks.find") {
+      expect(Array.isArray(args["keys"])).toBe(true);
+      calls++;
+      if (calls === 2 && cut) throw new PassCut("the dispatcher lookup cut");
+      return { tasks: [] };
+    }
+    throw new Error(`unexpected host call ${fn}`);
+  };
+  const ctx = {
+    call: { id: "dispatch-cut", signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: moduleDb(h, "intake"),
+    host,
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  const wake = (position: string) => handle("work", { events: [{ position, source: "intake", kind: "intake.due", actor: { kind: "system" }, body: {} }] }, ctx);
+  const first = await wake("960001");
+  const dispatched = first.filter((e) => e.kind === "create_task");
+  expect(dispatched.length).toBeGreaterThan(0);
+  expect(dispatched.length).toBeLessThan(total);
+  expect(first).toContainEqual({ position: "960001", kind: "emit", event: "intake.due", body: {} });
+  expect(await sql(h, "select count(*)::int as n from intake.items where fails > 0")).toEqual([{ n: dispatched.length }]);
+  // The rest are still due and the next pass dispatches them.
+  cut = false;
+  await wake("960002");
+  expect(await sql(h, "select count(*)::int as n from intake.items where fails > 0")).toEqual([{ n: total }]);
+}, 60_000);

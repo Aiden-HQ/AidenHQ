@@ -7,7 +7,7 @@
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
 import { deliverOnce, EVENT_BUDGET_MS, isPassCut, passRead, passRoom, RetryAt, type HostApi } from "@aidenhq/core-sdk";
-import { conv, eventFiles, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Marker, type OmittedFile, type Settled } from "./rules.ts";
+import { conv, eventFiles, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Marker, type OmittedFile, type Settled, type SourceDecl } from "./rules.ts";
 import { asEv, base, findByConvs, findByKeys, find, isOpen, markerOf, markers, ownFilings, sourceDecls, type Base, type Found } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
@@ -27,6 +27,10 @@ const PASS_EFFECTS = 200;
 const INBOX_BATCH = 50;
 // Owed alerts the work pass sends in one call.
 const OWED_ALERT_BATCH = 20;
+// Due items the dispatcher reads filing keys for in one lookup; its rows settle together before the next lookup.
+const DISPATCH_BATCH = 10;
+// Keys one dispatcher lookup carries at most, so each lookup is one small `tasks.find`.
+const DISPATCH_KEY_BATCH = 50;
 // One alert per conversation in this window; a later message that changes the ask alerts again.
 const ALERT_WINDOW_MS = 60 * 60_000;
 
@@ -293,41 +297,67 @@ type TaskLookup = (id: string) => Promise<Found[]>;
 async function settleTaskChunk(ctx: HostApi, o: { b: Base; wake: string; chunk: Record<string, unknown>[]; taskOf: TaskLookup }): Promise<{ effects: Effect[]; cut: boolean }> {
   const { b, wake, chunk, taskOf } = o;
   const parsed = chunk.map((row) => ({ row, e: isDelivered(row.event) ? row.event : undefined }));
-  const convs: string[] = [];
-  for (const { e } of parsed) {
-    if (!e?.taskId) continue;
-    if (e.kind === "task.owner_replied") {
-      if (!(isMap(e.body) && e.body.module === "intake")) continue;
-    } else if (e.kind === "task.assigned") {
+  // Resolve the chunk row by row and commit the prefix reached before a cut; a slow lookup then blocks only its own row.
+  const known = new Map<string, Found[]>();
+  const ready: typeof parsed = [];
+  let lookupsCut = false;
+  for (const p of parsed) {
+    if (!passRoom(ctx)) {
+      lookupsCut = true;
+      break;
+    }
+    const e = p.e;
+    if (e?.taskId) {
       const owner = isMap(e.actor) && (e.actor.kind === "owner" || e.actor.kind === "user");
       const to = isMap(e.body) && typeof e.body.to === "string" ? e.body.to : undefined;
-      if (!owner || !to || to === "owner") continue;
-    } else if (e.kind !== "task.done" && e.kind !== "task.cancelled") continue;
-    const taskId = e.taskId;
-    const t = (await passRead(ctx, "reading intake's task", () => taskOf(taskId)))[0];
-    if (e.kind === "task.done" || e.kind === "task.cancelled") {
-      for (const f of evidenceOn(t)) if (typeof f.conv === "string") convs.push(f.conv);
+      const wantsTask =
+        (e.kind === "task.owner_replied" && isMap(e.body) && e.body.module === "intake") ||
+        (e.kind === "task.assigned" && owner && Boolean(to) && to !== "owner") ||
+        e.kind === "task.done" ||
+        e.kind === "task.cancelled";
+      if (wantsTask) {
+        const taskId = e.taskId;
+        try {
+          const t = (await passRead(ctx, "reading intake's task", () => taskOf(taskId)))[0];
+          if (e.kind === "task.done" || e.kind === "task.cancelled") {
+            const convs = [
+              ...new Set(
+                evidenceOn(t).flatMap((f) => {
+                  const conv = f.conv;
+                  return typeof conv === "string" && b.sources.some((d) => d.clear && conv.startsWith(`${d.prefix}:`)) ? [conv] : [];
+                }),
+              ),
+            ];
+            const missing = convs.filter((c) => !known.has(c));
+            if (missing.length) {
+              const found = await passRead(ctx, "reading intake's markers", () => findByConvs(ctx.host, missing));
+              for (const c of missing) known.set(c, found.get(c) ?? []);
+            }
+          }
+        } catch (err) {
+          if (!isPassCut(err)) throw err;
+          lookupsCut = true;
+          break;
+        }
+      }
     }
+    ready.push(p);
   }
-  const known = convs.length ? await passRead(ctx, "reading intake's markers", () => findByConvs(ctx.host, convs)) : new Map<string, Found[]>();
+  if (!ready.length) return { effects: [], cut: lookupsCut };
   const effects: Effect[] = [];
-  const cut = await ctx.db.tx(async ({ query: q }) => {
+  // Every ready row's reads are done, so the bounded writes below run inside the pass's reserve and commit.
+  await ctx.db.tx(async ({ query: q }) => {
     const taken = await q(
       "update inbox set claim = $2, claim_until = now() + interval '5 minutes' where position = any($1::text[]) and (claim_until is null or claim_until < now() or claim = $2) returning position",
-      [chunk.map((r) => String(r.position)), wake],
+      [ready.map((r) => String(r.row.position)), wake],
     );
     const claimed = new Set(taken.rows.map((r) => String(r.position)));
-    const rows = parsed.filter((p) => claimed.has(String(p.row.position)));
+    const rows = ready.filter((p) => claimed.has(String(p.row.position)));
     if (!rows.length) return false;
     const rejections: { source: string; key: string; target: string; reason: string }[] = [];
     const clears: { source: string; connection: string; thread_id: string; account: string | null }[] = [];
     const done = new Set<string>();
-    let stopped = false;
     for (const { row, e } of rows) {
-      if (!passRoom(ctx)) {
-        stopped = true;
-        break;
-      }
       row: {
         if (!e || !e.taskId) break row;
         const owner = isMap(e.actor) && (e.actor.kind === "owner" || e.actor.kind === "user");
@@ -395,9 +425,8 @@ async function settleTaskChunk(ctx: HostApi, o: { b: Base; wake: string; chunk: 
     if (done.size) await q("delete from inbox where position = any($1::text[])", [[...done]]);
     const kept = rows.filter((p) => !done.has(String(p.row.position))).map((p) => String(p.row.position));
     if (kept.length) await q("update inbox set claim = null, claim_until = null where position = any($1::text[])", [kept]);
-    return stopped;
   });
-  return { effects, cut };
+  return { effects, cut: lookupsCut };
 }
 
 const OPS = new Set(["create", "close", "note", "attach"]);
@@ -787,49 +816,78 @@ async function work(q: Query, ctx: HostApi, position: string, moreInbox: boolean
   if (passRoom(ctx)) {
     ({ rows } = await q("select id, filings, fails, position from items where state <> 'queued' and next_at <= now() order by next_at, seq limit 100 for update skip locked"));
     const parsedRows = rows.map((r) => ({ r, ops: Array.isArray(r.filings) ? r.filings.filter(isOp) : [] }));
-    const allKeys = [...new Set(parsedRows.flatMap(({ ops }) => ops.flatMap((o) => (o.op === "note" ? [] : o.op === "attach" ? [o.key, o.onto] : [o.key]))))];
-    const byKey = allKeys.length ? await passRead(ctx, "reading intake's tasks", () => findByKeys(host, allKeys)) : new Map<string, Found[]>();
+    const keysIn = (ops: Op[]) => ops.flatMap((o) => (o.op === "note" ? [] : o.op === "attach" ? [o.key, o.onto] : [o.key]));
     const updates: { id: string; filings: string; fails: number; mins: number | null }[] = [];
     const noted = new Map<string, string>();
-    for (const { r, ops: parsed } of parsedRows) {
+    // Read and dispatch bounded groups so a lookup that cuts only cuts its own group; earlier groups commit and ask for the rest.
+    for (let at = 0; at < parsedRows.length; ) {
       if (out.length >= PASS_EFFECTS || !passRoom(ctx)) {
         more = true;
         break;
       }
-      let ops = [...parsed];
-      while (ops[0]) {
-        const o: Op = ops[0];
-        if (o.op === "note") {
-          const { files, omitted } = opAttachments(o);
-          // A note names its item's source event, so it carries that message's request policy onto the task.
-          out.push({ kind: "comment", task: o.task, body: o.body, open_only: true, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(typeof r.position === "string" ? { of: [r.position] } : {}) });
-          // The refusal, if the task closed meanwhile, echoes this pass's position, not the item's: the item records both.
-          noted.set(String(r.id), `${position}:${o.task}`);
-          ops = ops.slice(1);
-          continue;
-        }
-        // A create files Intake's own filing; an attach records Intake's origin as evidence on the obligation it joins.
-        const carrying = (byKey.get(o.key) ?? []).filter((t) => t.filings.some((f) => f.key === o.key && f.filer === "intake" && (o.op === "attach" || f.role === "owner")));
-        // An attach the core refused (its obligation closed meanwhile) is done too: nothing is left to attach to.
-        const done = o.op === "close" ? !carrying.some(isOpen) : carrying.length > 0 || (o.op === "attach" && !(byKey.get(o.onto) ?? []).some(isOpen));
-        if (done) {
-          ops = ops.slice(1);
-          continue;
-        }
-        if (o.op === "create") {
-          const { files, omitted } = opAttachments(o);
-          out.push({ kind: "create_task", ...(o.owner ? { owner: true as const } : { agent: o.agent ?? AGENT }), title: o.title, body: o.body, markers: o.markers, key: o.key, dedupe_closed: true, evidence: o.evidence, ...(o.labels?.length ? { labels: o.labels } : {}), ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
-        } else if (o.op === "attach") {
-          const { files, omitted } = opAttachments(o);
-          out.push({ kind: "create_task", owner: true, title: o.title, body: "", key: o.key, attach: o.onto, evidence: o.evidence, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
-        } else out.push({ kind: "close_keyed", key: o.key, body: o.why });
+      const group: typeof parsedRows = [];
+      const keys = new Set<string>();
+      while (at < parsedRows.length && group.length < DISPATCH_BATCH) {
+        const next = parsedRows[at];
+        if (!next) break;
+        const nextKeys = keysIn(next.ops);
+        const added = [...new Set(nextKeys)].filter((k) => !keys.has(k));
+        if (group.length && keys.size + added.length > DISPATCH_KEY_BATCH) break;
+        for (const k of nextKeys) keys.add(k);
+        group.push(next);
+        at++;
+      }
+      let byKey: Map<string, Found[]>;
+      try {
+        byKey = keys.size ? await passRead(ctx, "reading intake's tasks", () => findByKeys(host, [...keys])) : new Map<string, Found[]>();
+      } catch (err) {
+        if (!isPassCut(err)) throw err;
+        more = true;
         break;
       }
-      const fails = Number(r.fails) || 0;
-      if (ops.length) {
-        updates.push({ id: String(r.id), filings: JSON.stringify(ops), fails: fails + 1, mins: backoffMin(fails) });
-        again ||= backoffMin(fails) === 0;
-      } else updates.push({ id: String(r.id), filings: "[]", fails: 0, mins: null });
+      let stopped = false;
+      for (const { r, ops: parsed } of group) {
+        if (out.length >= PASS_EFFECTS || !passRoom(ctx)) {
+          more = true;
+          stopped = true;
+          break;
+        }
+        let ops = [...parsed];
+        while (ops[0]) {
+          const o: Op = ops[0];
+          if (o.op === "note") {
+            const { files, omitted } = opAttachments(o);
+            // A note names its item's source event, so it carries that message's request policy onto the task.
+            out.push({ kind: "comment", task: o.task, body: o.body, open_only: true, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(typeof r.position === "string" ? { of: [r.position] } : {}) });
+            // The refusal, if the task closed meanwhile, echoes this pass's position, not the item's: the item records both.
+            noted.set(String(r.id), `${position}:${o.task}`);
+            ops = ops.slice(1);
+            continue;
+          }
+          // A create files Intake's own filing; an attach records Intake's origin as evidence on the obligation it joins.
+          const carrying = (byKey.get(o.key) ?? []).filter((t) => t.filings.some((f) => f.key === o.key && f.filer === "intake" && (o.op === "attach" || f.role === "owner")));
+          // An attach the core refused (its obligation closed meanwhile) is done too: nothing is left to attach to.
+          const done = o.op === "close" ? !carrying.some(isOpen) : carrying.length > 0 || (o.op === "attach" && !(byKey.get(o.onto) ?? []).some(isOpen));
+          if (done) {
+            ops = ops.slice(1);
+            continue;
+          }
+          if (o.op === "create") {
+            const { files, omitted } = opAttachments(o);
+            out.push({ kind: "create_task", ...(o.owner ? { owner: true as const } : { agent: o.agent ?? AGENT }), title: o.title, body: o.body, markers: o.markers, key: o.key, dedupe_closed: true, evidence: o.evidence, ...(o.labels?.length ? { labels: o.labels } : {}), ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
+          } else if (o.op === "attach") {
+            const { files, omitted } = opAttachments(o);
+            out.push({ kind: "create_task", owner: true, title: o.title, body: "", key: o.key, attach: o.onto, evidence: o.evidence, ...(files.length ? { files } : {}), ...(omitted.length ? { omitted } : {}), ...(o.position ? { of: [o.position] } : {}) });
+          } else out.push({ kind: "close_keyed", key: o.key, body: o.why });
+          break;
+        }
+        const fails = Number(r.fails) || 0;
+        if (ops.length) {
+          updates.push({ id: String(r.id), filings: JSON.stringify(ops), fails: fails + 1, mins: backoffMin(fails) });
+          again ||= backoffMin(fails) === 0;
+        } else updates.push({ id: String(r.id), filings: "[]", fails: 0, mins: null });
+      }
+      if (stopped) break;
     }
     if (updates.length) {
       await q(
@@ -852,31 +910,57 @@ async function work(q: Query, ctx: HostApi, position: string, moreInbox: boolean
   if (passRoom(ctx)) {
     clears = (await q("select seq, source, connection, thread_id, account from label_clears order by seq limit $1 for update skip locked", [Math.max(PASS_EFFECTS - out.length, 0)])).rows;
     if (clears.length) {
-      const decls = await passRead(ctx, "reading intake's sources", () => sourceDecls(host));
-      const byConv = await passRead(ctx, "reading the threads' tasks", () =>
-        findByConvs(
-          host,
-          clears.flatMap((c) => {
-            const src = decls.find((d) => d.connection === c.connection && d.clear);
-            return src?.clear ? [`${src.prefix}:${String(c.thread_id)}`] : [];
-          }),
-        ),
-      );
-      const done: number[] = [];
-      for (const c of clears) {
-        if (!passRoom(ctx)) {
-          more = true;
-          break;
-        }
-        done.push(Number(c.seq));
-        const src = decls.find((d) => d.connection === c.connection && d.clear);
-        if (!src?.clear) continue;
-        // Open work on the thread may have come since the close (a reopened task, another filing): the label stays for it.
-        if ((byConv.get(`${src.prefix}:${String(c.thread_id)}`) ?? []).some((t) => isOpen(t) && ownFilings(t).length > 0)) continue;
-        const args = Object.fromEntries(Object.entries(src.clear.args).flatMap(([k, v]) => (v === "{thread}" ? [[k, String(c.thread_id)]] : v === "{account}" ? (typeof c.account === "string" ? [[k, c.account]] : []) : [[k, v]])));
-        out.push({ kind: "call", connection: src.connection, tool: src.clear.tool, args, of: [String(c.source)] });
+      let decls: SourceDecl[] | undefined;
+      try {
+        decls = await passRead(ctx, "reading intake's sources", () => sourceDecls(host));
+      } catch (err) {
+        if (!isPassCut(err)) throw err;
+        more = true;
       }
-      if (done.length) await q("delete from label_clears where seq = any($1::bigint[])", [done]);
+      if (decls) {
+        const declList = decls;
+        // Clear lookups use the same bounded groups, so a cut leaves the rest for the next pass instead of failing this one.
+        let handled = 0;
+        while (handled < clears.length && passRoom(ctx)) {
+          const group = clears.slice(handled, handled + DISPATCH_BATCH);
+          let byConv: Map<string, Found[]>;
+          try {
+            byConv = await passRead(ctx, "reading the threads' tasks", () =>
+              findByConvs(
+                host,
+                group.flatMap((c) => {
+                  const src = declList.find((d) => d.connection === c.connection && d.clear);
+                  return src?.clear ? [`${src.prefix}:${String(c.thread_id)}`] : [];
+                }),
+              ),
+            );
+          } catch (err) {
+            if (!isPassCut(err)) throw err;
+            more = true;
+            break;
+          }
+          const done: number[] = [];
+          let stopped = false;
+          for (const c of group) {
+            if (!passRoom(ctx)) {
+              more = true;
+              stopped = true;
+              break;
+            }
+            done.push(Number(c.seq));
+            const src = declList.find((d) => d.connection === c.connection && d.clear);
+            if (!src?.clear) continue;
+            // Open work on the thread may have come since the close (a reopened task, another filing): the label stays for it.
+            if ((byConv.get(`${src.prefix}:${String(c.thread_id)}`) ?? []).some((t) => isOpen(t) && ownFilings(t).length > 0)) continue;
+            const args = Object.fromEntries(Object.entries(src.clear.args).flatMap(([k, v]) => (v === "{thread}" ? [[k, String(c.thread_id)]] : v === "{account}" ? (typeof c.account === "string" ? [[k, c.account]] : []) : [[k, v]])));
+            out.push({ kind: "call", connection: src.connection, tool: src.clear.tool, args, of: [String(c.source)] });
+          }
+          if (done.length) await q("delete from label_clears where seq = any($1::bigint[])", [done]);
+          handled += done.length;
+          if (stopped) break;
+        }
+        if (handled < clears.length) more = true;
+      }
     }
   } else more = true;
   if (clears.length) again ||= (await q("select 1 from label_clears limit 1")).rowCount === 1;
