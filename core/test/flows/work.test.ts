@@ -855,9 +855,12 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
     let answered = false;
     const blocked = w.tx((x) => block(x, task, [blocker], { actor: w.owner, authority: "owner" })).finally(() => (answered = true));
     // Released only once the block has answered or waits on the row, so it never simply runs after the holder.
-    await until("the block waits on the held row", async () => answered || (await w.q("select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid))", [pid])).length > 0 || undefined);
-    release.resolve();
-    await holder;
+    try {
+      await until("the block waits on the held row", async () => answered || (await w.q("select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid))", [pid])).length > 0 || undefined);
+    } finally {
+      release.resolve();
+      await holder;
+    }
     expect(await blocked).toEqual({ ok: true });
     expect(await w.q("select blocker_id::text as b from core.task_blockers where task_id = $1", [task])).toEqual([{ b: blocker }]);
   });
