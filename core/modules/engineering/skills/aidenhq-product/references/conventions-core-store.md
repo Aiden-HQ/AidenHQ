@@ -68,7 +68,8 @@ cite them) for any change under `core/` that touches them; the other areas are `
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
   `core/test/flows/settings-authority.test.ts` (and `settings-authority-2`), `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
 - **[R:core.migration-order]** MUST: the migrator applies every unapplied migration in file-name order, even one that sorts below the
-  newest applied (lanes merge in parallel), and refuses one whose applied file was edited. New migrations are  files in `core/migrations/` named `YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
+  newest applied (lanes merge in parallel), and refuses one whose applied file was edited, unless the file's `<file>.accepted` (its own sha, then the shipped shas it
+  replaces) names the applied sha: then the ledger takes the current sha. Core and module migrations read the same sidecar. New migrations are files in `core/migrations/` named `YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
   the one `NNNN_baseline.sql`, the squash of a stop's files (ADR 0031, ADR 0042), sorts first. A migration that needs
   another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
   `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`, `core/test/updater/ledger.test.ts`.
@@ -77,7 +78,9 @@ cite them) for any change under `core/` that touches them; the other areas are `
   a release that no longer reads it. The one exception is a source table's key, which cannot be widened beside the old one
   (the source loader refuses a changed key): its migration rewrites it before the new declaration loads, guarded with
   `to_regclass` and run per `core.source_schemas` row, so a release before it cannot write that table again
-  (`202612101930_google_docs_account.sql`, `src_docs.doc` by account). No migration edits or deletes an applied file. A squash into a baseline lands only in
+  (`202612101930_google_docs_account.sql`, `src_docs.doc` by account). No migration edits or deletes an applied file, except a shipped
+  file that fails on some host's schema, fixed under an `.accepted` sidecar. A core migration that touches a `mod_*` table
+  reads it in any shape a module migration has left, since module migrations run after it, at module load. A squash into a baseline lands only in
   a required stop release ([R:core.release-stops]), so every host runs the squashed files before it.
 - **[R:core.release-stops]** MUST: a required stop is a core release that a promoted release names as `min_from`. Every release the
   stable channel (the distro's `stable.json`) lists, its `newest` and each stop, keeps its GitHub release, assets and

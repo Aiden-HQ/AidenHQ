@@ -170,7 +170,8 @@ export const MIGRATION_FILE = /^(\d{4}|\d{12})_.+\.sql$/;
 export function acceptedLedgerShas(dir: string, file: string, sha: string): Set<string> {
   const at = join(dir, `${file}.accepted`);
   if (!existsSync(at)) return new Set();
-  const [current, ...before] = readFileSync(at, "utf8").split(/\s+/).filter((s) => /^[0-9a-f]{64}$/.test(s));
+  const lines = readFileSync(at, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const [current, ...before] = lines.filter((l) => /^[0-9a-f]{64}$/.test(l));
   return current === sha ? new Set(before) : new Set();
 }
 

@@ -85,55 +85,50 @@ test("a fresh install applies the baseline and the files after it", async () => 
   expect((await ledger(db)).map((r) => r.name)).toEqual([BASELINE_MIGRATION, "202601010200_c.sql"]);
 });
 
-// Module migrations run at module load, after core migrations: a core file that touches a `mod_*` table meets it in whatever
-// shape the install's last module load left. The requeue reads the github module's 0014 table, and sets `retry_at` only once
-// the module's 0018 has added it.
-const REQUEUE = "202612170230_requeue_legacy_upgrade_problems.sql";
-const packaged = readdirSync(migrationsDir).filter((f) => MIGRATION_FILE.test(f)).sort();
-function packagedDir(files: string[]): URL {
-  const to = mkdtempSync(join(tmpdir(), "packaged-"));
-  for (const f of files) copyFileSync(new URL(f, migrationsDir), join(to, f));
-  return pathToFileURL(`${to}/`);
-}
-const githubMigration = (file: string) => readFileSync(new URL(`../../modules/github/migrations/${file}`, import.meta.url), "utf8");
-
-async function beforeRequeue() {
-  const db = await emptyDb();
-  drops.push(() => db.drop());
-  await migrate(db.store, packagedDir(packaged.filter((f) => f < REQUEUE)));
-  const ws = "00000000-0000-4000-8000-000000000001";
-  const q = (sql: string, p: unknown[] = []) => db.store.pool.query(sql, p);
-  await q("insert into core.workspaces (id) values ($1)", [ws]);
-  await q("insert into core.module_schemas (workspace_id, module, schema) values ($1, 'github', 'mod_github')", [ws]);
-  await q("create schema mod_github");
-  await q(`set search_path = mod_github; ${githubMigration("0014_upgrade_problems.sql")}; reset search_path`);
-  const fingerprint = "product-bug:upgrade-stuck";
-  await q("insert into mod_github.upgrade_problems (position, fingerprint, args, sent) values ('1', $1, '{}', 'pass-stuck')", [fingerprint]);
-  await q(
-    `insert into events.log (workspace_id, position, source, source_id, kind, actor, body) values ($1, 2, 'github', 'o', 'call.outcome', '{"kind":"system"}', $2)`,
-    [ws, { position: "pass-stuck", ref: fingerprint, connection: "github", tool: "github_product_issue", outcome: "refused", why: "the install's spend limit is reached" }],
-  );
-  return db;
-}
-
-test("core migrations succeed on a github module schema from before its retry_at column, and still requeue the stuck claim", async () => {
-  const db = await beforeRequeue();
-  expect((await migrate(db.store, packagedDir(packaged))).applied).toContain(REQUEUE);
-  expect((await db.store.pool.query("select sent from mod_github.upgrade_problems")).rows).toEqual([{ sent: null }]);
-  // The module's own 0018 then lands at load and the row is due at once.
-  await db.store.pool.query(`set search_path = mod_github; ${githubMigration("0018_upgrade_problem_retry.sql")}; reset search_path`);
-  expect((await db.store.pool.query("select sent, retry_at <= now() as due from mod_github.upgrade_problems")).rows).toEqual([{ sent: null, due: true }]);
+// A shipped file fixed in place declares the sha it shipped with in `<file>.accepted`: a host that applied that form takes the
+// fixed file as applied and its ledger row moves to the fixed sha. Only entry lines count, never a digest inside a comment.
+test("an applied file's shipped sha listed in its .accepted counts as applied, and the ledger takes the current sha", async () => {
+  const shipped = "create table public.acc_a (id int primary key);";
+  const fixed = "create table if not exists public.acc_a (id int primary key);";
+  const db = await built({ "202601010000_a.sql": shipped });
+  const files = { "202601010000_a.sql": fixed, "202601010100_c.sql": C };
+  await expect(migrate(db.store, dirOf(files))).rejects.toThrow("202601010000_a.sql was edited after it was applied");
+  const accepted = `# was ${sha("not this one")}\n${sha(fixed)}\n# the shipped form\n${sha(shipped)}\n`;
+  expect((await migrate(db.store, dirOf({ ...files, "202601010000_a.sql.accepted": accepted }))).applied).toEqual(["202601010100_c.sql"]);
+  expect(await ledger(db)).toEqual([
+    { name: "202601010000_a.sql", sha256: sha(fixed) },
+    { name: "202601010100_c.sql", sha256: sha(C) },
+  ]);
 });
 
-test("a host that applied the requeue's shipped form takes its current form as applied, and its ledger converges", async () => {
-  const db = await beforeRequeue();
-  const shipped = readFileSync(new URL(`${REQUEUE}.accepted`, migrationsDir), "utf8").split(/\s+/).filter((s) => /^[0-9a-f]{64}$/.test(s))[1]!;
-  await db.store.pool.query("insert into core_meta.migrations (name, sha256) values ($1, $2)", [REQUEUE, shipped]);
-  const dir = packagedDir([...packaged, `${REQUEUE}.accepted`]);
-  expect((await migrate(db.store, dir)).applied).not.toContain(REQUEUE);
-  expect((await ledger(db)).find((r) => r.name === REQUEUE)?.sha256).toBe(sha(readFileSync(new URL(REQUEUE, migrationsDir), "utf8")));
-  // Without its `.accepted` the shipped sha is an edit, refused as before.
-  const other = await beforeRequeue();
-  await other.store.pool.query("insert into core_meta.migrations (name, sha256) values ($1, $2)", [REQUEUE, shipped]);
-  await expect(migrate(other.store, packagedDir(packaged))).rejects.toThrow(`${REQUEUE} was edited after it was applied`);
+// Module migrations run at module load, after core migrations: a core file that touches a `mod_*` table meets it in whatever
+// shape the install's last module load left. The requeue reads the github module's 0014 table and sets `retry_at` only once
+// the module's 0018 has added it.
+test("the core migrator applies the legacy requeue on a github schema from before retry_at, and still requeues the stuck claim", async () => {
+  const requeue = "202612170230_requeue_legacy_upgrade_problems.sql";
+  const db = await emptyDb();
+  drops.push(() => db.drop());
+  await migrate(db.store, migrationsDir);
+  const q = (sql: string, p: unknown[] = []) => db.store.pool.query(sql, p);
+  const github = (file: string) => readFileSync(new URL(`../../modules/github/migrations/${file}`, import.meta.url), "utf8");
+  const ws = "00000000-0000-4000-8000-000000000001";
+  const fingerprint = "product-bug:upgrade-stuck";
+  await q("insert into core.workspaces (id) values ($1)", [ws]);
+  await q("insert into core.module_schemas (workspace_id, module, schema) values ($1, 'github', 'mod_github')", [ws]);
+  await q(`create schema mod_github; set search_path = mod_github; ${github("0014_upgrade_problems.sql")}; reset search_path`);
+  await q("insert into mod_github.upgrade_problems (position, fingerprint, args, sent) values ('1', $1, '{}', 'pass-stuck')", [fingerprint]);
+  await q(`insert into events.log (workspace_id, position, source, source_id, kind, actor, body) values ($1, 2, 'github', 'o', 'call.outcome', '{"kind":"system"}', $2)`, [
+    ws,
+    { position: "pass-stuck", ref: fingerprint, connection: "github", tool: "github_product_issue", outcome: "refused", why: "the install's spend limit is reached" },
+  ]);
+  // The install as it was before the requeue: every other core migration applied, the requeue still owed.
+  await q("delete from core_meta.migrations where name = $1", [requeue]);
+  const dir = mkdtempSync(join(tmpdir(), "requeue-"));
+  for (const f of readdirSync(migrationsDir).filter((n) => MIGRATION_FILE.test(n))) copyFileSync(new URL(f, migrationsDir), join(dir, f));
+  writeFileSync(join(dir, requeue), readFileSync(new URL("../../migrations/202612170230_requeue_legacy_upgrade_problems.sql", import.meta.url), "utf8"));
+  expect((await migrate(db.store, pathToFileURL(`${dir}/`))).applied).toEqual([requeue]);
+  expect((await q("select sent from mod_github.upgrade_problems")).rows).toEqual([{ sent: null }]);
+  // The module's own 0018 then lands at load and the row is due at once.
+  await q(`set search_path = mod_github; ${github("0018_upgrade_problem_retry.sql")}; reset search_path`);
+  expect((await q("select sent, retry_at <= now() as due from mod_github.upgrade_problems")).rows).toEqual([{ sent: null, due: true }]);
 });

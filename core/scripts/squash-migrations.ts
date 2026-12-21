@@ -136,6 +136,8 @@ async function main(release: string) {
     mkdirSync(fixtures, { recursive: true });
     for (const f of readdirSync(fixtures)) rmSync(join(fixtures, f));
     for (const m of replaced) renameSync(join(dir, m.name), join(fixtures, m.name));
+    // A squashed file's `.accepted` has nothing left to accept: every host takes the baseline in its place.
+    for (const m of replaced) rmSync(join(dir, `${m.name}.accepted`), { force: true });
     repointTests(replaced.map((m) => m.name));
     const kinds = join(core, "src", "kinds", "index.ts");
     writeFileSync(kinds, readFileSync(kinds, "utf8").replace(`export const BASELINE_MIGRATION = "${BASELINE_MIGRATION}";`, `export const BASELINE_MIGRATION = "${name}";`));
