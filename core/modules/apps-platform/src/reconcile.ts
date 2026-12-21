@@ -1,7 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
 import { CLAIM_STALE_S } from "./incidents.ts";
-import { inPass, passTx } from "./pass.ts";
+import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
 import { due, type DueEffect } from "./util.ts";
 
 // The reconcile pass: an app deploys itself when its branch moves, and once it is
@@ -178,7 +178,7 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
         const claimed = await passTx(ctx, `claiming ${app}'s deploy ask`, async (q) => {
           await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
           return (await q("update auto_deploys set filed_at = now(), filings = $4 where app = $1 and token = $2 and filings = $3 returning app", [app, token, claim.previous, claim.next])).rows.length > 0;
-        }, { reserve: 1_000 });
+        }, { reserve: WRITE_RESERVE_MS });
         if (!claimed) more = true;
       } catch (err) {
         if (isPassCut(err)) {

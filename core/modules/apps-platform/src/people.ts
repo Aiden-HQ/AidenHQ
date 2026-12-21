@@ -1,6 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
-import { inPass, passTx } from "./pass.ts";
+import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
 import { Refused, parse, who } from "./util.ts";
 
 // People across sources: `person` (one row per human) and `person_identity` (a source's user
@@ -158,7 +158,7 @@ export async function proposeIdentities(ctx: HostApi, by?: number): Promise<{ pr
               [staged.map((u) => u.source), staged.map((u) => u.user_id), staged.map((u) => u.email), staged.map((u) => u.display_name)],
             );
           await q("update people_scan set phase = $1, source = $2, after_user = $3, linked_source = $4, linked_user = $5, after_email = $6, at = now() where id", [next.phase, next.source, next.after_user, next.linked_source, next.linked_user, next.after_email]);
-        });
+        }, { reserve: WRITE_RESERVE_MS });
       } catch (err) {
         if (isPassCut(err)) return { proposed, more: true };
         throw err;
@@ -192,7 +192,7 @@ export async function proposeIdentities(ctx: HostApi, by?: number): Promise<{ pr
               [page.map((l) => l.source), page.map((l) => l.source_user_id), page.map((l) => l.person_id)],
             );
           await q("update people_scan set phase = $1, source = $2, after_user = $3, linked_source = $4, linked_user = $5, after_email = $6, at = now() where id", [next.phase, next.source, next.after_user, next.linked_source, next.linked_user, next.after_email]);
-        });
+        }, { reserve: WRITE_RESERVE_MS });
       } catch (err) {
         if (isPassCut(err)) return { proposed, more: true };
         throw err;

@@ -1,7 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isPassCut, PassCut, passRead, z } from "@aidenhq/core-sdk";
 import { Changed, reconcileBuilds } from "./builds.ts";
-import { inPass, passTx } from "./pass.ts";
+import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
 import { pendingDeploys } from "./pending.ts";
 import { DUE, DueFields, due, type DueEffect } from "./util.ts";
 
@@ -322,7 +322,7 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
       const more = passMore || cleaned.more || pendingMore;
       for (const e of fresh) await q("insert into preview_deliveries (position, effects, more) values ($1, $2, $3)", [e.position, JSON.stringify(effects.filter((x) => x.position === e.position)), e.position === position ? more : false]);
       return { effects, more };
-    }, { reserve: 1_000 });
+    }, { reserve: WRITE_RESERVE_MS });
   } catch (err) {
     if (isPassCut(err)) return null;
     throw err;
