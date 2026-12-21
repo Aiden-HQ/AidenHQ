@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { validateDecl } from "../../../src/sources/index.ts";
+import { until } from "../../../test/until.ts";
 import { fingerprintOf, taskFor, type Alert } from "../src/alerts.ts";
 import { monitoringWorld, type MonitoringWorld } from "./world.ts";
 
@@ -218,6 +219,28 @@ test("a replaced worker opens no startup window for a long-running Prometheus", 
   await h.q("update core.source_scopes set module_state = '{}'::jsonb where workspace_id = $1 and source = 'alerts' and scope = 'alertmanager'", [h.ws]);
   await poll(h);
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
+test("the kernel passes the alerts scope's stored startup state into a pass and persists the anchor it keeps", { timeout: 30_000 }, async () => {
+  h = await monitoringWorld({ healthy: false, runtimeInfoDown: true });
+  const x = h;
+  // The kernel's own start-up poll ran with an empty state and persisted the fallback window it opened.
+  expect(await scopeState(x)).toMatchObject({ startup: { passed: false } });
+  // Move the persisted anchor to an expired deadline and let the real kernel run the next pass. Reading `input.state` makes
+  // the pass raise at once and keep the anchor; an absent state would open a fresh window and defer instead.
+  await x.q(
+    `update core.source_scopes set module_state = '{"startup":{"at":0,"passed":false}}'::jsonb, next_at = now() - interval '1 second'
+       where workspace_id = $1 and source = 'alerts' and scope = 'alertmanager'`,
+    [x.ws],
+  );
+  const before = Number((await x.q("select runs from core.source_scopes where workspace_id = $1 and source = 'alerts' and scope = 'alertmanager'", [x.ws]))[0]?.runs ?? 0);
+  await x.core.sources?.due();
+  await until("the kernel pass ran the alerts source", async () => {
+    const r = await x.q("select runs, live_run from core.source_scopes where workspace_id = $1 and source = 'alerts' and scope = 'alertmanager'", [x.ws]);
+    return Number(r[0]?.runs) > before && r[0]?.live_run === null;
+  }, 20_000);
+  expect(await tasks(x, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  expect(await scopeState(x)).toMatchObject({ startup: { at: 0, passed: false } });
 });
 
 test("a passing poll ends the startup window, so a later failure before the deadline raises the pipeline incident at once", async () => {
