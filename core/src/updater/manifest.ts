@@ -1,18 +1,21 @@
-// Release discovery and verification (docs/design/core-releases.md). The distro's main is the trust root: the channel file names
-// the releases an install takes, each release's manifest is read from main, and the manifest pins the updater binaries by sha256
-// and every image by digest. A failed check throws Refused (never installed, told once); any other error is the network's, and
-// the caller retries it.
+// Release discovery and verification (docs/design/core-releases.md). The distro's release workflow is the trust root: the channel
+// file names the releases an install takes, each release's manifest is read from main as a Sigstore bundle that must verify
+// (signed.ts), and the manifest pins the updater binaries by sha256 and every image by digest. A failed check throws Refused (never
+// installed, told once); any other error is the network's, and the caller retries it.
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ASSET_DOWNLOAD, CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, chooseRelease, compareCore, isDev, untrustedImage } from "./decide.ts";
 import { isMap } from "../kinds/index.ts";
+import { Refused } from "./refused.ts";
+import { verifySigned } from "./signed.ts";
+
+export { Refused };
 
 // Frozen into every install (docs/design/core-releases.md "The contract"): never moved without a stop that reads the new place.
 const DISTRO = "Aiden-HQ/aidenhq-distro";
 const MAIN = `https://raw.githubusercontent.com/${DISTRO}/main/core`;
 const DOWNLOAD = `https://github.com/${DISTRO}/releases/download`;
 
-export class Refused extends Error {}
 /** A release is in a newer manifest format than this updater reads: the kernel path replaces the updater under the update lock once
  *  the request's review and eligibility checks pass (api.ts /update), then the service restarts into it. */
 export class SelfUpdateRequired extends Error {
@@ -56,9 +59,9 @@ const EMPTY: Channel = { newest: null, stops: [] };
 
 /** What discovery and verification read; `github()` is the real one. */
 export interface ReleaseSource {
-  /** The stable channel's file; null when the distro has none yet. */
+  /** The stable channel file's bytes (`core/stable.json`), as the distro's release workflow signed them. */
   channel(): Promise<Uint8Array | null>;
-  /** A release's manifest file on the distro's main (`core/releases/<name>.json`); null when no such release was cut. */
+  /** A release's manifest file on the distro's main (`core/releases/<name>.json`), as signed; null when no signed manifest of that name is there. */
   manifest(name: string): Promise<Uint8Array | null>;
   /** A release asset's bytes (the updater binaries, the published manifest); Refused when the release has none (not published). */
   asset(release: string, file: string): Promise<Uint8Array>;
@@ -100,7 +103,7 @@ export async function readChannel(source: ReleaseSource): Promise<Channel> {
 export async function fetchPublished(source: ReleaseSource, release: string): Promise<{ raw: unknown; sha256: string }> {
   if (!CORE_NAME.test(release)) throw new Refused(`${JSON.stringify(release.slice(0, 60))} is not a core release name`);
   const bytes = await source.manifest(release);
-  if (!bytes) throw new Refused(`${release} was never cut: the distro's main has no core/releases/${release}.json`);
+  if (!bytes) throw new Refused(`${release} was never cut, or is not signed: the distro's main has no signed core/releases/${release}.json`);
   let raw: unknown;
   try {
     raw = JSON.parse(new TextDecoder().decode(bytes));
@@ -140,6 +143,8 @@ type GithubOptions = {
   timeoutMs?: number;
   /** An asset's body finishes within this once its headers arrive (default 15 min: the updater binary is ~112 MB). */
   bodyTimeoutMs?: number;
+  /** The signature check (tests only: production is `verifySigned`, which trusts the embedded Sigstore root and the distro's workflow identity). */
+  verify?: typeof verifySigned | undefined;
   /** Transient asset-download failures retried before failing (default 2: three attempts in all). */
   retries?: number;
   /** The wait before the first asset retry, doubled each retry (default 2 s, then 4 s). */
@@ -216,9 +221,20 @@ export function github(get: typeof fetch = fetch, o: GithubOptions = {}): Releas
     }
   };
 
+  // Only the signature bundle is fetched, once per file; the file's bytes are the bundle's verified payload. A plain file served beside
+  // it is never read, so there is no pairing to race and no unsigned fallback.
+  const signed = async (path: string, file: string): Promise<Uint8Array | null> => {
+    const bundle = await read(`${MAIN}/${path}.sigstore.json`);
+    return bundle ? (o.verify ?? verifySigned)(bundle, file) : null;
+  };
+
   return {
-    channel: () => read(`${MAIN}/stable.json`),
-    manifest: (name) => read(`${MAIN}/releases/${name}.json`),
+    async channel() {
+      const bytes = await signed("stable.json", "stable.json");
+      if (!bytes) throw new Refused("stable.json is not signed by the AidenHQ release workflow (the distro has no signature bundle for it)");
+      return bytes;
+    },
+    manifest: (name) => signed(`releases/${name}.json`, `${name}.json`),
     async asset(release, file) {
       const url = `${DOWNLOAD}/${release}/${file}`;
       // The published manifest is tiny metadata (its lack is the "not published" refusal); only the updater binary is the

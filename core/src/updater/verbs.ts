@@ -7,7 +7,7 @@ import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { writeWhole } from "./host.ts";
 import { POINTER, adopt, backupDirOf, checkGeneration, generationIn, readRecord } from "./dumps.ts";
 import { holdsRelease, rebuildBase } from "./dev-build.ts";
-import { Refused, fetchPublished, github, readChannel } from "./manifest.ts";
+import { Refused, fetchPublished, readChannel } from "./manifest.ts";
 import { LOCAL_REPOS_FILE, addLocalRepos, localReposDir, pairedLocalRepos, restoreLocalRepos } from "./local-repos.ts";
 import { KEY_WRAPS_FILE, NoKeyWraps, askSecret, keyWraps, type Exported } from "./key-wraps.ts";
 
@@ -194,8 +194,8 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
           if (running?.release !== dumped.release) {
             const { install, build } = restoreSteps(dumped);
             // A base the distro has since pruned gives way to a required stop the commit contains. With GitHub unreachable, the base.
-            const published = (r: string) => fetchPublished(github(), r).then(() => true, (e: unknown) => !(e instanceof Refused));
-            const instead = build ? await (async () => rebuildBase(install, build, { published, stops: (await readChannel(github())).stops, holds: (sha, r) => holdsRelease(fetch, sha, r) }))().catch((e: unknown) => { if (e instanceof Refused) throw e; return install; }) : install;
+            const published = (r: string) => fetchPublished(w.source, r).then(() => true, (e: unknown) => !(e instanceof Refused));
+            const instead = build ? await (async () => rebuildBase(install, build, { published, stops: (await readChannel(w.source)).stops, holds: (sha, r) => holdsRelease(w.fetch, sha, r, w.source) }))().catch((e: unknown) => { if (e instanceof Refused) throw e; return install; }) : install;
             throw new Error(restoreRefusal(running?.release ?? null, dumped, from, instead));
           }
           // The key that opens the backup (docs/design/master-key.md), found under the lock and before anything changes: the master key

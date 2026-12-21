@@ -6,7 +6,8 @@ import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createApi, fileStore, ownerVerb, resume, runUpgrade, runningOf, wire, type CoreManifest, type Paths, type UpdaterState } from "../../src/updater/index.ts";
+import { createApi, fileStore, github, installedUpdater, ownerVerb, resume, runUpgrade, runningOf, wire, type CoreManifest, type Paths, type UpdaterState } from "../../src/updater/index.ts";
+import { fakeVerify, servedBundle } from "./signed-world.ts";
 import { fakeHost, h, manifest, PREVIOUS, sha256, source, state } from "./world.ts";
 
 type Opts = NonNullable<Parameters<typeof ownerVerb>[2]>;
@@ -46,7 +47,7 @@ const TREES: Record<string, TreeEntry[]> = {
   [DEV_C]: sourceTree(h("6", 40)),
   [LATER]: sourceTree(h("3", 40)),
 };
-type Github = { truncated?: string[]; trees?: Record<string, TreeEntry[]>; stable?: { newest: string | null; stops?: string[] }; manifests?: Record<string, unknown> };
+type Github = { truncated?: string[]; trees?: Record<string, TreeEntry[]>; stable?: { newest: string | null; stops?: string[] }; manifests?: Record<string, unknown>; /** Manifests served as plain files only, with no signature bundle. */ unsigned?: Record<string, unknown> };
 /** GitHub as the worker reads it: compare by the order above, ci-required green, each commit's tree, the distro manifest, the tarball. */
 function fakeGithub(o: Github = {}): typeof fetch {
   return (async (input: string | URL | Request) => {
@@ -63,13 +64,17 @@ function fakeGithub(o: Github = {}): typeof fetch {
       const sha = treeAt[1] ?? "";
       return Response.json({ truncated: o.truncated?.includes(sha) ?? false, tree: o.trees?.[sha] ?? TREES[sha] ?? [] });
     }
-    if (url.endsWith("aidenhq-distro/main/core/stable.json")) return Response.json({ newest: o.stable?.newest ?? null, stops: o.stable?.stops ?? [] });
-    const distro = url.match(/aidenhq-distro\/main\/core\/releases\/([^/]+)\.json$/);
-    if (distro) {
-      const name = distro[1] ?? "";
-      if (o.manifests?.[name] !== undefined) return Response.json(o.manifests[name]);
-      return name === PREVIOUS.release ? Response.json(PREVIOUS) : new Response("", { status: 404 });
-    }
+    // Only the signature bundles count; a plain file beside them (or alone, `unsigned`) is never read.
+    const bundle = servedBundle(url, {
+      channel: JSON.stringify({ newest: o.stable?.newest ?? null, stops: o.stable?.stops ?? [] }),
+      release: (name) => (o.manifests?.[name] !== undefined ? JSON.stringify(o.manifests[name]) : name === PREVIOUS.release ? JSON.stringify(PREVIOUS) : undefined),
+    });
+    if (bundle) return bundle;
+    // A cut release is published once its manifest is an asset of the release (fetchPublished reads it).
+    const asset = url.match(/aidenhq-distro\/releases\/download\/([^/]+)\/\1\.json$/);
+    if (asset) return o.manifests?.[asset[1] ?? ""] !== undefined || asset[1] === PREVIOUS.release ? new Response("{}") : new Response("", { status: 404 });
+    const plain = url.match(/aidenhq-distro\/main\/core\/releases\/([^/]+)\.json$/);
+    if (plain && o.unsigned?.[plain[1] ?? ""] !== undefined) return Response.json(o.unsigned[plain[1] ?? ""]);
     if (url.endsWith(".tar.gz")) return new Response("tarball");
     return new Response("", { status: 404 });
   }) as typeof fetch;
@@ -159,10 +164,10 @@ function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; 
     await wire({ ...opts(), bin }).host.selfReplace(r, sum);
     host.digest = host.binary = sum;
   };
-  const manifests = Object.fromEntries([RELEASE, OLD, STOP, ...(o.releases ?? [])].map((m) => [m.release, m]));
+  const manifests = { ...Object.fromEntries([PREVIOUS, RELEASE, OLD, STOP, ...(o.releases ?? [])].map((m) => [m.release, m])), ...o.manifests };
   const stops: string[] = o.stops ?? [];
   const opts = (): Opts => ({
-    paths, dir, say: () => undefined, source: source({ channel: { newest: RELEASE.release, stops }, manifests }), fetch: fakeGithub(o), stream: docker.stream, updateHost: host,
+    paths, dir, say: () => undefined, source: source({ channel: { newest: o.stable?.newest ?? RELEASE.release, stops: o.stable?.stops ?? stops }, manifests }), fetch: fakeGithub(o), verify: fakeVerify, stream: docker.stream, updateHost: host,
     statfs: () => ({ blocks: 1e9, bfree: 1e9, bavail: 1e9, bsize: 4096 }),
     sleep: o.sleep ?? (async () => undefined),
     // The service restart of a self-update: the service finds the recorded run and resumes it.
@@ -327,6 +332,15 @@ test("a newer updater installed without a release change can build an older comm
   expect(out.code).toBe(0);
   expect(await w.store.read()).toMatchObject({ to: { release: devName(DEV_C), updater_kernel: LATER } });
   expect(w.docker.compiled).toEqual([]);
+});
+
+test("the installed updater is resolved only from signed manifests: a plain file on main names nothing", async () => {
+  const newer = manifest({ release: "core-2026.12.30", kernel: LATER, schema: 19, updater: { ...PREVIOUS.updater, [ARCH]: `sha256:${h("7")}` } });
+  const digest = `sha256:${h("7")}`;
+  const signed = github(fakeGithub({ stable: { newest: newer.release }, manifests: { [newer.release]: newer } }), { verify: fakeVerify });
+  expect(await installedUpdater(signed, PREVIOUS, digest, ARCH)).toBe(LATER);
+  const plain = github(fakeGithub({ stable: { newest: newer.release }, unsigned: { [newer.release]: newer } }), { verify: fakeVerify });
+  expect(await installedUpdater(plain, PREVIOUS, digest, ARCH)).toBeNull();
 });
 
 test("a dev build refuses before building when its installed updater was already replaced", async () => {
