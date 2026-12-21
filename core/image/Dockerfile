@@ -91,7 +91,8 @@ RUN cd /opt/gitleaks \
  && mkdir -p /tmp/gl/leak /tmp/gl/clean && printf 'aws_access_key_id = AKIA3%s\n' EXAMPLE7K2Q4WNZ > /tmp/gl/leak/credentials && printf 'a note, no secrets\n' > /tmp/gl/clean/notes.txt \
  && ! gitleaks dir /tmp/gl/leak --no-banner --redact --exit-code 1 >/dev/null 2>&1 && gitleaks dir /tmp/gl/clean --no-banner --redact --exit-code 1 && rm -rf /tmp/gl
 # ---- Global npm installs (in /usr/local, readable by all) ----
-RUN npm i -g --allow-scripts=agent-browser agent-browser@0.45.0 && npm cache clean --force
+RUN npm i -g --allow-scripts=agent-browser agent-browser@0.45.1 \
+ && agent-browser --version | grep -qx 'agent-browser 0\.45\.1' && npm cache clean --force
 # pnpm 12.27.0 (its vendored tar is 8.1.0) and typescript 7.2.0-dev.20261209.1 (its tsc embeds go1.27.5): the assertions fail the build on anything else.
 RUN npm i -g --allow-scripts=pnpm pnpm@12.27.0 typescript@7.2.0-dev.20261209.1 \
  && pnpm --version | grep -qx 12.27.0 && jq -r .version "$(npm root -g)/pnpm/dist/node_modules/tar/package.json" | grep -qx 8.1.0 \
