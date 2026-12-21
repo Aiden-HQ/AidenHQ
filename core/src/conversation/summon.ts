@@ -590,10 +590,11 @@ const ROUTE_TRIES = 3;
 // A replay's copy names its original and the copy's ordinal: `<original source id>#r<position>.<n>`.
 const REPLAY_COPY = /#r\d+\.\d+$/;
 // A failure that says nothing about the event (a serialization failure or deadlock, a lost connection, a shutdown) is
-// retried without counting.
+// retried without counting: by SQLSTATE, or a socket's error or the driver's own lost-connection error, which carry none.
 const transient = (err: unknown): boolean => {
   const c = z.object({ code: z.string() }).safeParse(err);
-  return c.success && /^(40|08|57P)/.test(c.data.code);
+  if (c.success && (/^(40|08|57P)/.test(c.data.code) || /^E[A-Z]+$/.test(c.data.code))) return true;
+  return /connection terminated|connection (?:is )?closed|client has encountered a connection error/i.test(errText(err));
 };
 // The connection whose queue a withheld event holds: a connector's own, a release copy's, or a connection change's body
 // names. Any other event holds nothing but itself.
@@ -836,9 +837,13 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?:
       const held = await tx.query("select detail->>'queue' as queue, detail->>'copy_of' as copy_of from core.dispositions where workspace_id = $1 and subject = $2 and outcome = 'withheld' and position = $3 limit 1", [ws, routerSubject(router), at.toString()]);
       const row = z.object({ queue: z.string().nullable(), copy_of: z.coerce.bigint().nullable() }).optional().parse(held.rows[0]);
       if (!row) return refuse("not_withheld", "the router withheld no event at that position");
+      const original = row.copy_of ?? at;
+      // The event asked for must still be open under this lock: a replay that settled it first leaves nothing for this one (it
+      // never starts on a newer hold its caller did not name).
+      const open = await tx.query("select 1 from core.dispositions where workspace_id = $1 and subject = $2 and outcome = 'withheld' and position = $3 and resolved_at is null", [ws, routerSubject(router), original.toString()]);
+      if (!open.rowCount) return refuse("settled", "the withheld event was already replayed");
       const gone = await still?.(tx);
       if (gone) return gone;
-      const original = row.copy_of ?? at;
       const flight = row.queue === null
         ? await tx.query("select 1 from core.event_replays where workspace_id = $1 and original_position = $2 and copy_position > $3 limit 1", [ws, original.toString(), position.toString()])
         : await tx.query("select 1 from core.event_replays where workspace_id = $1 and queue = $2 and copy_position > $3 limit 1", [ws, row.queue, position.toString()]);

@@ -202,11 +202,14 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
       scanState = page.length > WAITING_SCAN ? "cut" : "complete";
       const read = page.length > WAITING_SCAN ? page.slice(0, WAITING_SCAN) : page;
       for (const c of read) if (cutSince === null || c.available < cutSince) cutSince = c.available;
-      // Delivery's released-copy gate: only a hand-back the router marked `released` reaches module code.
-      const routes = await routesOf(tx, wsId, read.filter((c) => c.event.source.startsWith(RELEASE)).map((c) => c.event));
+      // Delivery's route gates: only a hand-back the router marked `released` reaches module code, and no withheld or
+      // same-ask duplicate event does.
+      const routes = await routesOf(tx, wsId, read.map((c) => c.event));
       for (const c of read) {
         const e = c.event;
-        if (e.source.startsWith(RELEASE) && routes.get(e.position) !== "released") continue;
+        const route = routes.get(e.position);
+        if (e.source.startsWith(RELEASE) && route !== "released") continue;
+        if (route === "withheld" || route === "duplicate") continue;
         const picked = moduleSelects(e, s.filter, s.module);
         if (picked === undefined) continue;
         if (!(await moduleOwnsEvent(tx, wsId, s.module, e))) continue;
