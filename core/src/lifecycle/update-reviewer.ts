@@ -204,117 +204,150 @@ function matchingParen(text: string, at: number): number {
   return -1;
 }
 
-function splitTopLevel(text: string): string[] {
-  const parts: string[] = [];
+function splitTopLevelRanges(code: string): [number, number][] {
+  const ranges: [number, number][] = [];
   let depth = 0;
   let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charAt(i);
+  for (let i = 0; i < code.length; i++) {
+    const c = code.charAt(i);
     if (c === "(" || c === "[") depth++;
     else if (c === ")" || c === "]") depth = Math.max(0, depth - 1);
     else if (c === "," && depth === 0) {
-      parts.push(text.slice(start, i));
+      ranges.push([start, i]);
       start = i + 1;
     }
   }
-  parts.push(text.slice(start));
-  return parts;
+  ranges.push([start, code.length]);
+  return ranges;
 }
 
 const CAST_TYPE_WORDS = new Set(["varying", "precision", "with", "without", "time", "zone", "character", "national", "double", "bit", "interval", "year", "month", "day", "hour", "minute", "second", "to"]);
 
-function castEnd(s: string, at: number): number {
+function skipWhitespace(code: string, text: string, at: number): number {
   let i = at;
-  const skipWs = () => {
-    while (i < s.length && /\s/.test(s.charAt(i))) i++;
-  };
-  const readWord = (): string | undefined => {
-    skipWs();
-    if (i >= s.length || !isIdentStart(s.charAt(i))) return undefined;
-    const end = wordEnd(s, i);
-    const word = s.slice(i, end).toLowerCase();
-    i = end;
-    return word;
-  };
-  if (readWord() === undefined) return -1;
-  while (s.charAt(i) === ".") {
+  while (i < code.length && /\s/.test(code.charAt(i)) && /\s/.test(text.charAt(i))) i++;
+  return i;
+}
+
+function quotedIdentEnd(text: string, at: number): number {
+  let i = at + 1;
+  while (i < text.length) {
+    if (text.charAt(i) === '"') {
+      if (text.charAt(i + 1) === '"') {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
     i++;
-    if (readWord() === undefined) return -1;
+  }
+  return -1;
+}
+
+function identEnd(code: string, text: string, at: number): number {
+  if (at >= code.length) return -1;
+  if (isIdentStart(code.charAt(at))) return wordEnd(code, at);
+  if (text.charAt(at) === '"') return quotedIdentEnd(text, at);
+  return -1;
+}
+
+function castEnd(code: string, text: string, at: number): number {
+  let i = skipWhitespace(code, text, at);
+  let end = identEnd(code, text, i);
+  if (end < 0) return -1;
+  i = end;
+  for (;;) {
+    const dot = skipWhitespace(code, text, i);
+    if (code.charAt(dot) !== ".") break;
+    i = skipWhitespace(code, text, dot + 1);
+    end = identEnd(code, text, i);
+    if (end < 0) return -1;
+    i = end;
   }
   for (;;) {
-    skipWs();
-    if (s.charAt(i) === "(") {
-      const close = matchingParen(s, i);
+    const next = skipWhitespace(code, text, i);
+    if (next >= code.length) return next;
+    if (code.startsWith("::", next)) return next;
+    if (code.charAt(next) === "(") {
+      const close = matchingParen(code, next);
       if (close < 0) return -1;
       i = close + 1;
       continue;
     }
-    if (s.charAt(i) === "[") {
-      const close = s.indexOf("]", i);
+    if (code.charAt(next) === "[") {
+      const close = code.indexOf("]", next);
       if (close < 0) return -1;
       i = close + 1;
       continue;
     }
-    if (i >= s.length) return i;
-    if (!isIdentStart(s.charAt(i))) return -1;
-    const end = wordEnd(s, i);
-    if (!CAST_TYPE_WORDS.has(s.slice(i, end).toLowerCase())) return -1;
-    i = end;
+    if (!isIdentStart(code.charAt(next))) return -1;
+    const wordStop = wordEnd(code, next);
+    if (!CAST_TYPE_WORDS.has(code.slice(next, wordStop).toLowerCase())) return -1;
+    i = wordStop;
   }
 }
 
-function castsOnly(rest: string): boolean {
-  let s = rest.trim();
-  while (s !== "") {
-    if (!s.startsWith("::")) return false;
-    const end = castEnd(s, 2);
+function castsOnly(code: string, text: string): boolean {
+  let i = skipWhitespace(code, text, 0);
+  while (i < code.length) {
+    if (!code.startsWith("::", i)) return false;
+    const end = castEnd(code, text, i + 2);
     if (end < 0) return false;
-    s = s.slice(end).trim();
+    i = skipWhitespace(code, text, end);
   }
   return true;
 }
 
-function isNullValue(expr: string): boolean {
-  const s = expr.trim();
-  if (s.startsWith("(")) {
-    const close = matchingParen(s, 0);
+function castExpressionIsNull(code: string, text: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < code.length; i++) {
+    const c = code.charAt(i);
+    if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && wordAt(code, i, "as")) {
+      if (!isNullValue(code.slice(0, i), text.slice(0, i))) return false;
+      const typeStart = skipWhitespace(code, text, i + 2);
+      const typeEnd = castEnd(code, text, typeStart);
+      return typeEnd >= 0 && skipWhitespace(code, text, typeEnd) >= code.length;
+    }
+  }
+  return false;
+}
+
+function isNullValue(code: string, text: string): boolean {
+  const at = skipWhitespace(code, text, 0);
+  if (code.charAt(at) === "(") {
+    const close = matchingParen(code, at);
     if (close < 0) return false;
-    return castsOnly(s.slice(close + 1)) && isNullValue(s.slice(1, close));
+    return castsOnly(code.slice(close + 1), text.slice(close + 1)) && isNullValue(code.slice(at + 1, close), text.slice(at + 1, close));
   }
-  if (wordAt(s, 0, "null")) return castsOnly(s.slice(4));
-  if (!wordAt(s, 0, "cast")) return false;
-  let i = 4;
-  while (i < s.length && /\s/.test(s.charAt(i))) i++;
-  if (s.charAt(i) !== "(") return false;
-  const close = matchingParen(s, i);
+  if (wordAt(code, at, "null")) return castsOnly(code.slice(at + 4), text.slice(at + 4));
+  if (!wordAt(code, at, "cast")) return false;
+  const open = skipWhitespace(code, text, at + 4);
+  if (code.charAt(open) !== "(") return false;
+  const close = matchingParen(code, open);
   if (close < 0) return false;
-  let k = i + 1;
-  while (k < s.length && /\s/.test(s.charAt(k))) k++;
-  if (!wordAt(s, k, "null")) return false;
-  return castsOnly(s.slice(close + 1));
+  return castsOnly(code.slice(close + 1), text.slice(close + 1)) && castExpressionIsNull(code.slice(open + 1, close), text.slice(open + 1, close));
 }
 
-function assignsNull(rhs: string, tupleTarget: boolean): boolean {
-  const s = rhs.trim();
-  if (!tupleTarget) return isNullValue(s);
-  let t = s;
-  if (wordAt(t, 0, "row")) {
-    let i = 3;
-    while (i < t.length && /\s/.test(t.charAt(i))) i++;
-    t = t.slice(i);
-  }
-  if (!t.startsWith("(")) return false;
-  const close = matchingParen(t, 0);
-  if (close !== t.length - 1) return false;
-  return splitTopLevel(t.slice(1, -1)).some((part) => isNullValue(part));
+function assignsNull(code: string, text: string, tupleTarget: boolean): boolean {
+  if (!tupleTarget) return isNullValue(code, text);
+  let start = skipWhitespace(code, text, 0);
+  if (wordAt(code, start, "row")) start = skipWhitespace(code, text, start + 3);
+  if (code.charAt(start) !== "(") return false;
+  const close = matchingParen(code, start);
+  if (close < 0 || skipWhitespace(code, text, close + 1) < code.length) return false;
+  const innerCode = code.slice(start + 1, close);
+  const innerText = text.slice(start + 1, close);
+  return splitTopLevelRanges(innerCode).some(([from, to]) => isNullValue(innerCode.slice(from, to), innerText.slice(from, to)));
 }
 
-function setAssignsNull(code: string, from: number): boolean {
+function setAssignsNull(code: string, text: string, from: number): boolean {
   let depth = 0;
   let firstNonSpace = "";
   let eq = -1;
   let i = from;
-  const clears = (end: number) => eq >= 0 && assignsNull(code.slice(eq + 1, end), firstNonSpace === "(");
+  const clears = (end: number) => eq >= 0 && assignsNull(code.slice(eq + 1, end), text.slice(eq + 1, end), firstNonSpace === "(");
   while (i < code.length) {
     const c = code.charAt(i);
     if (depth === 0 && !firstNonSpace && !/\s/.test(c)) firstNonSpace = c;
@@ -358,7 +391,7 @@ function setAssignsNull(code: string, from: number): boolean {
   return clears(code.length);
 }
 
-function updateClearsNullAt(code: string): number | undefined {
+function updateClearsNullAt(code: string, text: string): number | undefined {
   let i = 0;
   while (i < code.length) {
     const c = code.charAt(i);
@@ -385,7 +418,7 @@ function updateClearsNullAt(code: string): number | undefined {
             const wordStop = wordEnd(code, j);
             const word = code.slice(j, wordStop).toLowerCase();
             if (word === "set") {
-              if (setAssignsNull(code, wordStop)) return i;
+              if (setAssignsNull(code, text, wordStop)) return i;
               break;
             }
             if (word === "update" || word === "where" || word === "from" || word === "returning") break;
@@ -407,7 +440,7 @@ function bodyDeletions(sql: string, base: number): SqlDeletion[] {
   const out: SqlDeletion[] = [];
   for (const chunk of sqlChunks(sql, base)) {
     const match = DATA_DELETION.exec(chunk.code);
-    const updateAt = updateClearsNullAt(chunk.code);
+    const updateAt = updateClearsNullAt(chunk.code, chunk.text);
     if (match && (updateAt === undefined || match.index <= updateAt)) {
       const text = squash(chunk.text.slice(match.index));
       if (DATA_DELETION_START.test(text)) out.push({ text, start: chunk.start + match.index, end: chunk.end });
@@ -432,7 +465,7 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
     } else if (PROCEDURAL_SQL.test(statement)) {
       for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
       if (!chunk.dollars.length) for (const body of chunk.quotes) out.push(...bodyDeletions(body.text, body.start));
-    } else if (DATA_DELETION.test(chunk.code) || updateClearsNullAt(chunk.code) !== undefined) {
+    } else if (DATA_DELETION.test(chunk.code) || updateClearsNullAt(chunk.code, chunk.text) !== undefined) {
       out.push({ text: statement, start, end: chunk.end });
     }
   }

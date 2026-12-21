@@ -197,6 +197,19 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
       "update rows set a = 1 where b is not null;",
       "update runs set engine = 'null' where engine = 'codex-native';",
       "update rows set note = nullif(note, 'x') where note is not null;",
+      "update rows set flag = cast(null is null as boolean) where id = 14;",
+      "update rows set flag = cast(null is not null as boolean) where id = 15;",
+      "update rows set flag = cast(null || 'x' as text) where id = 16;",
+      "update rows set state = null::\"MyEnum\" where id = 17;",
+      "update rows set state = null::\"MyEnum\"[] where id = 18;",
+      "update rows set state = null::public.\"MyEnum\" where id = 19;",
+      "update rows set state = null::text::uuid where id = 20;",
+      "update rows set state = null::text::\"MyEnum\" where id = 21;",
+      "update rows set state = cast(null as \"MyEnum\") where id = 22;",
+      "update rows set state = cast(null::text as uuid) where id = 23;",
+      "update rows set state = (null::\"MyEnum\")::text where id = 24;",
+      "update rows set flag = cast(null as boolean) where id = 25;",
+      "update rows set flag = cast(null as double precision) where id = 26;",
     ]),
     addedMigration("core/migrations/0005_cte.sql", [
       "with cleared as (",
@@ -244,6 +257,19 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
   expect(section).not.toContain("update rows set a = 1 where");
   expect(section).not.toContain("update runs set engine");
   expect(section).not.toContain("nullif");
+  expect(section).not.toContain("cast(null is null as boolean)");
+  expect(section).not.toContain("cast(null is not null as boolean)");
+  expect(section).not.toContain("cast(null || 'x' as text)");
+  expect(section).toContain("- update rows set state = null::\"MyEnum\" where id = 17;");
+  expect(section).toContain("- update rows set state = null::\"MyEnum\"[] where id = 18;");
+  expect(section).toContain("- update rows set state = null::public.\"MyEnum\" where id = 19;");
+  expect(section).toContain("- update rows set state = null::text::uuid where id = 20;");
+  expect(section).toContain("- update rows set state = null::text::\"MyEnum\" where id = 21;");
+  expect(section).toContain("- update rows set state = cast(null as \"MyEnum\") where id = 22;");
+  expect(section).toContain("- update rows set state = cast(null::text as uuid) where id = 23;");
+  expect(section).toContain("- update rows set state = (null::\"MyEnum\")::text where id = 24;");
+  expect(section).toContain("- update rows set flag = cast(null as boolean) where id = 25;");
+  expect(section).toContain("- update rows set flag = cast(null as double precision) where id = 26;");
   expect(section).toContain("core/migrations/0005_cte.sql");
   expect(section).toContain("- with cleared as ( update cte_rows set a = null returning id ) select count(*) from cleared;");
   expect(section).toContain("- with first as ( update cte_rows set a = 1 returning id ), second as ( update cte_rows set b = null returning id ) select count(*) from first, second;");
