@@ -936,7 +936,7 @@ test("owner_tasks_recheck closes in code a task whose ask's own PR merged after 
 async function alertWorld(settler: boolean) {
   let effects: (e: Delivered) => unknown[] = () => [];
   const vendor = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
-  w = await world({ sources: { loaded: [], calls: vendor.calls, vault: memVault() }, consumer: { subscribers: { handle: async (_m, _h, events) => events.flatMap((e) => effects(e)) }, callsOf: () => ({ tools: {} }), trusted: () => true } });
+  w = await world({ sources: { loaded: [], calls: vendor.calls, vault: memVault() }, consumer: { subscribers: { handle: async (_m, _h, events) => events.flatMap((e) => effects(e)) }, callsOf: () => ({ tools: {} }), ownerVoice: () => true } });
   const aiden = await w.agent("chief-of-staff");
   const steward = settler ? await w.agent("fleet-steward", true) : undefined;
   await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "monitoring", [{ handler: "on_alert", filter: { connection: "monitoring", resource: "*", kind: ["monitoring.alert"] } }]));

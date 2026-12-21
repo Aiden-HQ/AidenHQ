@@ -40,4 +40,4 @@ export function bindReviewGate(host: ModuleHost): void {
 }
 
 /** `codehost.deploy_branches`: the auto-deploying apps' branches a code host announces pushes of (none without the apps). */
-export const bindDeployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", HostFns["codehost.deploy_branches"].args, list, (m) => m.tier !== "third-party");
+export const bindDeployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", HostFns["codehost.deploy_branches"].args, list, () => true);

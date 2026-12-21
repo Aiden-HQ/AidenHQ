@@ -129,7 +129,7 @@ type CoreDeps = {
   sourceNeeds?: SourceNeeds;
   // Module subscriber code and `calls` lists for a build without the module host (tests, with `sources`, whose workspace
   // they serve); absent, the host's.
-  consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf" | "trusted">;
+  consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf" | "ownerVoice">;
   // The apps gate (core/modules/apps-platform/gate), with the module host: `appOrigin` is AIDENHQ_APP_ORIGIN (each exposed
   // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's pass door (the app-session relays and the kernel's
   // own requests to apps; default PASS_DOOR).
@@ -408,7 +408,7 @@ export async function startCore(
       ? { run: (b) => sb.kit.runCheck(store, b, { now: now(), limits }), result: sb.kit.checkResult, verify: (receipt, binding) => sb.kit.verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: (id, max) => launcher.file(id, "keep", max) }
       : undefined;
   if (host && sb && checks) {
-    sb.kit.bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed, ...(git ? { git } : {}) });
+    sb.kit.bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, ...(git ? { git } : {}) });
     if (sb.localRepos) sb.kit.bindLocalRepoFns(host, { store, ws: host.registry.ws, changes: sb.kit.localChanges(sb.localRepos), checks, scope: sb.publish ? { ...sb.publish, holderTools, agentsOrgs: sb.scope.agentsOrgs } : undefined });
   }
   // An agent's run as a Codex turn in its computer (ADR 0024), wherever the core runs a launcher.

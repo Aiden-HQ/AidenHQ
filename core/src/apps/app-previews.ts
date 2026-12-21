@@ -35,14 +35,14 @@ const BUILD_WAIT_MS = 35 * 60_000;
 
 const Row = z.object({ name: z.string(), app: z.string(), pr: z.number(), sha: z.string(), state: z.enum(["deploying", "healthy", "failed", "unknown", "removing"]), reason: z.string().nullable(), gen: z.number(), secrets: z.record(z.string(), z.string()) });
 type Row = z.infer<typeof Row>;
-type Parent = { app: string; repo: string; branch: string; host: string; decl: Decl };
+type Parent = { app: string; repo: string; branch: string; host: string; decl: Decl; tier: string };
 
 const message = (e: unknown) => errText(e).replace(/\s+/g, " ").slice(0, 300);
 
 /** What the preview runs: its parent's declaration with the overrides above (the one place they are made). */
-function previewSpec(decl: Decl, o: { image: string; name: string; url: string; secrets: Record<string, string>; startBy: number; run?: ComposeRun | undefined }): AppSpec {
-  // Isolated as its parent is (previews are never a third-party module's), without its capabilities: unmerged code gets none.
-  const { untrusted } = confinement(decl, undefined);
+function previewSpec(decl: Decl, tier: string, o: { image: string; name: string; url: string; secrets: Record<string, string>; startBy: number; run?: ComposeRun | undefined }): AppSpec {
+  // Isolated as its parent is (a third-party module's runs untrusted), without its capabilities: unmerged code gets none.
+  const { untrusted } = confinement({ ...decl, caps: [] }, tier);
   return AppSpec.parse({ image: o.image, ...healthOf(decl, o.run), limits: limitsOf(decl), stateful: false, secrets: o.secrets, startBy: o.startBy, ...(untrusted ? { untrusted } : {}), ...runOf(o.run, { AIDENHQ_APP: o.name, AIDENHQ_APP_URL: o.url }) });
 }
 
@@ -51,16 +51,16 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
   const add = <S extends z.ZodType>(name: string, args: S, run: (a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (_call, a) => run(args.parse(a)), declared);
   const q = d.store.pool;
 
-  // The apps that get previews now, each with where its code lives and its shared host (never a third-party module's: its
-  // code builds nowhere on this server).
+  // The apps that get previews now, each with where its code lives, its shared host and its module's tier (a third-party
+  // module's builds and runs untrusted).
   const parents = async (only?: string): Promise<Parent[]> => {
     if (d.setting?.("app_previews") !== true) return [];
     const orgs = new Set((d.agentsOrgs?.() ?? []).map((o) => o.toLowerCase()));
     // Only a repository the change feed watches: its PR events are how previews follow it.
     const watched = new Set(z.array(z.string()).catch([]).parse(d.setting?.("github_repos")).map((r) => r.toLowerCase()));
     const { rows } = await q.query(
-      `select a.name, a.decl, x.host from core.apps a
-         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled and m.tier <> 'third-party'
+      `select a.name, a.decl, x.host, m.tier from core.apps a
+         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
          join core.app_access x on x.workspace_id = a.workspace_id and x.app = a.name and x.host is not null
        where a.workspace_id = $1 and a.enabled and ($2::text is null or a.name = $2) order by a.name`,
       [d.ws, only ?? null],
@@ -69,7 +69,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       const decl = Decl.safeParse(r.decl);
       const repo = decl.success ? (decl.data.own_repo ?? decl.data.repo) : undefined;
       if (!decl.success || !repo || !orgs.has(orgOf(repo)) || !watched.has(repo.toLowerCase())) return [];
-      return [{ app: String(r.name), repo, branch: decl.data.branch ?? "main", host: String(r.host), decl: decl.data }];
+      return [{ app: String(r.name), repo, branch: decl.data.branch ?? "main", host: String(r.host), decl: decl.data, tier: String(r.tier) }];
     });
   };
   const rowOf = async (name: string): Promise<Row | undefined> => {
@@ -104,7 +104,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       if (!parent) throw new HostRefused(`app ${row.app} no longer gets previews`);
       if (!d.images) throw new HostRefused("this install builds no app images (no computers launcher)");
       // The PR's head as the code host names it now, built as the app is (the whole build is waited for here).
-      const { untrusted } = confinement(parent.decl, undefined);
+      const { untrusted } = confinement({ ...parent.decl, caps: [] }, parent.tier);
       const built = await d.images.image({ name: row.name, repo: parent.repo, ...(parent.decl.path ? { path: parent.decl.path } : {}), ...(parent.decl.compose ? { compose: parent.decl.compose } : {}), branch: parent.decl.branch ?? "main", pr: row.pr, ...(untrusted ? { untrusted } : {}), ...healthHost(parent.decl) }, row.sha, { waitMs: BUILD_WAIT_MS });
       if ("building" in built) throw new HostRefused(`its image was still building after ${BUILD_WAIT_MS / 60_000} minutes`);
       const { image, run } = built;
@@ -124,7 +124,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
         all.DATABASE_URL = url;
       }
       if (d.identityKeys) all.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
-      const spec = previewSpec(parent.decl, { image, name: row.name, url: `https://${previewHost(parent.host, row.pr)}`, secrets: all, startBy: Date.now() + START_WINDOW_MS, run });
+      const spec = previewSpec(parent.decl, parent.tier, { image, name: row.name, url: `https://${previewHost(parent.host, row.pr)}`, secrets: all, startBy: Date.now() + START_WINDOW_MS, run });
       // The generation it replaces is unrouted first: the new one is reached by nobody before its identity gate.
       await q.query("update core.app_previews set address = null where workspace_id = $1 and name = $2", [d.ws, row.name]);
       // Judged as a deploy is, and served too: routed only once its own door refuses a request without the platform's sign-in.

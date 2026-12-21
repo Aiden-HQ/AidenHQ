@@ -77,7 +77,7 @@ async function modulesWorld() {
   let registry: Registry | undefined;
   const facts = (): ModuleFacts[] =>
     [...(registry?.modules.values() ?? [])].map((m) => ({ name: m.name, tier: m.tier, requires: [], settings: {}, writeTools: [], safeguard: false, foreign: false, validates: false, secrets: {} }));
-  const ports: SettingsPorts = { modules: () => facts(), ceilingOf: async (_tx, _ws, _agent, tools) => tools };
+  const ports: SettingsPorts = { modules: () => facts() };
   // The AI reviewer approves everything: only the rating decides whether the owner is asked.
   const w = await world({ settings: ports, review: async () => ({ decision: "approve", reason: "looks fine" }) });
   cleanups.push(() => w.close());

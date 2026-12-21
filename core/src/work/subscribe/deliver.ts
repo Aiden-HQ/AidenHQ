@@ -25,8 +25,8 @@ export type ConsumerPorts = {
   subscribers?: SubscriberCalls;
   moduleCall?: ModuleCall;
   callsOf?(module: string): { as?: string; tools: Record<string, string[]> } | undefined;
-  // An official or local module (not third-party): the only ones whose subscribers may tell the owner (`notify`).
-  trusted?(module: string): boolean;
+  // Whether the module's words may reach the owner (TIER.ownerNotices): its subscribers' `notify`, and owner adoptions.
+  ownerVoice?(module: string): boolean;
   // A source connection's designated read tools: absent means the connection is not a source's (no read gate), and an
   // empty list means nothing exposes it (a source that failed to load, an unknown connection).
   readsOf?(connection: string): readonly string[] | undefined;
@@ -36,7 +36,7 @@ export type ConsumerPorts = {
   workspace?: WorkspaceId;
   // The module that declares a source connection: its own subscribers read it without a grant.
   ownerOf?(connection: string): string | undefined;
-  // The task labels a module's manifest lets it close by key (`closes_labelled`), honoured only for a trusted module.
+  // The task labels a module's manifest lets it close by key (`closes_labelled`), for every tier.
   closesLabelled?(module: string): readonly string[];
   // Tests: a work pass's handler deadline, in ms (default 30 s).
   workMs?: number;
@@ -501,8 +501,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     owns: owns(module),
     ...(ports.ownerOf ? { ownerOf: ports.ownerOf } : {}),
     ...(ports.tap ? { tap: ports.tap } : {}),
-    trusted: ports.trusted?.(module) === true,
-    closesLabelled: ports.trusted?.(module) === true ? (ports.closesLabelled?.(module) ?? []) : [],
+    ownerVoice: ports.ownerVoice?.(module) === true,
+    closesLabelled: ports.closesLabelled?.(module) ?? [],
     verifyOf: (tx, ws, positions) => verifyOf(tx, ws, module, positions),
   });
 

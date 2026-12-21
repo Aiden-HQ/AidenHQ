@@ -22,7 +22,6 @@ import { readOrganisations, sharedApp, type OrgEntry } from "./organisations.ts"
 import { catalogue, type Facts } from "./suggest.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
 import { rezoneRoutines, seedAgentRules, syncTeams, uncoveredRequiredConnection, type DeclOpts, type Seed } from "./declarations.ts";
-import { TIER } from "./module.ts";
 import { claimPass } from "./claims.ts";
 import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
@@ -68,7 +67,7 @@ export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { createMcp } from "./mcp.ts"; // test seam: a write's 401, a caller's end and a deadline at the MCP client itself
 export { KIT_KINDS, kitFiles } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
-export { ceilingOf, syncTeams } from "./declarations.ts";
+export { syncTeams } from "./declarations.ts";
 export { checkLocalModules } from "./check-local.ts";
 export { type LoadedModule, type Registry, type SettingsView } from "./registry.ts";
 export { TIER } from "./module.ts";
@@ -275,8 +274,6 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // or a value it can't read, which keeps the row's strictest.
   const liveReview = (connection: string, tool: string): "ai" | "owner" | "none" | undefined => {
     for (const m of modules?.values() ?? []) {
-      // The loader keeps `none` for the product's own modules.
-      if (!TIER[m.tier].liveReviewSetting) continue;
       const declared = m.manifest.connections?.[connection]?.tools.review?.[tool];
       const key = declared === undefined ? undefined : /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/.exec(declared)?.[1];
       if (!key) continue;

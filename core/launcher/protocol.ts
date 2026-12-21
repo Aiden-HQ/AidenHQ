@@ -339,8 +339,8 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       head: sha.optional(),
       // An SBOM of every image a running container uses, and of this check's own, read-only at /aidenhq-images.
       images: z.literal(true).optional(),
-      // The shared check cache volume at /aidenhq-cache, for a check whose manifest opts in (`cache: true`).
-      cache: z.literal(true).optional(),
+      // The module whose own check cache volume is mounted at /aidenhq-cache, for a check whose manifest opts in (`cache: true`).
+      cache: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/).optional(),
       // The scan's scope (the owner's rule: an install scans only what it can fix). `scanProduct`: the product's own images and repo
       // are in scope (the install may push to the product source repo); absent, each is a line with its reason, never a scan.
       // `productRepo`: this check's repo is that product repo.

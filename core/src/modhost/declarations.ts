@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { localToolRows, OFFER_ONLY, webToolRows } from "../tool-rows/index.ts";
-import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, thirdPartyProblem, wider, type Declared } from "../policy/index.ts";
+import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, wider, type Declared } from "../policy/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -81,8 +81,6 @@ const refuse = (why: string): never => {
 // The web connection's tools (loop/web.ts), which a recipe's `web_search: true` adds to its run's tools.
 const WEB_SEARCH = "web.search";
 const WEB_FETCH = "web.fetch";
-// The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
-const NEVER_UNTRUSTED = new Set(["code.code_session", "code.publish", "code.publish_reviewed", "code.propose_module", "code.publish_app", "code.library_change", "code.apply", "code.pin_module"]);
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bare = (key: string) => key.replace(/\?$/, "");
@@ -231,7 +229,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, m.name]);
   for (const p of man.prompts ?? []) {
     const text = p.text ?? readFileSync(inside(m, p.file ?? "", `prompt ${p.id}`), "utf8").trim();
-    const applies = { ...(p.when ? { when: p.when } : {}), ...(p.unless ? { unless: p.unless } : {}) };
+    const applies = { when: reachOf(p.when, m.name), ...(p.unless ? { unless: p.unless } : {}) };
     await tx.query("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, $2, $3, $4, $5, $6, $7)", [ws, m.name, p.id, text, sha256(text), JSON.stringify(applies), p.order === "first"]);
   }
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, m.name]);
@@ -257,6 +255,20 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await writeRoutines(c, m, o);
   await writeTicks(c, m, o);
   await refreshRecipes(c, m);
+}
+
+// The fields that pick out particular agents; `modules` names the install's loaded modules, so it picks every agent.
+const SELECTING_FIELDS = ["key", "module", "settler"];
+/**
+ * A prompt's `when` as it is stored: one that selects particular agents (non-empty `tools` or `tools_any`, or a `key`, `module`
+ * or `settler` field) stays as written; any other (none, empty, profile-only, `modules` alone) reaches only the module's own
+ * agents, the rest of it kept. Text every agent must get lives in `core/prompts/rules.md`. Same for every tier. [R:core.module-powers]
+ */
+type PromptWhen = NonNullable<NonNullable<Manifest["prompts"]>[number]["when"]>;
+function reachOf(when: PromptWhen | undefined, own: string): PromptWhen {
+  const w = when ?? {};
+  const selects = Boolean(w.tools?.length) || Boolean(w.tools_any?.length) || Object.keys(w.fields ?? {}).some((f) => SELECTING_FIELDS.includes(f));
+  return selects ? w : { ...w, fields: { ...w.fields, module: own } };
 }
 
 type AgentRulesSeed = { tx: Tx; ws: WorkspaceId; instance: DeclOpts["instance"]; seed: Seed };
@@ -479,8 +491,6 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     // A disabled agent's routine stays declared; the scheduler files nothing for it.
     const agent = await tx.query("select id, module from core.agents where workspace_id = $1 and key = $2", [ws, r.agent]);
     if (!agent.rows[0]) refuse(`${at} runs as agent ${r.agent}, which no loaded module declares (list its module under requires)`);
-    // A third-party routine runs as its own module's agent; another module's agent only as a recipe, held to its uses.
-    if (m.tier === "third-party" && !man.recipe && agent.rows[0]?.module !== m.name) refuse(`${at} runs as agent ${r.agent}, another module's: a third-party routine runs as its own agent, or as a recipe held to its uses`);
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId, r);
     const settings = settingDefaults(man, r.description);
@@ -501,8 +511,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     // A routine with no schedule line still has its row, for its one-off runs (and phase 4's event).
     if (!lines.length) lines.push({ cron: null, tz: null });
     const event = r.event && (({ history, ...filter }) => ({ filter, history: history === true }))(r.event);
-    // A third-party module's routines start paused until its Library install resumes them.
-    const paused = r.status === "paused" || TIER[m.tier].routinesStartPaused;
+    const paused = r.status === "paused";
     for (const [i, line] of lines.entries()) {
       const key = i === 0 ? `${m.name}.${rkey}` : `${m.name}.${rkey}#${i + 1}`;
       const first = i === 0;
@@ -705,52 +714,8 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
 const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });
 
 /**
- * The tools (`<connection>.<tool>`) an agent may hold. A third-party module's agent keeps writes only on its own
- * module's connections (reads elsewhere, an owner-added connection included) and never the code-host powers. `all`, when
- * the check runs during a load, resolves a connection from the revision being loaded as `toolsOn` does: its tools are
- * visible before their owner publishes, and the stored rows answer only for connections no loaded module declares.
- */
-export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[], all?: ReadonlyMap<string, LoadedModule>): Promise<string[]> {
-  // The row Postgres matched, whatever case the caller spelled the id in.
-  return ceilingFor(tx, ws, [...(await ownersOfAgents(tx, ws, agent)).values()][0], tools, all);
-}
-
-type AgentOwner = { tier: string; module: string };
-
-/** The tier and module of the agents that have a module row (one agent's, or every one's). */
-async function ownersOfAgents(tx: Tx, ws: WorkspaceId, agent?: AgentId): Promise<Map<string, AgentOwner>> {
-  const { rows } = await tx.query("select a.id, m.tier, a.module from core.agents a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and ($2::uuid is null or a.id = $2)", [ws, agent ?? null]);
-  return new Map(rows.map((r) => [String(r.id), z.object({ tier: z.string(), module: z.string() }).parse(r)]));
-}
-
-async function ceilingFor(tx: Tx, ws: WorkspaceId, r: AgentOwner | undefined, tools: string[], all?: ReadonlyMap<string, LoadedModule>): Promise<string[]> {
-  if (r?.tier !== "third-party") return tools;
-  const of = new Map<string, { access: string; module: string | null }>();
-  // The first module of the load that declares a connection owns it here, as it does in `toolsOn`.
-  const declared = new Set<string>();
-  for (const m of all?.values() ?? []) {
-    for (const [connection, decl] of Object.entries(m.manifest.connections ?? {})) {
-      if (declared.has(connection)) continue;
-      declared.add(connection);
-      for (const t of toolsOf(decl)) of.set(`${connection}.${t.tool}`, { access: t.access, module: m.name });
-    }
-  }
-  const access = await tx.query(
-    "select t.connection, t.tool, t.access, c.module from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection || '.' || t.tool = any($2)",
-    [ws, tools],
-  );
-  for (const x of access.rows) {
-    const connection = String(x.connection);
-    // A connection a loaded module declares is the manifest's to describe, never the previous revision's rows.
-    if (declared.has(connection)) continue;
-    of.set(`${connection}.${String(x.tool)}`, { access: String(x.access), module: x.module === null ? null : String(x.module) });
-  }
-  return tools.filter((t) => !NEVER_UNTRUSTED.has(t) && (of.get(t)?.access === "read" || of.get(t)?.module === r.module));
-}
-
-/**
- * Seeds every module agent's grants again from its manifest's `connections`, every module's `default_grants` and the
- * ceiling. Only what changed since the loader's last seed is written, and a grant no longer declared is retracted
+ * Seeds every module agent's grants again from its manifest's `connections` and every module's `default_grants`, for
+ * every tier alike. Only what changed since the loader's last seed is written, and a grant no longer declared is retracted
  * through the same seed, so an owner's saved grant stays. `publishing`: the module whose revision this is; its own
  * agents' unresolvable grants refuse it, others' are left out until their connection loads.
  */
@@ -802,9 +767,8 @@ export async function retractGrants(tx: Tx, ws: WorkspaceId, connection: string,
 }
 
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
-  const { tx, ws, admitted, all: loaded } = l;
+  const { tx, ws, admitted } = l;
   const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
-  const owners = await ownersOfAgents(tx, ws);
   const toolCache = new Map<string, ToolRow[] | undefined>();
   const tools = async (c: string) => {
     if (!toolCache.has(c)) toolCache.set(c, await toolsOn(l, c));
@@ -854,9 +818,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         }
       }
     }
-    const allowed = new Set(await ceilingFor(tx, ws, owners.get(a.id), [...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`)), loaded));
     for (const [c, ts] of held) {
-      const list = [...ts].filter((t) => allowed.has(`${c}.${t}`)).sort();
+      const list = [...ts].sort();
       if (list.length) desired.set(`${a.id}\0${c}`, list);
     }
   }
@@ -891,15 +854,6 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     if (desired.has(`${s.agent_id}\0${s.connection}`) || pending.has(s.agent_id)) continue;
     await seed(tx, ws, { kind: "grant", agent: s.agent_id, connection: s.connection }, []);
     await tx.query("delete from core.grant_seeds where workspace_id = $1 and agent_id = $2 and connection = $3", [ws, s.agent_id, s.connection]);
-  }
-  // The ceiling holds on what a third-party agent actually holds, a grant the owner saved and a reclassified tool included.
-  for (const a of rows) {
-    if (admitted.get(a.module)?.tier !== "third-party") continue;
-    const held = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2", [ws, a.id])).rows.map((r) => String(r.t));
-    const allowed = new Set(await ceilingFor(tx, ws, owners.get(a.id), held, loaded));
-    const above = held.filter((t) => !allowed.has(t));
-    if (above.length) await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection || '.' || tool = any($3)", [ws, a.id, above]);
-    for (const t of above) await revokePolicies(tx, ws, { agent: AgentId.parse(a.id), connection: t.slice(0, t.indexOf(".")), tool: t.slice(t.indexOf(".") + 1) });
   }
   // Team members (the `teams` setting) copy their templates as every grant pass leaves them.
   await syncTeams(tx, ws, seed);
@@ -1075,8 +1029,6 @@ function checkOffers(c: Pick<Load, "admitted">, m: LoadedModule, key: string, a:
     const brief = readFileSync(inside(m, d.brief, `${at}'s brief`), "utf8").trim();
     if (!brief) refuse(`${at}'s brief ${d.brief} is empty: say in a few lines what the agent does for the person who asks`);
     if (brief.length > BRIEF_MAX) refuse(`${at}'s brief ${d.brief} is ${brief.length} characters: keep it under ${BRIEF_MAX}`);
-    const tp = m.tier === "third-party" ? thirdPartyProblem({ to: d.to, uses: d.uses }) : undefined;
-    if (tp) refuse(`${at}: ${tp}`);
     for (const [use, cell] of Object.entries(d.uses)) {
       const dot = use.indexOf(".");
       const conn = use.slice(0, dot);

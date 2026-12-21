@@ -103,6 +103,8 @@ const OpenPulls = z.looseObject({
 // `fresh`: a cached "not covered" is read again, for a write about to be filed as the owner.
 export type AppIdentity = { id: string; login: string };
 export type AppMint = {
+  /** The code host's API origin: the only place this App's token is sent. */
+  api: string;
   token(repo: string, permissions: Record<string, "read" | "write">, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>;
   forget(repo: string): void;
   /** A write GitHub refused for a permission the token lacked, and whether that same operation was (until REFUSAL_MS passes): the module host files the next one as refused. */
@@ -265,6 +267,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     }
   };
   const app: AppMint = {
+    api: new URL(api).origin,
     identity,
     async token(repo, permissions, o = {}) {
       try {
