@@ -23,6 +23,7 @@ import { CommandFailed, dockerHost, exec as realExec, writeWhole, type Exec, typ
 import { launcherPreparing, releaseDigests, rollbackManifests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, github, readChannel, releaseChoice, type ReleaseSource } from "./manifest.ts";
+import type { verifySigned } from "./signed.ts";
 import { pendingSelfUpdateStore, resumePending } from "./pending.ts";
 import { diskUsage, reclaim } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
@@ -59,7 +60,7 @@ const readHostFile = (path: string): string | null => {
   }
 };
 
-export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string; exec?: Exec; now?: () => number; sleep?: (ms: number) => Promise<void>; fetch?: typeof fetch; roots?: Roots; statfs?: Statfs; bin?: string; stream?: (argv: string[], cwd: string) => Promise<number>; lookup?: (host: string) => Promise<string[]>; rebootFlag?: () => number | null; bootId?: () => string; kernels?: NonNullable<Parameters<typeof installedKernel>[0]>["kernels"] } = {}) {
+export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: ReleaseSource; verify?: typeof verifySigned; say?(line: string): void; dir?: string; exec?: Exec; now?: () => number; sleep?: (ms: number) => Promise<void>; fetch?: typeof fetch; roots?: Roots; statfs?: Statfs; bin?: string; stream?: (argv: string[], cwd: string) => Promise<number>; lookup?: (host: string) => Promise<string[]>; rebootFlag?: () => number | null; bootId?: () => string; kernels?: NonNullable<Parameters<typeof installedKernel>[0]>["kernels"] } = {}) {
   const exec = o.exec ?? realExec;
   const bin = o.bin ?? BIN;
   const now = o.now ?? (() => Date.now());
@@ -71,7 +72,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
   const pending = pendingSelfUpdateStore(dir);
   const say = o.say ?? ((l: string) => console.log(l));
   const stream = o.stream ?? ((argv: string[], cwd: string) => Bun.spawn(argv, { cwd, stdout: "inherit", stderr: "inherit" }).exited);
-  const source = o.source ?? github(doFetch, { sleep });
+  const source = o.source ?? github(doFetch, { sleep, verify: o.verify });
   // Every settled run, whichever process drives it, journals its outcome for product telemetry.
   const store: StateStore = { ...fileStore(dir), settled: (s) => telemetry.record(s), problem: (check, episode) => telemetry.problem(check, episode) };
   const expo = exposureStore(dir);
@@ -648,7 +649,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       const recorded = run && s && s.to.release !== run.release ? s.to : undefined;
       if (!run || !isDev(picked.manifest.release)) return picked;
       // The re-run takes the installed updater, which compiles nothing: its source must be known to be recorded.
-      const from = await installedUpdater(doFetch, run, digest, archKey(), recorded);
+      const from = await installedUpdater(source, run, digest, archKey(), recorded);
       if (!from) throw new Refused(`cannot tell which product commit the installed updater was built from (${digest}): \`aidenhq-updater update --build <sha>\` installs the updater built from that commit`);
       return { ...picked, manifest: { ...devOnto(picked.manifest, run, digest, archKey()), updater_kernel: from } };
     },

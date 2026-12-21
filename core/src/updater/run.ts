@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { KEEP } from "./dumps.ts";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, interruption, isDev, next, phaseRow, phaseSeconds, preflight, preStopFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { BOX_NET, PROJECT } from "./compose.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
@@ -36,11 +37,16 @@ export interface Host {
    * rendered are running, and the board's loopback route answers with this release's held (or, for a force run, ready) identity.
    * Throws naming the first failed check. */
   heldChecks(release: string, force: boolean): Promise<void>;
-  /** The one pre-upgrade dump: written as a new generation, checked, then published; a failure leaves the published one. `into`
-   *  another dumps folder (the owner's backup); `add` writes more files into the generation (given its digest) before it is published. */
+  /** The pre-upgrade dump: written as a new generation, checked, then published (the newest `KEEP` generations stay); a failure leaves
+   *  the published one. `into` another dumps folder (the owner's backup, which keeps one); `add` writes more files into the generation
+   *  (given its digest) before it is published. */
   dump(of?: CoreManifest, o?: { into?: string; add?(gen: string, sha256: string): Promise<void> }): Promise<void>;
-  /** Drop and recreate the database, then restore the published dump into it (from the folder `from` when a backup is restored). */
-  restoreDump(o?: { roles?: boolean; from?: string }): Promise<void>;
+  /** Drop the pre-upgrade dump generations beyond the newest `keep` (the current one always stays): the room check's way of making
+   *  space for the next dump, before any writer stops. */
+  pruneDumps(keep: number): Promise<void>;
+  /** Drop and recreate the database, then restore the published dump into it (from the folder `from` when a backup is restored, or
+   *  the retained generation named `generation`; the current one by default). */
+  restoreDump(o?: { roles?: boolean; from?: string; generation?: string }): Promise<void>;
   /** The target image's `migrate`, run beside the stopped kernel. */
   migrate(image: string): Promise<void>;
   /** Returns once no migrator this updater started is still running (it outlives a killed updater or a lost reply). */
@@ -200,6 +206,17 @@ async function launcherReach(server: ServerSteps, store: StateStore, s: UpdaterS
   await store.problem?.("box_network", `${s.to.release}:${s.attempt}`).catch((e: unknown) => console.error("updater: journaling the launcher problem failed", e));
 }
 
+/** The room check for a due dump, which keeps `KEEP` generations: the older ones beyond `KEEP - 1` go first (so the new one makes
+ * `KEEP`), and when the disk is still short only the current one stays before the check refuses. All of it while the old release
+ * serves: nothing is stopped yet, and the current generation, the one a rollback restores, is never touched. */
+async function ensureDumpRoom(host: Host, check: () => Promise<ReturnType<typeof preflight>>): Promise<ReturnType<typeof preflight>> {
+  await host.pruneDumps(KEEP - 1);
+  const pf = await check();
+  if (pf.ok) return pf;
+  await host.pruneDumps(1);
+  return check();
+}
+
 // After mark-good: the writers a dump-bearing run held start again, then a server settles its own (`serverSettle`).
 async function settle(host: Host, store: StateStore, s: UpdaterState, run: Run): Promise<string | null> {
   const { rec } = run;
@@ -356,16 +373,16 @@ async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): P
       }
       case "preflight": {
         const due = dumpDue(s.to, await host.installedSchema());
-        const disk = await host.disk();
-        const sizes = { ...disk, missingImages: await host.missingImageBytes(images(s.to)), dbBytes: due ? await host.dbBytes() : 0, dumpDue: due };
-        const pf = preflight(sizes);
+        const missingImages = await host.missingImageBytes(images(s.to));
+        const check = async () => preflight({ ...(await host.disk()), missingImages, dbBytes: due ? await host.dbBytes() : 0, dumpDue: due });
+        const pf = due ? await ensureDumpRoom(host, check) : await check();
         return pf.ok ? { ok: true, dumpDue: due } : pf;
       }
       case "pulled":
         await host.pull(images(s.to));
         if (!s.dumpDue && s.from && (await host.moduleMigrationsChanged(s.from, s.to))) {
           // A module's migration makes the dump due after preflight reserved none: its room is checked now, while the old release serves.
-          const pf = preflight({ ...(await host.disk()), missingImages: 0, dbBytes: await host.dbBytes(), dumpDue: true });
+          const pf = await ensureDumpRoom(host, async () => preflight({ ...(await host.disk()), missingImages: 0, dbBytes: await host.dbBytes(), dumpDue: true }));
           return pf.ok ? { ok: true, dumpDue: true } : { ...pf, as: "preflight" };
         }
         break;

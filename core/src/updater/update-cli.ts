@@ -96,6 +96,7 @@ export function workerDeps(w: ReturnType<typeof wire>, host: WorkerDeps["host"] 
         run: w.exec,
         stream: w.stream,
         get: w.fetch,
+        source: w.source,
         dir: join(w.paths.data, "dev-builds"),
         selfDigest: () => host.selfDigest(),
         installedDigest: () => host.installedDigest(),
@@ -112,7 +113,7 @@ export function workerDeps(w: ReturnType<typeof wire>, host: WorkerDeps["host"] 
       await w.host.capBuildCache().catch((e: unknown) => console.log(`capping the build cache failed: ${errText(e)}`));
       return built;
     },
-    updater: async (running, target, recorded) => updaterSource(w.fetch, running, target, await host.selfDigest(), archKey(), recorded),
+    updater: async (running, target, recorded) => updaterSource(w.source, w.fetch, running, target, await host.selfDigest(), archKey(), recorded),
     forward: (running, target) => forward(w.fetch, running, target),
     stops: async () => (await readChannel(w.source)).stops,
     holds: (sha, release) => holdsRelease(w.fetch, sha, release, w.source),

@@ -46,8 +46,9 @@ pgTest("a dump is a generation the pointer names only once it is whole; a dump c
   const second = await published();
   expect(second.name).not.toBe(first.name);
   expect(second.sha256).not.toBe(first.sha256);
-  // The replaced generation and the one cut short are gone: only what a restore uses is kept.
-  expect(gens()).toEqual([second.name]);
+  // The one cut short is gone; the replaced generation stays as the second of the retained three.
+  expect(gens()).toEqual([first.name, second.name].sort());
+  expect(current()).toBe(second.name);
 }, 120_000);
 
 pgTest("a fresh install's empty database dumps and restores: its table of contents lists no entry to decode", async () => {

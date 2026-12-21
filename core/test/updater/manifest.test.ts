@@ -6,7 +6,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, RateLimited, Refused, archKey, createApi, fileStore, github, pendingSelfUpdateStore, resumePending, runUpgrade, SelfUpdated, wire } from "../../src/updater/index.ts";
+import { CoreManifest, RateLimited, Refused, archKey, createApi, fileStore, github, pendingSelfUpdateStore, readChannel, resumePending, runUpgrade, SelfUpdated, wire } from "../../src/updater/index.ts";
+import { bundleOf, fakeVerify } from "./signed-world.ts";
 import { fakeHost, h, manifest, memFs, PREVIOUS, TARGET, sha256, source, state } from "./world.ts";
 
 /** What `verified(release)` says about a manifest the distro serves under its own name, on a host running `running`. */
@@ -206,28 +207,31 @@ describe("the distro over GitHub's public files", () => {
   const DOWNLOAD = "https://github.com/Aiden-HQ/aidenhq-distro/releases/download";
   const seen: string[] = [];
   const m20 = JSON.stringify(manifest());
+  const bundle = bundleOf;
+  const check = fakeVerify;
+  let network = false;
   const get: typeof fetch = Object.assign(async (input: string | URL | Request) => {
     const url = String(input);
     seen.push(url);
-    if (url === `${MAIN}/stable.json`) return new Response('{"newest":"core-2026.12.20","stops":[],"later":"ignored"}');
-    if (url === `${MAIN}/releases/core-2026.12.20.json`) return new Response(m20);
-    if (url === `${MAIN}/releases/core-2026.12.21.json`) return new Response(m20);
-    if (url === `${MAIN}/releases/core-2026.12.22.json`) return new Response("slow down", { status: 429, headers: { "retry-after": "60" } });
+    if (network) throw new Error("connection reset");
+    // Plain files beside the bundles say something else: a mutated main without a signature must change nothing.
+    if (url === `${MAIN}/stable.json`) return new Response('{"newest":"core-2026.12.99","stops":[]}');
+    if (url === `${MAIN}/releases/core-2026.12.20.json`) return new Response(JSON.stringify(manifest({ kernel: "f".repeat(40) })));
+    if (url === `${MAIN}/stable.json.sigstore.json`) return new Response(bundle("stable.json", '{"newest":"core-2026.12.20","stops":[],"later":"ignored"}'));
+    if (url === `${MAIN}/releases/core-2026.12.20.json.sigstore.json`) return new Response(bundle("core-2026.12.20.json", m20));
+    // A bundle for another file's name, copied here.
+    if (url === `${MAIN}/releases/core-2026.12.21.json.sigstore.json`) return new Response(bundle("core-2026.12.20.json", m20));
+    if (url === `${MAIN}/releases/core-2026.12.22.json.sigstore.json`) return new Response("slow down", { status: 429, headers: { "retry-after": "60" } });
     // Cut, but its publishing failed: the manifest is on main, the release has no assets.
-    if (url === `${MAIN}/releases/core-2026.12.24.json`) return new Response('{"release":"core-2026.12.24"}');
+    if (url === `${MAIN}/releases/core-2026.12.24.json.sigstore.json`) return new Response(bundle("core-2026.12.24.json", '{"release":"core-2026.12.24"}'));
+    // Cut and published, but never signed: the plain file is there, its bundle is not.
+    if (url === `${MAIN}/releases/core-2026.12.25.json`) return new Response('{"release":"core-2026.12.25"}');
     if (url === `${DOWNLOAD}/core-2026.12.20/core-2026.12.20.json`) return new Response("{}");
     return new Response("not found", { status: 404 });
   }, { preconnect: () => {} });
-  /** An updater whose default source (GitHub) talks to `get`. */
-  const onGithub = async <T>(fn: (w: ReturnType<typeof wire>) => Promise<T>) => {
-    const real = globalThis.fetch;
-    globalThis.fetch = get;
-    try {
-      return await fn(wire({ dir: mkdtempSync(join(tmpdir(), "gh-")), say: () => {} }));
-    } finally {
-      globalThis.fetch = real;
-    }
-  };
+  const source = github(get, { verify: check });
+  /** An updater whose release source is GitHub's over `get`. */
+  const onGithub = async <T>(fn: (w: ReturnType<typeof wire>) => Promise<T>) => fn(wire({ dir: mkdtempSync(join(tmpdir(), "gh-")), say: () => {}, source }));
 
   test("reads each manifest from the distro's main and assets from the release, and never the API", async () => {
     const got = await onGithub((w) => w.verified("core-2026.12.20"));
@@ -237,13 +241,42 @@ describe("the distro over GitHub's public files", () => {
     expect(seen.some((u) => u.includes("api.github.com"))).toBe(false);
   });
 
+  test("only the signature bundle is fetched: a plain file beside it is never read, and the manifest is its verified payload", async () => {
+    seen.length = 0;
+    const got = await onGithub((w) => w.verified("core-2026.12.20"));
+    expect(got.manifest.kernel).toBe(manifest().kernel);
+    expect(seen.filter((u) => u.startsWith(MAIN))).toEqual([`${MAIN}/releases/core-2026.12.20.json.sigstore.json`]);
+    seen.length = 0;
+    expect((await readChannel(source)).newest).toBe("core-2026.12.20");
+    expect(seen).toEqual([`${MAIN}/stable.json.sigstore.json`]);
+  });
+
   test("refuses a name that is not a core release, a manifest naming another release, a release never cut or never published", async () => {
     const why = (release: string) => onGithub((w) => w.verified(release)).then(() => "verified", (e: unknown) => (e instanceof Refused ? e.message : "not a refusal"));
     expect(await why("core-2026.12.24")).toMatch(/not published yet/);
     expect(await why("../../evil")).toMatch(/./);
     expect(await why("../../evil")).not.toBe("verified");
-    expect(await why("core-2026.12.21")).toMatch(/names another release/);
+    expect(await why("core-2026.12.21")).toMatch(/is not signed by the AidenHQ release workflow/);
     expect(await why("core-2026.12.23")).toMatch(/was never cut/);
+  });
+
+  test("an unsigned release or channel is refused, never read from its plain file", async () => {
+    const why = (release: string) => onGithub((w) => w.verified(release)).then(() => "verified", (e: unknown) => (e instanceof Refused ? e.message : "not a refusal"));
+    expect(await why("core-2026.12.25")).toMatch(/was never cut, or is not signed/);
+    const bare = github(Object.assign(async (input: string | URL | Request) => String(input) === `${MAIN}/stable.json` ? new Response('{"newest":"core-2026.12.20","stops":[]}') : new Response("not found", { status: 404 }), { preconnect: () => {} }), { verify: check });
+    await expect(readChannel(bare)).rejects.toThrow(/stable\.json is not signed by the AidenHQ release workflow/);
+  });
+
+  test("a network error is the network's, never a refusal", async () => {
+    network = true;
+    try {
+      const e = await onGithub((w) => w.verified("core-2026.12.20")).then(() => null, (x: unknown) => x);
+      expect(e).toBeInstanceOf(Error);
+      expect(e).not.toBeInstanceOf(Refused);
+      expect(await readChannel(source).then(() => null, (x: unknown) => x)).not.toBeInstanceOf(Refused);
+    } finally {
+      network = false;
+    }
   });
 
   test("a rate limit is a wait, not a refusal", async () => {

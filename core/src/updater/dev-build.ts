@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs
 import { join } from "node:path";
 import { z } from "zod";
 import { CoreManifest, compareCore, isDev, preflight, untrustedImage } from "./decide.ts";
-import { Refused, fetchPublished, github, rateLimited, readChannel } from "./manifest.ts";
+import { type ReleaseSource, Refused, fetchPublished, github, rateLimited, readChannel } from "./manifest.ts";
 import { writeWhole, type Exec } from "./host.ts";
 import { devUpdaterFile } from "./run.ts";
 import bundledImages from "./release-images.json" with { type: "json" };
@@ -29,6 +29,8 @@ type DevDeps = {
   /** A long command whose output goes straight to this process's own (the journal of the update's unit). Resolves to its exit code. */
   stream(argv: string[], cwd: string): Promise<number>;
   get: typeof fetch;
+  /** The distro's releases, signatures verified. */
+  source: ReleaseSource;
   /** Where the commit's source is unpacked (removed after) and its manifest written. */
   dir: string;
   selfDigest(): Promise<string>;
@@ -71,25 +73,18 @@ const compiled = (path: string): boolean =>
  *  (restore step 3, a self-update) still resolves to its own source; a dev manifest names its `updater_kernel`, and one written
  *  before that field falls back to its base release's kernel. `recorded` is the last run's target from state: after a rollback
  *  the installed binary can be the failed target's, which no channel or release name may still list. */
-export async function installedUpdater(get: typeof fetch, running: CoreManifest, digest: string, arch: DevDeps["arch"], recorded?: CoreManifest | null): Promise<string | null> {
+export async function installedUpdater(source: ReleaseSource, running: CoreManifest, digest: string, arch: DevDeps["arch"], recorded?: CoreManifest | null): Promise<string | null> {
   for (const m of [running, recorded]) {
     if (m?.updater[arch] !== digest) continue;
     if (!isDev(m.release)) return m.kernel;
     if (m.updater_kernel) return m.updater_kernel;
   }
-  const source = github(get);
   const from = async (name: string | undefined): Promise<string | null> => {
     if (!name || isDev(name)) return null;
-    const bytes = await source.manifest(name);
-    if (!bytes) return null;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(new TextDecoder().decode(bytes));
-    } catch {
-      return null;
-    }
-    const m = ReleasePin.safeParse(raw);
-    return m.success && m.data.release === name && m.data.updater[arch] === digest ? m.data.kernel : null;
+    // Only a signed, published manifest counts: an unsigned or invalid one reads as no match.
+    const got = await fetchPublished(source, name).catch((e: unknown) => { if (e instanceof Refused) return null; throw e; });
+    const m = got && ReleasePin.safeParse(got.raw);
+    return m && m.success && m.data.release === name && m.data.updater[arch] === digest ? m.data.kernel : null;
   };
   for (const name of [running.release, running.base]) {
     const kernel = await from(name);
@@ -113,8 +108,8 @@ async function updaterSources(get: typeof fetch, sha: string): Promise<Map<strin
 /** The commit whose updater runs the dev build of `sha`: the installed binary's own source when it has the target's updater
  *  sources, or when it is newer than the target (the restore path renders an older commit with the newer updater). Null when the
  *  target needs its own updater: its sources differ, or the installed binary's source is unknown. The build then compiles it. */
-export async function updaterSource(get: typeof fetch, running: CoreManifest, sha: string, digest: string, arch: DevDeps["arch"], recorded?: CoreManifest | null): Promise<string | null> {
-  const installed = await installedUpdater(get, running, digest, arch, recorded);
+export async function updaterSource(source: ReleaseSource, get: typeof fetch, running: CoreManifest, sha: string, digest: string, arch: DevDeps["arch"], recorded?: CoreManifest | null): Promise<string | null> {
+  const installed = await installedUpdater(source, running, digest, arch, recorded);
   if (!installed) return null;
   const [have, want] = await Promise.all([updaterSources(get, installed), updaterSources(get, sha)]);
   if (have.size === want.size && [...have].every(([path, blob]) => want.get(path) === blob)) return installed;
@@ -230,7 +225,7 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest, r
   await onGreenMain(d.get, sha);
   const name = `dev-${sha.slice(0, 12)}`;
   await forward(d.get, running, { release: name, kernel: sha });
-  const installed = await updaterSource(d.get, running, sha, digest, d.arch, recorded);
+  const installed = await updaterSource(d.source, d.get, running, sha, digest, d.arch, recorded);
   // About the room the running images take, on top of the disk's reserve: a build that fills the disk stops the running release too.
   const sizes = await Promise.all(Object.values(running.images).map(async (ref) => Number((await d.run(["docker", "image", "inspect", "--format", "{{.Size}}", ref])).out.trim()) || 0));
   const room = preflight({ ...(await d.disk()), missingImages: sizes.reduce((a, b) => a + b, 0), dbBytes: 0, dumpDue: false });
