@@ -11,8 +11,9 @@ import { until } from "../../../test/until.ts";
 export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; alertsDown: boolean; failNext: number; evalAgeMs: number; laterEvalAgeMs?: number; staleFromMs: number; freshSinceMs: number };
 export type MonitoringWorld = HostWorld & { fakes: Fakes; stop(): void };
 
-export async function monitoringWorld(): Promise<MonitoringWorld> {
-  const fakes: Fakes = { alerts: [], asked: [], healthy: true, alertsDown: false, failNext: 0, evalAgeMs: 0, staleFromMs: 0, freshSinceMs: 0 };
+/** `initial`: Prometheus's state before the kernel's start-up poll, for a test of the worker's own startup. */
+export async function monitoringWorld(initial: Partial<Pick<Fakes, "healthy" | "alerts">> = {}): Promise<MonitoringWorld> {
+  const fakes: Fakes = { alerts: initial.alerts ?? [], asked: [], healthy: initial.healthy ?? true, alertsDown: false, failNext: 0, evalAgeMs: 0, staleFromMs: 0, freshSinceMs: 0 };
   const server = Bun.serve({
     port: 0,
     fetch(req) {

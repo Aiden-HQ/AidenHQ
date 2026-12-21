@@ -28,7 +28,7 @@ const call = async (x: MonitoringWorld, op: string, input: unknown, bound = true
   return r.value;
 };
 
-const poll = (x: MonitoringWorld) => call(x, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live" });
+const poll = (x: MonitoringWorld, now = new Date().toISOString()) => call(x, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live", now });
 // The incident tasks for one alert's fingerprint (or the pipeline), oldest first.
 const tasks = async (x: MonitoringWorld, cause: string) =>
   (await x.db.owner.pool.query("select t.status, a.key as agent from core.tasks t join core.task_markers m on m.task_id = t.id left join core.agents a on a.id = t.assignee_agent_id where m.marker = $1 order by t.number", [`incident:monitoring|${cause}`])).rows;
@@ -152,6 +152,28 @@ test("a prometheus that never answers still raises the pipeline incident within 
   h.fakes.failNext = Number.POSITIVE_INFINITY;
   await expect(poll(h)).rejects.toThrow(/prometheus did not answer/);
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
+test("the first failing polls after the worker starts defer the pipeline incident until the startup deadline; alerts stay open meanwhile and resolve on fresh evidence", async () => {
+  // The worker starts while Prometheus is still coming up, so its first poll sees a scrape target down.
+  h = await monitoringWorld({ healthy: false, alerts: [pAlert("G2", "warning")] });
+  expect(await tasks(h, causeOf("G2"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  // The alert goes away while Prometheus still cannot vouch: it stays open and the pipeline incident stays deferred.
+  h.fakes.alerts = [];
+  const t0 = Date.now();
+  await poll(h, new Date(t0 + 1_000).toISOString());
+  expect(await tasks(h, causeOf("G2"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  // Past the hard deadline with the checks still failing, the pipeline incident raises.
+  await poll(h, new Date(t0 + 5 * 60_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  expect(await tasks(h, causeOf("G2"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  // Once Prometheus vouches again, the pipeline and the alert close on that fresh evidence as before.
+  h.fakes.healthy = true;
+  await poll(h, new Date(t0 + 5 * 60_000 + 1_000).toISOString());
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+  expect(await tasks(h, causeOf("G2"))).toEqual([{ status: "done", agent: "chief-of-staff" }]);
 });
 
 test("an alert that dropped back to pending stays open; a list with a malformed entry closes nothing", async () => {
