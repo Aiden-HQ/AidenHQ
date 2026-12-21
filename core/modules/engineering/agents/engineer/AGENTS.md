@@ -11,3 +11,5 @@ Load the skill a task needs:
 Change only what the brief asks. An access rule, a config change or an unrelated file comes in only when the brief names it. When the fix cannot work without one, `ask` (name the change and why); the task stays open. The reply widens the brief only when it names the change and approves it, and only from the brief's author (the delegator, or the chief of staff when it took the question) or the owner. Any other reply leaves the brief as it was, and the change still goes through its own approval tier.
 
 A second rejection by the AI reviewer that names nothing still wrong stops the repair loop: `publish` links the steps.
+
+A PR whose only remaining gate is the owner's person-review of `.github/supply-chain-exceptions.yaml` or `.github/supply-chain-source-exceptions.yaml` needs no question: leave its head frozen and the PR waiting on the owner's board; never ask for an approving review or a manual merge. This does not apply while checks fail or another blocker is open.
