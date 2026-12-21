@@ -55,8 +55,17 @@
      work's pushes, PRs and git tokens on those repos.
 6. **Tell the owner only what is theirs:** a decision, a credential or a security trade-off; `kind: alert` only for a
    confirmed critical exploited in the wild and reachable in our setup. Send at most one owner message per result; send
-   another only when its state changes. A one-time host-root step on the owner's host is an operator ask, never a message to
-   the owner: file it on a task assigned to the Fleet Steward, whose `route-security-fix` skill turns it into an operator ask
+   another only when its state changes. Collect every owner decision of the run, with the task that asks each choice, and
+   send them as one `notify` (`kind: decision`) naming each task: only one unanswered question may wait on a task at a
+   time, and the scan routine's standing run task is reused across runs, so a decision still waiting on it (from this run
+   or an earlier one) makes `notify` refuse another until the owner comments on that run task. When a decision is waiting,
+   do not retry it as a decision and do not drop the new ones: record each new decision on the owner task that asks it for
+   them (file one on the owner's board when none exists), and send one `kind: info` notice naming those tasks and the
+   waiting decision to answer first. That `info` notice is the result's one owner message for now; the owner's reply on
+   the run task changes the waiting decision's state, and the next batched `decision` then includes every still-open
+   decision. A one-time
+   host-root step on the owner's host is an operator ask, never a message to the owner: file it on a task assigned to the
+   Fleet Steward, whose `route-security-fix` skill turns it into an operator ask
    for the chief of staff with its command and done condition in the title and body; the chief of staff posts it to its chat
    (the operator channel) with `chat_post`, which puts the command and done condition on the chat thread and relays a reply
    notice to a connected channel. A step that needs new automation or a recurring host requirement stays a gap in automation, and a

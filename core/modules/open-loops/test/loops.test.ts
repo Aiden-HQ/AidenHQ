@@ -604,6 +604,35 @@ test("a date-only due date is that day on the owner's clock, an explicit offset 
   expect(new Date((await obligation(x, "test:stamped")).due_at).toISOString()).toBe("2026-12-02T05:00:00.000Z");
 }, 60_000);
 
+test("re-filing a waiting-on task with a corrected deadline refreshes or clears the loop's due date", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const origin = { ...ORIGIN, at: "2026-12-01T09:00:00Z" };
+  const party = { name: "Sam", address: "u-sam" };
+  const task = await waitingOn(x, "due-fix", { origin, counterparty: party, due: "2026-12-02" });
+  await settled(x, "the loop is adopted", async () => Boolean(await obligation(x, "test:due-fix")));
+  expect(new Date((await obligation(x, "test:due-fix")).due_at).toISOString()).toBe("2026-12-02T00:00:00.000Z");
+  const refile = (evidence: Dict) =>
+    x.tx((w) =>
+      createTask(w, {
+        title: "Sam: quote due-fix",
+        assignee: { user: x.ownerId },
+        by: { kind: "system" },
+        authority: "external",
+        labels: ["waiting-on"],
+        file: { key: "test:due-fix", filer: "test", closed: true, reconcile: true, evidence },
+      }),
+    );
+  expect(await refile({ origin, counterparty: party, due: "2026-12-09" })).toBe(task);
+  await settled(x, "the loop's due date refreshes", async () => {
+    const due = (await obligation(x, "test:due-fix")).due_at;
+    return due != null && new Date(due).toISOString() === "2026-12-09T00:00:00.000Z";
+  });
+  expect(await refile({ origin, counterparty: party })).toBe(task);
+  await settled(x, "the loop's due date clears", async () => (await obligation(x, "test:due-fix")).due_at == null);
+  expect(await rows(x, "select count(*)::int as n from mod_open_loops.obligations where key = 'test:due-fix'")).toEqual([{ n: 1 }]);
+}, 180_000);
+
 test("event handlers make no host calls: on_task and on_item queue the event and ask for the work pass", async () => {
   h = await loopsWorld();
   const x = h;

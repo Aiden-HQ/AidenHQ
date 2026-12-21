@@ -25,5 +25,5 @@ export { type AgentCalls, type AgentTool } from "./agent-mcp.ts";
 export { type AgentInbox, type AgentInput } from "./agent-input.ts";
 export { catalogDigest } from "./catalog.ts";
 export { agentRuns, filingGate, type FilingGate, type AgentRunAsk, type AgentRunEnd, type AgentRuns, type RunLogPage, type RunLogPort, type RunLogView } from "./agent-run.ts";
-export { gitTokenGate, thirdPartyAgent } from "./token-gate.ts";
+export { gitTokenGate } from "./token-gate.ts";
 export { patchedSpec } from "../../launcher/protocol.ts";

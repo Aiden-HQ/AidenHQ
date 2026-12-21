@@ -1,5 +1,5 @@
 import type { WorkspaceId } from "../kinds/index.ts";
-import type { ModuleHost } from "../modhost/index.ts";
+import { TIER, type ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget } from "../conversation/index.ts";
 import type { LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
@@ -39,13 +39,12 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
   };
   // A destructive tool its owner declares gated by its own check (`tools.gated`), which the calling module lists under its
   // own `calls.tools`: the one kind of destructive write module code makes with no agent and no review.
-  // Only an official module's: a gated tool's own check may rest on what its caller hands it (Ship's repair plan
-  // trusted Ship's), so a module from elsewhere makes it through an agent's reviewed attempt.
+  // Open to every tier: the owner's install consent covers what the caller hands the tool's check.
   const gated = (module: string, connection: string, tool: string): boolean => {
     if (!host) return false;
     const owner = [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection]);
     const caller = host.registry.modules.get(module);
-    if (caller?.tier !== "official") return false;
+    if (!caller) return false;
     const tools = caller.manifest.calls?.tools ?? {};
     return (owner?.manifest.connections?.[connection]?.tools.gated ?? []).includes(tool) && Object.hasOwn(tools, connection) && tools[connection]?.includes(tool) === true;
   };
@@ -71,7 +70,10 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
         throw new Error(`${r.error}: ${r.why}`);
       },
     },
-    trusted: (module) => (host.registry.modules.get(module)?.tier ?? "third-party") !== "third-party",
+    ownerVoice: (module) => {
+      const m = host.registry.modules.get(module);
+      return m !== undefined && TIER[m.tier].ownerNotices;
+    },
     closesLabelled: (module) => host.registry.modules.get(module)?.manifest.closes_labelled ?? [],
     callsOf(module) {
       const calls = host.registry.modules.get(module)?.manifest.calls;

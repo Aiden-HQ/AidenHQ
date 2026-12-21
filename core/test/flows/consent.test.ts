@@ -61,6 +61,16 @@ test("a manifest's consent lists what it can change first, its connections and t
   expect(c.settings).toEqual([]);
 });
 
+test("a routine run as another module's agent says so, and a worker says what its host calls read", async () => {
+  const c = (await listed({ gadget: { worker: { entry: "worker.ts" }, routines: { sweep: { title: "Sweep", agent: "assistant", description: "Sweeps." } } } })).get("gadget");
+  expect(c?.lines.map((l) => l.text)).toEqual(["Runs its own code in the module host, which can read your tasks and your name, email and signature", "Runs on its own (Sweep) as assistant, with that agent's access"]);
+});
+
+test("a routine held to `uses` shows that scope, not the agent's whole access", async () => {
+  const c = (await listed({ gadget: { routines: { sweep: { title: "Sweep", agent: "assistant", description: "Sweeps.", uses: { gmail: "read" } } } } })).get("gadget");
+  expect(c?.lines.map((l) => l.text)).toEqual(["Runs on its own (Sweep) as assistant, held to gmail: read"]);
+});
+
 test("a grant of many tools lists every one, so a write after the eighth is still read", async () => {
   const tools = Array.from({ length: 9 }, (_, i) => `read_${i}`).concat("delete_everything");
   const c = (await listed({ gadget: { agents: { scout: { name: "Scout", connections: { vendor: tools } } } } })).get("gadget");

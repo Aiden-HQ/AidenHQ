@@ -25,8 +25,11 @@ cite them) for any change under `core/` that touches them; the other areas are `
   mutation is planned and sent by the kernel's write executor. Enforced by: `core/test/flows/module-api.test.ts`.
 - **[R:core.module-powers]** MUST: every module power is a declaration the core loads generically: agents, grants, routines,
   recipes, skills, prompts, labels and points become rows in the module revision's own transaction, and no module's
-  name appears in kernel code. A local module has exactly an official module's powers apart from `PRODUCT_ONLY`; a
-  third-party module's agents keep writes only on their own module's connections. Enforced by:
+  name appears in kernel code. A local or third-party module has exactly an official module's powers, granted by the owner
+  at install, except owner identity (`OWNER_IDENTITY_ONLY` and owner notices: `TIER.mayAttest`, `TIER.ownerNotices`) and
+  third-party isolation (own worker, sandboxed build, kernel-made credentialed calls: the other `TIER` flags). The install,
+  update and share dialogs show the effective access (the install run and rolled back), and a publish that would hand out
+  more than the owner was shown is refused until reviewed again. Enforced by:
   `core/test/flows/declarations.test.ts` and the `no-module-name-lookup` lint.
 - **[R:core.module-retention]** MUST: a module's log-like table (event receipts, run history) declares its age limit in its
   manifest: `retention: [{ table, time_column, days }]`, up to 10 entries, with `migrations: true`. `table` is in the

@@ -23,7 +23,7 @@ const LEASE = "30 minutes";
 export type Delivered = { position: string; source: string; connection?: string; kind: string; body: unknown; at?: string };
 type Out =
   | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown>; of?: string[] }
-  | ({ kind: "create_task"; title: string; body: string; key: string; dedupe_closed: true; labels: string[]; priority: "low" | "medium" | "high"; evidence: Record<string, unknown>; of?: string[] } & ({ owner: true } | { agent: string }))
+  | ({ kind: "create_task"; title: string; body: string; key: string; dedupe_closed: true; reconcile?: true; labels: string[]; priority: "low" | "medium" | "high"; evidence: Record<string, unknown>; of?: string[] } & ({ owner: true } | { agent: string }))
   | { kind: "emit"; event: string; body: Record<string, unknown> };
 export type Effect = { position: string } & Out;
 
@@ -117,7 +117,7 @@ async function teamRoster(ctx: Pick<HostApi, "call">, host: HostApi["host"]): Pr
   return (Array.isArray(raw) ? raw : []).flatMap((t) => (isMap(t) && t.enabled === true && typeof t.key === "string" && typeof t.name === "string" ? [{ key: t.key, name: t.name }] : []));
 }
 
-type Found = { key: string; open: boolean };
+type Found = { key: string; open: boolean; evidence?: Record<string, unknown> };
 /** The filing keys the core shows, any status, read back (never assumed). */
 async function found(ctx: Pick<HostApi, "call">, host: HostApi["host"], keys: string[]): Promise<Map<string, Found>> {
   const out = new Map<string, Found>();
@@ -128,7 +128,11 @@ async function found(ctx: Pick<HostApi, "call">, host: HostApi["host"], keys: st
     const tasks = isMap(r) && Array.isArray(r.tasks) ? r.tasks : [];
     for (const t of tasks) {
       if (!isMap(t) || !Array.isArray(t.filings)) continue;
-      for (const f of t.filings) if (isMap(f) && typeof f.key === "string" && keys.includes(f.key)) out.set(f.key, { key: f.key, open: t.status === "open" || t.status === "waiting_owner" });
+      for (const f of t.filings) {
+        if (isMap(f) && typeof f.key === "string" && keys.includes(f.key)) {
+          out.set(f.key, { key: f.key, open: t.status === "open" || t.status === "waiting_owner", ...(isMap(f.evidence) ? { evidence: f.evidence } : {}) });
+        }
+      }
     }
     after = isMap(r) && typeof r.next === "string" ? r.next : undefined;
   } while (after);
@@ -181,12 +185,14 @@ export function taskFor(a: Action, m: { id: string; title: string; start_at: str
   const soon = due !== undefined && due <= dateIn(Date.now() + 86_400_000, owner.timezone);
   const of = position ? { of: [position] } : {};
   if (mine) {
-    return { kind: "create_task", owner: true, title: inline(a.action).slice(0, 500), body, key: filingKey(m.id, a.key), dedupe_closed: true, labels: ["meeting-action"], priority: soon ? "high" : "medium", evidence: { origin, ...(due ? { due } : {}) }, ...of };
+    return { kind: "create_task", owner: true, title: inline(a.action).slice(0, 500), body, key: filingKey(m.id, a.key), dedupe_closed: true, labels: ["meeting-action"], priority: soon ? "high" : "medium", evidence: { origin, deadline: a.deadline ?? null, ...(due ? { due } : {}) }, ...of };
   }
-  if (given) return { kind: "create_task", agent: teammate.key, title: inline(a.action).slice(0, 500), body, key: filingKey(m.id, a.key), dedupe_closed: true, labels: ["meeting-action"], priority: soon ? "high" : "medium", evidence: { origin, ...(due ? { due } : {}) }, ...of };
+  if (given) return { kind: "create_task", agent: teammate.key, title: inline(a.action).slice(0, 500), body, key: filingKey(m.id, a.key), dedupe_closed: true, labels: ["meeting-action"], priority: soon ? "high" : "medium", evidence: { origin, deadline: a.deadline ?? null, ...(due ? { due } : {}) }, ...of };
   if (!who) return undefined;
-  return { kind: "create_task", owner: true, title: inline(`${who.name}: ${a.action}`).slice(0, 500), body, key: filingKey(m.id, a.key), dedupe_closed: true, labels: ["waiting-on"], priority: "low", evidence: { origin, counterparty: who, ...(due ? { due } : {}) }, ...of };
+  return { kind: "create_task", owner: true, title: inline(`${who.name}: ${a.action}`).slice(0, 500), body, key: filingKey(m.id, a.key), dedupe_closed: true, labels: ["waiting-on"], priority: "low", evidence: { origin, counterparty: who, deadline: a.deadline ?? null, ...(due ? { due } : {}) }, ...of };
 }
+
+const deadlineKey = (a: Action): string => JSON.stringify([a.deadline ?? null, a.due ?? null]);
 
 const backoffMin = (fails: number): number => Math.min(2 ** fails, 60);
 type Pass = { position: string; stage: string; out: Effect[]; held: Set<string> };
@@ -252,9 +258,27 @@ async function file(ctx: HostApi, pass: Pass): Promise<boolean> {
       const actions = Array.isArray(r.actions) ? fromJson<Action[]>(r.actions) : [];
       const meeting = m && { id: String(m.id), title: String(m.title), start_at: m.start_at instanceof Date ? m.start_at.toISOString() : String(m.start_at), attendees: Array.isArray(m.attendees) ? fromJson<Attendee[]>(m.attendees) : [], ...(str(m.html_link) ? { html_link: str(m.html_link) } : {}), organized_by_owner: m.organized_by_owner === true, dated: m.dated !== false };
       // A meeting that lost its last source is retired: its publication settles without filing anything.
-      const wanted = meeting && m?.deleted !== true ? actions.flatMap((a) => { const t = taskFor(a, meeting, owner, r.legacy === true, str(r.position) ?? null, roster); return t && t.kind === "create_task" ? [t] : []; }) : [];
+      const previous = meeting && m?.deleted !== true
+        ? await passRead(ctx, `reading the previous publication for meeting ${meetingId}`, async () => {
+            const { rows } = await ctx.db.query("select actions from publications where meeting_id = $1 and rev < $2 order by rev desc limit 1", [r.meeting_id, r.rev]);
+            return Array.isArray(rows[0]?.actions) ? fromJson<Action[]>(rows[0].actions) : [];
+          })
+        : [];
+      const priorDeadlines = new Map(previous.flatMap((a) => (a.key === undefined ? [] : [[a.key, deadlineKey(a)] as const])));
+      const wanted = meeting && m?.deleted !== true ? actions.flatMap((a) => {
+        const t = taskFor(a, meeting, owner, r.legacy === true, str(r.position) ?? null, roster);
+        if (!t || t.kind !== "create_task") return [];
+        const reconcile = a.key !== undefined && priorDeadlines.has(a.key) && priorDeadlines.get(a.key) !== deadlineKey(a);
+        return [reconcile ? { ...t, reconcile: true as const } : t];
+      }) : [];
       const have = await found(ctx, ctx.host, wanted.map((t) => t.key));
-      const missing = wanted.filter((t) => !have.has(t.key));
+      const missing = wanted.filter((t) => {
+        const prior = have.get(t.key);
+        if (!prior) return true;
+        if (!t.reconcile || !prior.open) return false;
+        const evidence = prior.evidence;
+        return !evidence || !Object.hasOwn(evidence, "deadline") || evidence.deadline !== t.evidence.deadline || (evidence.due ?? null) !== (t.evidence.due ?? null);
+      });
       const fails = Number(r.fails) || 0;
       const effects = tag(pass.position, missing);
       const committed = await passTx(ctx, `finalizing publication ${meetingId}`, async (q) => {

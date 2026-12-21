@@ -20,7 +20,7 @@ const REVIEW = (verdict: "pass" | "wait") => ({
   manifest: "provides: [review_gate]\nworker: { entry: src/main.ts }",
   main: `export default { ops: { review: () => (${verdict === "pass" ? `{ verdict: "pass", reasons: [] }` : `{ verdict: "wait", reasons: [{ code: "x", text: "findings" }] }`}) } };`,
 });
-const mint = (installed: boolean): ((api: string) => AppMint) => () => ({ token: async () => (installed ? { token: "app-token", app: "12345" } : undefined), forget() {} });
+const mint = (installed: boolean): ((api: string) => AppMint) => (api) => ({ api, token: async () => (installed ? { token: "app-token", app: "12345" } : undefined), forget() {} });
 const pull = (o: { head?: string; state?: string; labels?: string[] } = {}) => ({ state: o.state ?? "open", labels: (o.labels ?? []).map((name) => ({ name })), head: { sha: o.head ?? HEAD, repo: { full_name: "acme/api" } } });
 // Ship's own filing: a module call made as its agent (the world's agent stands in as Ship's), never an agent's run.
 let filed = 0;

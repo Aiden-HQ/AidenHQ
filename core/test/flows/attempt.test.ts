@@ -441,7 +441,8 @@ test("reassignment immediately before finish refuses the outcome", async () => {
   await w.settled(task2, 2);
   const runs = await w.attempts(task2);
   expect(runs.map((r) => [r.agent_id, r.state])).toEqual([[a, "superseded"], [b, "done"]]);
-  expect((await w.pending(b, task2)).acked).toBe("1");
+  // The new agent acked the work it took over and its own assignment.
+  expect((await w.pending(b, task2)).acked).toBe("2");
 });
 
 // Puts a finished engine task back in the queue, as a crash before its last checkpoint would.

@@ -24,11 +24,21 @@ afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
 });
 
-test("a check gets the shared cache volume only when its recipe opts in", () => {
+test("a check gets its own module's cache volume only when its recipe opts in, never another module's", () => {
   const ctx = { state: "/tmp/state", runtime: "runc", network: "n", boxUrl: "http://box", user: "1000:1000", now: 0 };
-  const check = (cache: boolean) => LaunchSpec.parse({ kind: "check", image: "aidenhq-computer:test", command: ["true"], timeoutMs: 60_000, readOnly: true, ...(cache ? { cache: true } : {}) });
-  expect(launchInputs("chk_plain", 1, check(false), ctx).volumes).toEqual([]);
-  expect(launchInputs("chk_cached", 1, check(true), ctx).volumes).toEqual([{ name: CHECK_CACHE_VOLUME, target: "/aidenhq-cache", readOnly: false }]);
+  const check = (cache?: string) => LaunchSpec.parse({ kind: "check", image: "aidenhq-computer:test", command: ["true"], timeoutMs: 60_000, readOnly: true, ...(cache ? { cache } : {}) });
+  expect(launchInputs("chk_plain", 1, check(), ctx).volumes).toEqual([]);
+  const a = launchInputs("chk_a", 1, check("a"), ctx);
+  const b = launchInputs("chk_b", 1, check("b"), ctx);
+  expect(a.volumes).toEqual([{ name: "aidenhq-check-cache-a", target: "/aidenhq-cache", readOnly: false }]);
+  expect(b.volumes).toEqual([{ name: "aidenhq-check-cache-b", target: "/aidenhq-cache", readOnly: false }]);
+  // As docker runs them: each mounts its own volume, and neither the old shared one.
+  const argsA = runArgs("chk_a", 1, check("a"), ctx).join(" ");
+  const argsB = runArgs("chk_b", 1, check("b"), ctx).join(" ");
+  expect(argsA).toContain("aidenhq-check-cache-a");
+  expect(argsA).not.toContain("aidenhq-check-cache-b");
+  expect(argsB).toContain("aidenhq-check-cache-b");
+  expect(`${argsA} ${argsB}`).not.toMatch(new RegExp(`${CHECK_CACHE_VOLUME}(?!-)`));
 });
 
 const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
