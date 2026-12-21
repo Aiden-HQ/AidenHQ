@@ -100,7 +100,7 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
         actions={<>{m.on && need && actionOf(need, true)}<span className="mod-switch">{m.on ? "On" : "Off"}{sw.switchFor(m)}</span></>}
       />
       {sw.dialog}
-      {m.why && <Banner tone="danger" action={m.why.startsWith("access_changed") && current ? <Button size="sm" variant="primary" onClick={() => void read(current)}>Review access</Button> : undefined}>{m.why}</Banner>}
+      {m.why && <Banner tone="danger" action={m.why.includes("access_changed") && current ? <Button size="sm" variant="primary" onClick={() => void read(current)}>Review access</Button> : undefined}>{m.why}</Banner>}
       {m.advisories.map((a) => <AdvisoryBanner key={a.id} m={m} a={a} />)}
       {m.newer && (
         <Banner action={<Button size="sm" variant="primary" onClick={() => void read(m.newer!)}>Update</Button>}>

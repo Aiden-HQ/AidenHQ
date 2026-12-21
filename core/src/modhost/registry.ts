@@ -299,8 +299,10 @@ async function consentProblem(tx: Tx, ws: WorkspaceId, module: string, before: G
   for (const [agent, tools] of after) {
     for (const [tool, access] of tools) {
       const ok = shown.get(agent)?.get(tool);
-      const gained = !before.get(agent)?.has(tool);
-      if ((gained && ok === undefined) || (ok !== undefined && (RANK[access] ?? 2) > (RANK[ok] ?? 2))) {
+      const was = before.get(agent)?.get(tool);
+      const rank = RANK[access] ?? 2;
+      // Shown: no wider than shown. Not shown: only what the agent already held, at no wider an access.
+      if (ok !== undefined ? rank > (RANK[ok] ?? 2) : was === undefined || rank > (RANK[was] ?? 2)) {
         return `access_changed: access changed since you reviewed it (agent ${agent}, ${tool}: ${access}); review again`;
       }
     }

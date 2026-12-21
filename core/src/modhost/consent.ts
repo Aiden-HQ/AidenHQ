@@ -28,18 +28,30 @@ const grantLine = (who: string, connection: string, grant: "read" | "write" | st
 };
 
 const connectionOf = (tool: string) => tool.slice(0, tool.indexOf("."));
-/** One agent's lines from what the install grants it: "can read and change" only where a write is granted. */
-function accessLines(a: AgentAccess): ConsentLine[] {
+const toolOf = (tool: string) => tool.slice(tool.indexOf(".") + 1);
+/** One agent's lines from what the install grants it: "can read and change" only where a write is granted, naming each
+ *  tool that writes (and each that deletes), so a new one changes the line. */
+function accessLines(a: AgentAccess, waits: Map<string, "read" | "write" | string[]>): ConsentLine[] {
   const who = text(a.name, 80) || text(a.agent, 80);
   const lines: ConsentLine[] = [];
-  const by = new Map<string, string[]>();
-  for (const t of a.after) by.set(connectionOf(t.tool), [...(by.get(connectionOf(t.tool)) ?? []), t.access]);
-  for (const [c, accesses] of by) lines.push(accesses.some((x) => x !== "read") ? { text: `${who} can read and change ${text(c, 80)}`, class: "serious" } : { text: `${who} can read ${text(c, 80)}`, class: "notable" });
+  const by = new Map<string, { tool: string; access: string }[]>();
+  for (const t of a.after) by.set(connectionOf(t.tool), [...(by.get(connectionOf(t.tool)) ?? []), t]);
+  for (const [c, tools] of by) {
+    const writes = tools.filter((t) => t.access === "write").map((t) => text(toolOf(t.tool), 60));
+    const deletes = tools.filter((t) => t.access === "destructive").map((t) => text(toolOf(t.tool), 60));
+    const what = [writes.length ? `writes with ${writes.join(", ")}` : "", deletes.length ? `deletes with ${deletes.join(", ")}` : ""].filter(Boolean).join("; ");
+    lines.push(what ? { text: `${who} can read and change ${text(c, 80)} (${what})`, class: "serious" } : { text: `${who} can read ${text(c, 80)}`, class: "notable" });
+  }
   const held = new Set(a.after.map((t) => t.tool));
   const off = new Map<string, string[]>();
   for (const t of a.proposed) if (!held.has(t)) off.set(connectionOf(t), [...(off.get(connectionOf(t)) ?? []), t.slice(t.indexOf(".") + 1)]);
   for (const [c, tools] of off) lines.push({ text: `${who} asks for ${text(c, 80)}: ${tools.map((t) => text(t, 60)).join(", ")}; your saved choice keeps it off`, class: "plain" });
-  for (const w of a.waits) lines.push({ text: `${who} waits for ${text(w.connection, 80)}: ${text(w.why, 80)}`, class: "notable" });
+  // An optional connection not connected yet: what the agent gets once it is, as its manifest grants it.
+  for (const w of a.waits) {
+    const g = waits.get(w.connection);
+    const gets = g === "write" ? "can read and change it" : g === "read" ? "can read it" : g ? `can use ${g.map((t) => text(t, 60)).join(", ")}` : "gets what it is granted";
+    lines.push({ text: `${who} waits for ${text(w.connection, 80)} (${text(w.why, 80)}); once it is, ${who} ${gets}`, class: g && g !== "read" ? "serious" : "notable" });
+  }
   return lines;
 }
 
@@ -49,7 +61,7 @@ export function consentOf(man: Manifest, access?: Access): Consent {
   const recipe = man.recipe !== undefined;
   if (access) {
     if (access.refused) lines.push({ text: `It can't be installed as it is: ${text(access.refused, 300)}`, class: "serious" });
-    for (const a of access.agents) lines.push(...accessLines(a));
+    for (const a of access.agents) lines.push(...accessLines(a, new Map(Object.entries(man.agents?.[a.agent]?.connections ?? {}).map(([c, g]) => [c.replace(/\?$/, ""), g]))));
   } else {
     for (const [key, a] of Object.entries(man.agents ?? {})) {
       const who = text(a.name, 80) || text(key, 80);
@@ -63,6 +75,10 @@ export function consentOf(man: Manifest, access?: Access): Consent {
   }
   // A recipe runs as an existing agent, held to the tools it lists.
   for (const [c, g] of Object.entries(man.recipe?.uses ?? {})) lines.push(grantLine("It", c, g));
+  // The module's own calls with no agent in the loop (`calls.tools`, as its `calls.as` agent): a gated destructive tool among
+  // them runs on its own check alone.
+  const calls = Object.entries(man.calls?.tools ?? {}).flatMap(([c, ts]) => ts.map((t) => `${text(c, 80)}.${text(t, 60)}`));
+  if (calls.length) lines.push({ text: `Calls on its own, with no agent${man.calls?.as ? ` (as ${text(man.calls.as, 80)})` : ""}: ${calls.join(", ")}`, class: "serious" });
   // Destructive tools that skip the AI reviewer: `review: none`, and gated tools (their own check, no review).
   for (const [c, def] of Object.entries(man.connections ?? {})) {
     const exempt = [...Object.entries(def.tools.review ?? {}).filter(([, v]) => v === "none").map(([t]) => t), ...(def.tools.gated ?? [])];

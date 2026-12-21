@@ -70,7 +70,7 @@ const publish = (s: Awaited<ReturnType<typeof setup>>, i: Record<string, unknown
 
 test("a preview shows the files whole, the tip it lands on and what it removes, reading the destination for exactly those paths", async () => {
   const s = await setup();
-  expect(await preview(s)).toEqual({ status: 200, body: { ...input, source: SHA, base: TIP, digest: DIGEST, files: FILES, removes: ["notes/old.md"], findings: [], conflict: null } });
+  expect(await preview(s)).toEqual({ status: 200, body: { ...input, source: SHA, base: TIP, digest: DIGEST, files: FILES, removes: ["notes/old.md"], findings: [], conflict: null, consent: null } });
   expect(s.reads.map((r) => `${r.connection}.${r.tool}`)).toEqual(["library_hub.share_preview", "github.publish_tip"]);
   expect(s.reads[0]?.args).toEqual({ module: "notes", whole: true });
   expect(s.reads[1]?.args).toEqual({ repo: "me/market", ref: "main", module: "notes", paths: ["manifest.yaml", "agents/a/AGENTS.md"], bytes: expect.any(Number) });

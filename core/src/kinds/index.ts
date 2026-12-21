@@ -221,7 +221,7 @@ export const MarketplacePin = z.strictObject({
   sha: z.string().regex(/^[0-9a-f]{40}$/),
   // What the owner was shown at install or update (the effective-access preview): each agent key's tools as
   // `<connection>.<tool>:<access>`. A publish that would hand out more is refused until the owner reviews it again.
-  consent: z.record(z.string().max(64), z.array(z.string().max(200).regex(/^[^:]+:(read|write|destructive)$/)).max(1000)).optional(),
+  consent: z.record(z.string().max(64), z.array(z.string().max(200).regex(/^[^:]+:(read|write|destructive)$/)).max(20_000)).optional(),
 });
 export type MarketplacePin = z.infer<typeof MarketplacePin>;
 

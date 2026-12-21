@@ -40,7 +40,7 @@ async function install(w: Awaited<ReturnType<typeof libraryWorld>>, name: string
   const l = library.find((x) => x.name === name && x.marketplace === marketplace);
   // A listing the Library leaves out (it cannot be fetched) is installed at the pin its marketplace gives it, so the refusal under test is the fetch's own.
   const pin = l ? { ...l.from, sha: l.sha } : ((await w.listedPin(name, marketplace)) ?? { url: "https://github.com/none/none", path: "", sha: "0".repeat(40) });
-  return w.call("POST", "/api/library/install", { marketplace, name, pin });
+  return w.call("POST", "/api/library/install", { marketplace, name, pin, consent: {} });
 }
 
 function sh(cwd: string, ...argv: string[]): string {
@@ -339,7 +339,7 @@ test("a pinned module installs from its sha", async () => {
   // The dialog's repository, folder and commit ride along: a listing that moved since is refused before anything is recorded.
   const shown = (listed.body as { library: { from: { url: string; path: string }; sha: string }[] }).library[0]!;
   for (const stale of [{ ...shown.from, sha: "a".repeat(40) }, { url: shown.from.url, path: "elsewhere", sha: shown.sha }]) {
-    expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: stale })).toMatchObject({ status: 409, body: { code: "moved" } });
+    expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: stale, consent: {} })).toMatchObject({ status: 409, body: { code: "moved" } });
     expect(await w.row("gadget")).toBeUndefined();
   }
   // A request without the pin, or an older board tab's `sha` alone, is refused and records nothing.
@@ -347,7 +347,7 @@ test("a pinned module installs from its sha", async () => {
     expect((await w.call("POST", "/api/library/install", body)).status).toBe(400);
     expect(await w.row("gadget")).toBeUndefined();
   }
-  const installed = await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha } });
+  const installed = await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha }, consent: {} });
   expect(installed).toMatchObject({ status: 200, body: { revision: expect.any(String) } });
   const row = await w.row("gadget");
   // The approval carries the repository and folder the marketplace resolved, with the sha.
@@ -416,7 +416,7 @@ test("what a marketplace lists is read from git once per pin: a second read spaw
   expect(second.body).toEqual(first.body);
   // An install's own check of the listing is the same kept read.
   const shown = (first.body as { library: { from: { url: string; path: string }; sha: string }[] }).library[0]!;
-  await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha } });
+  await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha }, consent: {} });
   // The marketplace moves on: its new pin is read.
   const next = mkt.commit({ "extra/manifest.yaml": manifest("extra") });
   await w.setMarketplaces([{ name: "acme", url: MARKET, sha: next }]);
@@ -434,7 +434,7 @@ test("an installed module moves to where its marketplace lists it now, and one a
   const before = String((await w.row("gadget"))?.source?.sha);
   // The update names the pin the page showed: the one the module list carries as `newer`, or the listed one as of now.
   const shownPin = async (name: string) => ((await w.call("GET", "/api/modules")).body as { modules: { name: string; newer: { url: string; path: string; sha: string } | null }[] }).modules.find((m) => m.name === name)?.newer;
-  const update = async (name: string, pin?: { url: string; path: string; sha: string } | null) => w.call("POST", "/api/modules/:name/update", { pin: pin ?? (await shownPin(name)) ?? (await w.listedPin(name, "acme")) ?? { url: "https://github.com/none/none", path: "", sha: "0".repeat(40) } }, { name });
+  const update = async (name: string, pin?: { url: string; path: string; sha: string } | null) => w.call("POST", "/api/modules/:name/update", { pin: pin ?? (await shownPin(name)) ?? (await w.listedPin(name, "acme")) ?? { url: "https://github.com/none/none", path: "", sha: "0".repeat(40) }, consent: {} }, { name });
   expect((await update("gadget")).body).toMatchObject({ code: "up_to_date" });
   expect((await update("nothing")).body).toMatchObject({ code: "unknown_module" });
   // The marketplace moves on: Update takes the module there, on as it was, and the revision is one Undo can take back.
@@ -738,7 +738,7 @@ test("a missing third-party folder comes back from the approved source, never th
   const s1 = repo.commit({ "marketplace.json": plugins("gadget"), "gadget/manifest.yaml": manifest("gadget"), "gadget/notes.md": "approved", "decoy/manifest.yaml": manifest("gadget"), "decoy/notes.md": "decoy" });
   await w.setMarketplaces([{ name: "acme", url, sha: s1 }]);
   expect(await install(w, "gadget")).toMatchObject({ status: 200 });
-  expect((await w.row("gadget"))?.source).toEqual({ marketplace: "acme", url, path: "gadget", sha: s1 });
+  expect((await w.row("gadget"))?.source).toEqual({ marketplace: "acme", url, path: "gadget", sha: s1, consent: {} });
 
   // The marketplace moves on and now lists gadget at the decoy folder; the cached tree is gone.
   const s2 = repo.commit({ "marketplace.json": plugins("decoy") });

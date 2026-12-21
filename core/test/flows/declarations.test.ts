@@ -944,7 +944,7 @@ test("effective access equals the grants the real install writes, and the previe
   const shown = got.access.agents.find((a) => a.agent === "kit-bot") ?? fail(`kit-bot not shown: ${JSON.stringify(got.access)}`);
   expect(shown.before).toEqual([]);
   expect(shown.after.map((t) => `${t.tool}:${t.access}`)).toEqual(["kit.kit_list:read", "kit.kit_note:write", "kit.kit_points:read", "peer.peer_points:read", "peer.peer_read:read", "peer.peer_write:write"]);
-  expect(got.consent.lines.map((l) => l.text)).toContain("Kit can read and change peer");
+  expect(got.consent.lines.map((l) => l.text)).toContain("Kit can read and change peer (writes with peer_write)");
   // The real install (a load that finds the candidate) grants exactly that.
   await h.close();
   h = await world({ local: root({ peer: optionalPeer(), kit: join(cand, "kit") }) });

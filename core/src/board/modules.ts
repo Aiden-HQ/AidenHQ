@@ -117,6 +117,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
             tier: m.tier,
             on: m.enabled,
             running: loaded !== undefined,
+            // A refused module's reason, or a running one's refused new pin (its update waits on the owner).
             why: m.state === "refused" ? m.why : null,
             source: m.source ?? null,
             rev: revs.get(`module:${m.name}`) ?? 0,
@@ -168,8 +169,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       if ("code" in got) return got;
       // The same pin with a new consent (the owner reviewed access that changed since) saves it, so the module loads again.
       const samePin = got.sha === held.data.source.sha && got.url === held.data.source.url && got.path === held.data.source.path;
-      if (samePin && JSON.stringify(ctx.input.consent ?? null) === JSON.stringify(held.data.source.consent ?? null)) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
-      return save(ctx.ws, ctx.user, name, { on: held.data.on, source: { ...got, ...(ctx.input.consent ? { consent: ctx.input.consent } : {}) } }, cur.rev, ctx.via);
+      if (samePin && JSON.stringify(ctx.input.consent) === JSON.stringify(held.data.source.consent ?? null)) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
+      return save(ctx.ws, ctx.user, name, { on: held.data.on, source: { ...got, consent: ctx.input.consent } }, cur.rev, ctx.via);
     }),
     on("POST /api/modules/:name/consent", async (ctx) => {
       const name = ctx.params.name ?? "";
@@ -186,7 +187,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       if ("code" in got) return got;
       const cur = await current(ctx.ws, ctx.input.name);
       if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
-      return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: { ...got, ...(ctx.input.consent ? { consent: ctx.input.consent } : {}) } }, cur.rev, ctx.via);
+      return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: { ...got, consent: ctx.input.consent } }, cur.rev, ctx.via);
     }),
     ...(d.share ? shareRoutes(d.share) : []),
   ];
