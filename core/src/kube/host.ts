@@ -270,6 +270,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
 
   const host: KubeHost = {
     render,
+    // A platform keeps one dump (the single file below), so there is nothing older to drop.
+    pruneDumps: async () => undefined,
     // Each image is pulled onto the person's node by a pod that runs nothing: a missing image fails the update before anything stops.
     async pull(images) {
       for (const ref of images) {

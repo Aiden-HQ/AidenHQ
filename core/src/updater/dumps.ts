@@ -11,6 +11,10 @@ import { CoreManifest } from "./decide.ts";
 import { fsyncPath, writeWhole } from "./durable.ts";
 
 export const POINTER = "current";
+/** The retained generations, one per line, newest first (see `retained`). Only this updater writes and reads it. */
+const GENERATIONS = "generations";
+/** How many pre-upgrade dump generations an update keeps (the owner's `backup` keeps one). */
+export const KEEP = 3;
 /** The owner's `backup`, a dumps folder of its own beside the update's dump: an update never replaces it. */
 export const backupDirOf = (dumps: string) => join(dumps, "backup");
 const GEN = /^gen-[0-9A-Za-z-]+$/;
@@ -47,11 +51,17 @@ export async function dumpDigest(path: string): Promise<string> {
 
 const inGen = (dir: string, name: string): Generation => ({ name, dump: join(dir, name, "db"), roles: join(dir, name, "roles.sql"), record: join(dir, name, "release.json") });
 
-/** The dump `dir` holds: the generation its pointer names, else the older layout's files, else null. A pointer that names a
- *  missing generation is an error, never a fallback. Both present: the newer one. A dump here only ever deletes the older
- *  layout's files after its pointer is written, so files newer than the pointer were written by an updater from before
- *  generations (a release installed for a restore, whose own updater knows only that layout). */
-export function generationIn(dir: string): Generation | null {
+/** The dump `dir` holds: the generation its pointer names (or `name`, one of the retained generations), else the older layout's
+ *  files, else null. A pointer that names a missing generation is an error, never a fallback. Both present: the newer one. A dump
+ *  here only ever deletes the older layout's files after its pointer is written, so files newer than the pointer were written by an
+ *  updater from before generations (a release installed for a restore, whose own updater knows only that layout). */
+export function generationIn(dir: string, name?: string): Generation | null {
+  if (name !== undefined) {
+    if (!GEN.test(name)) throw new Error(`"${name.slice(0, 80)}" is not a dump generation name`);
+    const g = inGen(dir, name);
+    if (!existsSync(g.dump)) throw new Error(`${dir} has no generation ${name}`);
+    return g;
+  }
   const pointer = join(dir, POINTER);
   const legacy = join(dir, LEGACY.dump);
   if (existsSync(pointer) && !(existsSync(legacy) && statSync(legacy).mtimeMs > statSync(pointer).mtimeMs)) {
@@ -63,6 +73,30 @@ export function generationIn(dir: string): Generation | null {
   }
   if (existsSync(legacy)) return { name: null, dump: legacy, roles: join(dir, LEGACY.roles), record: join(dir, LEGACY.record) };
   return null;
+}
+
+/** The generations `dir` retains, newest first, the current one always first. The order is recorded, never inferred: `generations`
+ *  lists the names (written before `current` at each publication), and is reconciled with the committed pointer on every read. An
+ *  entry ahead of `current` was never published (a crash between the two writes) and is dropped; a name whose folder is gone is
+ *  dropped (an older updater swept it, or published a generation the list does not name: it is then simply `[current]`). Folder
+ *  names, mtimes and the clock are never compared. */
+export function retained(dir: string): string[] {
+  const g = generationIn(dir);
+  if (!g?.name) return [];
+  const file = join(dir, GENERATIONS);
+  const listed = existsSync(file) ? readFileSync(file, "utf8").split("\n").map((l) => l.trim()).filter((l) => GEN.test(l)) : [];
+  const at = listed.indexOf(g.name);
+  const older = at < 0 ? listed : listed.slice(at + 1);
+  return [g.name, ...older.filter((n, i) => n !== g.name && older.indexOf(n) === i && existsSync(inGen(dir, n).dump))];
+}
+
+/** The retained generations with the release each one is a dump of and when it was made, newest first (`restore-dump --list`). */
+export function listGenerations(dir: string): { name: string; release: string | null; at: string }[] {
+  return retained(dir).map((name) => {
+    const rec = readRecord(inGen(dir, name));
+    const t = /^gen-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z-/.exec(name);
+    return { name, release: rec?.from?.release ?? null, at: t ? `${t[1]}-${t[2]}-${t[3]}T${t[4]}:${t[5]}:${t[6]}Z` : "" };
+  });
 }
 
 /** The generation's record, or null when it has none (only the older layout's dumps may lack one). */
@@ -84,45 +118,52 @@ export function newGeneration(dir: string, now = new Date()): Generation {
   return inGen(dir, name);
 }
 
-/** The generation made durable (every file in it and in its `db` folder, both folders and `dir`), then named by the pointer;
- *  then every other generation and the older layout's files go. */
-export function publish(dir: string, g: Generation): void {
+/** The generation made durable (every file in it and in its `db` folder, both folders and `dir`), then named by the pointer, the
+ *  newest of the `keep` retained; then the older ones beyond `keep` and the older layout's files go. `keep` is the caller's
+ *  retention, never a default: an update's dump keeps `KEEP`, the owner's backup keeps one. */
+export function publish(dir: string, g: Generation, keep: number): void {
   if (!g.name) throw new Error("only a generation can be published");
   const gen = join(dir, g.name);
   if (statSync(g.dump).isDirectory()) for (const f of readdirSync(g.dump)) fsyncPath(join(g.dump, f));
   for (const f of readdirSync(gen)) fsyncPath(join(gen, f));
   fsyncPath(gen);
   fsyncPath(dir);
+  // The list first (the previous retained ones behind the new, none dropped yet), then the pointer: a crash between the two leaves a
+  // list whose head is not committed, which `retained` discards.
+  writeWhole(join(dir, GENERATIONS), `${[g.name, ...retained(dir)].join("\n")}\n`, { mode: 0o600 });
   writeWhole(join(dir, POINTER), `${g.name}\n`, { mode: 0o600 });
-  sweep(dir);
+  sweep(dir, keep);
 }
 
-/** What no reader uses: every generation but the current one (a dump cut short, the one replaced), the older layout's files when a
- *  generation is current, the pointer when they are, and their leftovers. */
-export function sweep(dir: string): void {
+/** What no reader uses: every generation beyond the newest `keep` (a dump cut short, one evicted, one a crash left unpublished), the
+ *  older layout's files when a generation is current, the pointer when they are, and their leftovers. The current generation is
+ *  always among the kept. */
+export function sweep(dir: string, keep: number): void {
   if (!existsSync(dir)) return;
   const current = generationIn(dir);
-  const keep = current?.name ?? null;
+  const kept = retained(dir).slice(0, Math.max(1, keep));
+  if (current?.name && kept.join() !== retained(dir).join()) writeWhole(join(dir, GENERATIONS), `${kept.join("\n")}\n`, { mode: 0o600 });
   for (const f of readdirSync(dir)) {
     const stale =
-      (GEN.test(f) && f !== keep) ||
-      (keep !== null && LEGACY_FILES.includes(f)) ||
-      (current !== null && keep === null && f === POINTER) ||
-      [`${LEGACY.dump}.partial`, `${LEGACY.roles}.partial`, `${LEGACY.record}.tmp`, `${POINTER}.tmp`].includes(f);
+      (GEN.test(f) && !kept.includes(f)) ||
+      (kept.length > 0 && LEGACY_FILES.includes(f)) ||
+      (current !== null && current.name === null && f === POINTER) ||
+      (!current?.name && f === GENERATIONS) ||
+      [`${LEGACY.dump}.partial`, `${LEGACY.roles}.partial`, `${LEGACY.record}.tmp`, `${POINTER}.tmp`, `${GENERATIONS}.tmp`].includes(f);
     if (stale) rmSync(join(dir, f), { recursive: true, force: true });
   }
 }
 
 /** Another folder's dump (a backup being restored), copied in as this folder's newest generation and published. `release`: the
  *  manifest this server runs that dump on, recorded in place of the backup's (a dev build's local image ids are its own host's). */
-export function adopt(dir: string, from: Generation, release?: CoreManifest): Generation {
+export function adopt(dir: string, from: Generation, keep: number, release?: CoreManifest): Generation {
   const g = newGeneration(dir);
   try {
     cpSync(from.dump, g.dump, { recursive: true });
     for (const [src, dst] of [[from.roles, g.roles], [from.record, g.record]] as const) if (existsSync(src)) cpSync(src, dst);
     const rec = release ? readRecord(g) : null;
     if (rec) writeWhole(g.record, `${JSON.stringify({ ...rec, from: release })}\n`, { mode: 0o600 });
-    publish(dir, g);
+    publish(dir, g, keep);
   } catch (e) {
     // Left in place once the pointer names it (only the sweep after failed); otherwise never published, so it goes.
     if (generationIn(dir)?.name !== g.name) rmSync(join(dir, g.name ?? ""), { recursive: true, force: true });

@@ -26,8 +26,10 @@ Every installed updater reads these before it can update itself, so they never c
 
 ## Trust
 
-The distro's `main` is the trust root. Only the release workflow's App and reviewed pull requests write it, and the
-updater reads nothing else that decides a release. HTTPS from GitHub delivers the files. The manifest pins every binary
+The trust root is the distro's `sign-core` workflow identity (Sigstore keyless; [ADR 0043](../adr/0043-signed-release-metadata.md)).
+The updater fetches only the Sigstore bundles of `stable.json` and each `releases/<name>.json` from the distro's `main`, takes the
+file from the verified bundle, and refuses an unsigned or wrongly signed one. Plain files beside the bundles are for humans, old
+updaters and the distro's scripts. HTTPS from GitHub only delivers the files. The manifest pins every binary
 by sha256 and every image by digest, so a changed release asset or registry tag installs nothing.
 
 The checks run before anything is pulled:

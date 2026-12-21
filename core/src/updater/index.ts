@@ -6,6 +6,7 @@ export { Refused } from "./manifest.ts";
 export { github, readChannel, RateLimited } from "./manifest.ts"; // test seam: updater tests drive the GitHub source's deadlines, retries and rate limits with a fake fetch
 export { verifySigned, SIGSTORE_ROOT, SIGNER_ISSUER, SIGNER_SAN, type Trust } from "./signed.ts"; // test seam: signed.test.ts drives the Sigstore check on a real bundle with its own identity policy
 export { installedUpdater } from "./dev-build.ts"; // test seam: dev-deploy tests resolve the installed updater against fake signed and plain distro files
+export { KEEP, POINTER, adopt, generationIn, listGenerations, newGeneration, publish, retained, sweep } from "./dumps.ts"; // test seam: dump-generations.test.ts drives the generation list on plain folders
 export { Restart, archKey, repair, rerunPath, rerunSelf, resume, runUpgrade, type Host } from "./run.ts";
 export { AppsStopped } from "./run.ts"; // test seam: updater tests drive a package failure that leaves app boxes stopped through runUpgrade
 export { Alert, Busy, STATE_DIR, fileStore, withLock, type Incident, type StateStore } from "./state.ts";

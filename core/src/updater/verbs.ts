@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { isDev, lastRun, restoreRefusal, restoreSteps, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { writeWhole } from "./host.ts";
-import { POINTER, adopt, backupDirOf, checkGeneration, generationIn, readRecord } from "./dumps.ts";
+import { KEEP, POINTER, adopt, backupDirOf, checkGeneration, generationIn, listGenerations, readRecord } from "./dumps.ts";
 import { holdsRelease, rebuildBase } from "./dev-build.ts";
 import { Refused, fetchPublished, readChannel } from "./manifest.ts";
 import { LOCAL_REPOS_FILE, addLocalRepos, localReposDir, pairedLocalRepos, restoreLocalRepos } from "./local-repos.ts";
@@ -72,6 +72,15 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
         return await updateWorker(workerDeps(w, updateHost), req);
       }
       case "restore-dump": {
+        if (args.includes("--list")) {
+          const all = listGenerations(w.paths.dumps);
+          if (!all.length) throw new Error(`${w.paths.dumps} holds no dump generation`);
+          for (const [i, x] of all.entries()) console.log(`${x.name}  ${x.release ?? "(no release recorded)"}  ${x.at}${i === 0 ? "  (current, the default)" : ""}`);
+          return 0;
+        }
+        const at = args.indexOf("--generation");
+        const wanted = at >= 0 ? args[at + 1] : undefined;
+        if (at >= 0 && !wanted) throw new Error("usage: aidenhq-updater restore-dump [--generation <name>] [--list]");
         let release = "";
         let restart = "";
         await withLock(w.dir, async () => {
@@ -79,7 +88,7 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
           // An unfinished update resumes on its own (it may itself restore this dump): never dropped under it.
           if (s && !settled(s)) throw new Error(`the update to ${s.to.release} is unfinished (${s.phase}): it resumes by itself; restore once it has settled`);
           // The dump's own provenance, read before anything is dropped: a dump older than the last upgrade is restored as that release.
-          const g = generationIn(w.paths.dumps);
+          const g = generationIn(w.paths.dumps, wanted);
           const rec = g ? readRecord(g) : null;
           const from = rec?.from ?? null;
           if (!g || !rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
@@ -93,7 +102,7 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
           if (rec.key && !(existsSync(masterKeyFile(w.paths)) && canonicalKey(readFileSync(masterKeyFile(w.paths), "utf8").trim()) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === rec.key)) throw new Error(`${masterKeyFile(w.paths)} is not the master key this dump was made with: restoring it would leave its secrets unreadable`);
           const haveRoles = rec.roles !== undefined;
           const notStarted = await w.host.withAppsStopped(async (restored) => {
-            await w.host.restoreDump({ roles: haveRoles });
+            await w.host.restoreDump({ roles: haveRoles, ...(wanted ? { generation: wanted } : {}) });
             // From here the database is whole again: a start below this line writes to the restored one.
             restored();
             // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
@@ -235,7 +244,7 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
             // Then the dump this server keeps for its own rollback. The backup's is adopted when this server's key opens it; a database
             // opened by the password now holds this server's own wrap, so it is dumped again instead.
             if (wrap !== undefined) await w.host.dump(running);
-            else adopt(w.paths.dumps, g, running);
+            else adopt(w.paths.dumps, g, KEEP, running);
             // This server's own container files go; the release's start writes each one again from the restored vault.
             clearFolder(w.paths.secrets);
             // From here the restore is whole (database, key, rollback dump): a start below this line writes to it. A failure above
