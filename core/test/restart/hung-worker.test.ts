@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { CallId } from "@aidenhq/core-sdk";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { netPolicy, reportHealth } from "../../src/modhost/index.ts";
+import { detectSandbox, devSandbox, netPolicy, reportHealth } from "../../src/modhost/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
 import { hostWorld, probe, type HostWorld } from "../modhost-world.ts";
@@ -174,4 +174,42 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   expect([outage.status, outage.problem]).toEqual(["problem", "the vendor did not answer"]);
   expect(outage.outage_since?.toISOString()).toBe(new Date(secondFailure).toISOString());
 }, 90_000);
+
+// A call made while the slot's worker is down (restarting or reconnecting) waits in the queue; its budget starts when the
+// frame is written to the connected worker, not when the caller submitted it.
+test("an invoke queued while its worker is disconnected gets its full deadline when the frame is sent", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-gate-"));
+  const gate = join(dir, "start");
+  writeFileSync(gate, "");
+  const detected = detectSandbox();
+  const base = "sandbox" in detected ? detected.sandbox : devSandbox();
+  const gated = {
+    ...base,
+    // Holds each worker process before it connects until the gate file exists, so the call below queues on a disconnected slot.
+    spawnArgs: (r: Parameters<typeof base.spawnArgs>[0]) => {
+      const spawned = base.spawnArgs(r);
+      return {
+        argv: ["/bin/sh", "-c", 'while [ ! -e "$1" ]; do sleep 0.02; done; shift; exec "$@"', "sh", gate, ...spawned.argv],
+        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...spawned.env },
+      };
+    },
+  };
+  h = await hostWorld({ sandbox: gated, livenessMs: 10_000 });
+  const w = h;
+  expect(await probe(w, [])).toEqual({ ok: true, value: [] });
+  // Restart once so the next backoff is 500 ms, well past the queued call's 200 ms deadline.
+  const first = w.host.workers.pid("official");
+  process.kill(first!, "SIGKILL");
+  await until("the first replacement", async () => {
+    const pid = w.host.workers.pid("official");
+    return pid !== undefined && pid !== first && "ok" in (await probe(w, []));
+  }, 8_000);
+  // Hold the next worker before it connects, then make a call while the slot is disconnected.
+  rmSync(gate);
+  process.kill(w.host.workers.pid("official")!, "SIGKILL");
+  await until("the worker to be down", async () => w.host.workers.pid("official") === undefined, 8_000);
+  const queued = probe(w, [{ fn: "db.query", args: { sql: "select 1 as one" } }], { deadlineMs: 200 });
+  writeFileSync(gate, "");
+  expect(await queued).toEqual({ ok: true, value: [{ ok: { rows: [{ one: 1 }], rowCount: 1 } }] });
+}, 60_000);
 
