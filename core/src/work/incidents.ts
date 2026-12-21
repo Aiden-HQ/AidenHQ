@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { clip, HostFns } from "@aidenhq/core-sdk";
 import { recordNotice } from "../events/index.ts";
-import { AgentId, TaskId, UserId, WorkspaceId, OPEN_TASK, PARKED, STANDING } from "../kinds/index.ts";
+import { AgentId, log, TaskId, UserId, WorkspaceId, OPEN_TASK, PARKED, STANDING } from "../kinds/index.ts";
 import { lockIncident, type Store, type Tx } from "../store/index.ts";
 import { assign, close, comment, createTask, notice, retry, type W, type WorkDeps } from "./tasks.ts";
 import { ownerId } from "../identity/index.ts";
@@ -235,6 +235,7 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
   let moved = 0;
   const gaps = new Map<string, { at: Date; ms: number }[]>();
   for (const c of await stalledRows(store.pool, new Date(now.getTime() - STALL_MS))) {
+    // One task's contested lock or failure never skips the incidents after it.
     await store.tx(async (tx) => {
       const w: W = { ...deps, tx, ws: c.workspace_id };
       // Bounded like the rest of the pass: a lock a killed run left aborts this task's turn instead of holding the minute.
@@ -286,7 +287,7 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
         if (!agent) await tx.query("update core.tasks set labels = array_append(labels, 'needs-response') where workspace_id = $1 and id = $2 and not ('needs-response' = any(labels))", [w.ws, task]);
         moved++;
       }
-    });
+    }).catch((err: unknown) => log("error", "incidents", `the stall check of task ${c.id} failed`, err));
   }
   return moved;
 }
