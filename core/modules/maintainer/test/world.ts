@@ -70,7 +70,7 @@ export const STUBS = (github = GITHUB): Record<string, Stub> => ({
   github:
     transport: { kind: worker }
     tools:
-      read: [github_maintained_repos, github_maintained_issues, github_label_events, github_decision_comment, github_issue_fixes, github_pr_fixes, github_issue_read, github_search_issues, github_product_issue_status, github_issue_list, github_repo_tree, github_repo_file, github_wait]
+      read: [github_maintained_repos, github_maintained_issues, github_label_events, github_decision_comment, github_issue_fixes, github_pr_fixes, github_pr_files, github_issue_read, github_search_issues, github_product_issue_status, github_issue_list, github_repo_tree, github_repo_file, github_wait]
       write: []
       destructive: [github_product_issue, github_issue_comment, github_issue_label, github_issue_state, github_issue_verdict]
       review: { github_issue_label: none, github_issue_state: none, github_issue_comment: none, github_issue_verdict: none, github_product_issue: none }
