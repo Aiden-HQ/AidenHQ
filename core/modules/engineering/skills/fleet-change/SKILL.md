@@ -5,7 +5,7 @@ description: "Changes the fleet's own setup (settings, agent rules, grants, sche
 
 # Changing the fleet and the product
 
-A product change goes on a branch `fleet/<short-description>` from current `main` in the repo your task names (cloned in
+A product change goes on a branch `agent/<task-number>/<topic>` from current `main` in the repo your task names (cloned in
 your workspace); commits and a product PR's title are conventional (`fix(kernel): …`, checked by `pr-title`); the
 description says why. A clean-up you spot goes in your report.
 
