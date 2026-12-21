@@ -29,7 +29,7 @@ own behaviour is a real bug it stays open for); `fixed` merged work already fixe
 
 ## Fix it, or wait for the owner
 
-Engineering and design choices are the fleet's: a bug, an alert, limit or retention change, a default, a redesign, a feature,
+Engineering and design choices are the fleet's: a bug, an alert, limit or retention change, a redesign, a feature,
 a tool or grant an agent needs. A new-feature request gets `real` only where `features` is on; where it is off, a `note` says
 where such requests belong. Where `fixes` is off the verdict is a `note` with your recommendation, and a build waits for
 `agent-build`. Pick the option that changes the least and is simplest to maintain, give `real`, and make your recommended
@@ -38,7 +38,10 @@ and one sentence of `evidence`:
 - `money`: it spends money or raises a spend limit;
 - `credential`: it needs a credential the owner must create;
 - `security_tradeoff`: it weakens or reshapes security posture (new OAuth scopes, open ports, consent);
-- `user_visible`: it reverses a decision the owner recorded about what users see or do, cited as `decision_ref`.
+- `user_visible`: it reverses a decision the owner recorded about what users see or do, cited as `decision_ref`;
+- `large_impact`: the fix itself would change a fleet-wide or install-wide default (the default or role models, review presets,
+  spend limits, autonomy defaults, what every install ships with). Give `decision` instead of a fix brief and say in the issue
+  what the fix would change. A fix that keeps those defaults is not `large_impact`; the other criteria still decide its verdict.
 
 **A bundle** (a bug plus a change that needs the owner): the owner part gets `decision` with `bundle: true` (the bug part keeps
 the fix label), and the bug part is `real`: its brief names the bug part only and passes `refs: true` to `maintainer_brief_fix`,

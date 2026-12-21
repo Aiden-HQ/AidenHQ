@@ -366,3 +366,14 @@ test("a review is rechecked right before it is sent: a pull request retargeted o
   expect(await review()).toMatchObject({ kind: "ok" });
   expect(posted(g)).toEqual(["POST /repos/acme/api/pulls/7/reviews"]);
 });
+
+test("a large_impact escalation needs only its evidence, no recorded decision", async () => {
+  g = await pool("wea158f", { app: mint() });
+  await maintained();
+  serveVerdict(g, { labels: [] });
+  const big = { authority: "large_impact", evidence: "The fix switches the default model of every agent." };
+  expect(await decide(g, big)).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", ...big })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "large_impact" })).toMatchObject({ kind: "refused", why: expect.stringContaining("one sentence of evidence") });
+  expect(await decide(g, { authority: "large_impact", evidence: undefined })).toMatchObject({ kind: "refused" });
+});
