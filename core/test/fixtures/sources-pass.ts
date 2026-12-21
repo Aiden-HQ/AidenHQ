@@ -1,4 +1,5 @@
 import { type ScopeDecl, type SourceDecl } from "@aidenhq/core-sdk";
+import type { SourceCoverage } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "./fake-source.ts";
 import { memVault, objectOf, testDecl } from "./source-world.ts";
@@ -9,7 +10,7 @@ export const MIN = 60_000;
 export const HOUR = 60 * MIN;
 export const DAY = 24 * HOUR;
 
-export type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string; ops?: boolean; review?: ReviewHook };
+export type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; coverage?: SourceCoverage; origin?: string; ops?: boolean; review?: ReviewHook };
 export async function setup(o: Opts = {}) {
   const ref: { w?: World } = {};
   const now = () => new Date(Date.now() + (ref.w?.clock.offsetMs ?? 0));
@@ -20,7 +21,7 @@ export async function setup(o: Opts = {}) {
   const decl = testDecl({ cursor: o.cursor ?? "time", overlapMs, historyDays: o.historyDays ?? 0, ...o.decl });
   const w = await world({
     sources: {
-      loaded: [{ module: "test", connection: "test", decl }],
+      loaded: [{ module: "test", connection: "test", decl, ...(o.coverage ? { coverage: o.coverage } : {}) }],
       calls: vendor.calls,
       vault: memVault(),
     },

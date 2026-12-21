@@ -1149,7 +1149,20 @@ export const SourceRow = z.object({
   resync: z.boolean(),
 });
 export type SourceRow = z.infer<typeof SourceRow>;
-const SourceRows = z.object({ sources: z.array(SourceRow) });
+/**
+ * A connected source whose module declares warehouse coverage settings and has no scope that walks history yet: there is
+ * nothing for its warehouse tables to copy. `settings`: the module's settings (key and title) that set what it copies;
+ * `bulkIngest`: whether "Ingest everything" is on for the connection.
+ */
+export const SourceCoverage = z.object({
+  source: z.string(),
+  module: z.string(),
+  connection: z.string(),
+  bulkIngest: z.boolean(),
+  settings: z.array(z.object({ key: z.string(), title: z.string() })),
+});
+export type SourceCoverage = z.infer<typeof SourceCoverage>;
+const SourceRows = z.object({ sources: z.array(SourceRow), missingCoverage: z.array(SourceCoverage) });
 /** `key`: the provider takes a pasted key (`POST /api/models/providers/:id/key`); otherwise it signs in through Connect. */
 const ProviderTile = z.object({ id: z.enum(["openrouter", "chatgpt", "claude"]), label: z.string(), terms: z.string(), connection: z.string(), view: ConnectionStateView, account: z.string().nullable(), key: z.boolean() });
 // --- Connections the owner adds (an MCP server or an HTTP API) ---

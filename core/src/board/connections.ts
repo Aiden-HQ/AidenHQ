@@ -10,7 +10,7 @@ import { PROVIDER_CONNECTIONS, type ProviderId, type ProviderSignin } from "../m
 import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { Connections, ConnectionSetupFlows, Disconnected, SourceRow } from "./contract.ts";
+import { Connections, ConnectionSetupFlows, Disconnected, SourceCoverage, SourceRow } from "./contract.ts";
 import type { SecretsPort, StatusFacts, StatusPort } from "./ports.ts";
 import { on, rawRoute, type RawRoute, type Route } from "./route.ts";
 
@@ -220,9 +220,14 @@ export type ConnectionDeps = {
   added: Added;
   /** Which of a source's scopes have lost their own rows (the question Resync asks); absent, the whole source is asked. */
   scopesEmpty?: (tx: Tx, ws: WorkspaceId, source: string, scopes: readonly string[]) => Promise<Map<string, boolean>>;
+  /** The loaded sources' module-owned coverage settings, for the Connections page's "nothing to copy yet" note. */
+  sourceCoverage?: () => SourceCoverageHint[];
   /** The code part's reading of the GitHub App (its vault and the github row), run before the door's tiles are read. */
   appState: (ws: WorkspaceId) => Promise<void>;
 };
+
+/** A source's coverage settings, as its module declares them: the keys and the titles its settings page shows. */
+export type SourceCoverageHint = { source: string; module: string; connection: string; settings: { key: string; title: string }[] };
 
 /** What happens after Allow, for the setup steps' `{callback_note}`: the tab returns by itself, or the person pastes its address back. */
 const SIGNIN_RETURNS_TO_BOARD = "the tab comes back to this board and connects by itself: there is nothing to copy or paste.";
@@ -443,7 +448,22 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
         // with none writes no warehouse rows, so resyncing it would report success without repairing the empty tables.
         return { source: row.source, account: row.account, scope: row.scope, state: row.state, coveredTo: row.covered_to?.toISOString() ?? null, baselineFrom: row.baseline_from?.toISOString() ?? null, historyAll: row.history_days === HISTORY_ALL_DAYS, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days !== 0) };
       });
-      return { sources };
+      // A connected source that declares warehouse coverage settings and has no scope that walks history yet has nothing
+      // to copy: the page says so and links its module's settings, even when the scope list is empty.
+      const hints = d.sourceCoverage?.() ?? [];
+      const missingCoverage: z.infer<typeof SourceCoverage>[] = [];
+      if (hints.length) {
+        const names = [...new Set(hints.map((h) => h.connection))];
+        const connected = new Map(
+          (await tx.query("select name, bulk_ingest from core.connections where workspace_id = $1 and name = any($2::text[]) and status = 'connected'", [ctx.ws, names])).rows.map((r) => [z.string().parse(r.name), r.bulk_ingest === true]),
+        );
+        const scoped = new Set((await tx.query("select distinct source from core.source_scopes where workspace_id = $1 and state <> 'retired' and history_days <> 0", [ctx.ws])).rows.map((r) => z.string().parse(r.source)));
+        for (const h of hints) {
+          if (!connected.has(h.connection) || scoped.has(h.source)) continue;
+          missingCoverage.push({ source: h.source, module: h.module, connection: h.connection, bulkIngest: connected.get(h.connection) === true, settings: h.settings });
+        }
+      }
+      return { sources, missingCoverage };
     });
   });
 

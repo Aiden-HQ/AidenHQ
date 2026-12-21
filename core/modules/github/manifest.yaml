@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.13.0
+core: ^3.15.0
 name: github
 title: GitHub
 description: "One GitHub sign-in (a code typed at github.com). Agents read and work in GitHub as you, labelled as AidenHQ: issues, pull requests, reviews, checks and code."
@@ -864,6 +864,10 @@ sources:
     connection: github
     reads:
       - github_issue_read
+    coverage:
+      settings:
+        - github_orgs
+        - github_warehouse_coverage
 settings:
   # The Maintainer's repos, `{ repos: [ { repo, fixes, triage, features, trusted, … } ] }` (an entry may be a bare owner/name):
   # the Maintainer tools act on these repos only. The Maintainer page proposes changes.

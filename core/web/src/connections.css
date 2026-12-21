@@ -26,6 +26,9 @@
   .conn-sources li { grid-template-columns: minmax(0, 1fr) auto; }
   .conn-src-why { grid-column: 1 / -1; }
 }
+.conn-coverage { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; }
+.conn-coverage li { padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
+.conn-coverage b { color: var(--text); font-weight: 600; }
 .conn-add-account { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; }
 .conn-tools-head { margin: 12px 0 6px; font-size: var(--text-base); }
 .conn-fail-acts { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }

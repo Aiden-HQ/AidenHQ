@@ -98,9 +98,21 @@ behind or has a gap.
   Board and Resync read that record; pressing Resync on a retired scope the source still declares restores bulk intent and
   re-baselines it. A scope the source no longer declares stays retired.
 - **Resync.** On a running scope, Resync owes from a given instant or the open `window_expired` range's start, and the
-  recovery walk reads it back announcing; on an empty scope it re-baselines (silently) from the scope's own live cursor and
-  the source's history walk, keeping the cursor's position and module state so items that arrived since the last poll still
-  reach their subscribers. An agent replays a scope "from T" with `core.source_replay` (an unreviewed write: a re-read).
+  recovery walk reads it back announcing; on an empty scope, a newly declared `starting` one, or a retired one the source
+  still declares it re-baselines (silently) from the scope's own live cursor and the source's history walk, keeping the
+  cursor's position and module state so items that arrived since the last poll still reach their subscribers. A resync of
+  a scope with no stored row lists the source's current `scopes()` and declares only that scope against the connection's
+  bulk intent, leaving the account's other scopes to the hourly reconcile, so settings saved since the last listing
+  declare and re-baseline it at once; when it is still absent the refusal names "Ingest everything" being off, else the
+  source declaring no such scope under its current
+  settings, with the coverage settings its manifest's `sources.<name>.coverage.settings` names and its module's Settings
+  tab. The fleet op's pre-check names the same stored cause in its card from the scope row and bulk flag, with no vendor
+  call, and leaves reconciliation to decide whether the current settings declare the scope. An agent replays a scope
+  "from T" with `core.source_replay` (an unreviewed write: a re-read).
+- **Coverage gap.** A module's `sources.<name>.coverage.settings` names the settings that set what bulk warehouse
+  coverage the source copies. When a connected source declares that hint and has no stored scope that walks history yet,
+  the Board's Warehouse sources section (even with no scope rows) says warehouse ingest has nothing to copy yet, names
+  those settings and links the module's Settings tab.
 
 ## Conventions
 
