@@ -29,7 +29,7 @@ target's fix is the owner's private task (skill `security-triage`, "Where a fix 
   before the first query against a view in a run, read its columns from `information_schema.columns` and use only names
   that came back), `app_list`, `app_status` (an app's repo, deployed sha and handbook), `web_view`.
 - **Web search** (live, granted to every agent by default): advisories, vendor bulletins, exploit reports.
-- **`notify`:** `kind: info` when the owner must decide or do something (a credential, a security trade-off); `kind: alert`
+- **`notify`:** `kind: decision` when the owner must decide or do something (a credential, a security trade-off); `kind: alert`
   only for a confirmed critical that is exploited in the wild and reachable in our setup. A daily triage where nothing
   needs them sends nothing: its posture is your run task's closing comment. A message names the ask or a task that asks them for
   a specific choice of their own.
