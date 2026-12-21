@@ -801,11 +801,12 @@ export function reconcileScopes(
   ws: WorkspaceId,
   source: string,
   account: string,
-  o: { disconnect?: boolean; connect?: boolean; first?: boolean; claim?: Claim } = {},
+  o: { disconnect?: boolean; connect?: boolean; first?: boolean; claim?: Claim; scope?: string } = {},
 ): Promise<void | Refusal> {
   if (o.disconnect || o.connect) return reconcileScopesNow(deps, ws, source, account, o);
   const key = `${ws}:${source}:${account}`;
-  const entry = `${key}:${o.first === true ? "first" : ""}`;
+  // A scoped resync declares one scope: it must not coalesce with an account-wide or other-scope listing.
+  const entry = `${key}:${o.first === true ? "first" : ""}:${o.scope === undefined ? "" : `scope=${o.scope}`}`;
   // A claimed reconcile never joins an unclaimed one in flight: its own claim must be checked in the transaction that acts.
   const pending = o.claim ? undefined : queuedReconciles.get(entry);
   if (pending) return pending;
@@ -816,7 +817,7 @@ export function reconcileScopes(
   if (!o.claim) queuedReconciles.set(entry, p);
   return p;
 }
-async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; connect?: boolean; first?: boolean; claim?: Claim }): Promise<void | Refusal> {
+async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; connect?: boolean; first?: boolean; claim?: Claim; scope?: string }): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) {
     // A source that isn't loaded has no scopes to retire here: its account is still marked disconnected.
@@ -847,12 +848,18 @@ async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "n
     const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
     const { features, appSources, fed } = await deps.needs.enabled(tx, ws);
     const rule = { bulk, features: new Set(features), appSource: appSources.includes(source), fed: fedOf(fed, src.connection) };
-    const kept = declared.filter((d) => required(d.requiredBy, rule, d.scope.split(":")[0]));
+    // A resync of one absent scope declares that scope alone: reconciling the whole account could retire and purge
+    // other scopes the owner did not ask to touch.
+    const scoped = o.scope !== undefined && !o.disconnect;
+    const only = scoped ? declared.filter((d) => d.scope === o.scope) : declared;
+    const kept = only.filter((d) => required(d.requiredBy, rule, d.scope.split(":")[0]));
     const keptNames = new Set(kept.map((d) => d.scope));
-    const declaredNames = new Set(declared.map((d) => d.scope));
+    const declaredNames = new Set(only.map((d) => d.scope));
     const now = deps.now();
     // The account's scope rows are locked up front in scope order, the one order every holder of several takes.
-    const { rows } = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state <> 'retired' order by scope for update", [ws, source, account]);
+    const { rows } = scoped
+      ? await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and state <> 'retired' order by scope for update", [ws, source, account, o.scope])
+      : await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state <> 'retired' order by scope for update", [ws, source, account]);
     for (const d of kept.toSorted((x, y) => (x.scope < y.scope ? -1 : x.scope > y.scope ? 1 : 0))) {
       const key = keyOf(src, account, d.scope);
       const s = await loadScope(tx, ws, key, { lock: true });
@@ -865,6 +872,7 @@ async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "n
       const owed = historyDays !== HISTORY_ALL_DAYS && o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
       await transition(tx, ws, key, s, { kind: "declared", retire: d.retire, historyDays, everyMs: d.everyMs ?? src.decl.everyMs, ...(owed ? { owe: owed } : {}) }, { decl: src.decl, now });
     }
+    if (scoped) return undefined;
     // A stale listing applies what it declares and retires nothing.
     for (const scope of rows.map((r) => String(r.scope)).filter((sc) => fresh && !keptNames.has(sc))) {
       const key = keyOf(src, account, scope);
@@ -1108,7 +1116,7 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   const key = keyOf(src, account, scope);
   let s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s) {
-    const listed = await reconcileScopes(deps, ws, source, account, o.claim ? { claim: o.claim } : {}).catch((err: unknown) => refuse("failed", `could not list ${source}'s scopes: ${errText(err).slice(0, 300)}`));
+    const listed = await reconcileScopes(deps, ws, source, account, { ...(o.claim ? { claim: o.claim } : {}), scope }).catch((err: unknown) => refuse("failed", `could not list ${source}'s scopes: ${errText(err).slice(0, 300)}`));
     if (listed) return listed;
     s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
     if (!s) return scopeAbsentRefusal(src, account, scope, await bulkIngestOn(deps, ws, src.connection));

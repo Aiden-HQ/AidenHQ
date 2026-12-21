@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { refuse } from "../../src/kinds/index.ts";
-import { sourcesRetention } from "../../src/sources/index.ts";
+import { reconcileScopes, sourcesRetention, validateDecl } from "../../src/sources/index.ts";
 import { scopesEmpty } from "../../src/store/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
+import { testDecl } from "../fixtures/source-world.ts";
 import { signIn } from "../board-world.ts";
 
 import { MIN, HOUR, DAY, type S, run, account, duePassOf } from "../fixtures/sources-pass.ts";
@@ -266,6 +267,64 @@ test("a resync on an absent scope names the missing bulk or coverage state, and 
       await s.api.due();
       await until("the new scope's history walk ends", async () => (await s.scope("org:acme"))?.state === "live" && (await s.scope("org:acme")).live_run === null);
       expect(await s.w.q("select ts from src_test.message where channel_id = 'org:acme'")).toEqual([{ ts: "m-old" }]);
+    },
+  ), 30_000);
+
+test("a resync of an absent scope declares only that scope and leaves other scopes' retirement and rows alone", () =>
+  run(
+    { scopes: [{ scope: "feed", retire: "keep", requiredBy: ["intake"] }, { scope: "gone", retire: "purge" }] },
+    async (s, v) => {
+      s.needs.bulk = true;
+      await s.connect();
+      await s.idle("feed");
+      await s.idle("gone");
+      v.add("gone", "m-keep", s.now().getTime() + 1000);
+      await s.nextPass("gone");
+      expect(await s.w.q("select ts from src_test.message where channel_id = 'gone'")).toEqual([{ ts: "m-keep" }]);
+      // The vendor no longer lists `gone`, which a full reconcile would retire and purge. The settings now declare `org:acme`.
+      v.scopes = [
+        { scope: "feed", retire: "keep", requiredBy: ["intake"], historyDays: 0 },
+        { scope: "org:acme", retire: "keep", historyDays: 7 },
+      ];
+      v.add("org:acme", "m-old", s.now().getTime() - DAY);
+      expect(await s.api.resync(s.w.ws, "test", "acct", "org:acme")).toBeUndefined();
+      // Only the requested scope was declared: `gone` stays live with its rows until the account's next full reconcile.
+      expect((await s.scope("gone")).state).toBe("live");
+      expect(await s.w.q("select ts from src_test.message where channel_id = 'gone'")).toEqual([{ ts: "m-keep" }]);
+      expect(await s.scope("org:acme")).toMatchObject({ state: "history" });
+      await s.api.due();
+      await until("the new scope's history walk ends", async () => (await s.scope("org:acme"))?.state === "live" && (await s.scope("org:acme")).live_run === null);
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("gone")).state).toBe("retired");
+      expect(await s.w.q("select ts from src_test.message where channel_id = 'gone'")).toEqual([]);
+    },
+  ), 30_000);
+
+test("two scoped reconciles of different scopes do not coalesce", () =>
+  run(
+    { historyDays: 7, scopes: [{ scope: "feed", retire: "keep", requiredBy: ["intake"] }] },
+    async (s, v) => {
+      s.needs.bulk = true;
+      await s.w.q("update core.connections set bulk_ingest = true where name = 'test'");
+      await s.connect();
+      await s.idle("feed");
+      v.scopes.push({ scope: "org:a", retire: "keep", historyDays: 7 }, { scope: "org:b", retire: "keep", historyDays: 7 });
+      const decl = validateDecl(testDecl({ historyDays: 7 }));
+      const src = { module: "test", connection: "test", decl, listen: false, reads: [] };
+      const deps = {
+        store: s.w.core.store,
+        calls: v.calls,
+        needs: { bulkIngest: async () => s.needs.bulk, enabled: async () => ({ features: [...s.needs.features], appSources: [] }) },
+        now: s.now,
+        attests: () => false,
+        source: () => src,
+        loaded: () => [src],
+      };
+      const a = reconcileScopes(deps, s.w.ws, "test", "acct", { scope: "org:a" });
+      const b = reconcileScopes(deps, s.w.ws, "test", "acct", { scope: "org:b" });
+      await Promise.all([a, b]);
+      expect(await s.scope("org:a")).toMatchObject({ state: "starting" });
+      expect(await s.scope("org:b")).toMatchObject({ state: "starting" });
     },
   ), 30_000);
 

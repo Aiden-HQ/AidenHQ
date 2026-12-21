@@ -101,9 +101,10 @@ behind or has a gap.
   recovery walk reads it back announcing; on an empty scope, a newly declared `starting` one, or a retired one the source
   still declares it re-baselines (silently) from the scope's own live cursor and the source's history walk, keeping the
   cursor's position and module state so items that arrived since the last poll still reach their subscribers. A resync of
-  a scope with no stored row reconciles the account's scopes first with the source's current `scopes()` and the
-  connection's bulk intent, so settings saved since the hourly listing declare and re-baseline it at once; when it is still
-  absent the refusal names "Ingest everything" being off, else the source declaring no such scope under its current
+  a scope with no stored row lists the source's current `scopes()` and declares only that scope against the connection's
+  bulk intent, leaving the account's other scopes to the hourly reconcile, so settings saved since the last listing
+  declare and re-baseline it at once; when it is still absent the refusal names "Ingest everything" being off, else the
+  source declaring no such scope under its current
   settings, with the coverage settings its manifest's `sources.<name>.coverage.settings` names and its module's Settings
   tab. The fleet op's pre-check names the same stored cause in its card from the scope row and bulk flag, with no vendor
   call, and leaves reconciliation to decide whether the current settings declare the scope. An agent replays a scope
