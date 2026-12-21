@@ -317,7 +317,7 @@ async function hand(ctx: HostApi, pass: Pass): Promise<boolean> {
            next_at = now() + make_interval(mins => least(power(2, least(fails + 1, 6))::int, 60))
          where file_id in
            (select file_id from files where next_at <= now() and (claim is null or claim_until < now())
-              and (read_revision is null or (listed_revision is not null and revision_newer(listed_revision, read_revision)))
+              and (read_revision is null or listed_revision is null or revision_newer(listed_revision, read_revision))
             order by next_at limit 25 for update skip locked) returning file_id`,
         [pass.position],
       );
@@ -430,7 +430,7 @@ const DOC_MIME = "application/vnd.google-apps.document";
 // Meet's own names: the transcript and the Gemini notes (a Drive feed carries every file, so the name picks them out).
 const MEET_NAME = /transcript|notes by gemini/i;
 
-/** A Drive document the log announced: noted as owed by the revision it names, nothing read from Drive here. */
+/** A Drive document the log announced: noted as owed by the revision it names (or the modified time it moved to when it names none), nothing read from Drive here. */
 async function onDrive(q: Query, e: Delivered): Promise<Out[]> {
   const b = isMap(e.body) ? e.body : {};
   const data = isMap(b.data) ? b.data : {};
@@ -453,6 +453,10 @@ async function onDrive(q: Query, e: Delivered): Promise<Out[]> {
        next_at = case when excluded.listed_revision is not null
            and (files.listed_revision is null or revision_newer(excluded.listed_revision, files.listed_revision))
            and (files.read_revision is null or revision_newer(excluded.listed_revision, files.read_revision))
+         then '-infinity'::timestamptz
+         when excluded.listed_revision is null
+           and files.listed_revision is null
+           and excluded.listed_at > coalesce(files.read_at, '-infinity'::timestamptz)
          then '-infinity'::timestamptz else files.next_at end`,
     [fileId, str(data.account) ?? null, str(b.text) ?? null, listed, announced ?? null],
   );
