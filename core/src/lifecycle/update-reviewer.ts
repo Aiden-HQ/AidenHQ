@@ -221,18 +221,67 @@ function splitTopLevel(text: string): string[] {
   return parts;
 }
 
+const CAST_TYPE_WORDS = new Set(["varying", "precision", "with", "without", "time", "zone", "character", "national", "double", "bit", "interval", "year", "month", "day", "hour", "minute", "second", "to"]);
+
+function castEnd(s: string, at: number): number {
+  let i = at;
+  const skipWs = () => {
+    while (i < s.length && /\s/.test(s.charAt(i))) i++;
+  };
+  const readWord = (): string | undefined => {
+    skipWs();
+    if (i >= s.length || !isIdentStart(s.charAt(i))) return undefined;
+    const end = wordEnd(s, i);
+    const word = s.slice(i, end).toLowerCase();
+    i = end;
+    return word;
+  };
+  if (readWord() === undefined) return -1;
+  while (s.charAt(i) === ".") {
+    i++;
+    if (readWord() === undefined) return -1;
+  }
+  for (;;) {
+    skipWs();
+    if (s.charAt(i) === "(") {
+      const close = matchingParen(s, i);
+      if (close < 0) return -1;
+      i = close + 1;
+      continue;
+    }
+    if (s.charAt(i) === "[") {
+      const close = s.indexOf("]", i);
+      if (close < 0) return -1;
+      i = close + 1;
+      continue;
+    }
+    if (i >= s.length) return i;
+    if (!isIdentStart(s.charAt(i))) return -1;
+    const end = wordEnd(s, i);
+    if (!CAST_TYPE_WORDS.has(s.slice(i, end).toLowerCase())) return -1;
+    i = end;
+  }
+}
+
+function castsOnly(rest: string): boolean {
+  let s = rest.trim();
+  while (s !== "") {
+    if (!s.startsWith("::")) return false;
+    const end = castEnd(s, 2);
+    if (end < 0) return false;
+    s = s.slice(end).trim();
+  }
+  return true;
+}
+
 function isNullValue(expr: string): boolean {
   const s = expr.trim();
   if (s.startsWith("(")) {
     const close = matchingParen(s, 0);
     if (close < 0) return false;
-    const rest = s.slice(close + 1).trimStart();
-    return (rest === "" || rest.startsWith("::")) && isNullValue(s.slice(1, close));
+    return castsOnly(s.slice(close + 1)) && isNullValue(s.slice(1, close));
   }
-  if (wordAt(s, 0, "null")) {
-    const rest = s.slice(4).trimStart();
-    return rest === "" || rest.startsWith("::");
-  }
+  if (wordAt(s, 0, "null")) return castsOnly(s.slice(4));
   if (!wordAt(s, 0, "cast")) return false;
   let i = 4;
   while (i < s.length && /\s/.test(s.charAt(i))) i++;
@@ -242,8 +291,7 @@ function isNullValue(expr: string): boolean {
   let k = i + 1;
   while (k < s.length && /\s/.test(s.charAt(k))) k++;
   if (!wordAt(s, k, "null")) return false;
-  const rest = s.slice(close + 1).trimStart();
-  return rest === "" || rest.startsWith("::");
+  return castsOnly(s.slice(close + 1));
 }
 
 function assignsNull(rhs: string, tupleTarget: boolean): boolean {

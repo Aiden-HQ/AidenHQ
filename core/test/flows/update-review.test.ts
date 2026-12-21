@@ -190,6 +190,9 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
       "update rows set (body, title) = row(1, null) where id = 8;",
       "update rows set flag = null is null where id = 9;",
       "update rows set (body, title) = (1, 2) where id = 10;",
+      "update rows set flag = null::boolean is null where id = 11;",
+      "update rows set flag = cast(null as boolean) is null where id = 12;",
+      "update rows set payload = null::timestamp with time zone where id = 13;",
       "update rows set a = 1 where b is null;",
       "update rows set a = 1 where b is not null;",
       "update runs set engine = 'null' where engine = 'codex-native';",
@@ -234,6 +237,9 @@ test("UPDATE statements that clear columns with NULL are declared, including 003
   expect(section).toContain("- update rows set (body, title) = (1, null) where id = 7;");
   expect(section).toContain("- update rows set (body, title) = row(1, null) where id = 8;");
   expect(section).not.toContain("flag = null is null");
+  expect(section).not.toContain("null::boolean is null");
+  expect(section).not.toContain("cast(null as boolean) is null");
+  expect(section).toContain("- update rows set payload = null::timestamp with time zone where id = 13;");
   expect(section).not.toContain("(1, 2)");
   expect(section).not.toContain("update rows set a = 1 where");
   expect(section).not.toContain("update runs set engine");
