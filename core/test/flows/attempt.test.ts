@@ -1113,8 +1113,9 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
   expect(await count("suspend")).toBe(1);
   expect(await bootsAfter(new Date(first.at))).toBe(0);
   // The suspend mark records how long the host slept so delivery lag can exclude it.
-  const suspend = ((await beatRow()).events as { kind: string; ms?: number }[]).find((e) => e.kind === "suspend");
+  const suspend = ((await beatRow()).events as { kind: string; ms?: number; prev_at?: string }[]).find((e) => e.kind === "suspend");
   expect(suspend?.ms).toBe(1_080_000);
+  expect(new Date(suspend?.prev_at ?? 0).getTime()).toBe(new Date(first.at).getTime());
 
   // A restart: the process's own uptime goes back down (a new process), so a boot mark is added. The wall clock is only two
   // minutes on, so no second suspend fires.

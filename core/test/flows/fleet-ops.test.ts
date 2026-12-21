@@ -1228,10 +1228,12 @@ async function silentWorld() {
        values ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)`,
       [x.ws, name, `acme/${o.scope ?? "org"}`, new Date(finished.getTime() - 60_000), finished, o.status ?? null, o.error ?? null, o.done === undefined ? true : o.done, o.next ?? null],
     );
-  const beat = (o: { readAt?: Date; age?: number; boot?: number; suspendedAt?: Date; suspendedMs?: number } = {}) => {
+  const beat = (o: { readAt?: Date; age?: number; boot?: number; suspendedAt?: Date; suspendedMs?: number; suspendedPrevAt?: Date } = {}) => {
     const readAt = o.readAt ?? view;
     const boot = o.boot ?? 7200;
-    const suspend = o.suspendedAt ? [{ at: o.suspendedAt.toISOString(), kind: "suspend", ...(o.suspendedMs === undefined ? {} : { ms: o.suspendedMs }) }] : [];
+    const suspend = o.suspendedAt
+      ? [{ at: o.suspendedAt.toISOString(), kind: "suspend", ...(o.suspendedMs === undefined ? {} : { ms: o.suspendedMs }), ...(o.suspendedPrevAt === undefined ? {} : { prev_at: o.suspendedPrevAt.toISOString() }) }]
+      : [];
     return q(
       `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, $5)
        on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
@@ -1274,7 +1276,7 @@ test("a suspend mark at the wake beat explains a closed gap that ended just befo
   await g.pass("github", g.at(120));
   // The first post-wake pass closed the gap at at(120); the wake beat's suspend mark lands later at at(60),
   // recording the 20-minute sleep that began before the gap.
-  await g.beat({ suspendedAt: g.at(60), suspendedMs: 20 * 60_000 });
+  await g.beat({ suspendedAt: g.at(60), suspendedMs: 20 * 60_000, suspendedPrevAt: g.at(1300) });
   expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1200), until: g.at(120), expected: true, reason: expect.stringContaining("suspended") })]);
   // The same wake mark with a span that starts after the gap closed explains nothing.
   await g.beat({ suspendedAt: g.at(60), suspendedMs: 30_000 });
@@ -1282,6 +1284,22 @@ test("a suspend mark at the wake beat explains a closed gap that ended just befo
   // A sleep that ended before the gap started explains nothing either.
   await g.beat({ suspendedAt: g.at(1500), suspendedMs: 60_000 });
   expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1200), until: g.at(120), expected: false, reason: null })]);
+}, 60_000);
+
+test("a delayed wake beat does not excuse a gap the sleep may have ended before, but still excuses one it must cover", async () => {
+  const g = await silentWorld();
+  await g.source("github", { since: g.at(3600), live: g.at(3600), next: g.at(600) });
+  await g.pass("github", g.at(1560));
+  await g.pass("github", g.at(360));
+  // A 30-minute sleep ended at 12:00, but the wake beat was delayed to 12:35: the sleep lies somewhere in
+  // [prev_at=11:29, at=12:35], so a gap at 12:10–12:30 (view = 12:36) is not proved to be inside it.
+  await g.beat({ suspendedAt: g.at(60), suspendedMs: 30 * 60_000, suspendedPrevAt: g.at(4020) });
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1560), until: g.at(360), expected: false, reason: null })]);
+  // The same delayed beat does excuse a gap every placement of the 30-minute sleep must overlap.
+  await g.q("delete from src_meta.ingest_run where workspace_id = $1", [g.ws]);
+  await g.pass("github", g.at(2400));
+  await g.pass("github", g.at(360));
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(2400), until: g.at(360), expected: true, reason: expect.stringContaining("suspended") })]);
 }, 60_000);
 
 test("a recent finished pass is no all-sources gap; a gap that closes still lists once, and a failed pass or a gap marker is no pass", async () => {

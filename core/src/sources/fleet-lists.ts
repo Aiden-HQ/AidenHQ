@@ -258,13 +258,18 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
                                            and i2.finished_at <= p.ends and i2.next_at + make_interval(secs => $4) > p.ends)
                          and exists (select 1 from src_meta.ingest_run q2 where q2.workspace_id = $1 and ${pass("q2")} and q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
        pg as (select pg_postmaster_start_time() as started),
-       marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind, coalesce((e->>'ms')::bigint, 0) as ms from hb cross join lateral jsonb_array_elements(hb.events) e),
+       marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind, coalesce((e->>'ms')::bigint, 0) as ms,
+                        coalesce((e->>'prev_at')::timestamptz, (e->>'at')::timestamptz - make_interval(secs => coalesce((e->>'ms')::bigint, 0)::double precision / 1000.0)) as prev_at
+                 from hb cross join lateral jsonb_array_elements(hb.events) e),
        stop as (select g.starts, g.ends,
                        (g.ends is not null and h.boot between g.starts and g.ends) or (g.ends is null and h.boot between g.starts and $2 and h.boot >= $2 - interval '10 minutes') as boot_now,
                        (g.ends is not null and pg.started between g.starts and g.ends) or (g.ends is null and pg.started between g.starts and $2 and pg.started >= $2 - interval '10 minutes') as pg_now,
                        exists (select 1 from marks m where m.kind = 'boot' and m.at between g.starts and coalesce(g.ends, $2)
                               and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as booted,
-                       exists (select 1 from marks m where m.kind = 'suspend' and m.at >= g.starts and m.at <= $2
+                       -- A sleep mark's ms lies somewhere in [prev_at, at]: a delayed wake beat puts at after the
+                       -- sleep. Excuse the gap only when every placement of that span overlaps it.
+                       exists (select 1 from marks m where m.kind = 'suspend' and m.at <= $2
+                              and m.prev_at + make_interval(secs => m.ms::double precision / 1000.0) >= g.starts
                               and m.at - make_interval(secs => m.ms::double precision / 1000.0) <= coalesce(g.ends, $2)
                               and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as slept,
                        -- The scheduler ticked through the gap, as the kernel's own heartbeat shows. (No heartbeat at all is
