@@ -725,8 +725,21 @@ test("a correction to an action's deadline rewrites the (due: …) tail and keep
   expect(afterWrapper.extraction.actions[0]).toMatchObject({ deadline: "2026-12-14", due: "2026-12-14", key });
   expect(afterWrapper.extraction.actions[1]).toEqual(dana);
 
+  // A date-shaped but impossible deadline is stored as wording only, never promoted to due.
+  const [badDate] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: 2026-12-14)", replace: "(due: 2026-13-01)" } }]);
+  expect(badDate).toMatchObject({ meeting_id: "evt-1", replaced: 1 });
+  const afterBadDate = await row();
+  expect(afterBadDate.note).toContain("(due: 2026-13-01)");
+  expect(afterBadDate.extraction.actions[0]).toMatchObject({ deadline: "2026-13-01", key });
+  expect(afterBadDate.extraction.actions[0]).not.toHaveProperty("due");
+
+  // A replacement that would break the fixed `(due: …)` wrapper is refused and changes nothing.
+  const [partial] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "due: ", replace: "deadline: " } }]);
+  expect(String(partial?.refused)).toMatch(/replace the whole tail/);
+  expect(await row()).toEqual(afterBadDate);
+
   // Replacing the wrapper with nothing removes the action's deadline and its stale due.
-  const [removed] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: 2026-12-14)", replace: "" } }]);
+  const [removed] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "(due: 2026-13-01)", replace: "" } }]);
   expect(removed).toMatchObject({ meeting_id: "evt-1", replaced: 1 });
   const afterRemoved = await row();
   expect(afterRemoved.note).toContain("- [ ] Sam Owner — Send the budget to finance\n");
