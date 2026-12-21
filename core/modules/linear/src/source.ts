@@ -2,7 +2,7 @@
 // connector's OAuth token is bound to the MCP address. Issues updated since the cursor are re-read with a two-hour overlap (an unchanged
 // row is a no-op). News is only what involves the owner: an issue newly assigned to them and comments by others on issues they own or
 // created. The host decides news from the vendor time and the scope's connect time, so the overlap never posts a comment twice.
-import { callNow, CursorInvalid, readOwn, readTool, toolObject, USERS, z, clip, HOUR_MS, DAY_MS, type Cursor, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table } from "@aidenhq/core-sdk";
+import { authNeedOf, callNow, CursorInvalid, readOwn, readTool, retryAtOf, ShapeError, toolObject, USERS, z, clip, HOUR_MS, DAY_MS, type Cursor, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table } from "@aidenhq/core-sdk";
 import { comment, cycle, issue, page, parseMe, project, teamKey, user, type Issue, type Page as ListPage, type Person } from "./map.ts";
 
 const CONNECTION = "linear";
@@ -77,7 +77,37 @@ function commentEvent(i: Issue, c: ReturnType<typeof comment>, me: Person) {
 }
 
 type Call = (tool: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
-const caller = (ctx: HostApi): Call => async (tool, args) => toolObject(tool, await readTool(ctx, CONNECTION, tool, args));
+
+// Linear's hosted MCP serves some sessions the snake_case tools and others a PascalCase set. A read refused because the
+// old name is unavailable (drift, unknown tool, not offered) is tried under the PascalCase name; an auth failure, rate
+// limit or unreadable answer is not availability and still throws.
+const UNAVAILABLE = /gone upstream|is not offered|unknown tool|no such tool|not found|not granted/i;
+const PASCAL: Record<string, { tool: string; args?: () => Record<string, unknown> }[]> = {
+  get_user: [{ tool: "GetUser" }, { tool: "GetCurrentUser", args: () => ({}) }],
+  list_issues: [{ tool: "ListIssues" }],
+  list_comments: [{ tool: "ListComments" }],
+  list_users: [{ tool: "ListUsers" }],
+  list_teams: [{ tool: "ListTeams" }],
+  list_cycles: [{ tool: "ListCycles" }],
+  list_projects: [{ tool: "ListProjects" }],
+};
+
+const unavailable = (err: unknown): boolean =>
+  err instanceof Error && !(err instanceof ShapeError) && authNeedOf(err) === undefined && retryAtOf(err) === undefined && UNAVAILABLE.test(err.message);
+
+const caller = (ctx: HostApi): Call => async (tool, args) => {
+  const attempts = [{ tool, args }, ...(PASCAL[tool] ?? []).map((x) => ({ tool: x.tool, args: x.args ? x.args() : args }))];
+  let last: unknown;
+  for (const a of attempts) {
+    try {
+      return toolObject(a.tool, await readTool(ctx, CONNECTION, a.tool, a.args));
+    } catch (err) {
+      last = err;
+      if (!unavailable(err)) throw err;
+    }
+  }
+  throw last;
+};
 
 async function all<T>(read: (cursor?: string) => Promise<ListPage<T>>): Promise<T[]> {
   const out: T[] = [];
@@ -94,10 +124,34 @@ const cursorArg = (cursor?: string) => (cursor ? { cursor } : {});
 // Users, cycles and projects: small lists read whole on a walk's first page.
 async function reference(call: Call, at: string): Promise<Item[]> {
   const items: Item[] = [];
-  for (const u of await all(async (cursor) => page("list_users", await call("list_users", { limit: PAGE, ...cursorArg(cursor) }), "users", (x, i) => user("list_users", x, i)))) items.push({ at, table: "users", row: u });
-  const teams = await all(async (cursor) => page("list_teams", await call("list_teams", { limit: PAGE, ...cursorArg(cursor) }), "teams", (x, i) => teamKey("list_teams", x, i)));
-  for (const t of teams) for (const c of page("list_cycles", await call("list_cycles", { teamId: t.id }), "cycles", (x, i) => cycle("list_cycles", t.key, x, i)).items) items.push({ at, table: "cycle", row: c });
-  for (const p of await all(async (cursor) => page("list_projects", await call("list_projects", { limit: PAGE, ...cursorArg(cursor) }), "projects", (x, i) => project("list_projects", x, i)))) items.push({ at, table: "project", row: p });
+  // A reference table the connection does not offer under either tool set is skipped; the issue walk still runs.
+  const bestEffort = async (read: () => Promise<Item[]>) => {
+    try {
+      items.push(...(await read()));
+    } catch (err) {
+      if (!unavailable(err)) throw err;
+    }
+  };
+  await bestEffort(async () => {
+    const out: Item[] = [];
+    for (const u of await all(async (cursor) => page("list_users", await call("list_users", { limit: PAGE, ...cursorArg(cursor) }), "users", (x, i) => user("list_users", x, i)))) out.push({ at, table: "users", row: u });
+    return out;
+  });
+  let teams: { id: string; key: string }[] = [];
+  await bestEffort(async () => {
+    teams = await all(async (cursor) => page("list_teams", await call("list_teams", { limit: PAGE, ...cursorArg(cursor) }), "teams", (x, i) => teamKey("list_teams", x, i)));
+    return [];
+  });
+  await bestEffort(async () => {
+    const out: Item[] = [];
+    for (const t of teams) for (const c of page("list_cycles", await call("list_cycles", { teamId: t.id }), "cycles", (x, i) => cycle("list_cycles", t.key, x, i)).items) out.push({ at, table: "cycle", row: c });
+    return out;
+  });
+  await bestEffort(async () => {
+    const out: Item[] = [];
+    for (const p of await all(async (cursor) => page("list_projects", await call("list_projects", { limit: PAGE, ...cursorArg(cursor) }), "projects", (x, i) => project("list_projects", x, i)))) out.push({ at, table: "project", row: p });
+    return out;
+  });
   return items;
 }
 
@@ -134,7 +188,7 @@ export function linear(now: () => Date = callNow): SourceImpl {
       const kept = Me.safeParse(state.me);
       let me: Person | undefined = kept.success ? kept.data : undefined;
       if (!me) {
-        me = parseMe(toolObject("get_user", await readTool(ctx, CONNECTION, "get_user", { query: "me" })));
+        me = parseMe(await call("get_user", { query: "me" }));
         set.me = me;
       }
       const owner = me;
@@ -178,18 +232,25 @@ export function linear(now: () => Date = callNow): SourceImpl {
         items.push({ at: i.source_updated_at, table: "issue", row: { ...i }, ...(assigned ? { events: [assignedEvent(i)] } : {}) });
         if (i.assignee_id === owner.id || i.creator_id === owner.id) mine.push(i);
       }
-      for (const i of mine) {
-        for (const c of await all(async (cursor) => page("list_comments", await call("list_comments", { issueId: i.issue_id, ...cursorArg(cursor) }), "comments", (x, n) => comment("list_comments", x, n)))) {
-          const byOwner = c.author_id ? c.author_id === owner.id : c.author === owner.name;
-          items.push({
-            at: c.created_at,
-            table: "comment",
-            row: { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url },
-            // News is a comment made inside this read's window and after the connect: an issue newly relevant to the owner brings its older discussion to the warehouse alone.
-            ...(!byOwner && Date.parse(c.created_at) >= Math.max(Date.parse(from.since), baselineAt ?? 0) ? { events: [commentEvent(i, c, owner)] } : {}),
-          });
+      const commentItems: Item[] = [];
+      try {
+        for (const i of mine) {
+          for (const c of await all(async (cursor) => page("list_comments", await call("list_comments", { issueId: i.issue_id, ...cursorArg(cursor) }), "comments", (x, n) => comment("list_comments", x, n)))) {
+            const byOwner = c.author_id ? c.author_id === owner.id : c.author === owner.name;
+            commentItems.push({
+              at: c.created_at,
+              table: "comment",
+              row: { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url },
+              // News is a comment made inside this read's window and after the connect: an issue newly relevant to the owner brings its older discussion to the warehouse alone.
+              ...(!byOwner && Date.parse(c.created_at) >= Math.max(Date.parse(from.since), baselineAt ?? 0) ? { events: [commentEvent(i, c, owner)] } : {}),
+            });
+          }
         }
+      } catch (err) {
+        // A connection that cannot read comments still ingests its issues.
+        if (!unavailable(err)) throw err;
       }
+      items.push(...commentItems);
       const state_ = Object.keys(set).length ? { state: { set } } : {};
       if (next) return { items, done: false, next: { kind: "time", high: new Date(Date.parse(from.since) + (live ? OVERLAP_MS : 0)).toISOString(), page: next }, ...state_ };
       // The cursor is where this pass started, never the newest item it saw: the next pass re-reads the overlap behind it, so an update the vendor's list showed late is still read.

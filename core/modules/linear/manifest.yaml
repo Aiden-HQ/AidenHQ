@@ -40,6 +40,14 @@ connections:
         - get_attachment
         - search_documentation
         - extract_images
+        - ListIssues
+        - ListComments
+        - ListProjects
+        - ListTeams
+        - ListUsers
+        - ListCycles
+        - GetUser
+        - GetCurrentUser
       write: []
       destructive:
         - save_issue
