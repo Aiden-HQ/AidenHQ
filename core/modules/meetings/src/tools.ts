@@ -400,7 +400,7 @@ async function scan(input: unknown, ctx: HostApi): Promise<Dict> {
   }
   // The Drive documents a dispatch handed this run (register with source_register_drive_document, or set aside with source_set_aside_file).
   const claim = isMap(input) && typeof input.claim === "string" ? input.claim : "";
-  const files = claim && after === 0 ? (await q("select file_id, account, title, listed_revision from files where claim = $1 and (read_revision is null or (listed_revision is not null and revision_newer(listed_revision, read_revision))) order by file_id", [claim])).rows.map((r) => ({ file_id: String(r.file_id), account: r.account ?? null, title: r.title ?? "", listed_revision: str(r.listed_revision) ?? null })) : [];
+  const files = claim && after === 0 ? (await q("select file_id, account, title, listed_revision, listed_at from files where claim = $1 and (read_revision is null or listed_revision is null or revision_newer(listed_revision, read_revision)) order by file_id", [claim])).rows.map((r) => ({ file_id: String(r.file_id), account: r.account ?? null, title: r.title ?? "", listed_revision: str(r.listed_revision) ?? null, listed_at: r.listed_at instanceof Date ? r.listed_at.toISOString() : r.listed_at == null ? null : String(r.listed_at) })) : [];
   return { ...(files.length ? { files } : {}), work, ...(cut ? { next: last, more: "call meetings_scan again with after set to next" } : {}) };
 }
 
@@ -1160,6 +1160,7 @@ async function setAside(input: unknown, ctx: HostApi): Promise<Dict> {
       refuse(`this source revision is ${s.status}: only pending, matched or unmatched revisions can be set aside`);
     }
     const d = await decision(q, s.id);
+    if (d?.status === "needs_review") refuse("this source revision has a needs_review decision: only the owner answers that, it cannot be set aside");
     await saveDecision(q, {
       source_id: s.id,
       status: "ignored",
@@ -1174,20 +1175,28 @@ async function setAside(input: unknown, ctx: HostApi): Promise<Dict> {
   });
 }
 
-/** Settles an announced Drive file deliberately left without a note at the revision the scan listed, without reading it. */
+/** Settles an announced Drive file deliberately left without a note at the revision (or modified time, when unversioned) the scan listed, without reading it. */
 async function setAsideFile(input: unknown, ctx: HostApi): Promise<Dict> {
-  const a = checked<{ file_id: string; listed_revision: string | null; reason: string }>(input);
+  const a = checked<{ file_id: string; listed_revision: string | null; listed_at?: string | null; reason: string }>(input);
   const reason = inline(a.reason).slice(0, 500);
   if (!reason) refuse("give a short reason for setting this file aside");
   return ctx.db.tx(async ({ query: q }) => {
     await lockFile(q, a.file_id);
-    const { rows } = await q("select listed_revision from files where file_id = $1 for update", [a.file_id]);
+    const { rows } = await q("select listed_revision, listed_at from files where file_id = $1 for update", [a.file_id]);
     const row = rows[0];
     if (!row) refuse(`no announced file ${a.file_id}`);
     const listed = str(row.listed_revision) ?? null;
     if (listed !== a.listed_revision) refuse("the file changed since it was scanned; scan again");
+    const at = row.listed_at instanceof Date ? row.listed_at.toISOString() : row.listed_at == null ? null : String(row.listed_at);
+    if (listed === null) {
+      if (at === null) refuse("this file has no announced revision or modified time: register it to settle it");
+      if ((a.listed_at ?? null) !== at) refuse("the file changed since it was scanned; scan again");
+    }
     await q(
-      "update files set read_revision = listed_revision, read_at = coalesce(read_at, now()), next_at = null, claim = null, claim_until = null, fails = 0, why = $2 where file_id = $1",
+      `update files set read_revision = coalesce(listed_revision, read_revision),
+         read_at = case when listed_revision is null then greatest(coalesce(read_at, '-infinity'::timestamptz), listed_at)
+                        else coalesce(read_at, now()) end,
+         next_at = null, claim = null, claim_until = null, fails = 0, why = $2 where file_id = $1`,
       [a.file_id, reason],
     );
     return { file_id: a.file_id, status: "set_aside" };

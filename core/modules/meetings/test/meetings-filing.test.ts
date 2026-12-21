@@ -214,7 +214,7 @@ test("an announcement in another revision domain gets one confirming read before
   // The version and the read revision cannot be ordered, so this read does not count as confirming the announcement.
   await store(h, "update mod_meetings.files set claim = 'mixed', claim_until = now() + interval '30 minutes'");
   const [scan] = await run(h, [{ tool: "meetings_scan", args: { claim: "mixed" } }]);
-  expect(scan?.files).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review (2026-12-07 10:00 GMT+04:00) - Transcript", listed_revision: "9" }]);
+  expect(scan?.files).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review (2026-12-07 10:00 GMT+04:00) - Transcript", listed_revision: "9", listed_at: "2026-12-07T06:50:00.000Z" }]);
   // The next read finds the same revision: the announcement is at or before it, and the file settles at what was read.
   await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files")).toEqual([{ next_at: null, listed_revision: "r1", read_revision: "r1" }]);
@@ -257,16 +257,16 @@ test("a due Drive file is set aside at its scanned revision and a newer announce
   await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [announced("r1", "2026-12-07T06:50:00Z")] }, 20_000);
   await work("1");
   const [listed] = await run(h, [{ tool: "meetings_scan", args: { claim: "1" } }]);
-  expect(listed?.files).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review - Transcript", listed_revision: "r1" }]);
+  expect(listed?.files).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review - Transcript", listed_revision: "r1", listed_at: "2026-12-07T06:50:00.000Z" }]);
   // A newer announcement landed after the scan: the stale listed_revision is refused and the file stays owed.
   await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [announced("r2", "2026-12-07T07:30:00Z")] }, 20_000);
-  const [stale] = await run(h, [{ tool: "source_set_aside_file", args: { file_id: "doc-1", listed_revision: "r1", reason: "historical resync" } }]);
+  const [stale] = await run(h, [{ tool: "source_set_aside_file", args: { file_id: "doc-1", listed_revision: "r1", listed_at: "2026-12-07T06:50:00.000Z", reason: "historical resync" } }]);
   expect(String(stale?.refused)).toMatch(/the file changed since it was scanned; scan again/);
   expect(await store(h, "select listed_revision, read_revision, next_at < now() as due, claim from mod_meetings.files where file_id = 'doc-1'")).toEqual([{ listed_revision: "r2", read_revision: null, due: true, claim: "1" }]);
   // Setting aside the revision that is now listed settles the file; it is no longer listed or claimed.
   const [dismissed, missing] = await run(h, [
-    { tool: "source_set_aside_file", args: { file_id: "doc-1", listed_revision: "r2", reason: "historical resync older than the last processed meeting" } },
-    { tool: "source_set_aside_file", args: { file_id: "doc-nope", listed_revision: "r1", reason: "missing file" } },
+    { tool: "source_set_aside_file", args: { file_id: "doc-1", listed_revision: "r2", listed_at: "2026-12-07T07:30:00.000Z", reason: "historical resync older than the last processed meeting" } },
+    { tool: "source_set_aside_file", args: { file_id: "doc-nope", listed_revision: "r1", listed_at: "2026-12-07T06:50:00.000Z", reason: "missing file" } },
   ]);
   expect(dismissed).toEqual({ file_id: "doc-1", status: "set_aside" });
   expect(String(missing?.refused)).toMatch(/no announced file/);
@@ -290,17 +290,51 @@ test("a file announced with no revision is set aside with a null listed_revision
   h = await fresh("file-set-aside-null");
   await store(h, "insert into mod_meetings.files (file_id, title, listed_at, read_at, next_at, claim, claim_until) values ('doc-null', 'Launch review - Transcript', '2026-12-09T06:50:00Z', '2026-12-09T07:00:00Z', '-infinity', 'c1', now() + interval '30 minutes')");
   const [scan] = await run(h, [{ tool: "meetings_scan", args: { claim: "c1" } }]);
-  expect(scan?.files).toEqual([{ file_id: "doc-null", account: null, title: "Launch review - Transcript", listed_revision: null }]);
-  const [stale] = await run(h, [{ tool: "source_set_aside_file", args: { file_id: "doc-null", listed_revision: "r1", reason: "no note needed" } }]);
+  expect(scan?.files).toEqual([{ file_id: "doc-null", account: null, title: "Launch review - Transcript", listed_revision: null, listed_at: "2026-12-09T06:50:00.000Z" }]);
+  const [stale, moved] = await run(h, [
+    { tool: "source_set_aside_file", args: { file_id: "doc-null", listed_revision: "r1", listed_at: "2026-12-09T06:50:00.000Z", reason: "no note needed" } },
+    { tool: "source_set_aside_file", args: { file_id: "doc-null", listed_revision: null, listed_at: "2026-12-09T08:00:00.000Z", reason: "no note needed" } },
+  ]);
   expect(String(stale?.refused)).toMatch(/the file changed since it was scanned; scan again/);
-  const [aside] = await run(h, [{ tool: "source_set_aside_file", args: { file_id: "doc-null", listed_revision: null, reason: "historical resync" } }]);
+  expect(String(moved?.refused)).toMatch(/the file changed since it was scanned; scan again/);
+  const [aside] = await run(h, [{ tool: "source_set_aside_file", args: { file_id: "doc-null", listed_revision: null, listed_at: "2026-12-09T06:50:00.000Z", reason: "historical resync" } }]);
   expect(aside).toEqual({ file_id: "doc-null", status: "set_aside" });
   expect(await store(h, `select listed_revision, read_revision, to_char(read_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as read_at, next_at, claim, why from mod_meetings.files where file_id = 'doc-null'`)).toEqual([
     { listed_revision: null, read_revision: null, read_at: "2026-12-09T07:00:00.000Z", next_at: null, claim: null, why: "historical resync" },
   ]);
+  // A revisionless replay at the settled time does not re-arm the file; a newer modified time does.
+  const revisionless = (position: string, at: string) => ({ position, source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id: "doc-null", object: "doc-null", text: "Launch review - Transcript", data: { file_id: "doc-null", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: at } } });
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [revisionless("1", "2026-12-09T07:00:00Z")] }, 20_000);
+  expect(await store(h, "select next_at from mod_meetings.files where file_id = 'doc-null'")).toEqual([{ next_at: null }]);
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [revisionless("2", "2026-12-09T08:00:00Z")] }, 20_000);
+  expect(await store(h, "select listed_revision, read_revision, next_at < now() as due from mod_meetings.files where file_id = 'doc-null'")).toEqual([{ listed_revision: null, read_revision: null, due: true }]);
   // A later announcement with a revision re-arms the file.
-  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [{ position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at: "2026-12-09T08:00:00Z", body: { id: "doc-null", object: "doc-null", text: "Launch review - Transcript", revision: "r1", data: { file_id: "doc-null", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: "2026-12-09T08:00:00Z" } } }] }, 20_000);
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [{ position: "3", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at: "2026-12-09T08:00:00Z", body: { id: "doc-null", object: "doc-null", text: "Launch review - Transcript", revision: "r1", data: { file_id: "doc-null", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: "2026-12-09T08:00:00Z" } } }] }, 20_000);
   expect(await store(h, "select listed_revision, read_revision, next_at < now() as due from mod_meetings.files where file_id = 'doc-null'")).toEqual([{ listed_revision: "r1", read_revision: null, due: true }]);
+}, 60_000);
+
+test("an unversioned file read once is due again when a revisionless announcement names a newer modified time", async () => {
+  h = await fresh("file-unversioned-rearm");
+  const revisionless = (position: string, at: string) => ({ position, source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id: "doc-undated-rev", object: "doc-undated-rev", text: "Coffee chat - Notes by Gemini", data: { file_id: "doc-undated-rev", account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: at } } });
+  const work = (position: string) => h.host.workers.invoke("meetings", "subscriber:meetings.own", { events: [{ position, source: "meetings", connection: "meetings", kind: "meetings.due", at: "2026-12-07T07:00:00Z", body: {} }] }, 20_000);
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [revisionless("1", "2026-12-07T06:50:00Z")] }, 20_000);
+  await work("1");
+  const [first] = await run(h, [{ tool: "meetings_scan", args: { claim: "1" } }]);
+  expect(first?.files).toEqual([{ file_id: "doc-undated-rev", account: "owner@example.test", title: "Coffee chat - Notes by Gemini", listed_revision: null, listed_at: "2026-12-07T06:50:00.000Z" }]);
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-undated-rev" } }]);
+  expect(reg).toMatchObject({ created: true, status: "pending" });
+  expect(await store(h, "select listed_revision, read_revision, next_at from mod_meetings.files where file_id = 'doc-undated-rev'")).toEqual([{ listed_revision: null, read_revision: "r1", next_at: null }]);
+  // A replay of the same announcement stays settled; a newer modified time is due and handed again.
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [revisionless("2", "2026-12-07T06:50:00Z")] }, 20_000);
+  expect(await store(h, "select next_at from mod_meetings.files where file_id = 'doc-undated-rev'")).toEqual([{ next_at: null }]);
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [revisionless("3", "2026-12-07T09:30:00Z")] }, 20_000);
+  expect(await store(h, "select listed_revision, read_revision, next_at < now() as due from mod_meetings.files where file_id = 'doc-undated-rev'")).toEqual([{ listed_revision: null, read_revision: "r1", due: true }]);
+  await work("2");
+  const [again] = await run(h, [{ tool: "meetings_scan", args: { claim: "2" } }]);
+  expect(again?.files).toEqual([{ file_id: "doc-undated-rev", account: "owner@example.test", title: "Coffee chat - Notes by Gemini", listed_revision: null, listed_at: "2026-12-07T09:30:00.000Z" }]);
+  const [reg2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-undated-rev" } }]);
+  expect(reg2).toMatchObject({ created: true, status: "pending" });
+  expect(await store(h, "select listed_revision, read_revision, next_at from mod_meetings.files where file_id = 'doc-undated-rev'")).toEqual([{ listed_revision: null, read_revision: "r2", next_at: null }]);
 }, 60_000);
 
 test("a retried due batch replays the enqueue for rows it already claimed", async () => {

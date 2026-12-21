@@ -192,6 +192,28 @@ test("a pending revision can be set aside on the agent's decision and is no long
   expect((scan?.work as Dict[]).some((w) => w.source_id === id)).toBe(false);
 }, 60_000);
 
+test("a pending revision holding the owner's stale review decision cannot be set aside by the agent", async () => {
+  h = await fresh();
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(d?.source_id);
+  const x = { ...EVENT, id: "evt-x" };
+  const y = { ...EVENT, id: "evt-y" };
+  const [review] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [x, y] } }]);
+  const n = ((review?.candidates ?? []) as Dict[]).find((c) => c.event_id === "evt-x")?.n;
+  const [picked] = await run(h, [{ tool: "meeting_resolve", args: { source_id: id, choice: `pick ${String(n)}` } }]);
+  expect(picked).toMatchObject({ status: "matched", event_id: "evt-x" });
+  // The owner's chosen occurrence moves off the source's title time; matching without the calendar keeps the owner's review pending.
+  await store(h, `update mod_meetings.decisions set candidates = (select jsonb_agg(case when c->>'event_id' = 'evt-x' then jsonb_set(jsonb_set(c, '{start}', '"2026-12-07T12:00:00Z"'), '{end}', '"2026-12-07T13:00:00Z"') else c end order by ord) from jsonb_array_elements(candidates) with ordinality as t(c, ord)) where source_id = '${id}'`);
+  const [pending] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "unavailable", events: [] } }]);
+  expect(pending).toMatchObject({ status: "pending" });
+  expect(await store(h, `select status from mod_meetings.sources where id = '${id}'`)).toEqual([{ status: "pending" }]);
+  expect(await store(h, `select status, decided_by from mod_meetings.decisions where source_id = '${id}'`)).toEqual([{ status: "needs_review", decided_by: "owner" }]);
+  const [aside] = await run(h, [{ tool: "source_set_aside", args: { source_id: id, reason: "historical resync older than the last processed meeting" } }]);
+  expect(String(aside?.refused)).toMatch(/needs_review/);
+  expect(await store(h, `select status from mod_meetings.sources where id = '${id}'`)).toEqual([{ status: "pending" }]);
+  expect(await store(h, `select status, decided_by from mod_meetings.decisions where source_id = '${id}'`)).toEqual([{ status: "needs_review", decided_by: "owner" }]);
+}, 60_000);
+
 test("setting aside a matched revision unlinks it without tombstoning a published meeting held by another source", async () => {
   h = await fresh();
   const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
