@@ -196,6 +196,9 @@ test("auth failures, rate limits and shape errors are not treated as missing too
   const shape = await attempt((t) => (t === "list_users" ? { kind: "ok", result: { nope: [] } } : undefined));
   expect(String(shape.err)).toContain("no users list in the answer");
   expect(shape.seen).not.toContain("ListUsers");
+  const missing = await attempt((t) => (t === "list_users" ? { kind: "failed", error: "user not found" } : undefined));
+  expect(String(missing.err)).toContain("list_users failed: user not found");
+  expect(missing.seen).not.toContain("ListUsers");
 });
 
 test("a refused page cursor is not mistaken for a missing tool", async () => {

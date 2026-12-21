@@ -83,6 +83,7 @@ type Call = (tool: string, args: Record<string, unknown>) => Promise<Record<stri
 // limit or unreadable answer is not availability and still throws.
 const CURSOR_REFUSED = /(invalid|expired|unknown|malformed)[^.]{0,30}cursor|cursor[^.]{0,30}(invalid|expired|not found|malformed)/i;
 const UNAVAILABLE = /gone upstream|is not offered|unknown tool|no such tool|not found|not granted/i;
+const RESOURCE_MISSING = /\b(issue|user|team|project|cycle|comment|label|document|milestone|attachment|view|release)\b[^.]{0,40}\bnot found\b/i;
 const PASCAL: Record<string, { tool: string; args?: () => Record<string, unknown> }[]> = {
   get_user: [{ tool: "GetUser" }, { tool: "GetCurrentUser", args: () => ({}) }],
   list_issues: [{ tool: "ListIssues" }],
@@ -94,7 +95,7 @@ const PASCAL: Record<string, { tool: string; args?: () => Record<string, unknown
 };
 
 const unavailable = (err: unknown): boolean =>
-  err instanceof Error && !(err instanceof ShapeError) && authNeedOf(err) === undefined && retryAtOf(err) === undefined && !CURSOR_REFUSED.test(err.message) && UNAVAILABLE.test(err.message);
+  err instanceof Error && !(err instanceof ShapeError) && authNeedOf(err) === undefined && retryAtOf(err) === undefined && !CURSOR_REFUSED.test(err.message) && !RESOURCE_MISSING.test(err.message) && UNAVAILABLE.test(err.message);
 
 const caller = (ctx: HostApi): Call => async (tool, args) => {
   const attempts = [{ tool, args }, ...(PASCAL[tool] ?? []).map((x) => ({ tool: x.tool, args: x.args ? x.args() : args }))];

@@ -26,7 +26,10 @@ export function linearVendor(pageSize = 2, o: { tools?: "snake" | "pascal"; nest
   const paged = (key: string, list: Obj[], cursor: unknown) => {
     const from = Number(cursor ?? 0);
     const got = list.slice(from, from + pageSize);
-    if (o.nestedPage) return from + got.length < list.length ? { [key]: got, page: { hasMore: true, nextCursor: String(from + got.length) } } : { [key]: got, page: { hasMore: false } };
+    if (o.nestedPage) {
+      const more = from + got.length < list.length;
+      return { page: { [key]: got, hasMore: more, pageInfo: { hasNextPage: more, ...(more ? { endCursor: String(from + got.length) } : {}) } } };
+    }
     return from + got.length < list.length ? { [key]: got, hasNextPage: true, endCursor: String(from + got.length) } : { [key]: got };
   };
   return {

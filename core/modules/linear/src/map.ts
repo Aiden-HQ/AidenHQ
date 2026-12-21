@@ -15,7 +15,7 @@ export function page<T>(tool: string, j: Record<string, unknown>, key: string, o
   const pg = obj(j.page) ?? {};
   const list = j[key] ?? j.nodes ?? j.items ?? pg[key] ?? pg.nodes ?? pg.items;
   if (!Array.isArray(list)) throw new ShapeError(`${tool}: no ${key} list in the answer (keys: ${Object.keys(j).join(", ")})`);
-  const pi = obj(j.pageInfo) ?? {};
+  const pi = { ...(obj(pg.pageInfo) ?? {}), ...(obj(j.pageInfo) ?? {}) };
   const next = str(j.cursor) ?? str(j.nextCursor) ?? str(j.endCursor) ?? str(j.after) ?? str(pi.endCursor) ?? str(pi.nextCursor) ?? str(pi.cursor) ?? str(pg.cursor) ?? str(pg.nextCursor) ?? str(pg.endCursor) ?? str(pg.after);
   const bool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
   const more = bool(j.hasNextPage) ?? bool(pi.hasNextPage) ?? bool(j.hasMore) ?? bool(pi.hasMore) ?? bool(pg.hasNextPage) ?? bool(pg.hasMore) ?? bool(pg.has_more) ?? Boolean(next);
