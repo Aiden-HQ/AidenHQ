@@ -6,8 +6,8 @@
 //                                         by the updater under its lock
 //   pause_source <source> <account>       the account's `paused_until` (the runner's own pause), for a required expiry of at most a day
 //   resume_source <source> <account>      clears that pause
-//   replay_events <subscription>          delivers a module subscription's set-aside (poisoned) events again, through the same
-//                                         `replay` the Board's Replay button calls
+//   replay_events <subscription>          delivers a module subscription's set-aside (poisoned) events again, or drains the
+//                                         connections the router holds, through the same `replay` the Board's Replay button calls
 //   resync_source <source> <account> <scope>  re-reads the scope's uncovered range, or rebuilds an empty one silently from its live cursor
 // A routine's or an agent's pause and resume are settings (`change_settings` / `change_authority`). A rollback is the updater's: a
 // failed update goes back to the previous release by itself, and a healthy release is never downgraded (the core is forward-only).
@@ -53,7 +53,7 @@ const Bound = z.strictObject({ agent: AgentId, sentence: z.string(), runs: z.arr
 const Prepared = z.discriminatedUnion("op", [Stop.extend({ bound: Bound }), Restart.extend({ bound: Bound }), Pause.extend({ bound: Bound }), Resume.extend({ bound: Bound }), Replay.extend({ bound: Bound }), Resync.extend({ bound: Bound })]);
 
 const DESCRIPTION =
-  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` a service this host can restart, such as monitoring-grafana or postgres, by its compose name: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope` named for context only, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: the whole account pauses, so none of its scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope` for context only: clears the account's pause for every scope). replay_events (`subscription`, the id or the `subscription:<id>` subject of a `dead_events` row: delivers that module subscription's set-aside events again, oldest first up to 200, exactly as the Board's Replay does; use it once the fix for what failed them is live, since an event that fails again stays set aside). resync_source (`source`, `account` and `scope` of one source scope: re-reads the range it does not cover yet when it has one, else rebuilds it silently from its live cursor, restoring bulk ingest for the connection where the source walks history; use it once the fix for what emptied or skipped the scope is live). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
+  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` a service this host can restart, such as monitoring-grafana or postgres, by its compose name: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope` named for context only, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: the whole account pauses, so none of its scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope` for context only: clears the account's pause for every scope). replay_events (`subscription`, the id or the `subscription:<id>` subject of a `dead_events` row: delivers that module subscription's set-aside events again, oldest first up to 200, exactly as the Board's Replay does; for the router's row (reader `router`, outcome withheld) it drains each held connection's withheld events in their original order; use it once the fix for what failed them is live, since an event that fails again stays set aside). resync_source (`source`, `account` and `scope` of one source scope: re-reads the range it does not cover yet when it has one, else rebuilds it silently from its live cursor, restoring bulk ingest for the connection where the source walks history; use it once the fix for what emptied or skipped the scope is live). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
 // One `oneOf` branch per op, each listing every field that op takes: a typed client compiles a branch into a signature, so a
 // field only in the top-level `properties` is dropped there. The handler still re-checks the same args with `Args`.
 const FIELDS = {
@@ -93,8 +93,9 @@ const settlerName = async (tx: Tx, ws: WorkspaceId, agent: AgentId) =>
   z.string().optional().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent])).rows[0]?.name);
 const NOT_SETTLER = refuse("not_the_settler", "only the fleet's settler (the Fleet Steward) operates the fleet this way");
 // A set-aside row still open within retention: what the card's position names and the replay may deliver again.
+// A withheld event's replay copies from its snapshot, so retention does not end it.
 const openPoison = async (tx: Tx, ws: WorkspaceId, sub: string, pos: string): Promise<boolean> =>
-  ((await tx.query("select 1 from core.dispositions where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null and position > coalesce((select h.pruned_through from events.heads h where h.workspace_id = $1), 0)", [ws, `subscription:${sub}`, pos])).rowCount ?? 0) > 0;
+  ((await tx.query("select 1 from core.dispositions where workspace_id = $1 and subject = $2 and position = $3 and resolved_at is null and (outcome = 'withheld' or (outcome = 'poison' and position > coalesce((select h.pruned_through from events.heads h where h.workspace_id = $1), 0)))", [ws, `subscription:${sub}`, pos])).rowCount ?? 0) > 0;
 // `claimant`'s `code: why` text back as a refusal, for the rechecks the replay answers.
 const refusalOf = (failed: string): Refusal => {
   const at = failed.indexOf(": ");
@@ -129,11 +130,23 @@ async function restartCheck(host: FleetHost | undefined, target: string): Promis
 }
 
 // A module subscription's set-aside events that can still be delivered again: unresolved poison rows within retention (the
-// Board's Replay offers the same ones). Only module subscriptions: an agent's or a routine's are not this op's.
+// Board's Replay offers the same ones); for the router's subscription, the oldest withheld event of each connection it holds
+// (its replay drains that connection in order). An agent's or a routine's are not this op's.
 const PoisonRow = z.object({ module: z.string(), handler: z.string(), position: z.coerce.bigint(), why: z.string() });
 async function poisoned(tx: Tx, ws: WorkspaceId, sub: string) {
-  const owner = await tx.query("select module, handler from core.subscriptions where workspace_id = $1 and id = $2 and owner_kind = 'module'", [ws, sub]);
+  const owner = await tx.query("select owner_kind from core.subscriptions where workspace_id = $1 and id = $2 and owner_kind in ('module', 'router')", [ws, sub]);
   if (!owner.rowCount) return undefined;
+  if (owner.rows[0]?.owner_kind === "router") {
+    const held = await tx.query(
+      `select * from (
+         select distinct on (coalesce(d.detail->>'queue', d.position::text)) 'router' as module, coalesce(d.detail->>'queue', 'no connection') as handler, d.position::text as position, left(d.why, 300) as why
+         from core.dispositions d where d.workspace_id = $1 and d.subject = $2 and d.outcome = 'withheld' and d.resolved_at is null and d.position is not null
+         order by coalesce(d.detail->>'queue', d.position::text), d.position
+       ) x order by position::bigint limit ${REPLAY_MAX + 1}`,
+      [ws, `subscription:${sub}`],
+    );
+    return held.rows.map((r) => PoisonRow.parse(r));
+  }
   const rows = await tx.query(
     `select s.module, s.handler, d.position::text as position, left(d.why, 300) as why
      from core.dispositions d join core.subscriptions s on s.workspace_id = d.workspace_id and d.subject = 'subscription:' || s.id::text
@@ -147,9 +160,14 @@ async function poisoned(tx: Tx, ws: WorkspaceId, sub: string) {
 async function replayCheck(tx: Tx, ws: WorkspaceId, subject: string): Promise<{ sentence: string; subscription: string; positions: string[] } | Refusal> {
   const sub = subject.replace(/^subscription:/i, "").toLowerCase();
   const rows = await poisoned(tx, ws, sub);
-  if (!rows) return refuse("unknown_subscription", "no module subscription with that id (a set-aside event of an agent's subscription is not replayed this way)");
+  if (!rows) return refuse("unknown_subscription", "no module or router subscription with that id (a set-aside event of an agent's subscription is not replayed this way)");
   const first = rows[0];
   if (!first) return refuse("nothing_to_do", "that subscription has no set-aside events left to replay");
+  if (first.module === "router") {
+    const n = Math.min(rows.length, REPLAY_MAX);
+    const held = rows.slice(0, n).map((r) => r.handler).join(", ");
+    return { subscription: sub, positions: rows.slice(0, n).map((r) => r.position.toString()), sentence: `Drain the router's withheld events of ${n} held connection${n === 1 ? "" : "s"} (${held}): each connection's events are copied and routed again in their original order, as the Board's Replay does; an event that fails again keeps its connection held. What withheld the oldest: ${first.why}` };
+  }
   const n = Math.min(rows.length, REPLAY_MAX);
   // `poisoned` reads oldest first: the newest failure in the batch is its last row, never the first's.
   const newest = rows[n - 1] ?? first;

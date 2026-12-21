@@ -10,7 +10,7 @@ export { readTeams, teamsProblems, type TeamMember } from "./teams.ts";
 export { runAfterSetup, retryTrial, runNow, runTrial, trialRuns, startScheduler } from "./scheduler.ts";
 export { gapMs, HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS, kernelHeartbeat, type Gap } from "./heartbeat.ts";
 export { Selector } from "@aidenhq/core-sdk";
-export { HandlerBreach, HandlerRetry, WorkerRestarted, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
+export { HandlerBreach, HandlerRetry, WorkerRestarted, originalsOf, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
 export { resync, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription } from "./subscribe/routines.ts";
 export { postOperatorAsk, settleChat, sideChat, startChat } from "./chats.ts";
 export { leadAgent } from "./lead.ts";
