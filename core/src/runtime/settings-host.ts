@@ -1,18 +1,16 @@
 import { HostFns, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { ceilingOf, HostRefused, pasteableSecrets, serviceSettings, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { HostRefused, pasteableSecrets, serviceSettings, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { manifestFacts, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 
 // The settings service bound to the module registry: its catalog reads each loaded manifest (`registrySettingsPorts`),
 // and a module reaches its own settings through `settings.read` (its own keys, plus the core settings it may phrase its
 // answers in) and `settings.save` (a writer tool's change, `moduleSave`'s rules; or its own subscriber's, `moduleCodeSave`'s).
 
-// How times read to the owner: any module may read these, settings of its own or none.
-// `code_agent` is the delegation key: the agent that takes code work, which any module that files such work reads.
-const TIME_CORE: readonly string[] = ["timezone", "time_format", "code_agent"];
-// Who the owner is: an official or local module's, never a third-party one's.
-const OWNER_CORE: readonly string[] = ["owner_name", "owner_email", "agent_signature"];
+// The core settings any module may read, settings of its own or none: how times read to the owner, who the owner is, and
+// `code_agent` (the delegation key: the agent that takes code work, read by any module that files such work).
+const CORE_READS: readonly string[] = ["timezone", "time_format", "owner_name", "owner_email", "agent_signature", "code_agent"];
 
 const Read = HostFns["settings.read"].args;
 // `base`: the revision the tool computed its value from, so a change made since is refused rather than overwritten.
@@ -35,7 +33,7 @@ function factsOf(m: LoadedModule): ModuleFacts {
 }
 
 /**
- * The settings ports of a running module host: every loaded module's declarations, the third-party grant ceiling, and the
+ * The settings ports of a running module host: every loaded module's declarations, and the
  * module's own `hook:validate` (a module without one validates nothing). `host` is read lazily: settings start first.
  */
 export function registrySettingsPorts(ws: WorkspaceId, host: () => ModuleHost | undefined): SettingsPorts {
@@ -49,7 +47,6 @@ export function registrySettingsPorts(ws: WorkspaceId, host: () => ModuleHost | 
   return {
     // The registry is one workspace's: another workspace sees no modules, and is never validated against them.
     modules: (w) => (w === ws ? facts() : []),
-    ceilingOf,
     organisations: (w) => (w === ws ? (host()?.organisations() ?? []) : []),
     shareSecrets: async (set, unset) => host()?.secrets.shareSet(set, unset) ?? { kind: "refused", code: "not_wired", why: "no module host runs in this build" },
     validate: async (w, module, input) => {
@@ -73,9 +70,8 @@ export function bindSettingsHostFns(host: ModuleHost, settings: Settings, ws: Wo
     Read,
     async (call, args) => {
       const { keys } = Read.parse(args);
-      const core = call.module.tier === "third-party" ? TIME_CORE : [...TIME_CORE, ...OWNER_CORE];
       const named = (k: string) => settings.catalog(ws).decl(k)?.decl.read_by?.includes(call.module.name) === true;
-      const outside = keys.filter((k) => !own(call.module.name, k) && !core.includes(k) && !named(k));
+      const outside = keys.filter((k) => !own(call.module.name, k) && !CORE_READS.includes(k) && !named(k));
       if (outside.length) throw new HostRefused(`module ${call.module.name} reads only its own settings, not ${outside.join(", ")}`);
       const rows = await settings.read(ws, keys.map((key) => ({ kind: "setting" as const, key })));
       return Object.fromEntries(rows.map((r) => [r.key.replace(/^setting:/, ""), { value: r.value, rev: r.rev }]));

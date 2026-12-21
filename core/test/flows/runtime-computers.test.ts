@@ -39,14 +39,14 @@ test("the product repo and the repos the loaded official modules list are in rea
   expect([s.scope.listed("aidenhq-demo/aidenhq-instance"), s.scope.clone?.("AidenHQ-Demo/AidenHQ-Instance"), s.scope.clone?.("someone-else/app")]).toEqual([false, true, false]);
 });
 
-test("listed repos: strings, { repo } entries and an object's keys at the declared pointer, from loaded official modules only", () => {
+test("listed repos: strings, { repo } entries and an object's keys at the declared pointer, from loaded modules of every tier", () => {
   const mod = (tier: string, settings: Record<string, { repos?: string; repos_while?: string }>) => ({ tier, manifest: { settings } });
   const host = {
     loaded: () => ["maintainer", "ship", "stranger", "github"],
     registry: { modules: new Map([
       ["maintainer", mod("official", { maintainer_repos: { repos: "/repos" } })],
       ["ship", mod("official", { ship: { repos: "/repos" }, ship_paused: {} })],
-      ["stranger", mod("third-party", { theirs: { repos: "/" } })],
+      ["stranger", mod("third-party", { theirs: { repos: "/repos" } })],
       ["off", mod("official", { other: { repos: "/repos" } })],
       ["github", mod("official", { gated: { repos: "/repos", repos_while: "maintainer-off" }, local: { repos: "/repos" } })],
     ]) },
@@ -54,12 +54,12 @@ test("listed repos: strings, { repo } entries and an object's keys at the declar
   const values: Record<string, unknown> = {
     maintainer_repos: { repos: [{ repo: "acme/api", fixes: true }, "acme/web", "not a repo", 5] },
     ship: { defaults: "cautious", repos: { "acme/web": "full", "ship-only/app": {} } },
-    theirs: "victim/repo",
+    theirs: { repos: ["their/repo"] },
     other: { repos: ["off/repo"] },
     gated: { repos: ["needs/maintainer"] },
     local: { repos: ["LOCAL/x", "local/y"] },
   };
-  expect(listedRepos(host, (k) => values[k]).sort()).toEqual(["acme/api", "acme/web", "ship-only/app"]);
+  expect(listedRepos(host, (k) => values[k]).sort()).toEqual(["acme/api", "acme/web", "ship-only/app", "their/repo"]);
 });
 
 test("an agent's prompt facts carry the fleet org and the product and instance repos the settings hold, live", async () => {

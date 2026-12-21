@@ -253,7 +253,7 @@ test("a failed foreign switch is never pushed again inside an unrelated revision
   const x = (w = await settingsWorld());
   await x.addModule(moduleFacts("ext", { foreign: true }), false);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => host.close());
   u.box.down = true;
   const on = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "module", module: "ext" }, value: { on: true }, base: await x.rev("module:ext") }], "board");
@@ -271,7 +271,7 @@ test("an unrelated revision keeps a running foreign module on", async () => {
   const x = (w = await settingsWorld());
   await x.addModule(moduleFacts("ext", { foreign: true }), true);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => host.close());
   u.box.down = true;
   const tz = await x.s.ownerSave(x.ws, x.ownerId, [set("auto_update", "off", await x.rev("setting:auto_update"))], "board");
@@ -289,7 +289,7 @@ test("an enabled adapter's saved setting reaches the updater as its environment,
   const x = (w = await settingsWorld());
   await x.addModule(adapter(), true);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => host.close());
   const saved = await x.s.ownerSave(x.ws, x.ownerId, [set("chat_exclude_chats", ["12", "-100345"], await x.rev("setting:chat_exclude_chats"))], "board");
   if ("kind" in saved) throw new Error(saved.why);
@@ -304,7 +304,7 @@ test("a service that serves a connection is placed only while it is connected, a
   await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'channel-telegram', 'official', 'd', 'loaded', true)", [x.ws]);
   await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'telegram_bot', 'channel-telegram', '{}', 'needs_connect')", [x.ws]);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000 });
   cleanups.push(() => host.close());
   await host.kick();
   expect(u.pushes.map((p) => [p.revision, p.foreign_env])).toEqual([["startup", { voice: { connected_telegram_bot: "false" } }]]);
@@ -338,7 +338,7 @@ test("a kernel that starts with nothing pending tells the updater the current st
   const x = (w = await settingsWorld());
   await x.addModule(adapter(), true);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000 });
   cleanups.push(() => host.close());
   await host.kick();
   await host.kick();

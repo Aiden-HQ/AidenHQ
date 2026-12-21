@@ -29,8 +29,8 @@ Every app and agent gets a depth each day, based on what changed since its last 
      PRs), run the full test.
 4. At most three full tests per run, the newest change first; the rest wait for the next run, logged as
    `depth:none (queued: <why>)`.
-5. Nothing changed anywhere: check open fix tasks for an owner-only blocker and send the alert "Reporting a finding" calls
-   for before you close; then continue to the final step, logging "nothing new".
+5. Nothing changed anywhere: check open fix tasks for an owner-only blocker and send the `notify` that "Reporting a
+   finding" calls for before you close; then continue to the final step, logging "nothing new".
 6. Post the run's one log comment and close your run task with `task_close`: each target with its exact tested sha and depth,
    findings by severity and their fix-task ids (or "no findings"), and the TEST tasks you opened and closed. A run that
    changed nothing logs "nothing new" and closes the same way.
@@ -87,10 +87,12 @@ For each finding, two tasks:
   how to verify it (re-run the PoC), a link to the finding task, and who should do the work (an Engineer for app code, the
   Agent Architect for an agent's handbook or grants).
 
-Alert the owner only when the call is theirs: a credential only they can create, or accepting exposure we cannot fix.
+Notify the owner only when the call is theirs: a credential only they can create, or accepting exposure we cannot fix.
 Findings that already have a fix task go on that task, never to the owner; but when the fleet is
-blocked on such a credential or decision, that alert is required. Collect those blockers as you go (including from open fix
-tasks, and on a run that changed nothing) and send at most one `notify` (`kind: alert`) per run after the last target,
-naming every new or changed blocker still open when you send it (re-read live state first). Write each finding's fix-task id
-in your log comment instead of alerting it. End the run with one log comment and a `task_close` call: the Daily pass's step 6
-gives the contents, and a weekly or requested run closes the same way.
+blocked on such a credential or decision, that notice is required. Collect those blockers as you go (including from open fix
+tasks, and on a run that changed nothing) and send at most one `notify` per run after the last target, naming every new or
+changed blocker still open when you send it (re-read live state first): `kind: decision` for an owner-only decision, or
+`kind: alert` with no `questions` or `actions` for a `class: security` signal, a secret exposed or an agent outside its
+grants (`owner: { class: security, signal: secret_exposed | outside_grants }`). Write each finding's fix-task id in your
+log comment instead of notifying the owner about it. End the run with one log comment and a `task_close` call: the Daily
+pass's step 6 gives the contents, and a weekly or requested run closes the same way.

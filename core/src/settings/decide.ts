@@ -156,7 +156,7 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       return "plain";
     case "grant": {
       const before = new Set(Tools.catch([]).parse(c.before));
-      // Added tools are the AI reviewer's to judge; a third-party agent's ceiling (`ceilingOf`) stays the hard limit.
+      // Added tools are the AI reviewer's to judge.
       return Tools.catch([]).parse(c.after).some((t) => !before.has(t)) ? "authority" : "plain";
     }
     case "schedule":

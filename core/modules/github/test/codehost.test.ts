@@ -938,7 +938,7 @@ test("a PR's state carries code review's open findings and tier, and members' co
 
 
 test("a signed reply the installed App posted answers the member's comment or thread it cites, as a member's would", async () => {
-  g = await world("app-identity", { ...MAIN, app: () => ({ token: async () => undefined, forget() {}, identity: async () => ({ id: "1", login: "aiden[bot]" }) }) });
+  g = await world("app-identity", { ...MAIN, app: (api) => ({ api, token: async () => undefined, forget() {}, identity: async () => ({ id: "1", login: "aiden[bot]" }) }) });
   const w = g;
   const bot = (login: string) => ({ author: { __typename: "Bot", login }, authorAssociation: "NONE" });
   const comments = {

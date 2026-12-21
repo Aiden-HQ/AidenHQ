@@ -180,7 +180,7 @@ test("task_block waits on tasks and resumes by itself once the last one closes; 
   l.replyAs(eng, { events: answer("Both are done; carrying on.") });
   await l.tx((x) => close(x, b, "cancelled", l.owner));
   await l.settled(task, runs + 1);
-  expect((await l.specs(eng)).at(-1)?.prompt).toContain("A task this one was blocked on has closed");
+  expect((await l.specs(eng)).at(-1)?.prompt).toContain("Tasks this one waited on have closed");
   expect(await l.q("select count(*)::int as n from core.task_blockers where task_id = $1", [task])).toEqual([{ n: 0 }]);
 }, 30_000);
 
