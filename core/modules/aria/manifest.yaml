@@ -124,6 +124,7 @@ routines:
   optimize-calendar:
     title: Aria nightly calendar tidy-up
     agent: aria
+    catch_up: latest
     status: paused
     concurrency: skip_if_active
     description: |

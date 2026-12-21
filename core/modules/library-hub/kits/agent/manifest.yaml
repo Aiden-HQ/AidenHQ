@@ -13,6 +13,7 @@ routines:
   kit-daily:
     title: Kit daily summary
     agent: kit-bot
+    catch_up: latest
     description: Today is {{date}}. Read the owner's open tasks and send one short summary with notify.
     schedules:
       - { schedule: "0 9 * * 1-5", timezone: "${settings.timezone}" }

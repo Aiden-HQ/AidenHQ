@@ -26,6 +26,7 @@ routines:
   meeting-prep:
     title: Meeting prep
     agent: assistant
+    catch_up: none
     schedules:
       - schedule: "0 8-16/2 * * 1-5"
     description: |

@@ -315,7 +315,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
 // Only a routine's required needs hold it: a `name?` need never does.
 const routineNeeds = (listed: readonly string[] | undefined): string[] => (listed ?? []).filter((raw) => !optional(raw));
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), catch_up: z.enum(["latest", "each", "none"]).optional(), only_if: OnlyIf.optional() });
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
 function settingDefaults(man: Manifest, body: string): Record<string, unknown> | undefined {
@@ -484,7 +484,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId, r);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.catch_up ? { catch_up: r.catch_up } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
     // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
     const inherited = (r.schedules ?? []).map((s) => s.timezone === undefined || s.timezone === "${settings.timezone}");
     if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);

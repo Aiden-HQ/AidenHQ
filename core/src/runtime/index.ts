@@ -1210,8 +1210,8 @@ function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: Worksp
   };
 }
 
-/** `computers_max` as set, else the smaller of the host's memory in GB divided by 1.5 and its usable vCPUs, within 4 to 64 (the setting's documented default). */
+/** `computers_max` as set, else the smaller of the host's memory in GB beyond one for the kernel and Postgres, divided by 1.5, and its usable vCPUs, within 1 to 64 (the setting's documented default). */
 export function computersMaxOf(v: unknown, ramBytes = totalmem(), parallelism = availableParallelism()): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
-  return Math.max(4, Math.min(64, Math.floor(ramBytes / 1024 ** 3 / 1.5), parallelism));
+  return Math.max(1, Math.min(64, Math.floor((ramBytes / 1024 ** 3 - 1) / 1.5), parallelism));
 }

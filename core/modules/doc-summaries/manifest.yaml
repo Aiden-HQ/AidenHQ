@@ -29,6 +29,7 @@ routines:
   doc-summaries:
     title: Summarise changed documents
     agent: assistant
+    catch_up: latest
     needs:
       - google_workspace
     concurrency: skip_if_active

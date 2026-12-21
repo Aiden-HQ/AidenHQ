@@ -29,6 +29,7 @@ routines:
   weekly-review:
     title: Weekly review
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 16 * * 5"
     description: |

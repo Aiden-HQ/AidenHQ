@@ -23,6 +23,7 @@ routines:
   kit-digest:
     title: Write the digest
     agent: kit
+    catch_up: latest
     description: |
       Today is {{date}}. Follow "Each run" in your instructions and post the digest to this task.
     concurrency: skip_if_active

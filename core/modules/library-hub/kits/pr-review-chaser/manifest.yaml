@@ -24,6 +24,7 @@ routines:
   kit-sweep:
     title: Chase waiting PR reviews
     agent: kit
+    catch_up: latest
     description: |
       Today is {{date}}. Follow "Each run" in your instructions for pull requests waiting on review.
     concurrency: skip_if_active

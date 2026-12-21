@@ -17,6 +17,7 @@ import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
 import { renderRoutineBody } from "./routine-body.ts";
+import { stalledIncidents } from "./incidents.ts";
 import { drainUnarmed, sweepUnarmed } from "./unarmed.ts";
 import { HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS } from "./heartbeat.ts";
 
@@ -37,17 +38,17 @@ const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
 // `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), catch_up: z.enum(["latest", "each", "none"]).optional(), only_if: OnlyIf.optional() });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string().nullable(), tz: z.string().nullable(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
 // One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `recipe.uses`), so the run is held to them.
 // A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
-async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, markers?: string[]) {
+async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, markers?: string[], slot?: Date) {
   const id = await createTask(w, {
     route: true,
     title: s.task_template.title,
-    body: await renderRoutineBody(w, s.task_template, w.now(), s.tz),
+    body: await renderRoutineBody(w, s.task_template, w.now(), s.tz, slot),
     assignee: { agent: s.agent_id },
     by: { kind: "schedule", schedule: s.id },
     authority: s.task_template.authority ?? "owner",
@@ -277,7 +278,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   const step = steps("scheduler");
   // The gates keep the wall clock: a test world moves `deps.now` freely, and the hourly sweeps must not follow it mid-test.
   const hourly = { retention: onceEvery(3_600_000), stale: onceEvery(3_600_000), net: onceEvery(3_600_000) };
-  const minutely = { reconcile: onceEvery(60_000), retired: onceEvery(60_000), beat: onceEvery(60_000) };
+  const minutely = { reconcile: onceEvery(60_000), retired: onceEvery(60_000), stalled: onceEvery(60_000), beat: onceEvery(60_000) };
   // A module's wait probe can take seconds: the unarmed checks run beside the pass, never overlapping themselves.
   const unarming = singleFlight(async (net: boolean) => {
     await drainUnarmed(store, deps);
@@ -391,13 +392,17 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         if (skipping && !(await tryLockRoutine(w.tx, w.ws, s.module ?? "", s.key ?? ""))) return;
         let running = skipping && (await active(w, s.id));
         const dropped: Date[] = [];
+        const catchUp = s.task_template.catch_up ?? "each";
         while (slot && slot <= now) {
           if (running) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "an earlier run is still active", code: "still_active" satisfies SkipCode } });
           else if (!files) dropped.push(slot);
+          // `catch_up`: `latest` files only the newest of the slots due this pass; `none` files a slot only while it is on time; `each` (the default) files every one, each dated its own slot.
+          else if (catchUp === "latest" && (nextSlot(s.cron, s.tz, slot) ?? now) <= now) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "a later slot covers it" } });
+          else if (catchUp === "none" && now.getTime() - slot.getTime() > LATE_MS) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "it is past its time" } });
           else if (s.task_template.only_if === "open_work" && !(await hasOpenWork(w, s.agent_id))) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "the agent has no open work", code: "no_open_work" satisfies SkipCode } });
           else if (checked === false) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "its check found nothing to do", code: "check_empty" satisfies SkipCode } });
           else {
-            await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
+            await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString(), filed_at: now.toISOString() } }, undefined, slot);
             // A slot filed well after its time (a kernel down or held across it) says how late, for product telemetry.
             const late = now.getTime() - slot.getTime();
             if (late > LATE_MS) await emit(w, "schedule.late", { body: { schedule: s.id, slot: slot.toISOString(), late_s: Math.round(late / 1000) } });
@@ -508,6 +513,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       if (o.ticks !== false) await step("ticks", STEP_MS, () => ticks());
       if (hourly.stale()) await step("stale", STEP_MS, () => stale());
       if (minutely.retired()) await step("retired routines", STEP_MS, () => closeRetiredRoutineTasks(store, deps));
+      if (minutely.stalled()) await step("stalled incidents", STEP_MS, () => stalledIncidents(store, deps));
       if (o.due) await step("module due", STEP_MS, o.due);
       if (o.reconcile && !reconciling.busy && minutely.reconcile()) void reconciling.run().catch((err: unknown) => log("error", "scheduler", "reconcile failed", err));
       if (hourly.retention()) await step("retention", STEP_MS * 2, () => retention());

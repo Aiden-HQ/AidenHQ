@@ -25,6 +25,7 @@ routines:
   inbox-zero:
     title: Inbox zero
     agent: assistant
+    catch_up: latest
     event:
       connection: google_workspace
       resource: "*"

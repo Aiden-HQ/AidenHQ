@@ -2623,7 +2623,7 @@
           "max_parallel": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 10
+            "maximum": 9007199254740991
           },
           "offers": {
             "type": "object",
@@ -2922,6 +2922,14 @@
               "skip_if_active",
               "coalesce_if_active",
               "always_enqueue"
+            ]
+          },
+          "catch_up": {
+            "type": "string",
+            "enum": [
+              "latest",
+              "each",
+              "none"
             ]
           },
           "only_if": {
@@ -4453,5 +4461,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.10.0)"
+  "title": "AidenHQ module manifest (module API 3.12.0)"
 }

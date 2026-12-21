@@ -28,6 +28,7 @@ routines:
   jira-sprint-pulse:
     title: Jira sprint pulse
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "30 9 * * 1-5"
     description: |

@@ -31,6 +31,7 @@ routines:
   end-of-day-wrap:
     title: End-of-day wrap
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 18 * * 1-5"
     description: |

@@ -35,6 +35,7 @@ routines:
   pr-digest:
     title: PR digest
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "30 8 * * 1-5"
     description: |

@@ -23,6 +23,7 @@ routines:
   kit-daily:
     title: Kit daily note
     agent: kit-bot
+    catch_up: latest
     description: Write today's kit note.
     schedules:
       - { schedule: "0 9 * * 1-5", timezone: "${settings.timezone}" }

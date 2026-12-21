@@ -38,6 +38,7 @@ routines:
   standup-draft:
     title: Standup draft
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "45 8 * * 1-5"
     description: |

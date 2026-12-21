@@ -34,6 +34,7 @@ routines:
   calendar-guard:
     title: Calendar guard
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 7 * * 1-5"
     description: |

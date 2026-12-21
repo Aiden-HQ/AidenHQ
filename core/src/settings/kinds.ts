@@ -200,7 +200,7 @@ const AGENT_SCHEMA = {
   enabled: z.boolean(),
   handbook: z.string().max(120_000),
   rules: z.string().max(20_000).nullable(),
-  max_parallel: z.number().int().min(1).max(10),
+  max_parallel: z.number().int().min(1),
   // How the agent is described (and routed to): the module's text unless the instance overrides it; a reset restores the module's.
   title: agentText("title"),
   description: agentText("description"),

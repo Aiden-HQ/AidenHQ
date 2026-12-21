@@ -27,7 +27,7 @@ const MEMBER = {
   repos: rule(z.array(z.string().regex(/^([\w.-]+|\*)\/([\w.-]+|\*)$/)).max(20), "a list of at most 20 owner/name patterns (either part may be *)").nullish(),
   model: rule(z.string().refine((m) => m.replace(/^openrouter\//, "").trim()), "a model id").nullish(),
   reasoning_effort: rule(z.string().regex(/^[a-z]{1,20}$/), "an effort level").nullish(),
-  max_parallel: rule(z.int().min(1).max(10), "1 to 10").nullish(),
+  max_parallel: rule(z.int().min(1), "a whole number, 1 or more").nullish(),
   handbook: rule(z.string().max(300).refine((h) => h.trim() && !/[\r\n]/.test(h)), "one line, at most 300 characters").nullish(),
   title: agentText("title"),
   description: agentText("description"),

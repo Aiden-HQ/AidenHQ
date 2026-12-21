@@ -26,6 +26,7 @@ routines:
   overdue-tasks-nudge:
     title: Overdue tasks nudge
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 11 * * 1-5"
     description: |

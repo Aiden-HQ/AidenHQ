@@ -28,6 +28,7 @@ routines:
   slack-catchup:
     title: Slack catch-up
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 12 * * 1-5"
     description: |

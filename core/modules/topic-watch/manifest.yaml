@@ -25,6 +25,7 @@ routines:
   topic-watch:
     title: Topic watch
     agent: assistant
+    catch_up: latest
     needs:
       - apps
     schedules:

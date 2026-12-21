@@ -76,6 +76,7 @@ routines:
   fleet-check:
     title: "Fleet Ops: check"
     agent: fleet-steward
+    catch_up: latest
     description: |
       Now {{timestamp}}. Follow your fleet-check skill: read `fleet_status`, settle each open item, own each incident to a
       live fix and log it on your log task. Then close this task with one line.
@@ -87,6 +88,7 @@ routines:
   owner-triage:
     title: "Owner tasks: re-triage"
     agent: fleet-steward
+    catch_up: latest
     description: |
       Now {{timestamp}}. Follow your owner-recheck skill: call `owner_tasks_recheck` once (this run's slice of the owner's
       tasks untouched for 48 hours), close each its source or PR shows handled, with the evidence, and cancel duplicates.
@@ -100,6 +102,7 @@ routines:
   fleet-ops-digest:
     title: "Fleet Ops: daily digest"
     agent: fleet-steward
+    catch_up: latest
     description: |
       Today is {{date}}. Follow your fleet-digest skill: work the day's deep-look lines, give each interruption that reached
       the owner a disposition, then send one notify (kind info) of the day and log it. Then close this task with one line.
@@ -109,6 +112,7 @@ routines:
   fleet-ops-weekly:
     title: "Fleet Ops: weekly review"
     agent: fleet-steward
+    catch_up: latest
     description: |
       Today is {{date}}. Follow your fleet-review skill: group the week's recurring failures and file at most 3 rule
       proposals, plus a Dependabot backstop delegation. Then close this task with one line.
@@ -118,6 +122,7 @@ routines:
   coach-review:
     title: "Agent Coach: review"
     agent: fleet-steward
+    catch_up: latest
     description: |
       Now {{timestamp}}. Follow your agent-review skill: review the agents `coach_due` lists (at most 3), file at most
       2 new fixes in total, record each review with `coach_record`, then close this task with one line.
@@ -127,6 +132,7 @@ routines:
   coach-digest:
     title: "Agent Coach: weekly digest"
     agent: fleet-steward
+    catch_up: latest
     description: |
       Today is {{date}}. Follow your review-digest skill: file one digest task for the owner and, only when it is new,
       send one notify (kind info) about it. Then close this task with one line.
@@ -136,6 +142,7 @@ routines:
   coach-prune:
     title: "Agent Coach: weekly prune"
     agent: fleet-steward
+    catch_up: latest
     description: |
       Today is {{date}}. Follow your handbook-prune skill: file the deletions where it says, or a "nothing to prune" note.
       Then close this task with one line.
@@ -145,6 +152,7 @@ routines:
   librarian-daily:
     title: Librarian daily pass
     agent: fleet-steward
+    catch_up: latest
     description: |
       Today is {{date}}. Follow your knowledge-daily skill: review what is new since yesterday in the notes and the
       people proposals, fix what the tools allow, note the rest for the weekly report, then close this task with a short count summary.
@@ -154,6 +162,7 @@ routines:
   librarian-weekly:
     title: Librarian weekly lint
     agent: fleet-steward
+    catch_up: latest
     description: |
       Today is {{date}}. Follow your knowledge-lint skill: lint the notes, the agents' rules and the agents' memory, then
       file the one weekly report task. Then close this task with one line saying what you did.

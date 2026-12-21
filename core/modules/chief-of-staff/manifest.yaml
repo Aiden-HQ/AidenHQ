@@ -323,6 +323,7 @@ routines:
   daily-brief:
     title: Prepare daily brief
     agent: chief-of-staff
+    catch_up: latest
     description: |
       Today is {{date}}. Prepare today's daily brief following skill `daily-brief`: gather open tasks and
       today's calendar, create or update today's "Daily Brief" task, close yesterday's,

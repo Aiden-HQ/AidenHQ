@@ -30,6 +30,7 @@ routines:
   release-notes-draft:
     title: Release notes draft
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 15 * * 5"
     description: |

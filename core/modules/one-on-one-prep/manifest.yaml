@@ -33,6 +33,7 @@ routines:
   one-on-one-prep:
     title: 1:1 prep
     agent: assistant
+    catch_up: latest
     schedules:
       - schedule: "0 8 * * 1"
     description: |
