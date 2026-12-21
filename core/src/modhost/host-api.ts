@@ -70,9 +70,9 @@ export function ownSourceRead(registry: Registry, call: LiveCall, c: { connectio
 }
 // The one read a source run may make outside its own connection: a read tool its `calls.tools` list, on a connection that
 // declares `compute` (its tools only compute on their input, here, and keep nothing: a voice note's audio becomes text),
-// on a module with no http hosts, secrets or calls. Neither module is third-party. Undefined when the target connection is not loaded (the caller hears "unavailable").
+// on a module with no http hosts, secrets or calls. Undefined when the target connection is not loaded (the caller hears "unavailable").
 export function localComputeRead(registry: Registry, call: LiveCall, c: { connection: string; tool: string }): boolean | undefined {
-  if (call.ref || opParts(call.op)?.ns !== "source" || !call.bound || !TIER[call.module.tier].computeReads) return false;
+  if (call.ref || opParts(call.op)?.ns !== "source" || !call.bound) return false;
   const tools = call.module.manifest.calls?.tools ?? {};
   if (!Object.hasOwn(tools, c.connection) || !tools[c.connection]?.includes(c.tool)) return false;
   const resolved = registry.connection(c.connection);
@@ -80,7 +80,7 @@ export function localComputeRead(registry: Registry, call: LiveCall, c: { connec
   const { module: target, decl: conn } = resolved;
   // A module that could pass what it is given on (http hosts, secrets, calls of its own) never qualifies, whatever it declares.
   const sealed = !target.manifest.http && !Object.keys(target.manifest.secrets ?? {}).length && !target.manifest.calls;
-  return target.name !== call.module.name && TIER[target.tier].computeReads && sealed && conn.compute === true && conn.tools.read.includes(c.tool);
+  return target.name !== call.module.name && sealed && conn.compute === true && conn.tools.read.includes(c.tool);
 }
 const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
 
@@ -191,7 +191,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
       // The App where it covers this read (a REST read of one repository it is installed on with the permission), else
       // the connection's own sign-in; a broken App fails the read rather than switch identity. A call bound to the App
       // (a write's recheck) reads as the owner where the App can't; an `owner` retry goes straight to the sign-in.
-      const need = !o.owner && conn.decl.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn.decl, method, url) : undefined;
+      const need = !o.owner && conn.decl.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn.decl, method, url, d.mints) : undefined;
       const got = need ? await appToken(d.mints, need) : undefined;
       if (got && "broken" in got) refuse(`${bound.connection}'s App can't be used: ${got.broken}`);
       const minted = got && "token" in got ? got : undefined;
@@ -311,7 +311,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   add(
     "app.identity",
     HostFns["app.identity"].args,
-    (m) => m.tier !== "third-party" && Object.values(m.manifest.connections ?? {}).some((c) => c.app !== undefined),
+    (m) => Object.values(m.manifest.connections ?? {}).some((c) => c.app !== undefined),
     async (call) => {
       const bound = call.bound ?? refuse("app.identity reads the App a call is bound to, and this call has none");
       const conn = call.module.manifest.connections?.[bound.connection];

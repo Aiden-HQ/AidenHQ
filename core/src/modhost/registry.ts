@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSyn
 import { dirname, join, relative } from "node:path";
 import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
-import { AgentId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, MarketplacePin, type WorkspaceId } from "../kinds/index.ts";
 import type { Channel } from "../notify/index.ts";
 import { lockDeclarations, type Store, type Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
@@ -186,7 +186,10 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
 }
 
 // Reads one module folder: its manifest at the tier the loader assigns, its digest, its queries and its bundle.
-async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox | { unavailable: string }): Promise<LoadedModule | Refused> {
+/** A module's tree read as the loader reads it, its code not built: the install preview runs none. */
+export const readCandidate = (dir: string, tier: Tier): Promise<LoadedModule | Refused> => readModule(dir, tier, undefined, { unavailable: "the install preview builds no code" });
+
+async function readModule(dir: string, tier: Tier, b: Bundles | undefined, sandbox: Sandbox | { unavailable: string }): Promise<LoadedModule | Refused> {
   const digest = digestOf(dir);
   if (typeof digest !== "string") return digest;
   const file = join(dir, "manifest.yaml");
@@ -203,7 +206,7 @@ async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox 
   const graphql = graphqlOf(dir, p.manifest);
   if ("refused" in graphql) return graphql;
   const base = { name: p.manifest.name, tier, dir, digest, manifest: p.manifest, graphql };
-  if (!p.manifest.worker) return base;
+  if (!p.manifest.worker || !b) return base;
   const bundle = await bundleOf({ name: base.name, tier, dir, digest, entry: p.manifest.worker.entry }, b, sandbox);
   return typeof bundle === "string" ? { ...base, bundle } : bundle;
 }
@@ -235,7 +238,7 @@ class Taken extends Error {
 
 /** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`); `rivals` the
  *  candidates whose names compete with this revision's (default `all`). */
-type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean; rivals?: ReadonlyMap<string, LoadedModule> };
+export type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean; rivals?: ReadonlyMap<string, LoadedModule> };
 
 export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
@@ -254,68 +257,130 @@ const BUILT_IN_CONNECTIONS = new Set(["core", "code", "web"]);
 
 function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   return store.tx(async (tx) => {
-    await lockDeclarations(tx, ws);
-    // In name order, the order `reportModuleStatus` locks a module's rows in.
-    const declared = Object.entries(m.manifest.connections ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    const names = declared.map(([n]) => n);
-    // The core's own connections (settings changes, the coding tools): no module publishes tools under their names.
-    const builtIn = names.find((n) => BUILT_IN_CONNECTIONS.has(n));
-    if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
-    const claimed = contested(m, await ownersOf(tx, ws, [m], o.admitted), { running: o.admitted, pass: o.all, rivals: (o.rivals ?? o.all).values() });
-    if (claimed) return { refused: claimed };
-    await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
-    if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
-    // Every row this revision may report on is locked before the first status event takes the event head.
-    const held = await tx.query(`select name, module from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
-    // A name another module's admitted revision dropped is left until that revision finishes (dropUndeclared): this one takes it now.
-    const released = held.rows.flatMap((r) => {
-      const was = o.admitted.get(String(r.module));
-      return was && was.name !== m.name && was.manifest.connections?.[String(r.name)] === undefined ? [String(r.name)] : [];
-    });
-    if (released.length) {
-      await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, released]);
-      await tx.query("delete from core.connections where workspace_id = $1 and name = any($2)", [ws, released]);
-    }
-    for (const [name, c] of declared) {
-      // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
-      // A problem the loader set (a refusal, hanging) clears with a good revision, and one this revision has replaces
-      // the state; an owner's `disabled` stays.
-      const state = transportStatus(m, c);
-      const up = await tx.query(
-        `insert into core.connections (workspace_id, name, module, transport, status, problem, optional) values ($1, $2, $3, $4, $5, $6, $7)
-         on conflict (workspace_id, name) do update set transport = excluded.transport, optional = excluded.optional
-         where core.connections.module = excluded.module
-         returning (xmax = 0) as created, status, problem, outage_since is not null as outage`,
-        [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem, c.optional === true],
-      );
-      if (!up.rowCount) throw new Taken(name);
-      // A problem the loader set (a refusal, hanging) clears with this revision's own status; one this revision has
-      // reports it, and an owner's `disabled` stays (reportStatus keeps it). A vendor outage is not the module's: it stays,
-      // with when it began, until the vendor answers. A module that still has worker code keeps its hanging mark until
-      // the admitted revision answers and clears it with the connection's saved state.
-      const keepHang = m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
-      const outage = up.rows[0]?.outage === true && state.status !== "problem";
-      if (!keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
-      // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
-      if (up.rows[0]?.created === true) {
-        await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
-        await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [ws, name]);
-        await revokePolicies(tx, ws, { connection: name });
-      }
-      await upsertTools(tx, ws, name, c, toolsOf(c));
-    }
-    await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]), settled: o.settled }, m, o);
-    // Its holders granted before the rule was first recorded (later grants are remembered as they are made).
-    if (m.manifest.publish_scope) {
-      await tx.query(
-        "insert into core.publish_scope_holders (workspace_id, holder_tool, agent_id) select workspace_id, connection || '.' || tool, agent_id from core.grants where workspace_id = $1 and connection || '.' || tool = $2 on conflict do nothing",
-        [ws, m.manifest.publish_scope.holder_tool],
-      );
-    }
-    const appTaken = await writeApps(tx, ws, m);
-    if (appTaken) throw new DeclRefused(appTaken);
+    const r = await publishBody(tx, ws, m, o);
+    if ("refused" in r) return r;
+    const problem = await consentProblem(tx, ws, m.name, r.before, r.after);
+    if (problem) throw new DeclRefused(problem);
     return { ok: true };
   });
+}
+
+/** Each agent's grants by key, `<connection>.<tool>` to that tool's access now: what a publish is judged by. */
+export type GrantView = Map<string, Map<string, string>>;
+async function grantView(tx: Tx, ws: WorkspaceId): Promise<GrantView> {
+  const { rows } = await tx.query(
+    `select a.key, g.connection || '.' || g.tool as t, coalesce(x.access, 'read') as access from core.grants g
+       join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+       left join core.tools x on x.workspace_id = g.workspace_id and x.connection = g.connection and x.tool = g.tool
+     where g.workspace_id = $1`,
+    [ws],
+  );
+  const out: GrantView = new Map();
+  for (const r of rows) {
+    const key = String(r.key);
+    out.set(key, (out.get(key) ?? new Map()).set(String(r.t), String(r.access)));
+  }
+  return out;
+}
+
+const RANK: Record<string, number> = { read: 0, write: 1, destructive: 2 };
+const StoredConsent = z.object({ consent: MarketplacePin.shape.consent }).loose();
+/**
+ * Why this publish hands out more than the owner consented to at install or update (the pin's `consent`, as the
+ * effective-access preview showed it), or undefined. A tool an agent gains must be one the owner was shown, at an access
+ * no wider than shown; a tool it keeps may not have grown wider either. A module with no stored consent (official,
+ * local, a pin the owner moved directly) is not checked.
+ */
+async function consentProblem(tx: Tx, ws: WorkspaceId, module: string, before: GrantView, after: GrantView): Promise<string | undefined> {
+  const row = (await tx.query("select source from core.modules where workspace_id = $1 and name = $2", [ws, module])).rows[0];
+  const consent = StoredConsent.safeParse(row?.source ?? {}).data?.consent;
+  if (!consent) return undefined;
+  const shown = new Map(Object.entries(consent).map(([agent, list]) => [agent, new Map(list.map((e) => [e.slice(0, e.lastIndexOf(":")), e.slice(e.lastIndexOf(":") + 1)]))]));
+  for (const [agent, tools] of after) {
+    for (const [tool, access] of tools) {
+      const ok = shown.get(agent)?.get(tool);
+      const was = before.get(agent)?.get(tool);
+      const rank = RANK[access] ?? 2;
+      // Shown: no wider than shown. Not shown: only what the agent already held, at no wider an access.
+      if (ok !== undefined ? rank > (RANK[ok] ?? 2) : was === undefined || rank > (RANK[was] ?? 2)) {
+        return `access_changed: access changed since you reviewed it (agent ${agent}, ${tool}: ${access}); review again`;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** What one publish changed: every agent's grants before it (after the declarations lock) and after it, by agent key. */
+export type Published = { ok: true; before: GrantView; after: GrantView };
+
+/**
+ * One revision's publish inside the caller's transaction: the declarations lock, its rows and declarations, and the grants
+ * before and after. `preview`: the install preview's run, which the caller rolls back; it takes nothing it can't undo
+ * (no connection status report, no notice, no routine subscription sync), so it never takes the event head.
+ */
+export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<Published | Refused> {
+  await lockDeclarations(tx, ws);
+  const before = await grantView(tx, ws);
+  // In name order, the order `reportModuleStatus` locks a module's rows in.
+  const declared = Object.entries(m.manifest.connections ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const names = declared.map(([n]) => n);
+  // The core's own connections (settings changes, the coding tools): no module publishes tools under their names.
+  const builtIn = names.find((n) => BUILT_IN_CONNECTIONS.has(n));
+  if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
+  const claimed = contested(m, await ownersOf(tx, ws, [m], o.admitted), { running: o.admitted, pass: o.all, rivals: (o.rivals ?? o.all).values() });
+  if (claimed) return { refused: claimed };
+  await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
+  if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
+  // Every row this revision may report on is locked before the first status event takes the event head.
+  const held = await tx.query(`select name, module from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
+  // A name another module's admitted revision dropped is left until that revision finishes (dropUndeclared): this one takes it now.
+  const released = held.rows.flatMap((r) => {
+    const was = o.admitted.get(String(r.module));
+    return was && was.name !== m.name && was.manifest.connections?.[String(r.name)] === undefined ? [String(r.name)] : [];
+  });
+  if (released.length) {
+    await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, released]);
+    await tx.query("delete from core.connections where workspace_id = $1 and name = any($2)", [ws, released]);
+  }
+  for (const [name, c] of declared) {
+    // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
+    // A problem the loader set (a refusal, hanging) clears with a good revision, and one this revision has replaces
+    // the state; an owner's `disabled` stays.
+    const state = transportStatus(m, c);
+    const up = await tx.query(
+      `insert into core.connections (workspace_id, name, module, transport, status, problem, optional) values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (workspace_id, name) do update set transport = excluded.transport, optional = excluded.optional
+       where core.connections.module = excluded.module
+       returning (xmax = 0) as created, status, problem, outage_since is not null as outage`,
+      [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem, c.optional === true],
+    );
+    if (!up.rowCount) throw new Taken(name);
+    // A problem the loader set (a refusal, hanging) clears with this revision's own status; one this revision has
+    // reports it, and an owner's `disabled` stays (reportStatus keeps it). A vendor outage is not the module's: it stays,
+    // with when it began, until the vendor answers. A module that still has worker code keeps its hanging mark until
+    // the admitted revision answers and clears it with the connection's saved state.
+    const keepHang = m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
+    const outage = up.rows[0]?.outage === true && state.status !== "problem";
+    if (!o.preview && !keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
+    // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
+    if (up.rows[0]?.created === true) {
+      await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
+      await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [ws, name]);
+      await revokePolicies(tx, ws, { connection: name });
+    }
+    await upsertTools(tx, ws, name, c, toolsOf(c));
+  }
+  await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]), settled: o.settled }, m, o);
+  // Its holders granted before the rule was first recorded (later grants are remembered as they are made).
+  if (m.manifest.publish_scope) {
+    await tx.query(
+      "insert into core.publish_scope_holders (workspace_id, holder_tool, agent_id) select workspace_id, connection || '.' || tool, agent_id from core.grants where workspace_id = $1 and connection || '.' || tool = $2 on conflict do nothing",
+      [ws, m.manifest.publish_scope.holder_tool],
+    );
+  }
+  const appTaken = await writeApps(tx, ws, m);
+  if (appTaken) throw new DeclRefused(appTaken);
+  return { ok: true, before, after: await grantView(tx, ws) };
 }
 
 /**

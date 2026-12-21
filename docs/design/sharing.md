@@ -56,8 +56,10 @@ tip the share lands on, the files it drops from the module's folder, or the refu
 
 ## Installing a shared module
 
-The importer adds the marketplace (a repo and a commit) and turns the module on. It loads as a third-party module, and its
-routines are created paused; an install from the board's Library resumes exactly that module's routines.
+The importer adds the marketplace (a repo and a commit) and turns the module on. It loads as a third-party module with an
+official module's powers, apart from owner identity and isolation, and its routines run as declared. The share preview
+already parses it as third-party (what that tier refuses is a `not-portable` finding) and shows what it would hand out on
+an install like the sharer's; the Library's install dialog shows the same for the importer's own install.
 
 ## New installs
 

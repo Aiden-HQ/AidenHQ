@@ -108,7 +108,6 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   const fetchImpl = o.fetchImpl ?? fetch;
   const ws = host.registry.ws;
   const publisher = provides("publish_facts");
-  const codeHost = (m: { tier: string; manifest: { provides?: string[] | undefined } }) => m.tier === "official" && publisher(m);
   // Create and Remove change the id and key as one pair: one at a time (two tabs' Creates can't interleave), and a half-written pair is removed.
   let changing: Promise<unknown> = Promise.resolve();
   const serial = <T>(f: () => Promise<T>): Promise<T> => {
@@ -149,7 +148,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       log("info", "github app created", `${app.data.slug} (${app.data.id})`);
       return { slug: app.data.slug, owner: app.data.owner?.login ?? "" };
     },
-    codeHost,
+    publisher,
   );
   // An App the owner already has (made by an organization's owner or App manager): its id and key, pasted on the setup page as the
   // github module's own secrets (the kernel's alone, as any paste), are checked against GitHub and only then become the install's App.
@@ -179,7 +178,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       const slug = who.login.replace(/\[bot\]$/, "");
       return { slug, said: `Saved the App ${slug}. Next: install and test it under "GitHub App for agents".` };
     },
-    codeHost,
+    publisher,
   );
   // Whether the install already has an App (an App made outside AidenHQ has no remembered name): Create never replaces it.
   host.registerHostFn(
@@ -189,7 +188,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       setupOnly(call.op);
       return { exists: Boolean(vault.get(ID)?.trim() || vault.get(KEY)?.trim()) };
     },
-    codeHost,
+    publisher,
   );
   host.registerHostFn(
     "codehost.app_remove",
@@ -207,7 +206,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       // `slug` empty: the setup's remembered App name is cleared, so the page opens at Create again.
       return { slug: "" };
     },
-    codeHost,
+    publisher,
   );
   host.registerHostFn(
     "codehost.app_test",
@@ -240,6 +239,6 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       if (unchecked.length) throw new HostRefused(`GitHub didn't answer for ${unchecked.join(", ")} just now: press Test again shortly`);
       return { slug, said: `The App ${slug} works and is installed on ${installed.join(", ")}.` };
     },
-    codeHost,
+    publisher,
   );
 }

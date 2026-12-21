@@ -1,9 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
-import type { LoadedModule, ModuleHostOpts } from "../../src/modhost/index.ts";
+import { consentOf, type LoadedModule, type ModuleHostOpts } from "../../src/modhost/index.ts";
+import { lockDeclarations } from "../../src/store/index.ts";
+import { parseManifest } from "@aidenhq/core-sdk";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
 import type { Subject } from "../../src/settings/index.ts";
@@ -258,7 +260,7 @@ describe("on a world with the kit's routine and a clock", () => {
     expect(await tasks()).toBe(2);
   }, 60_000);
 
-  linuxTest("after_setup runs once when Get started finishes, and a third-party routine starts paused", async () => {
+  linuxTest("after_setup runs once when Get started finishes, and a third-party routine starts unpaused unless it says paused", async () => {
     const m = mod(h, "kit");
     const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
     expect(await h.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, after_setup: true } } } })).toEqual({ ok: true });
@@ -267,12 +269,14 @@ describe("on a world with the kit's routine and a clock", () => {
     expect(await h.tx((w) => runAfterSetup(w))).toBe(1);
     expect(await h.tx((w) => runAfterSetup(w))).toBe(0);
     expect(await filed()).toBe(base + 1);
-    // As a third-party module the routine is paused: nothing files until its install resumes it.
+    // As a third-party module the routine runs as an official one's does; its own `status: paused` still holds it.
     expect(await h.host.publish({ ...m, tier: "third-party", manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, schedules: [{ schedule: "0 * * * *" }] } } } })).toEqual({ ok: true });
-    expect((await h.q("select paused from core.schedules where key = 'kit.kit-daily'"))[0]?.paused).toBe(true);
+    expect((await h.q("select paused from core.schedules where key = 'kit.kit-daily'"))[0]?.paused).toBe(false);
     h.clock.offsetMs = await pastSlot(h, "kit.kit-daily");
     await h.core.pass();
-    expect(await filed()).toBe(base + 1);
+    expect(await filed()).toBe(base + 2);
+    expect(await h.host.publish({ ...m, tier: "third-party", manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, status: "paused", schedules: [{ schedule: "0 * * * *" }] } } } })).toEqual({ ok: true });
+    expect((await h.q("select paused from core.schedules where key = 'kit.kit-daily'"))[0]?.paused).toBe(true);
   }, 60_000);
 
   test("a routine in the install's timezone moves when the timezone changes", async () => {
@@ -307,7 +311,7 @@ linuxTest("a new module adds an agent, a tool, a setting and a routine with no k
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points"]);
   expect(m.manifest.settings?.kitkey_greeting).toMatchObject({ default: "hello" });
   const [s] = await h.q("select cron, tz, next_at, paused from core.schedules where key = 'kit.kit-daily'");
-  expect(s).toMatchObject({ cron: "0 9 * * 1-5", tz: "UTC", paused: true });
+  expect(s).toMatchObject({ cron: "0 9 * * 1-5", tz: "UTC", paused: false });
   const next = new Date(String(s?.next_at));
   expect([next.getUTCHours(), next.getUTCMinutes()]).toEqual([9, 0]);
   expect([1, 2, 3, 4, 5]).toContain(next.getUTCDay());
@@ -326,12 +330,10 @@ linuxTest("a local module has every power an official one has", async () => {
   expect(await rows(h)).toEqual(asOfficial);
   expect(asOfficial.agents).toHaveLength(1);
   expect(asOfficial.schedules).toHaveLength(1);
-  // As a third-party module only the routine's start differs: paused until its install resumes it.
+  // As a third-party module nothing differs either: the same agents, grants, routines and prompts.
   const third = await h.host.publish({ ...mod(h, "kit"), tier: "third-party" });
   expect(third).toEqual({ ok: true });
-  const after = await rows(h);
-  expect({ ...after, schedules: [] }).toEqual({ ...asOfficial, schedules: [] });
-  expect(after.schedules[0]).toMatchObject({ ...asOfficial.schedules[0], paused: true });
+  expect(await rows(h)).toEqual(asOfficial);
 }, 60_000);
 
 
@@ -412,7 +414,7 @@ test("a recipe run is held to its uses on every route", async () => {
 
 
 // Third-party module code runs only in the Linux sandbox.
-linuxTest("the untrusted ceiling holds after expansion", async () => {
+linuxTest("a third-party agent is seeded as an official one is, coding tools and peer writes included, and a saved grant survives a reload", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   // The core's own coding tools, as a kernel with computers installs them.
   const ws = h.ws;
@@ -420,25 +422,24 @@ linuxTest("the untrusted ceiling holds after expansion", async () => {
   const m = mod(h, "kit");
   const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
   const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["code_session", "publish"] } } } } };
+  const all = ["code.code_session", "code.publish", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"];
   expect(await h.host.publish(wide)).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["code.code_session", "code.publish", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
-  // As a third-party module: writes only on its own connection, reads elsewhere, never the coding tools.
+  expect(await grantsOf(h, "kit-bot")).toEqual(all);
   expect(await h.host.publish({ ...wide, tier: "third-party" })).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
-  // A grant the owner saved, on a tool the peer later makes a write, still stays under the ceiling.
-  await h.close();
-  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+  expect(await grantsOf(h, "kit-bot")).toEqual(all);
+  // The owner's saved grant, a write included, stays through a reload of the third-party revision.
   const bot = await agentId(h, "kit-bot");
-  await ownerSave(h, { kind: "grant", agent: bot, connection: "peer" }, ["peer_read"]);
-  const k = mod(h, "kit");
-  const kb = k.manifest.agents?.["kit-bot"] ?? fail("no agent");
-  expect(await h.host.publish({ ...k, tier: "third-party", manifest: { ...k.manifest, agents: { "kit-bot": { ...kb, connections: { kit: "write", peer: "read" } } } } })).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toContain("peer.peer_read");
-  const p = mod(h, "peer");
-  const pc = p.manifest.connections?.peer ?? fail("no peer connection");
-  const moved = { ...pc, tools: { read: ["peer_points"], write: ["peer_write", "peer_read"], destructive: [] }, sends: { ...pc.sends, peer_read: { none: "a test write with no words for people" } } };
-  expect(await h.host.publish({ ...p, manifest: { ...p.manifest, connections: { peer: moved } } })).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).not.toContain("peer.peer_read");
+  await ownerSave(h, { kind: "grant", agent: bot, connection: "peer" }, ["peer_read", "peer_write"]);
+  expect(await h.host.publish({ ...wide, tier: "third-party" })).toEqual({ ok: true });
+  expect(await grantsOf(h, "kit-bot")).toEqual(all.filter((t) => t !== "peer.peer_points"));
+}, 60_000);
+
+linuxTest("a third-party routine may run as another module's agent", async () => {
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+  const m = mod(h, "kit");
+  const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
+  expect(await h.host.publish({ ...m, tier: "third-party", manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, agent: "peer-bot" } } } })).toEqual({ ok: true });
+  expect((await h.q("select a.key from core.schedules s join core.agents a on a.id = s.agent_id where s.key = 'kit.kit-daily'"))[0]?.key).toBe("peer-bot");
 }, 60_000);
 
 // A third-party consumer publishes before its provider when the provider's agent reports to the consumer's (a cycle the
@@ -861,3 +862,130 @@ test("a module whose webhook path another module holds is refused; the load and 
   expect(host.registry.modules.has("aaa")).toBe(true);
   expect(host.registry.refused.get("bbb")).toBe("webhook /shared/hook belongs to module aaa: give the webhook another path");
 }, 60_000);
+
+// A prompt reaches other modules' agents only when its selector picks agents out: non-empty `tools` or `tools_any`, or a
+// `key`, `module` or `settler` field. Anything else is narrowed at load to the module's own agents, for every tier, never refused.
+test("a prompt that selects no agent reaches only its own module's agents; one that selects stays as written", async () => {
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+  const m = mod(h, "kit");
+  type When = NonNullable<NonNullable<typeof m.manifest.prompts>[number]["when"]>;
+  const narrowed: [string, { when?: When; unless?: When }, When][] = [
+    ["none", {}, { fields: { module: "kit" } }],
+    ["empty", { when: {} }, { fields: { module: "kit" } }],
+    ["profile", { when: { fields: { profile: "crew" } } }, { fields: { profile: "crew", module: "kit" } }],
+    ["no-tools", { when: { tools: [] } }, { tools: [], fields: { module: "kit" } }],
+    ["no-modules", { when: { modules: [] } }, { modules: [], fields: { module: "kit" } }],
+    ["modules", { when: { modules: ["tasks"] } }, { modules: ["tasks"], fields: { module: "kit" } }],
+    ["enabled", { when: { fields: { enabled: true } } }, { fields: { enabled: true, module: "kit" } }],
+    ["model", { when: { fields: { model: "x" } } }, { fields: { model: "x", module: "kit" } }],
+    ["unless-only", { unless: { fields: { key: "kit-bot" } } }, { fields: { module: "kit" } }],
+  ];
+  const kept: [string, When][] = [
+    ["any-tool", { tools_any: ["kit.kit_list"] }],
+    ["tool", { tools: ["kit.kit_list"] }],
+    ["key", { fields: { key: "peer-bot" } }],
+    ["settler", { fields: { settler: true } }],
+    ["module-and-tool", { modules: ["peer"], tools: ["kit.kit_list"] }],
+  ];
+  const prompts = [...narrowed.map(([id, sel]) => ({ id, text: "Be brief.", ...sel })), ...kept.map(([id, when]) => ({ id, text: "Be brief.", when }))];
+  for (const tier of ["local", "third-party"] as const) {
+    // Third-party module code runs only in the Linux sandbox; the declarations are the same for every tier.
+    if (tier === "third-party" && process.platform !== "linux") continue;
+    expect(await h.host.publish({ ...m, tier, manifest: { ...m.manifest, prompts } })).toEqual({ ok: true });
+    const stored = new Map((await h.q("select id, applies from core.module_prompts where module = 'kit'")).map((r) => [String(r.id), r.applies]));
+    for (const [id, sel, when] of narrowed) expect([id, stored.get(id)]).toEqual([id, { when, ...(sel.unless ? { unless: sel.unless } : {}) }]);
+    for (const [id, when] of kept) expect([id, stored.get(id)]).toEqual([id, { when }]);
+  }
+}, 60_000);
+
+test("the shipped modules hold no prompt that selects no agent (text every agent needs lives in core/prompts/rules.md)", () => {
+  const modules = join(import.meta.dir, "../../modules");
+  const selectorless: string[] = [];
+  for (const name of readdirSync(modules)) {
+    const file = join(modules, name, "manifest.yaml");
+    if (!existsSync(file)) continue;
+    const y: unknown = Bun.YAML.parse(readFileSync(file, "utf8"));
+    const prompts = typeof y === "object" && y !== null && "prompts" in y && Array.isArray(y.prompts) ? y.prompts : [];
+    for (const p of prompts) {
+      const w = (p?.when ?? {}) as { tools?: unknown[]; tools_any?: unknown[]; fields?: Record<string, unknown> };
+      const selects = Boolean(w.tools?.length) || Boolean(w.tools_any?.length) || Object.keys(w.fields ?? {}).some((f) => ["key", "module", "settler"].includes(f));
+      if (!selects) selectorless.push(`${name}.${String(p?.id)}`);
+    }
+  }
+  expect(selectorless).toEqual([]);
+  expect(readFileSync(join(import.meta.dir, "../../prompts/rules.md"), "utf8")).toContain("attorney-client privileged");
+});
+
+// The install preview is the publish itself, rolled back: what it shows is what the real publish grants.
+test("effective access equals the grants the real install writes, and the preview changes nothing", async () => {
+  h = await world({ local: root({ peer: optionalPeer() }) });
+  // A candidate whose agent holds one tool by list, gets a companion with it, and gains a peer's default grant.
+  const cand = mkdtempSync(join(tmpdir(), "ahq-cand-"));
+  cpSync(kit, join(cand, "kit"), { recursive: true });
+  const file = join(cand, "kit", "manifest.yaml");
+  writeFileSync(
+    file,
+    readFileSync(file, "utf8")
+      .replace('tools: { read: [kit_list, kit_points], write: [kit_note], destructive: [] }', "tools: { read: [kit_list, kit_points], write: [kit_note], destructive: [], companions: { kit_note: [kit_points] } }")
+      .replace('      "kit": write', "      \"kit\": [kit_list, kit_note]\n      \"peer\": read")
+      .concat("default_grants:\n  - { id: peer-writes, tools: [peer.peer_write], when: { fields: { key: kit-bot } } }\n"),
+  );
+  const snapshot = async () => ({
+    grants: await h!.q("select agent_id, connection, tool from core.grants order by 1, 2, 3"),
+    agents: await h!.q("select key, module from core.agents order by 1"),
+    connections: await h!.q("select name, status, problem from core.connections order by 1"),
+    head: await h!.q("select position from events.heads"),
+    notices: await h!.q("select count(*)::int as n from events.log where kind = 'notice.owner'"),
+  });
+  const before = await snapshot();
+  const got = await h.host.consent(join(cand, "kit"), "local");
+  if (!("access" in got)) throw new Error(JSON.stringify(got));
+  expect(await snapshot()).toEqual(before);
+  const shown = got.access.agents.find((a) => a.agent === "kit-bot") ?? fail(`kit-bot not shown: ${JSON.stringify(got.access)}`);
+  expect(shown.before).toEqual([]);
+  expect(shown.after.map((t) => `${t.tool}:${t.access}`)).toEqual(["kit.kit_list:read", "kit.kit_note:write", "kit.kit_points:read", "peer.peer_points:read", "peer.peer_read:read", "peer.peer_write:write"]);
+  expect(got.consent.lines.map((l) => l.text)).toContain("Kit can read and change peer (writes with peer_write)");
+  // The real install (a load that finds the candidate) grants exactly that.
+  await h.close();
+  h = await world({ local: root({ peer: optionalPeer(), kit: join(cand, "kit") }) });
+  expect(await grantsOf(h, "kit-bot")).toEqual(shown.after.map((t) => t.tool));
+
+  // An owner's saved choice keeps a proposed tool off, and the preview of a revision names it.
+  const bot = await agentId(h, "kit-bot");
+  await ownerSave(h, { kind: "grant", agent: bot, connection: "peer" }, ["peer_points", "peer_read"]);
+  const again = await h.host.consent(join(cand, "kit"), "local");
+  if (!("access" in again)) throw new Error(JSON.stringify(again));
+  const kb = again.access.agents.find((a) => a.agent === "kit-bot") ?? fail("kit-bot not shown");
+  expect(kb.after.map((t) => t.tool)).not.toContain("peer.peer_write");
+  expect(kb.proposed).toContain("peer.peer_write");
+  expect(again.consent.lines.map((l) => l.text)).toContain("Kit asks for peer: peer_write; your saved choice keeps it off");
+}, 90_000);
+
+test("a preview that can't have the declarations lock answers busy within about two seconds", async () => {
+  h = await world({ local: root({ kit }) });
+  const x = h;
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  let locked = () => {};
+  const isLocked = new Promise<void>((r) => (locked = r));
+  const holder = x.core.store.tx(async (tx) => {
+    await lockDeclarations(tx, x.ws);
+    locked();
+    await held;
+  });
+  await isLocked;
+  const t0 = Date.now();
+  const got = await x.host.consent(mod(x, "kit").dir, "local");
+  const took = Date.now() - t0;
+  release();
+  await holder;
+  expect(got).toMatchObject({ busy: expect.any(String) });
+  expect(took).toBeLessThan(4_000);
+}, 30_000);
+
+test("consent lines name the destructive tools that skip review", () => {
+  const man = { protocol: 2 as const, version: "1.0.0", core: "^3.0.0", name: "x", title: "X", description: "d" };
+  const parsed = parseManifest({ ...man, connections: { x: { transport: { kind: "http", base: "https://x.test", auth: { kind: "none" } }, tools: { read: [], write: [], destructive: ["wipe", "purge"], review: { wipe: "none" }, gated: ["purge"] }, sends: { wipe: { none: "test wipes carry no words" }, purge: { none: "test purges carry no words", recheck: true } } } } }, "third-party");
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  expect(consentOf(parsed.manifest).lines.map((l) => l.text)).toContain("Changes x without review: wipe, purge");
+});

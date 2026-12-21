@@ -131,8 +131,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       }
       foreignEnv[m.name] = values;
     }
-    // A module's own service reads only settings the catalog gives that module, as of r.
-    const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
+    // A module's own service reads the settings the catalog gives that module and the owner's name and email, as of r.
+    const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined), asOf);
     // The module door exists while an enabled official module serves a `share` service (the gate's own predicate, on these values): 8447 follows it.
     const doorValues = new Map<string, string>();
     const shares = z.record(z.string(), Service).catch({});

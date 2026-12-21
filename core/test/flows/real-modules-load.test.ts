@@ -158,13 +158,10 @@ test("every official and local agent holds slack_live.post by default, and no ag
 }, 120_000);
 
 // Third-party module code runs only in the Linux sandbox.
-linuxTest("a third-party module's agent gets no slack_live.post by default, and a save of it is above its ceiling", async () => {
+linuxTest("a third-party module's agent holds slack_live.post by default, as an official one does", async () => {
   own = await postWorld(true);
   expect((await own.q("select name, tier, state from core.modules where name = 'kit'"))[0]).toMatchObject({ tier: "third-party", state: "loaded" });
-  const agent = AgentId.parse((await own.q("select id from core.agents where key = 'kit-bot'"))[0]?.id);
-  expect(await postHolders(own)).not.toContain("kit-bot");
-  const subject = { kind: "grant" as const, agent, connection: "slack_live" };
-  expect(await own.core.settings.ownerSave(own.ws, own.ownerId, [{ subject, value: ["post"], base: 0 }], "board")).toMatchObject({ code: "above_ceiling" });
+  expect(await postHolders(own)).toContain("kit-bot");
 }, 120_000);
 
 // The tests that only read what the boot left share one world.

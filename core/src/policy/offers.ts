@@ -240,10 +240,3 @@ export async function introduced(tx: Tx, ws: WorkspaceId): Promise<boolean> {
 export async function markIntroduced(tx: Tx, ws: WorkspaceId): Promise<void> {
   await tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, to_jsonb(now()::text)) on conflict do nothing", [ws, MARKER]);
 }
-
-/** Why a third-party module may not make this offer (it reaches your team at most, with the core's and the web's tools), or undefined. */
-export function thirdPartyProblem(offer: { to: Tier; uses: Record<string, Cell> }): string | undefined {
-  if (offer.to !== "team") return `it is open to ${offer.to}: a third-party module's offers reach your team at most`;
-  const bad = Object.keys(offer.uses).find((u) => !/^(core|web)\./.test(u));
-  return bad ? `it uses ${bad}: a third-party module's offers use the core's and the web's tools only` : undefined;
-}

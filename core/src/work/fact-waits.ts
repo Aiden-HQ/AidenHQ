@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { claimOnce } from "../engine/index.ts";
+import { NEVER_RUNS } from "../schedule/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, WriteId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scopeOf } from "../policy/index.ts";
@@ -8,21 +9,22 @@ import { applyTask, authorityFor, close, createTask, enqueue, notice, tellReques
 
 // A task waits on a fact its source will report: a module's (a deploy built, a build finished) or the write record's (a write's
 // delivery proven). The row names the waiting task, the source, a correlation key and, once ended, the outcome. The source ends it
-// with `endFactWaits`; each open row ends once and wakes its task's agent once, in the caller's transaction. A task that closed or
-// moved to another assignee meanwhile just has its row ended.
+// with `endFactWaits`; each open row ends once and wakes its task's agent once, in the caller's transaction. A task that closed
+// meanwhile just has its row ended; a reassignment moves the wait to the new agent (`handOver`).
 
 /**
  * Arms the wait (again after it ended: a PR reopened, a deploy asked again; or when the task changed hands since it was armed, the new holder's wait replaces the old one); false when this task's current agent already holds it open. The
  * task's assignee and the recipe scope of the arming run (`item`) are kept, so the end wakes the same agent inside the same scope.
+ * A Stop of that item detaches the wait (`stop`): its end is then held news, never a run.
  */
 export async function armFactWait(w: W, task: TaskId, o: { source: string; key: string; label: string; item?: string }): Promise<boolean> {
   const held = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
   const tools = o.item ? await scopeOf(w.tx, w.ws, o.item) : null;
   const r = await w.tx.query(
-    `insert into core.fact_waits (workspace_id, task_id, source, key, label, agent_id, tools) values ($1, $2, $3, $4, $5, $6, $7)
-     on conflict (workspace_id, task_id, source, key) do update set ended_at = null, outcome = null, armed_at = now(), label = excluded.label, agent_id = excluded.agent_id, tools = excluded.tools
+    `insert into core.fact_waits (workspace_id, task_id, source, key, label, agent_id, tools, item) values ($1, $2, $3, $4, $5, $6, $7, $8)
+     on conflict (workspace_id, task_id, source, key) do update set ended_at = null, outcome = null, armed_at = now(), label = excluded.label, agent_id = excluded.agent_id, tools = excluded.tools, item = excluded.item
        where core.fact_waits.ended_at is not null or core.fact_waits.agent_id is distinct from excluded.agent_id`,
-    [w.ws, task, o.source, o.key, o.label.slice(0, 200), held.rows[0]?.assignee_agent_id ?? null, tools],
+    [w.ws, task, o.source, o.key, o.label.slice(0, 200), held.rows[0]?.assignee_agent_id ?? null, tools, o.item ?? null],
   );
   return (r.rowCount ?? 0) > 0;
 }
@@ -48,15 +50,18 @@ export async function endFactWaits(w: W, o: { source: string; key: string; outco
     if (!done.rowCount) continue;
     ended++;
     const t = state.get(task);
-    // A task closed, or handed to another agent since, has nobody this fact is news to.
-    if (!t?.agent || t.status === "done" || t.status === "cancelled" || t.agent !== done.rows[0]?.agent_id) continue;
+    // A closed task has nobody this fact is news to.
+    if (!t?.agent || t.status === "done" || t.status === "cancelled") continue;
+    // A wait whose run was stopped (or that another agent armed) is news for the next run, never a run of its own: it is held.
+    const stopped = t.agent !== done.rows[0]?.agent_id;
     const armed = z.date().parse(done.rows[0]?.armed_at);
     await enqueue(w, {
       agent: AgentId.parse(t.agent),
       task,
       key: `wait:${o.source}:${o.key}:${armed.toISOString()}`,
+      ...(stopped ? { due: NEVER_RUNS } : {}),
       ...(done.rows[0]?.tools ? { tools: z.array(z.string()).parse(done.rows[0].tools) } : {}),
-      input: { sender: { kind: "system" }, authority: "external", body: { kind: "wait.ended", source: o.source, key: o.key, label: z.string().parse(done.rows[0]?.label), outcome: o.outcome } },
+      input: { sender: { kind: "system" }, authority: "external", body: { kind: "wait.ended", source: o.source, key: o.key, label: z.string().parse(done.rows[0]?.label), outcome: o.outcome, ...(stopped ? { stopped: true } : {}) } },
     });
   }
   return ended;

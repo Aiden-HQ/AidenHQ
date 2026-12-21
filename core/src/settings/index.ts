@@ -21,9 +21,9 @@ export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.
 export { moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
 export { seedDefault, type Change } from "./revisions.ts";
 
-/** No modules loaded and no ceilings: the core alone, until the registry is bound. */
+/** No modules loaded: the core alone, until the registry is bound. */
 const NONE: ModuleFacts[] = [];
-export const NO_MODULES: SettingsPorts = { modules: () => NONE, ceilingOf: async (_tx, _ws, _agent, tools) => tools };
+export const NO_MODULES: SettingsPorts = { modules: () => NONE };
 
 /**
  * Settings bound to a store and the module registry: the owner's saves (which apply at once), undo, reads, the module

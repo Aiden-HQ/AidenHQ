@@ -389,11 +389,6 @@ prompts:
     when:
       fields:
         key: chief-of-staff
-  - id: privacy
-    file: prompts/privacy.md
-    when:
-      fields:
-        profile: crew
 labels:
   - name: system-error
     color: "#dc2626"

@@ -190,7 +190,8 @@ export const TASK_HANDLERS = {
       if (!own && (t.status === "done" || t.status === "cancelled")) return error("closed_task", `task #${t.number} is ${t.status}: a closed task stays closed, and new work is a new task`);
       // A route always carries the decision: a task the owner holds goes to an agent with the comment that says why.
       if (!own && t.assignee_agent_id === null) return error("comment_needed", `task #${t.number} is with the owner: say in a \`comment\` what is decided and what the agent does`);
-      await a.assign(name, t.id, to);
+      const refused = await a.assign(name, t.id, to);
+      if (refused) return error(refused.code, refused.why);
       return ok(`task #${t.number} reassigned to ${p.to}`);
     }
     // One keyed action: the move first (a refused move wakes nobody), then the blockers, then the comment that wakes the agent.
@@ -213,7 +214,8 @@ export const TASK_HANDLERS = {
         // The comment is the agent's wake only where the caller's words start work there (its asker or an overseer); otherwise the
         // move itself wakes the agent, and the comment is there to read.
         const starts = p.comment !== undefined && (settles || (await startsWork(w, t.id, a.agent))) && now.assignee_agent_id !== a.agent;
-        await assign(w, t.id, { to: { agent }, by: by.actor, authority: by.authority, needsRequest: true, ...(starts ? { withNote: true } : {}) });
+        const moved = await assign(w, t.id, { to: { agent }, by: by.actor, authority: by.authority, needsRequest: true, ...(starts ? { withNote: true } : {}) });
+        if ("kind" in moved) return { code: moved.code, error: moved.why };
       }
       const freed = p.unblock ? await unblock(w, t.id) : 0;
       if (p.comment) await comment(w, t.id, { body: p.comment, by: by.actor, effect: by.effect });
