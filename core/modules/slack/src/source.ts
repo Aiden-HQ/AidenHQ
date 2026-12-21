@@ -772,14 +772,13 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
       // A refused cursor page continues the same listing by number when an earlier page reported numbered paging; without one
       // (or when the numbered page is refused too) the kernel restarts or backs off on the accurate refusal.
       if (!(err instanceof SlackError && err.code === "invalid_cursor" && saved)) throw err;
-      r = await list(undefined, { page: saved.page + 1, count: saved.count });
+      requestedPage = saved.page + 1;
+      r = await list(undefined, { page: requestedPage, count: saved.count });
     }
-    requestedPage = saved ? saved.page + 1 : undefined;
   } else if (from.page?.startsWith("p:")) {
     requestedPage = Number(at);
     r = await list(undefined, { page: requestedPage, count: saved?.count ?? PIN_PAGE_SIZE });
   } else {
-    requestedPage = saved ? 1 : undefined;
     r = await list();
   }
   // A listing that is not whole proves nothing: a pin missing from it is not a pin removed.

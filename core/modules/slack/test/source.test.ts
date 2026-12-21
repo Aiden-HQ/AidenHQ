@@ -1494,6 +1494,36 @@ test("pins: a refused cursor page continues through numbered paging and complete
   ]);
 });
 
+test("pins: a cursor page that answers without a paging block invents no numbered next page", async () => {
+  const C1 = "1701000400.000100";
+  const C2 = "1701000500.000100";
+  const asks: Record<string, string>[] = [];
+  const env: Env = {
+    ...tapeEnv(),
+    api: async (method, params = {}) => {
+      if (method !== "reactions.list") throw new Error(`no ${method}`);
+      asks.push(params);
+      if (params.cursor === "p2") return { ok: true, items: [pin("C2", C2)] };
+      return { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" }, paging: { page: 1, pages: 3, count: 1 } };
+    },
+  };
+  const first = await fetchScope(env, "reactions:T1", from("reactions:T1"), {});
+  if (!("page" in first)) throw new Error("no page");
+  expect(first.page).toMatchObject({ done: false, items: [], next: { page: "c:p2" } });
+  // The last page answers through the cursor without a paging block: no numbered page is guessed or requested.
+  const second = await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(first.page.state));
+  if (!("page" in second)) throw new Error("no page");
+  expect(second.page.done).toBe(true);
+  expect(second.page.items.map((i) => i.events?.[0]?.data?.target)).toEqual([
+    { channel: "C1", ts: C1 },
+    { channel: "C2", ts: C2 },
+  ]);
+  expect(asks).toEqual([
+    { full: "true", limit: "200" },
+    { full: "true", limit: "200", cursor: "p2" },
+  ]);
+});
+
 test("pins: a refused cursor page with no numbered paging is an invalid cursor, never a guessed page", async () => {
   const C1 = "1701000400.000100";
   const asks: Record<string, string>[] = [];
