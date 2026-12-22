@@ -62,7 +62,7 @@ const WRITE_SQL = `with g as (select * from jsonb_to_recordset($1::jsonb) as x(e
   on conflict (source, source_user_id) do nothing`;
 
 const read = (ctx: HostApi, what: string, sql: string, params: unknown[] = []) => passRead(ctx, what, () => ctx.db.query(sql, params));
-const unreadableSource = (err: unknown): boolean => /relation "[^"]*\.users" does not exist|permission denied|insufficient privilege/i.test(err instanceof Error ? err.message : String(err));
+const unreadableSource = (err: unknown): boolean => /relation "(?:[^"]*\.)?users" does not exist|permission denied|insufficient privilege/i.test(err instanceof Error ? err.message : String(err));
 
 /** One bounded pass of the people proposal scan: pages a scan cursor, stages its pages, then plans and writes proposals in batches. */
 export async function proposeIdentities(ctx: HostApi, by?: number): Promise<{ proposed: number; more: boolean }> {
