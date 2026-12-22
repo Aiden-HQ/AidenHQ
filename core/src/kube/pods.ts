@@ -2,6 +2,7 @@
 // built from the launcher's structured inputs. A bind is a subPath of the person's `data` claim at the same layout as on a
 // server; a named volume is a folder under `volumes/`; nothing else of the node is reachable.
 import { posix } from "node:path";
+import { z } from "zod";
 import { BOX_ROLE, CANARY_ROLE, RUNNER_ROLE, COMPONENT_LABEL, DATA_CLAIM, DATA_ROOT, GEN_LABEL, ROLE_LABEL, NAME_LABEL, NET_LABEL, OWNER, OWNER_LABEL, PART_LABEL, RUN_ANNOTATION, dnsLabel, labelValue } from "./names.ts";
 import { podName, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { Obj } from "./client.ts";
@@ -58,6 +59,25 @@ export function rewriteImage(ref: string, registry: string): string {
  * image, an image the build broker pushed) is pulled as it is named. */
 export const boxImage = (ref: string, registry: string): string => (ref.startsWith(OFFICIAL) ? rewriteImage(ref, registry) : ref);
 const OFFICIAL = "ghcr.io/aiden-hq/";
+
+const MEM_UNITS: Record<string, number> = { Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4, Pi: 1024 ** 5, Ei: 1024 ** 6 };
+const PodMemory = z.object({
+  containers: z.array(
+    z.object({
+      resources: z.object({ limits: z.object({ memory: z.string().optional() }).optional() }).optional(),
+    }),
+  ),
+});
+
+/** A pod's first container memory limit in MiB, from its Kubernetes quantity (`8192Mi`, `8Gi`, or plain bytes); null when none is declared or read. */
+export function memoryMbOf(podSpec: Record<string, unknown> | undefined): number | null {
+  const parsed = PodMemory.safeParse(podSpec);
+  const limit = parsed.success ? parsed.data.containers[0]?.resources?.limits?.memory : undefined;
+  const m = limit === undefined ? null : /^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|Pi|Ei)?$/.exec(limit.trim());
+  if (!m?.[1]) return null;
+  const mb = (Number(m[1]) * (m[2] ? (MEM_UNITS[m[2]] ?? 1) : 1)) / 1024 / 1024;
+  return Number.isFinite(mb) && mb >= 1 ? Math.round(mb) : null;
+}
 
 const user = (u: string | null) => {
   if (!u) return {};

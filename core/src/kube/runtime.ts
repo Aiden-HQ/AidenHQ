@@ -9,7 +9,7 @@ import { Readable, Writable } from "node:stream";
 import { containerName, LABEL } from "../../launcher/protocol.ts";
 import type { KubeClient, Obj } from "./client.ts";
 import { DATA_ROOT, OWNER, OWNER_LABEL, PART_LABEL, PENDING_MS, RUN_ANNOTATION, labelValue } from "./names.ts";
-import { podFor, runnerPod, volumeSubPath } from "./pods.ts";
+import { memoryMbOf, podFor, runnerPod, volumeSubPath } from "./pods.ts";
 import { podName, RuntimeFailed, type AppStats, type Box, type Ended, type ExecStream, type LaunchInputs, type Placement, type Runtime } from "../../launcher/runtime.ts";
 import { startFile } from "../../launcher/runner.ts";
 import { kubeApps } from "./apps.ts";
@@ -68,6 +68,7 @@ function boxOf(p: Obj): Box {
     state: done ? "exited" : "running",
     exitCode: done ? exitOf(p) : null,
     oom: st?.state?.terminated?.reason === "OOMKilled",
+    memoryMb: memoryMbOf(p.spec),
     restarts: st?.restartCount ?? 0,
     startedAt: st?.state?.running?.startedAt ?? st?.state?.terminated?.startedAt ?? null,
     finishedAt: st?.state?.terminated?.finishedAt ?? null,

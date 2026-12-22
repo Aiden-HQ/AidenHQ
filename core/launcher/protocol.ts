@@ -11,6 +11,9 @@ export const RunId = z.string().regex(/^[a-z0-9_-]{1,64}$/, "a run id is 1-64 of
 export const Limits = z.object({ memoryMb: z.number().int().positive(), cpus: z.number().positive(), pids: z.number().int().positive() }).strict();
 export type Limits = z.infer<typeof Limits>;
 
+/** A box's enforced memory cap in MiB. */
+export const MemoryMb = z.number().int().positive();
+
 const sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 
 // Anthropic's OAuth access and refresh tokens: a plan session's login is in reach of its shell, so any text kept from a box
@@ -429,8 +432,9 @@ export type CheckResult = z.infer<typeof CheckResult>;
 export const JobResult = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), log: z.string() }).strict();
 export type JobResult = z.infer<typeof JobResult>;
 
-// `GET /runs/:id/result`: the runner's result (sessions) or the completion record (checks).
-export const RunResult = z.object({ result: z.unknown().nullable() });
+// `GET /runs/:id/result`: the runner's result (sessions) or the completion record (checks), and the box's enforced memory cap
+// while its container exists (named in an OOM reason). Not strict: a kernel of the previous release ignores what it does not know.
+export const RunResult = z.object({ result: z.unknown().nullable(), memoryMb: MemoryMb.optional() });
 export type RunResult = z.infer<typeof RunResult>;
 
 // What the launcher POSTs to the kernel's `/sandbox/hint` when a container dies: a hint to look now, never the record.

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
+import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, MemoryMb, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
 import type { ProviderId } from "../models/index.ts";
@@ -407,7 +407,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         let unreachable = false;
         if (row.state === "exited" || row.state === "collected") {
           const r = SessionResult.partial().safeParse(row.result);
-          const raw = z.looseObject({ exit: z.string(), why: z.string().optional(), top: z.array(z.string()).optional(), oom: z.literal(true).optional() }).safeParse(row.result);
+          const raw = z.looseObject({ exit: z.string(), why: z.string().optional(), top: z.array(z.string()).optional(), oom: z.literal(true).optional(), memoryMb: MemoryMb.optional() }).safeParse(row.result);
           const e = raw.data?.exit;
           exit = e === "done" || e === "timeout" || e === "stopped" || e === "harness_failed" ? e : "lost";
           final = r.data?.final ?? "";
