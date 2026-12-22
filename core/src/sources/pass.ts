@@ -600,11 +600,6 @@ async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey,
 // A pass's claim on its scope: `live_run` names it and `live_until` (database time) expires it unless its heartbeat renews
 // it, so a kernel that dies mid-pass leaves the scope to the sweep within the claim.
 const CLAIM_SECONDS = 120;
-// Passes in flight per kernel; a due scope past the bound waits for the next tick.
-const PASSES = 16;
-// The most of them one account may hold, so an account with a long backlog always leaves passes for the others.
-const ACCOUNT_PASSES = 12;
-const RESERVE = 32;
 const passes = new WeakMap<SourcesDeps, Set<Promise<void>>>();
 
 // A renewal waits only a release's bound on the scope row (the pass itself may hold it), and one at a time, so renewals never
@@ -697,17 +692,14 @@ export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, a
 async function dueSources(deps: SourcesDeps): Promise<void> {
   const now = deps.now();
   // Only loaded sources on connected connections are candidates, so ineligible rows never crowd the batch. A paused account's
-  // scopes wait for the pause, and an account's start only up to its bound on passes in flight. The account with
-  // the fewest passes takes the next one (`turn`), its oldest due scope first: one account's backlog never holds up another's.
+  // scopes wait for the pause, and an account's start only up to its room (its bound less its passes in flight), oldest due first.
   const loaded = deps.loaded();
-  const running = passes.get(deps) ?? new Set<Promise<void>>();
-  passes.set(deps, running);
   const { rows } = await deps.store.pool.query(
     `with running as (
        select workspace_id, source, account, count(*) as n from core.source_scopes where live_run is not null group by 1, 2, 3),
      due as (
-       select s.workspace_id, s.source, s.account, s.scope, s.next_at, least(a.max_passes, $5::int) as bound,
-         coalesce(f.n, 0) + row_number() over (partition by s.workspace_id, s.source, s.account order by s.next_at, s.scope) as turn
+       select s.workspace_id, s.source, s.account, s.scope, s.next_at, least(a.max_passes, $4::int) - coalesce(f.n, 0) as room,
+         row_number() over (partition by s.workspace_id, s.source, s.account order by s.next_at, s.scope) as n
        from core.source_scopes s
        join core.source_accounts a using (workspace_id, source, account)
        left join running f using (workspace_id, source, account)
@@ -715,15 +707,14 @@ async function dueSources(deps: SourcesDeps): Promise<void> {
        join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and (c.status = 'connected' or c.outage_since is not null)
        where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
          and (a.paused_until is null or a.paused_until <= $1))
-     select workspace_id, source, account, scope from due where turn <= bound order by turn, next_at, scope limit $4`,
-    // A reserve past the free slots, so a locked or no longer due candidate does not leave a slot idle this tick.
-    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), paused.has(deps) || running.size >= PASSES ? 0 : PASSES - running.size + RESERVE, ACCOUNT_PASSES],
+     select workspace_id, source, account, scope from due where n <= room order by next_at, scope`,
+    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), OPEN_PASSES],
   );
   const Due = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
   for (const r of rows.map((x) => Due.parse(x))) {
     const src = deps.source(r.source);
     if (!src) continue;
-    if (running.size >= PASSES || paused.has(deps)) break;
+    if (paused.has(deps)) break;
     const claimed = await deps.store.tx(async (tx) => {
       const locked = await tx.query(
         `select runs from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4

@@ -252,37 +252,25 @@ test("after a limit the account's passes in flight stay within its bound", () =>
     expect((await account(s)).limits).toBe(0);
   }), 30_000);
 
-// The kernel's passes are shared by every account: a backlog of long passes in one never keeps another's due scope waiting.
-test("an account with a backlog leaves room for the others", () =>
-  run({ scopes: Array.from({ length: 20 }, (_, i) => ({ scope: `c${i}`, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
-    const accounts = ["busy", "second", "quiet"];
-    for (const a of accounts) await s.api.connect(s.w.ws, "test", a);
+// The bound is each account's own: with every read held open, two accounts' backlogs fill their own passes and a third account's
+// scope, due last of all, still starts.
+test("one account's backlog never holds up another's due scope", () =>
+  run({ scopes: Array.from({ length: 10 }, (_, i) => ({ scope: `c${i}`, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
+    for (const a of ["busy", "second", "quiet"]) await s.api.connect(s.w.ws, "test", a);
     await until("every scope has been read", async () => {
       await s.api.due();
-      return (await s.w.q("select count(*)::int as n from core.source_scopes where live_run is null and covered_to is not null"))[0].n === 60 || undefined;
+      return (await s.w.q("select count(*)::int as n from core.source_scopes where live_run is null and covered_to is not null"))[0].n === 30 || undefined;
     });
     const fetch = v.calls.fetch;
-    const reading: string[] = [];
-    const count = (a: string) => reading.filter((x) => x === a).length;
     let release = () => {};
     const gate = new Promise<void>((r) => (release = r));
-    v.calls.fetch = async (...args) => {
-      reading.push(args[1]);
-      await gate;
-      return fetch(...args);
-    };
-    const ago = (minutes: number) => new Date(s.now().getTime() - minutes * MIN);
-    await s.w.q("update core.source_scopes set next_at = $1", [new Date(s.now().getTime() + DAY)]);
+    v.calls.fetch = async (...args) => (await gate, fetch(...args));
+    const at = (minutes: number) => new Date(s.now().getTime() + minutes * MIN);
     try {
-      // One account's backlog alone never takes every pass.
-      await s.w.q("update core.source_scopes set next_at = $1 where account = 'busy'", [ago(30)]);
+      await s.w.q("update core.source_scopes set next_at = case when account = 'busy' then $1::timestamptz when account = 'second' then $2::timestamptz when scope = 'c0' then $3::timestamptz else $4::timestamptz end", [at(-30), at(-20), at(0), at(24 * 60)]);
       await s.api.due();
-      await until("the backlog is read", async () => count("busy") > 0 || undefined);
-      // One statement, so no scheduler tick runs between the two coming due.
-      await s.w.q("update core.source_scopes set next_at = case account when 'second' then $1::timestamptz else $2::timestamptz end where account = 'second' or (account = 'quiet' and scope = 'c0')", [ago(20), ago(0)]);
-      await s.api.due();
-      // Between two backlogs, the account with the fewest passes running goes first, though its scope came due last.
-      await until("both other accounts are read", async () => (count("quiet") === 1 && count("second") > 0) || undefined);
+      const running = await s.w.q("select account, count(*)::int as n from core.source_scopes where live_run is not null group by 1 order by 1");
+      expect(running).toEqual([{ account: "busy", n: 8 }, { account: "quiet", n: 1 }, { account: "second", n: 8 }]);
     } finally {
       release();
     }
