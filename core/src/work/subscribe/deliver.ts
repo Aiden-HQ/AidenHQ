@@ -403,7 +403,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // not connected, keeps what it has not read and runs on it when it can; what the replay window no longer covers is
       // passed and recorded.
       // Before a model has worked, every routine is held as a paused one is: nothing piles up for later.
-      const noModel = await awaitsModel(w);
+      // A task's own subscription still owes its events to that task.
+      const noModel = s.routine !== null && (await awaitsModel(w));
       if ((s.held || noModel) && s.history && s.task_id === null) return;
       if ((s.held && s.paused) || noModel) return void (await advance(through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
