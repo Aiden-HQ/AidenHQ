@@ -1,5 +1,5 @@
 // Tasks: Mine (the owner's tasks by section: New, Today, Upcoming, Later), Delegated (the agents' tasks by the kernel's lane),
-// Planning (the owner's five planning buckets as columns, with drag and quick add) and All (one board: Needs attention, then the
+// Planning (the owner's five planning buckets as columns, with drag and quick add) and All (one board: Needs you, then the
 // planning buckets with the agents' working and queued work in Today and their done today in Done), each as a list or a board
 // where its view allows one; Scheduled is the fifth tab (Scheduled.tsx). One key map for all four (task-keys.ts). A click or
 // Enter opens the slide-over drawer; the drawer's "Open task" is the whole task page (Drawer.tsx). Every write goes through
@@ -14,6 +14,7 @@ import { AnswerForm } from "./AnswerForm";
 import { useQuery } from "./cache";
 import { taskQuery } from "./queries";
 import { LaterButton, LaterItems, TaskActions, TaskFacts } from "./TaskDetail";
+import { NEEDS_YOU } from "../../sdk/src/state-names";
 import { answerTask, isWork, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
 import { sendRequests } from "./kernel-chat";
 import { cap } from "./format";
@@ -59,7 +60,8 @@ export function TasksTabs({ tab, counts }: { tab: TasksTab | "scheduled"; counts
     <nav className="tt-tabs" aria-label="Tasks views">
       {item("mine", "Mine", "#/tasks?view=mine", counts?.mine)}
       {item("delegated", "Delegated", "#/tasks?view=delegated", counts?.delegated)}
-      {item("planning", "Planning", "#/tasks?view=planning")}
+      {/* Planning opens from "Plan my week"; it shows here only while you are on it. */}
+      {tab === "planning" && item("planning", "Planning", "#/tasks?view=planning")}
       {item("all", "All", "#/tasks?view=all")}
       {item("scheduled", "Scheduled", "#/tasks/scheduled")}
     </nav>
@@ -237,7 +239,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
   const counts = { mine: mineCount(board.buckets), delegated: delegatedCount(delegatedOf(board.work)) };
   const today = todayIn(board.timezone);
 
-  const attention: Block = { id: "attention", name: "Needs attention", glyph: "needs_you", groups: [{ cards: [...lanes.needs_you, ...lanes.blocked] }], limit: 12 };
+  const attention: Block = { id: "attention", name: NEEDS_YOU, glyph: "needs_you", groups: [{ cards: [...lanes.needs_you, ...lanes.blocked] }], limit: 12 };
   const doneBlock: Block = { id: "done", name: "Done", glyph: "done_today", groups: [{ cards: tab === "all" ? [...done, ...lanes.done_today] : done }], limit: 12 };
   const blocks: Block[] =
     tab === "mine"
@@ -264,7 +266,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
   const onCol = blocks.some((b) => b.id === phoneCol) ? phoneCol : blocks[0]!.id;
   const rows = blocks.filter((b) => (mode === "board" ? !phoneBoard || b.id === onCol : !collapsed.has(b.id))).flatMap(shown);
   const cardOf = (id: string | null) => (id ? rows.find((c) => c.id === id) ?? null : null);
-  const columns = tab === "mine" ? SECTIONS.map((s) => s.name) : tab === "planning" ? BUCKETS.map((b) => BUCKET_NAMES[b]) : tab === "all" ? ["Needs attention", ...BUCKETS.map((b) => BUCKET_NAMES[b]), ...(showDone ? ["Done"] : [])] : [];
+  const columns = tab === "mine" ? SECTIONS.map((s) => s.name) : tab === "planning" ? BUCKETS.map((b) => BUCKET_NAMES[b]) : tab === "all" ? [NEEDS_YOU, ...BUCKETS.map((b) => BUCKET_NAMES[b]), ...(showDone ? ["Done"] : [])] : [];
   const owned = (c: Card) => c.assignee === "me";
   const openTask = (id: string) => {
     closeAsk();
@@ -540,6 +542,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
           {(tab === "mine" || tab === "delegated") && <LayoutSwitch mode={mode} onChange={tab === "mine" ? setMineMode : setDelegatedMode} />}
           {tab === "planning" && <button type="button" className={`btn${showRecurring ? " on" : ""}`} aria-pressed={showRecurring} title="The tasks that repeat (r)" onClick={() => setShowRecurring(!showRecurring)}>Recurring</button>}
           {(tab === "planning" || tab === "all") && <button type="button" className={`btn${showDone ? " on" : ""}`} aria-pressed={showDone} title="Done (d)" onClick={() => setShowDone(!showDone)}>Done</button>}
+          {tab !== "planning" && <a className="btn" href="#/tasks?view=planning" onClick={() => keepTab("planning")}>Plan my week</a>}
           {!mobile && search}
           <button type="button" className="btn primary" onClick={() => setCreating(++dialogs.current)} title="New task (c)" aria-label="New task">
             <Icon name="plus" size={14} /> {!mobile && <span className="tt-newlabel">New task</span>}

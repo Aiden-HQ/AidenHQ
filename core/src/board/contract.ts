@@ -198,7 +198,7 @@ export const SpendNow = z.object({
   task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: TaskRef, spent: z.number() })) }),
 });
 export type SpendNow = z.infer<typeof SpendNow>;
-export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), /** The connections it needs that are not connected: while any is, each due slot passes quietly. */ waiting: z.array(z.string()), task: Id.nullable(), /** The model its runs use in place of the agent's (null: the agent's), and the one its module declares; they differ once the owner picked one. */ model: z.string().nullable(), modelDefault: z.string().nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
+export const ScheduledRow = z.object({ /** Upkeep its module declares (`maintenance`); a routine the owner made is never one. */ maintenance: z.boolean(), id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), /** The connections it needs that are not connected: while any is, each due slot passes quietly. */ waiting: z.array(z.string()), task: Id.nullable(), /** The model its runs use in place of the agent's (null: the agent's), and the one its module declares; they differ once the owner picked one. */ model: z.string().nullable(), modelDefault: z.string().nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
 export type ScheduledRow = z.infer<typeof ScheduledRow>;
 export const Board = z.object({
   buckets: z.record(Bucket, z.array(Card)),
@@ -287,11 +287,30 @@ export const Lineage = z.object({
 });
 export type Lineage = z.infer<typeof Lineage>;
 
+/** A chat's request that the owner connect something (`connect_request`), as its Connect card shows it. */
+export const ConnectView = z.object({
+  /** When it was asked. */
+  since: At,
+  /** Asked to read mail: the card words it so, and the read that follows is followed up here. */
+  mail: z.boolean(),
+  /** What can be connected, while nothing is yet. `groups`: the optional scope groups that give the access asked for. */
+  options: z.array(z.object({ connection: z.string(), module: z.string(), label: z.string(), account: z.string().optional(), groups: z.array(z.string()), before: z.string().optional(), setup: z.enum(["needed", "done", "none"]), state: z.enum(["open", "no_access"]) })),
+  connected: z.object({ connection: z.string(), label: z.string(), at: At }).optional(),
+  /** The last sign-in a person came back from failed. */
+  failed: z.object({ connection: z.string(), why: Fenced }).optional(),
+  /** The work handed on once connected: still going, or it could not be done. */
+  read: z.enum(["reading", "failed"]).optional(),
+  /** Said once under the answer (`after`: that comment): the daily brief's next run, or null while it is paused. */
+  brief: z.object({ after: z.string(), nextAt: At.nullable() }).optional(),
+});
+export type ConnectView = z.infer<typeof ConnectView>;
+
 /** Why a chat's latest run stopped and the one action that fixes it; `connection` names the one to open. */
 export const RunFailure = z.object({ says: z.string(), fix: z.enum(["retry", "signin", "credit", "limit", "connection"]), connection: z.string().nullable() });
 export type RunFailure = z.infer<typeof RunFailure>;
 
 export const IssueView = Card.extend({
+  connect: ConnectView.optional(),
   description: z.string(),
   bucket: Bucket.nullable(),
   lane: Lane.nullable(),
@@ -408,8 +427,9 @@ export const AgentState = z.enum(["working", "queued", "waiting", "idle", "faili
 export type AgentState = z.infer<typeof AgentState>;
 export const Today = z.object({ timezone: z.string(), events: z.array(z.object({ id: Id, start: At, title: z.string(), all_day: z.boolean(), url: z.string().optional(), prep: z.string().optional() })) });
 export type Today = z.infer<typeof Today>;
-/** When the calendar was last read (null before the first read) and why the newest attempt failed (null when it did not). */
-export const TodayRead = z.object({ at: At.nullable(), error: z.string().nullable() });
+/** When the calendar was last read (null before the first read) and why the newest attempt failed (null when it did not).
+ * `lost`: the calendar's connection, when its sign-in stopped working. */
+export const TodayRead = z.object({ at: At.nullable(), error: z.string().nullable(), lost: z.string().optional() });
 export type TodayRead = z.infer<typeof TodayRead>;
 export const GetStarted = z.object({
   phase: z.enum(["open", "done"]),
@@ -618,7 +638,7 @@ const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), 
 
 // --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
 /** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */
-export const TeammateRow = z.object({ ref: z.string(), key: z.string(), name: z.string(), job: z.string(), sample: z.string(), module: z.string(), onTeam: z.boolean(), connections: z.array(z.string()), face: TeammateFace, staff: z.array(z.string()) });
+export const TeammateRow = z.object({ ref: z.string(), key: z.string(), name: z.string(), job: z.string(), does: z.string(), sample: z.string(), module: z.string(), onTeam: z.boolean(), connections: z.array(z.string()), face: TeammateFace, staff: z.array(z.string()) });
 export type TeammateRow = z.infer<typeof TeammateRow>;
 /** `first`: the teammate Get started recommends. */
 export const Teammates = z.object({ rows: z.array(TeammateRow), first: z.string().nullable() });
@@ -976,8 +996,9 @@ const NotifyTestResult = z.object({ sent: z.boolean(), off: z.literal(true).opti
 const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknown()).default({}), request: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
 // `proposal`: the tool's settings change, shown on the bar outside the frame and saved only by the owner's click.
 const PageToolAnswer = z.object({ result: z.unknown(), proposal: z.array(z.unknown()).optional() });
-// The Agents sidebar's module pages: one row per page an enabled module declares.
-export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string() });
+// The Agents sidebar's module pages: one row per page an enabled module declares. `ready`: set up, so it shows in the sidebar
+// (every connection its module and the modules it requires declare as needed is connected).
+export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string(), ready: z.boolean() });
 const PagesList = z.object({ pages: z.array(PageRow) });
 const SecretField = z.object({ name: z.string(), label: z.string(), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
 export const SecretMaps = z.object({
@@ -1053,6 +1074,8 @@ export const ModuleRow = z.object({
   on: z.boolean(),
   running: z.boolean(),
   why: z.string().nullable(),
+  /** It adds a page of its own (a feature of the sidebar once set up). */
+  feature: z.boolean(),
   source: ModuleSource.nullable(),
   rev: z.number(),
   /** The modules it needs on, and the enabled ones that need it (turning it off stops them). */
@@ -1313,7 +1336,7 @@ const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "chec
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait", "redirect"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait", "redirect"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), client_file: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });

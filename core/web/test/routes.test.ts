@@ -1,5 +1,5 @@
 // Every address this port moved lands on its new door once (App.tsx MOVED), the addresses agents link never move, closing
-// an overlay goes back to the page under it, and the Agents door's sidebar lists the module pages after its own.
+// an overlay goes back to the page under it, and the Agents door's sidebar lists the set-up features after its own.
 import { describe, expect, it } from "bun:test";
 import { act } from "react";
 import { MOVED, movedTo, parseRoute, type Route } from "../src/pages";
@@ -8,7 +8,13 @@ import { answer, home, key, mountApp, settle } from "./app-fixture";
 
 // [old address, where it lands, the page it opens]
 const CASES: [string, string, Route["kind"]][] = [
-  ["fleet/library?entry=pr-digest", "agents/library?entry=pr-digest", "library"],
+  ["fleet/library?entry=pr-digest", "agents/add?entry=pr-digest", "add"],
+  ["agents/library", "agents/add", "add"],
+  ["agents/library?entry=pr-digest", "agents/add?entry=pr-digest", "add"],
+  ["agents/hire", "agents/add", "add"],
+  ["agents/hire?setup=a:b", "agents/add?setup=a:b", "add"],
+  ["agents/modules", "agents/add?view=installed", "add"],
+  ["agents/all", "agents", "teammates"],
   ["settings/connections", "connections", "connections"],
   ["settings/connections/add?name=Linear", "connections/add?name=Linear", "connections"],
   ["setup/google?return=scheduled", "connections/setup/google?return=scheduled", "setup"],
@@ -56,23 +62,24 @@ const PARSED: [string, Route][] = [
   ["agents/t/open-loops", { kind: "teammate", key: "open-loops" }],
   ["agents/t/open-loops/c/WOR-12", { kind: "teammate", key: "open-loops", chat: "WOR-12" }],
   ["agents/t/open-loops?text=hi%20there", { kind: "teammate", key: "open-loops", text: "hi there" }],
-  ["agents/all", { kind: "agents" }],
   ["agents/all/fleet-steward", { kind: "agent", key: "fleet-steward", tab: "overview" }],
   ["agents/all/fleet-steward/handbook", { kind: "agent", key: "fleet-steward", tab: "handbook" }],
   ["agents/all/fleet-steward/nope", { kind: "home" }],
-  ["agents/hire", { kind: "hire" }],
-  ["agents/hire?setup=a:b", { kind: "hire", setup: "a:b" }],
-  ["agents/hire?setup=a@m:b", { kind: "hire", setup: "a@m:b" }],
-  ["agents/hire?setup=a:b&install=pr-digest", { kind: "hire", setup: "a:b", install: "pr-digest" }],
-  ["agents/hire?setup=BAD", { kind: "hire" }],
-  ["agents/hire?install=pr-digest", { kind: "library", entry: "pr-digest" }],
-  ["agents/modules", { kind: "modules" }],
+  ["agents/add", { kind: "add" }],
+  ["agents/add?view=installed", { kind: "add", view: "installed" }],
+  ["agents/add?view=installed&show=features", { kind: "add", view: "installed", show: "features" }],
+  ["agents/add?setup=a:b", { kind: "add", setup: "a:b" }],
+  ["agents/add?setup=a@m:b", { kind: "add", setup: "a@m:b" }],
+  ["agents/add?setup=BAD", { kind: "add" }],
+  ["agents/add?entry=pr-digest", { kind: "add", entry: "pr-digest" }],
+  ["agents/add?entry=BAD!", { kind: "add" }],
+  ["agents/add?install=pr-digest", { kind: "add", entry: "pr-digest" }],
+  // A link already sent carries its parameters to the new address.
+  ["agents/hire?install=pr-digest", { kind: "add", entry: "pr-digest" }],
+  ["agents/hire?setup=a:b&install=pr-digest", { kind: "add", setup: "a:b", entry: "pr-digest" }],
   ["agents/modules/maintainer", { kind: "module", name: "maintainer", tab: "overview" }],
   ["agents/modules/maintainer/settings", { kind: "module", name: "maintainer", tab: "settings" }],
   ["agents/modules/maintainer@official/changes", { kind: "module", name: "maintainer@official", tab: "changes" }],
-  ["agents/library", { kind: "library" }],
-  ["agents/library?entry=pr-digest", { kind: "library", entry: "pr-digest" }],
-  ["agents/library?entry=BAD!", { kind: "library" }],
   ["agents/costs", { kind: "costs" }],
   ["agents/costs?range=7d", { kind: "costs" }],
   ["agents/flow/timeline", { kind: "flow" }],
@@ -85,7 +92,7 @@ const PARSED: [string, Route][] = [
   ["connections/add?name=Linear", { kind: "connections", add: true }],
   ["connections/setup/google", { kind: "setup", module: "google" }],
   ["connections/setup/google?return=scheduled", { kind: "setup", module: "google", back: "#/tasks/scheduled" }],
-  ["connections/setup/google?return=library:pr-digest", { kind: "setup", module: "google", back: "#/agents/library?entry=pr-digest" }],
+  ["connections/setup/google?return=library:pr-digest", { kind: "setup", module: "google", back: "#/agents/add?entry=pr-digest" }],
   ["connections/setup/google?return=junk", { kind: "setup", module: "google" }],
   ["settings", { kind: "settings", cat: null }],
   ["settings/accounts", { kind: "settings", cat: "accounts" }],
@@ -152,24 +159,14 @@ describe("pages that read their own address", () => {
   });
 });
 
-describe("hire?install", () => {
-  it("opens that module's install in the Library", () => {
-    location.hash = "#/agents/hire?install=pr-digest";
-    expect(parseRoute()).toEqual({ kind: "library", entry: "pr-digest" });
-    expect(location.hash).toBe("#/agents/library?entry=pr-digest");
-    location.hash = "#/agents/hire?setup=a:b";
-    expect(parseRoute().kind).toBe("hire");
-  });
-});
-
 describe("sidebar", () => {
-  const page = (id: string, title: string, order: number) => ({ id, title, icon: id === "code-review" ? "reviews" : "not-an-icon", order, module: id });
-  it("a door's sidebar lists module pages after its own", () => {
-    const groups = sidebarOf("teammates", [page("ship", "Ship", 20), page("code-review", "Code review", 10)])!;
-    expect(groups.map((g) => g.label)).toEqual([undefined, "Add to your team", "How it's going", "Features"]);
-    expect(groups.flatMap((g) => g.links.map((l) => l.name))).toEqual(["Teammates", "All agents", "Hire", "Modules", "Library", "Costs", "Flow", "Decisions", "Code review", "Ship"]);
-    // An icon the kit doesn't draw falls back; the open module page is marked.
-    expect(sidebarOf("page", [page("ship", "Ship", 20)], "ship")!.at(-1)!.links[0]).toMatchObject({ href: "#/agents/m/ship", icon: "modules", on: true });
+  const page = (id: string, title: string, order: number, ready = true) => ({ id, title, icon: id === "code-review" ? "reviews" : "not-an-icon", order, module: id, ready });
+  it("lists Team, Add, How it's going, the features that are set up and then More features", () => {
+    const groups = sidebarOf("teammates", [page("ship", "Ship", 20), page("code-review", "Code review", 10), page("slack", "Slack", 1, false)])!;
+    expect(groups.flatMap((g) => g.links.map((l) => l.name))).toEqual(["Team", "Add", "Costs", "Flow", "Decisions", "Code review", "Ship", "More features"]);
+    expect(groups.at(-1)!.links[0]!.href).toBe("#/agents/add?view=installed&show=features");
+    // An icon the kit doesn't draw falls back; the open feature page is marked.
+    expect(sidebarOf("page", [page("ship", "Ship", 20)], "ship")!.at(-2)!.links[0]).toMatchObject({ href: "#/agents/m/ship", icon: "modules", on: true });
   });
 });
 

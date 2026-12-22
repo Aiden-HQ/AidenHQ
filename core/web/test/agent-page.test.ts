@@ -66,7 +66,7 @@ describe("agent page", () => {
   it("saves a field at once on its revision, and Undo restores it", async () => {
     const sent = stubKernel(agentRoutes());
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
-    await typeInto(el.querySelector("input[aria-label='Parallel jobs']") as HTMLInputElement, "5");
+    await typeInto(el.querySelector("input[aria-label='Jobs at once']") as HTMLInputElement, "5");
     await act(async () => button(el, "Save", 1).click());
     await settle();
     expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "max_parallel" }, value: 5, base: 4 }] });
@@ -84,15 +84,15 @@ describe("agent page", () => {
       { offer: "notes", title: "Notes", what: "Share notes.", ceiling: "team", on: false, to: "team", caps: [] },
     ],
   };
-  it("shows the Services card and saves only what was narrowed, on the setting's revision", async () => {
+  it("shows who can ask the agent on Settings and saves only what was narrowed, on the setting's revision", async () => {
     const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ services }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
-    expect(el.textContent).toContain("Services");
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
+    expect(el.textContent).toContain("Who can ask Iris");
     expect(el.textContent).toContain("Open slots in the owner's calendar.");
     // A service whose module allows Team at most offers no Anyone.
     const notes = el.querySelector("[aria-label='Notes: who may use it']") as HTMLElement;
     expect([...notes.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Off", "Team"]);
-    expect(button(el, "Save services").disabled).toBe(true);
+    expect(el.textContent).not.toContain("Save services");
     await act(async () => button(el.querySelector("[aria-label='Scheduling: who may use it']") as HTMLElement, "Team").click());
     await act(async () => button(el.querySelector("[aria-label='Notes: who may use it']") as HTMLElement, "Team").click());
     await act(async () => button(el, "Save services").click());
@@ -100,10 +100,10 @@ describe("agent page", () => {
     expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "setting", key: "agent_offers" }, value: { other: { x: { on: false } }, iris: { scheduling: { to: "team", uses: { "cal.gone": "off" } } } }, base: 3 }] });
   });
 
-  it("shows no Services card for an agent that offers nothing", async () => {
+  it("shows no Who can ask section for an agent that offers nothing", async () => {
     stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ services: null }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
-    expect(el.textContent).not.toContain("Save services");
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
+    expect(el.textContent).not.toContain("Who can ask");
   });
 
   it("Activity lists each run with how it ended, how long it took, what it cost, its error and its writes, and links to the run", async () => {
@@ -250,8 +250,8 @@ describe("agent page", () => {
     const described = [{ ...field("title", "Billing triager", 8), overridden: true, default: "Module role" }, { ...field("description", "Module routing text.", 9), default: "Module routing text." }];
     const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ settings: [...agentPage().settings, ...described] }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
-    expect(el.textContent).toContain("How it is described");
-    expect(el.textContent).toContain("The module says: Module role");
+    expect(el.textContent).toContain("How it's described");
+    expect(el.textContent).toContain("The add-on says: Module role");
     expect((el.querySelector("input[aria-label='Title']") as HTMLInputElement).value).toBe("Billing triager");
     // Nothing to save until a field changes; a blank or over-long text is not sent.
     expect(button(el, "Save", 2).disabled).toBe(true);
@@ -269,90 +269,38 @@ describe("agent page", () => {
     expect(posts(sent, "/api/settings")[1]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "title" }, value: null, base: 8 }] });
   });
 
-  it("saves one grant revision with the tools ticked, and says what a refused tool is above", async () => {
+  const change = (el: HTMLElement) => act(async () => (el.querySelector("[aria-label^='Change what Iris']") as HTMLButtonElement).click());
+  const ticked = (el: HTMLElement) => [...el.querySelectorAll<HTMLInputElement>(".access-group input:checked")].map((i) => i.closest("label")!.textContent!.trim());
+
+  it("says what the agent can use in plain words and saves one grant revision with the tools ticked", async () => {
     const grants = [{ id: "github", rev: 7, defaults: ["get_pr"], tools: [{ name: "get_pr", class: "read", granted: true }, { name: "merge_pr", class: "write", granted: false }] }];
     const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
-    await act(async () => (el.querySelector(".agp-grant summary, .agp-grant button") as HTMLElement).click());
-    expect([...el.querySelectorAll(".agp-grant-bulk button")].map((b) => b.textContent)).toEqual(["Read all", "Write all", "Read and Write all", "Deselect all"]);
-    await act(async () => (el.querySelector("input[type=checkbox]:not(:checked)") as HTMLInputElement).click());
-    await act(async () => button(el, "Save", 2).click());
+    expect(el.textContent).toContain("What Iris can use");
+    expect(el.textContent).toContain("Reads only.");
+    expect(el.querySelector(".access-group")).toBeNull();
+    await change(el);
+    expect(el.textContent).toContain("add-on default");
+    expect(button(el, "Discard").disabled).toBe(true);
+    await act(async () => button(el, "Select all in Send or change").click());
+    await act(async () => (el.querySelector(".access-drawer .btn.primary, .access-drawer button.primary") as HTMLButtonElement).click());
     await settle();
     expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: ["get_pr", "merge_pr"], base: 7 }] });
   });
 
-  it("marks the tools its module granted and Reset to default saves a null on the grant's revision", async () => {
-    const grants = [{ id: "github", rev: 7, defaults: ["get_pr", "merge_pr"], tools: [{ name: "get_pr", class: "read", granted: true }, { name: "merge_pr", class: "write", granted: false }] }];
+  it("discards back to what is held, and Reset to default saves a null on the grant's revision", async () => {
+    const grants = [{ id: "github", rev: 7, defaults: ["get_pr", "delete_branch"], tools: [{ name: "get_pr", class: "read", granted: true }, { name: "delete_branch", class: "destructive", granted: false }] }];
     const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
-    await act(async () => (el.querySelector(".agp-grant summary, .agp-grant button") as HTMLElement).click());
-    expect(el.querySelectorAll(".agp-tools .ui-tag, .agp-tools [class*=tag]").length).toBeGreaterThan(0);
-    expect(el.textContent).toContain("module default");
+    await change(el);
+    await act(async () => button(el, "Select all in Delete").click());
+    expect(ticked(el)).toEqual(["Get PR", "Delete branch"]);
+    await act(async () => button(el, "Discard").click());
+    expect(ticked(el)).toEqual(["Get PR"]);
+    expect(posts(sent, "/api/settings")).toHaveLength(0);
     await act(async () => button(el, "Reset to default").click());
     await settle();
     expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: null, base: 7 }] });
-  });
-
-  it("selects a connection's tools in bulk, saves only on Save, and discards back to what is held", async () => {
-    const tools = [
-      { name: "get_pr", class: "read" },
-      { name: "post_review", class: "write" },
-      { name: "delete_branch", class: "destructive" },
-    ];
-    let held = ["get_pr", "post_review"];
-    const grants = () => [{ id: "github", rev: 7, defaults: null, tools: tools.map((t) => ({ ...t, granted: held.includes(t.name) })) }];
-    const sent = stubKernel(agentRoutes((p, m, b) => {
-      if (p === "/api/agents/iris") return agentPage({ grants: grants() });
-      if (p === "/api/settings" && m === "POST") {
-        held = b.changes[0].value;
-        return { revision: "rev-1", rev: {} };
-      }
-      return undefined;
-    }));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
-    await act(async () => (el.querySelector(".agp-grant summary, .agp-grant button") as HTMLElement).click());
-    const ticked = () => [...el.querySelectorAll<HTMLInputElement>(".agp-tools input[type=checkbox]")].filter((i) => i.checked).map((i) => i.closest("label")!.textContent!.trim());
-    const bulk = (label: string) => act(async () => button(el, label).click());
-    const save = async () => {
-      await act(async () => el.querySelector<HTMLButtonElement>(".agp-grant-actions .btn.primary")!.click());
-      await settle();
-    };
-
-    expect([...el.querySelectorAll(".agp-grant-bulk button")].map((b) => b.textContent)).toEqual([
-      "Read all",
-      "Write all (includes destructive)",
-      "Read and Write all (includes destructive)",
-      "Deselect all",
-    ]);
-    expect(ticked()).toEqual(["get_pr", "post_review"]);
-    await bulk("Read all");
-    expect(ticked()).toEqual(["get_pr"]);
-    expect(posts(sent, "/api/settings")).toHaveLength(0);
-    await save();
-    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: ["get_pr"], base: 7 }] });
-
-    await bulk("Write all (includes destructive)");
-    expect(ticked()).toEqual(["post_review", "delete_branch"]);
-    expect(posts(sent, "/api/settings")).toHaveLength(1);
-    await save();
-    expect(posts(sent, "/api/settings")[1]!.body).toMatchObject({ changes: [{ value: ["delete_branch", "post_review"] }] });
-
-    await bulk("Read and Write all (includes destructive)");
-    expect(ticked()).toEqual(["get_pr", "post_review", "delete_branch"]);
-    expect(posts(sent, "/api/settings")).toHaveLength(2);
-    await save();
-    expect(posts(sent, "/api/settings")[2]!.body).toMatchObject({ changes: [{ value: ["delete_branch", "get_pr", "post_review"] }] });
-
-    await bulk("Deselect all");
-    expect(ticked()).toEqual([]);
-    expect(posts(sent, "/api/settings")).toHaveLength(3);
-    await act(async () => button(el, "Discard").click());
-    expect(ticked()).toEqual(["get_pr", "post_review", "delete_branch"]);
-    expect(posts(sent, "/api/settings")).toHaveLength(3);
-    await bulk("Deselect all");
-    expect(ticked()).toEqual([]);
-    await save();
-    expect(posts(sent, "/api/settings")[3]!.body).toMatchObject({ changes: [{ value: [] }] });
   });
 
 });

@@ -30,7 +30,7 @@ describe("Decisions", () => {
     const tabs = [...el.querySelectorAll<HTMLButtonElement>("[role=tab]")];
     expect(tabs.find((t) => t.getAttribute("aria-selected") === "true")?.textContent).toContain("All");
     expect(tabs.find((t) => t.textContent?.startsWith("Being reviewed"))?.textContent).toContain("0");
-    expect(el.textContent).toContain("Waiting for you");
+    expect(el.textContent).toContain("Needs you");
   });
 });
 

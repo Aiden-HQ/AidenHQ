@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NEEDS_REPLY } from "../../../sdk/src/state-names.ts";
 import { type UserId, type WorkspaceId, CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
@@ -63,15 +64,21 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
   return { position: h.position, from, clamped, total: clamped ? null : total, items };
 }
 
-async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts, order: string[] | undefined, staff: ReadonlyMap<string, string[]> | undefined): Promise<GetStarted> {
-  // Its step is done once the recommended teammate has run.
+/** The connections Intake reads mail from, as their modules declare them. */
+const mailSources = (reg: Registry | undefined) => [...(reg?.modules.values() ?? [])].flatMap((m) => Object.entries(m.manifest.contributes ?? {}).filter(([k]) => k.startsWith("intake.sources")).flatMap(([, rows]) => rows.flatMap((r) => (r.label === "Email" && typeof r.connection === "string" ? [r.connection] : []))));
+
+async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts, order: string[] | undefined, staff: ReadonlyMap<string, string[]> | undefined, mail: string[]): Promise<GetStarted> {
+  // Its step is the first job, which reads mail: done once a mail source is connected (where any module has one) and either
+  // that chat was answered or the recommended teammate has run.
   const t = await recommended(tx, ws, f.connected, order, staff);
+  const mailOn = mail.length === 0 || mail.some((c) => f.connected.includes(c));
   const mine = (await tx.query("select skipped, tips_hidden, tips_dismissed from core.get_started where workspace_id = $1 and user_id = $2", [ws, user])).rows[0];
   const skipped = new Set(z.array(z.string()).catch([]).parse(mine?.skipped));
   const state = (done: boolean, id: string) => (done ? ("done" as const) : skipped.has(id) ? ("skipped" as const) : ("todo" as const));
+  const asked = t !== undefined && (await tx.query("select 1 from core.tasks k join core.attempts a on a.workspace_id = k.workspace_id and a.task_id = k.id where k.workspace_id = $1 and k.chat_agent is not null and k.title = $2 and k.created_by->>'kind' in ('user', 'connector') and a.state = 'done' limit 1", [ws, NEEDS_REPLY])).rows.length > 0;
   const steps = [
     { id: "model" as const, state: f.model.ready ? ("done" as const) : ("todo" as const) },
-    { id: "teammate" as const, state: state(t?.ran === true, "teammate") },
+    { id: "teammate" as const, state: state(mailOn && (t?.ran === true || asked), "teammate") },
     { id: "reach" as const, state: state(f.reach.set, "reach") },
   ];
   const finished = (await tx.query("select onboarded_at is not null as done from core.workspaces where id = $1", [ws])).rows[0]?.done === true;
@@ -104,7 +111,7 @@ export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
     since: await since(tx, i.ws, i.user),
     ...(i.today ? { today: i.today } : {}),
     ...(i.todayRead ? { todayRead: i.todayRead } : {}),
-    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status, i.order, i.staff) } : {}),
+    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status, i.order, i.staff, mailSources(i.reg)) } : {}),
     team,
   };
 }

@@ -65,25 +65,32 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
 // step without one stores its secret, checked as any pasted secret is.
 const SETUP_MS = 30_000;
 type Step = NonNullable<Manifest["setup_flows"]>[number]["steps"][number];
-/** The scopes a module's sign-ins always ask for, one per line as code, for a step's `{scopes}` (a vendor's console wants them pasted). */
-function scopesOf(manifest: Manifest | undefined): string {
+/** The scopes a module's sign-ins always ask for, for a step's `{scopes}` (a vendor's console wants them pasted). On a line of its
+ *  own it is one code block, copied whole; inside a sentence each is inline code. */
+function scopesOf(manifest: Manifest | undefined): (text: string) => string {
   const asked = Object.values(manifest?.connections ?? {}).flatMap((c) => {
     const auth = authOf(c);
     return auth.kind === "oauth" ? auth.scopes.always : [];
   });
-  return [...new Set(asked)].map((x) => `\`${x}\``).join("\n   ");
+  const scopes = [...new Set(asked)];
+  return (text) =>
+    text
+      .replace(/^([ \t]*)\{scopes\}[ \t]*$/gm, (_, indent: string) => ["```", ...scopes, "```"].map((line) => indent + line).join("\n"))
+      .split("{scopes}")
+      .join(scopes.map((x) => `\`${x}\``).join("\n   "));
 }
 /** A module's setup flows with each step's `{scopes}` filled: what the Board's setup page and the chief of staff's chat read. */
 export function setupFlows(m: ModuleHost, module: string, setting?: (module: string, key: string) => unknown): ReturnType<SetupPort["flows"]> {
   const loaded = m.registry.modules.get(module);
   if (!loaded?.manifest.setup_flows) return undefined;
   // `{settings.<key>}`: the module's own setting as saved (empty when unset), such as the app id a step's link opens.
-  const fill = (text: string) => text.split("{scopes}").join(scopesOf(loaded.manifest)).replace(/\{settings\.([a-z0-9_]+)\}/g, (_, key: string) => (loaded.manifest.settings?.[key] ? String(setting?.(module, key) ?? "") : ""));
+  const scopes = scopesOf(loaded.manifest);
+  const fill = (text: string) => scopes(text).replace(/\{settings\.([a-z0-9_]+)\}/g, (_, key: string) => (loaded.manifest.settings?.[key] ? String(setting?.(module, key) ?? "") : ""));
   const shown = (s: Step) => {
     const base = { id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: fill(s.text) } : {}) };
     switch (s.kind) {
       case "paste":
-        return { ...base, ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.secret && m.secrets.saved(module, s.secret) ? { saved: true } : {}) };
+        return { ...base, ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.client_file ? { client_file: s.client_file } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.secret && m.secrets.saved(module, s.secret) ? { saved: true } : {}) };
       case "choose":
         return { ...base, ...(s.values ? { values: s.values } : {}) };
       case "action":

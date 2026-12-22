@@ -120,7 +120,8 @@ export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: Inc
   if (!got) return;
   const wanted = new Map<string, Omit<IncidentRaise, "episode"> & { key: string }>();
   for (const [name, c] of got) {
-    if (!c.files.length) continue;
+    // A module removed from main while its running pin is gone has no changed files to list, yet it still needs its incident.
+    if (!c.files.length && !c.removed) continue;
     const listed = c.files.slice(0, 10).join(", ") + (c.files.length > 10 ? `, and ${c.files.length - 10} more` : "");
     const from = (c.from ?? "none").slice(0, 12);
     wanted.set(`drift:${name}`, {
@@ -128,7 +129,7 @@ export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: Inc
       cause: `drift:${name}`,
       title: c.removed ? `The local module ${name} is gone from the instance's main but still runs` : `The local module ${name} does not run what the instance's main holds for it`,
       body: c.removed
-        ? `The instance's main no longer has modules/${name}/, but the module still runs its pinned commit (${from}). If it was removed on purpose, it is removed from the Modules page; otherwise restore the folder on main with a reviewed change (\`aidenhq apply\` from a computer).`
+        ? `The instance's main no longer has modules/${name}/, but the module still runs its pinned commit (${from}). If it was removed on purpose, turn it off on the board's Add page, under Installed; otherwise restore the folder on main with a reviewed change (\`aidenhq apply\` from a computer).`
         : [
             `The instance's main changes what the local module ${name} installs beyond the commit it runs (${from}), so these do not run: ${clip(listed, 1_000)}.`,
             `Pin it with \`code.pin_module\` { "name": "${name}" }: the AI reviewer reads the whole change from the running pin first. If the change on main is wrong, fix or revert it with a reviewed change instead (\`aidenhq apply\` from a computer), which pins the module too.`,

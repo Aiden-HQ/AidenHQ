@@ -4,7 +4,7 @@ import { client, GoogleApiError, GOOGLE, gmailRoot, Profile, unlessGone, type Ap
 import { drivePage, mailPage, touchedSince, wasSeeded } from "./cursor-compat.ts";
 import { parseItip } from "./itip.ts";
 import { b64url, GmailMessage, header } from "./mail.ts";
-import { addressedTo, addressOrder, agentSend, automated, calendarPart, category, ccOnly, fromOwner, mailboxesIn, mayUse, ownWords, personOf, reachEvent, type Address, type GmailRef } from "./mail-map.ts";
+import { addressedTo, addressOrder, agentSend, automated, calendarPart, category, ccOnly, fromOwner, mailboxesIn, mayUse, ownWords, personOf, gmailLink, reachEvent, type Address, type GmailRef } from "./mail-map.ts";
 
 // Google's two sources: Gmail, an event-only stream on the
 // History API, and Drive, the Changes feed written to `src_docs`. Both read through the invoke's host `http.fetch` with
@@ -88,7 +88,6 @@ async function guard<T>(run: () => Promise<T>): Promise<T> {
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const isoSecond = (ms: number) => iso(ms).replace(/\.\d{3}Z$/, "Z");
-const gmailLink = (thread: string, account: string) => `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${encodeURIComponent(thread)}`;
 const gmailScope: ScopeDecl = { scope: "mail", retire: "keep", requiredBy: ["intake", "aria"] };
 
 const gmailDecl: SourceDecl = { name: "gmail", tables: [], cursor: "token", overlapMs: 120_000, historyDays: 7, everyMs: 20_000 };

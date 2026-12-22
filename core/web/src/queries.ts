@@ -57,7 +57,7 @@ export const QUERIES = {
   pages: q("pages", () => modulesApi.pages().catch((e: unknown) => {
     if (e instanceof HttpStatusError && e.status === 404) return { pages: [] };
     throw e;
-  }), { persist: true, on: ["settings", "fleet"] }),
+  }), { persist: true, on: ["settings", "fleet", "connections"] }),
 };
 
 /** One teammate's ways to reach it (its own Slack app, an address). Memory only. */
@@ -68,7 +68,7 @@ export const speechQuery = q("speech", speechApi.state, { on: ["settings", "conn
 /** One agent's chat task and its earlier chats. Chats stay in memory: their text never goes to the device. */
 export const chatsQuery = (agent: string) => q(`chat.${agent}`, () => chatApi.chats(agent), { on: ["chat"] });
 /** One chat's thread (a task): its own chat and task events, and its approvals. */
-export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => tasksApi.task(task), { gcTime: 5 * 60_000, on: ["chat", "tasks", "approvals"], scoped: (t) => [task, t.id] });
+export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => tasksApi.task(task), { gcTime: 5 * 60_000, on: ["chat", "tasks", "approvals", "connections"], scoped: (t) => [task, t.id] });
 
 /** One task (the task page): its own events, and its sub-tasks' and lineage's, whose changes name them. `find` looks a reference up under the board's prefix. */
 export const taskQuery = (ref: string, find?: string) =>

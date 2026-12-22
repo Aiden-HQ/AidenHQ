@@ -3,7 +3,7 @@
 # the core offers only to the agent of the module providing `fleet_ops`.
 protocol: 2
 version: 1.0.0
-core: ^3.12.0
+core: ^3.21.0
 name: fleet-steward
 title: Fleet Steward
 description: "Keeps your agents running: answers their questions from your past decisions, unblocks stuck work, looks after each incident until it is fixed, and keeps notes and memory tidy."
@@ -74,6 +74,7 @@ agents:
 # Routine titles stay as they were (the eval cases name them).
 routines:
   fleet-check:
+    maintenance: true
     title: "Fleet Ops: check"
     agent: fleet-steward
     catch_up: latest
@@ -87,6 +88,7 @@ routines:
     schedules:
       - { schedule: "10 * * * *", timezone: "${settings.timezone}", label: "every hour" }
   owner-triage:
+    maintenance: true
     title: "Owner tasks: re-triage"
     agent: fleet-steward
     catch_up: latest
@@ -101,6 +103,7 @@ routines:
     schedules:
       - { schedule: "40 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
   fleet-ops-digest:
+    maintenance: true
     title: "Fleet Ops: daily digest"
     agent: fleet-steward
     catch_up: latest
@@ -111,6 +114,7 @@ routines:
     schedules:
       - { schedule: "45 20 * * *", timezone: "${settings.timezone}", label: "evening" }
   fleet-ops-weekly:
+    maintenance: true
     title: "Fleet Ops: weekly review"
     agent: fleet-steward
     catch_up: latest
@@ -121,6 +125,7 @@ routines:
     schedules:
       - { schedule: "0 9 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
   coach-review:
+    maintenance: true
     title: "Agent Coach: review"
     agent: fleet-steward
     catch_up: latest
@@ -131,6 +136,7 @@ routines:
     schedules:
       - { schedule: "20 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
   coach-digest:
+    maintenance: true
     title: "Agent Coach: weekly digest"
     agent: fleet-steward
     catch_up: latest
@@ -141,6 +147,7 @@ routines:
     schedules:
       - { schedule: "30 9 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
   coach-prune:
+    maintenance: true
     title: "Agent Coach: weekly prune"
     agent: fleet-steward
     catch_up: latest
@@ -151,6 +158,7 @@ routines:
     schedules:
       - { schedule: "0 10 * * 0", timezone: "${settings.timezone}", label: "Sunday morning" }
   librarian-daily:
+    maintenance: true
     title: Librarian daily pass
     agent: fleet-steward
     catch_up: latest
@@ -161,6 +169,7 @@ routines:
     schedules:
       - { schedule: "30 6 * * *", timezone: "${settings.timezone}", label: "daily" }
   librarian-weekly:
+    maintenance: true
     title: Librarian weekly lint
     agent: fleet-steward
     catch_up: latest

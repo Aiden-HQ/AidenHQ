@@ -44,6 +44,13 @@ const USERS = {
   cols: { team_id: "text", user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean", tz: "text", tz_offset: "integer", title: "text", deleted: "boolean" },
 };
 
+// Who the owner is in each workspace (the sign-in's own user), so a view can tell the owner's messages from everyone else's.
+const OWNER = { name: "owner", key: ["team_id"], tracked: [], scope: "team_id", requiredBy: ["intake"], cols: { team_id: "text", user_id: "text" } };
+const ownerRow = (at: string, me: { team: string; user: string }): Item => ({ at, table: "owner", row: { team_id: me.team, user_id: me.user } });
+// The DMs a bot of ours is in: the owner's chat with it, and other people's, which the owner is not part of.
+const BOT_DM = { name: "bot_dm", key: ["team_id", "channel_id"], tracked: [], scope: "channel_id", requiredBy: ["intake"], cols: { team_id: "text", channel_id: "text" } };
+const botDmRow = (at: string, team: string, channel: string): Item => ({ at, table: "bot_dm", row: { team_id: team, channel_id: channel } });
+
 // One view per shape, readable by every warehouse reader.
 const VIEWS = [
   {
@@ -64,6 +71,28 @@ const VIEWS = [
     regexp_replace(max(permalink), '/archives/.*$', '') || '/archives/' || channel_id || '/p' || replace(thread_ts, '.', '') AS permalink
   FROM src_slack.messages WHERE thread_ts IS NOT NULL GROUP BY team_id, channel_id, thread_ts`,
     comment: "One row per Slack thread (team_id, channel_id, thread_ts): first and last ts, reply count, participants (src_slack.users ids in its team_id), the last message text; seq is the newest message's, so a thread comes back in source_new when it gets activity.",
+  },
+  {
+    // The shared chat shape `apps.waiting_replies` reads (docs/design/sources.md).
+    name: "chat_messages",
+    select: `SELECT m.channel_id AS conversation, m.ts AS id, NULLIF(m.thread_ts, m.ts) AS thread,
+    CASE COALESCE(m.channel_type, c.channel_type)
+      WHEN 'im' THEN COALESCE(NULLIF(p.display_name, ''), p.handle, 'Direct message')
+      WHEN 'mpim' THEN replace(regexp_replace(COALESCE(c.name, 'Group message'), '^mpdm-|-[0-9]+$', '', 'g'), '--', ', ')
+      ELSE '#' || COALESCE(c.name, m.channel_id) END AS name,
+    CASE WHEN COALESCE(m.channel_type, c.channel_type) IN ('im', 'mpim') THEN 'direct' ELSE 'group' END AS kind,
+    m.source_ts AS sent_at, COALESCE(m.user_id = o.user_id, false) AS from_owner, COALESCE(NULLIF(u.display_name, ''), u.handle, m.user_id) AS sender, m.text,
+    m.permalink || CASE WHEN m.thread_ts <> m.ts THEN '?thread_ts=' || m.thread_ts || '&cid=' || m.channel_id ELSE '' END AS url,
+    COALESCE(m.text ~ ('<@' || o.user_id || '[>|]'), false) AS to_owner, false AS owner_reacted,
+    (m.bot_id IS NOT NULL OR m.user_id IS NULL OR m.user_id = 'USLACKBOT' OR COALESCE(u.is_bot, false)
+      OR EXISTS (SELECT 1 FROM src_slack.bot_dm d WHERE d.workspace_id = m.workspace_id AND d.team_id = m.team_id AND d.channel_id = m.channel_id)) AS ignore
+  FROM src_slack.message m
+  JOIN src_slack.owner o ON o.workspace_id = m.workspace_id AND o.team_id = m.team_id
+  LEFT JOIN src_slack.channel c ON c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id
+  LEFT JOIN src_slack.users u ON u.workspace_id = m.workspace_id AND u.team_id = m.team_id AND u.user_id = m.user_id
+  LEFT JOIN src_slack.users p ON p.workspace_id = m.workspace_id AND p.team_id = m.team_id AND p.user_id = c.name
+  WHERE NOT m.deleted AND COALESCE(m.subtype, '') IN ('', 'thread_broadcast', 'file_share', 'me_message', 'bot_message')`,
+    comment: "Slack messages in the shared chat shape: conversation, thread, who sent it, whether it is the owner's or names them.",
   },
   {
     name: "changes",
@@ -97,7 +126,7 @@ const READS = {
   orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id)",
 };
 
-export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: DAY, namespace: "event" };
+export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS, OWNER, BOT_DM], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: DAY, namespace: "event" };
 
 export class SlackError extends Error {
   readonly code: string;
@@ -721,6 +750,9 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
       items.push({ at: iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true, ...(gone ? { events: [gone] } : {}), requiredBy: ["intake"] });
     }
   }
+  // Kept by the live walks too, not only the daily directory, so an existing install learns it within the hour.
+  if (walk === "live" && !week) items.push(ownerRow(iso(now), me));
+  if (!week && dm?.target && !eventOnly) items.push(botDmRow(iso(now), team.team, channel));
   // A readable pass ends the accessibility gap, so a later one records a new range.
   const del = [...KEYS.map((k) => key(k)), "inaccessible"];
   // When this live poll began (`polled` is the scope's, never a walk's, so it is never deleted); the weekly read of the older threads.
@@ -830,6 +862,7 @@ async function directoryPage(env: Env, me: Me, from: From): Promise<{ items: Ite
   const at = iso(env.now());
   const page = from.page ?? "u:";
   const cursor = page.slice(2);
+  if (page === "u:") items.push(ownerRow(at, me));
   if (page.startsWith("u:")) {
     const r = await env.api("users.list", { limit: "200", ...(cursor ? { cursor } : {}) });
     for (const u of objs(r.members)) {
@@ -1085,7 +1118,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     // Without the workspace address the permalink is Slack's bare form, which resolves for the signed-in owner. A live
     // edit or deletion is news at its own time, not at the edited or deleted message's original timestamp.
     const when = w.tombstone ? at : (str(w.row.edited_at) ?? tsDate(String(w.row.ts)) ?? at);
-    return { account, scope: channel, items: [{ at: when, table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}), requiredBy: w.tombstone ? ["intake"] : requiredBy }] };
+    return { account, scope: channel, items: [{ at: when, table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}), requiredBy: w.tombstone ? ["intake"] : requiredBy }, ...(dm?.target && !w.tombstone ? [botDmRow(at, team, channel)] : [])] };
   }
 
   const trigger = str(p.trigger_id);

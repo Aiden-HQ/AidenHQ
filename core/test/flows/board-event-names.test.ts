@@ -15,6 +15,7 @@ const NAMED: Record<string, string[]> = {
   "board.today": ["home"],
   "connection.account": ["connections", "home"],
   "connection.hosts": ["tasks"],
+  "connection.signin_failed": ["connections", "home"],
   "connection.status": ["connections", "home"],
   "decision.made": ["approvals", "home"],
   "deploy.settled": ["updates"],

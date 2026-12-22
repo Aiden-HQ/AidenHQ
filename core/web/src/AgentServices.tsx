@@ -50,7 +50,7 @@ export function AgentServices({ agentKey, name, card, live }: { agentKey: string
     void live.save([{ subject: { kind: "setting", key: "agent_offers" }, value, base: card.rev }]);
   };
   return (
-    <Section title="Services" hint={`What ${name} does for people outside your team. Team is people in your workspace; Anyone includes people outside it.`}>
+    <Section title={`Who can ask ${name}`} hint={`What ${name} does for people outside your team. Team is people in your workspace; Anyone includes people outside it.`}>
       <div className="agp-svc">
         <ul className="agp-svc-list">
           {card.rows.map((r) => {
@@ -79,10 +79,12 @@ export function AgentServices({ agentKey, name, card, live }: { agentKey: string
             );
           })}
         </ul>
-        <div className="agp-field">
-          <Button variant="primary" disabled={live.busy || !dirty} onClick={save}>Save services</Button>
-          <span className="agp-note">Saving ends any conversation a changed service is already having.</span>
-        </div>
+        {dirty && (
+          <div className="agp-field">
+            <Button variant="primary" disabled={live.busy} onClick={save}>Save services</Button>
+            <span className="agp-note">Saving ends any conversation a changed service is already having.</span>
+          </div>
+        )}
       </div>
     </Section>
   );

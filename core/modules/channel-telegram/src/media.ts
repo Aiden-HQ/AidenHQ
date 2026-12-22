@@ -16,7 +16,7 @@ export const FILE_TOO_BIG = "That file is over 10 MB, the most a task can hold, 
 const IMAGE_TOO_BIG = "That image is over 5 MB, the most Aiden can view, so it didn't reach Aiden. Send a smaller one.";
 export const IMAGE_FORMAT = "I can't view that image format (Aiden reads JPEG, PNG, GIF and WebP). Send it as a JPEG or PNG.";
 export const FILE_FAILED = "I couldn't download that file from Telegram, so it didn't reach Aiden. Please send it again.";
-export const VOICE_OFF = "Voice notes are off. To turn them on, install Voice notes from the board's Modules page (or ask Aiden). Until then, please type it.";
+export const VOICE_OFF = "Voice notes are off. To turn them on, install Voice notes from the board's Add page (or ask Aiden). Until then, please type it.";
 export const NOT_HEARD = "I couldn't make out that voice note. Please type it.";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
