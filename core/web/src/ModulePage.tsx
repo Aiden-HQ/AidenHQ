@@ -1,9 +1,10 @@
-// A module's page (#/agents/modules/<name>/<tab>): what it is and whether it runs, its pages, its contents (connections, routines,
+// An add-on's page (#/agents/modules/<name>/<tab>): what it is and whether it runs, its pages, its contents (connections, routines,
 // README), its settings and what changed.
 import { useState, type ReactNode } from "react";
 import { HttpStatusError } from "./kernel";
 import { displayName } from "./connection-groups";
 import { actionOf } from "./Connections";
+import { ADDON_STATE, CONNECTION_STATE } from "../../sdk/src/state-names";
 import { modulesApi, type ConsentShown, type ModuleContents } from "./kernel-modules";
 import { cronText } from "./settings-format";
 import { ModuleSettings } from "./module-settings";
@@ -45,13 +46,13 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
   if (!q.data)
     return (
       <main className="mods">
-        {q.error ? <EmptyState action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}><strong>Couldn't load this module.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />}
+        {q.error ? <EmptyState action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}><strong>Couldn't load this add-on.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />}
       </main>
     );
   if (!m)
     return (
       <main className="mods">
-        <EmptyState action={<a className="btn" href="#/agents/modules">Back to Modules</a>}><strong>No module called {name}.</strong> It may have been removed, or the link has a typo.</EmptyState>
+        <EmptyState action={<a className="btn" href="#/agents/add?view=installed">Back to Installed</a>}><strong>No add-on called {name}.</strong> It may have been removed, or the link has a typo.</EmptyState>
       </main>
     );
   const s = moduleState(m);
@@ -92,12 +93,12 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
   return (
     <main className={`mods ${hueClass(m.name)}`}>
       <PageHeader
-        crumb={<><a href="#/agents/modules">Modules</a> / {m.title}</>}
+        crumb={<><a href="#/agents/add?view=installed">Installed</a> / {m.title}</>}
         face={<Monogram name={m.title} size={44} />}
         title={m.title}
         status={<><ModuleStatus s={s} /><span className="mod-meta"><span>{publisher(m)}</span></span></>}
         sub={m.description}
-        actions={<>{m.on && need && actionOf(need, true)}<span className="mod-switch">{m.on ? "On" : "Off"}{sw.switchFor(m)}</span></>}
+        actions={<>{m.on && need && actionOf(need, true)}<span className="mod-switch">{m.on ? ADDON_STATE.on : ADDON_STATE.off}{sw.switchFor(m)}</span></>}
       />
       {sw.dialog}
       {m.why && <Banner tone="danger" action={m.why.includes("access_changed") && current ? <Button size="sm" variant="primary" onClick={() => void read(current)}>Review access</Button> : undefined}>{m.why}</Banner>}
@@ -144,13 +145,13 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
                   ))}
                 </div>
               ) : (
-                <p className="mod-none">{m.on ? "This module has no page of its own." : "Its pages show in the sidebar once it is on."}</p>
+                <p className="mod-none">{m.on ? "This add-on has no page of its own." : "Its pages show in the sidebar once it is set up."}</p>
               )}
             </Section>
           </div>
           <div className="mod-side">
             <Card title="If you turn it off">
-              <p>Its agents, routines and connections stop. Their tasks and the module's data are kept; turning it back on resumes.</p>
+              <p>Its agents, routines and connections stop. Their tasks and the add-on's data are kept; turning it back on resumes.</p>
               {m.neededBy.length > 0 && <p><b>Also stops:</b> {m.neededBy.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}, which {m.neededBy.length > 1 ? "need" : "needs"} it.</p>}
             </Card>
             {m.requires.length > 0 && (
@@ -207,7 +208,7 @@ function ModuleChanges({ name, title }: { name: string; title: string }) {
   );
 }
 
-const CONN: Record<ModuleContents["connections"][number]["status"], [StatusTone, string]> = { connected: ["ok", "Connected"], needs_connect: ["needs", "Needs connecting"], problem: ["failed", "Problem"], disabled: ["idle", "Off"] };
+const CONN: Record<ModuleContents["connections"][number]["status"], [StatusTone, string]> = { connected: ["ok", CONNECTION_STATE.connected], needs_connect: ["needs", CONNECTION_STATE.notConnected], problem: ["failed", CONNECTION_STATE.needsFix], disabled: ["idle", ADDON_STATE.off] };
 
 /** What the module brings: its connections (each opens the Connections door), its routines (Pause and Resume save at once) and its README. */
 function Contents({ name, live, share }: { name: string; live: ReturnType<typeof useLiveSave>; share?: ReactNode }) {
@@ -215,7 +216,7 @@ function Contents({ name, live, share }: { name: string; live: ReturnType<typeof
   const c = q.data ?? null;
   const error = q.error;
   const load = q.reload;
-  if (error) return <EmptyState><strong>Couldn't load what this module brings.</strong> {error}</EmptyState>;
+  if (error) return <EmptyState><strong>Couldn't load what this add-on brings.</strong> {error}</EmptyState>;
   if (!c) return <SkeletonLines lines={5} />;
   const pause = async (r: ModuleContents["routines"][number]) => {
     if (await live.save([{ subject: { kind: "schedule", schedule: r.id, field: "paused" }, value: !r.paused, base: r.revs.paused }])) await load();
@@ -229,7 +230,7 @@ function Contents({ name, live, share }: { name: string; live: ReturnType<typeof
               {c.agents.map((a) => (
                 <a key={a.key} className="mod-row" href={`#/agents/all/${a.key}`}>
                   <span className="mod-row-title">{a.name}</span>
-                  <span className="mod-row-meta"><StatusDot tone={a.on ? "working" : "idle"}>{a.on ? "On" : "Paused or not hired"}</StatusDot></span>
+                  <span className="mod-row-meta"><StatusDot tone={a.on ? "working" : "idle"}>{a.on ? "On" : "Paused or not added"}</StatusDot></span>
                 </a>
               ))}
             </div>

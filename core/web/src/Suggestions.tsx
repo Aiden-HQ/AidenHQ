@@ -19,7 +19,7 @@ export function Suggestions() {
       <SavedReceipt live={live} />
       {fits.length > 0 && (
         <>
-          <p className="setup-hint">Official modules that use what you just connected. Each does one routine job and sends you a short message; turn one off any time.</p>
+          <p className="setup-hint">Official add-ons that use what you just connected. Each does one routine job and sends you a short message; turn one off any time.</p>
           <TileGrid>
             {fits.map((s) => (
               <Tile

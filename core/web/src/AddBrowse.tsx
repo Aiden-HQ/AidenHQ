@@ -1,0 +1,342 @@
+// Add › Browse: describe who you need, then one grid of everything that can be added (teammates, add-ons that are off, what the
+// owner's sources list), searched and filtered. Add turns an add-on on in one press, with a receipt (Connect, name, Undo); a
+// listing from a source opens the install dialog. A card's name opens its details.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { actionOf } from "./Connections";
+import { FirstLook } from "./FirstLook";
+import { InstallDialog, isEntry } from "./InstallDialog";
+import { agentsApi, type RosterAgent, type TeammateRow } from "./kernel-agents";
+import { chatApi, sendRequests } from "./kernel-chat";
+import type { ConnectionTile } from "./kernel-connections";
+import type { Listing, ModuleRow } from "./kernel-modules";
+import { marketName, Marketplaces } from "./Marketplaces";
+import { publisher, useModuleSwitch } from "./ModuleParts";
+import { SavedReceipt } from "./live-save";
+import { BuildCard } from "./modules/apps-platform/BuildCard";
+import { BUILDER_KEYS } from "./modules/apps-platform/data";
+import { needsYou, openBuilds } from "./modules/apps-platform/apps-model";
+import { APP_QUERIES } from "./modules/apps-platform/hooks";
+import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
+import { QUERIES, teammatesQuery } from "./queries";
+import { useQuery } from "./cache";
+import { titleOf } from "./shared/library-title";
+import { SkeletonLines } from "./Skeleton";
+import { RenameDialog } from "./Team";
+import { Banner, Button, Dialog, Disclosure, EmptyState, Face, Input, LinkButton, Monogram, Section, Segmented, Select, faceProps, hueClass } from "./ui";
+import "./hire.css";
+import { cssVars, errText } from "./util.js";
+
+type Kind = "all" | "teammates" | "addons" | "recipes";
+/** The teammate a ref or a module name stands for: the one it names, else its module's first not yet added. */
+const teammateFor = (rows: TeammateRow[], ref: string) => rows.find((r) => r.ref === ref) ?? rows.find((r) => r.module === ref && !r.onTeam) ?? rows.find((r) => r.module === ref);
+/** Which source a module or listing comes from: AidenHQ, the owner's own modules, or a marketplace. */
+const sourceOf = (m: ModuleRow | undefined) => (m?.tier === "local" ? "yours" : m?.tier === "third-party" && m.source && "marketplace" in m.source ? m.source.marketplace : "aidenhq");
+
+type Card = { key: string; kind: Kind; source: string; text: string; rank: number; node: (i: number) => React.ReactNode };
+
+export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?: string | undefined }) {
+  const q = useQuery(QUERIES.modules);
+  const sources = useQuery(QUERIES.marketplaces);
+  const roster = useQuery(QUERIES.roster);
+  const session = useQuery(QUERIES.session).data;
+  const conns = useQuery(QUERIES.connections);
+  const hires = useQuery(APP_QUERIES.teammateBuilds);
+  const matesQ = useQuery(teammatesQuery);
+  const mates = matesQ.data?.rows ?? (matesQ.error ? [] : null);
+  const reload = () => Promise.all([q.reload(), sources.reload(), matesQ.reload()]);
+  // Every add, install and source change is a settings revision: its receipt's Undo takes it back.
+  const sw = useModuleSwitch(reload);
+  const [search, setSearch] = useState("");
+  const [kind, setKind] = useState<Kind>("all");
+  const [source, setSource] = useState("all");
+  const [open, setOpen] = useState<string | null>(entry ?? null);
+  useEffect(() => setOpen(entry ?? null), [entry]);
+  const [pane, setPane] = useState<{ mate: string } | { module: string } | null>(null);
+  const [managing, setManaging] = useState(false);
+  const [gone, setGone] = useState<string | null>(null);
+  // The add just made: its receipt says what comes next (Connect, name the teammate).
+  const [joined, setJoined] = useState<{ module: string; title: string; had: string[] } | null>(null);
+  const [naming, setNaming] = useState<string | null>(null);
+  const tiles = conns.data ? [...conns.data.tiles, ...conns.data.added] : [];
+  const modules = q.data?.modules;
+  const listings = q.data?.library ?? [];
+  // A connection by the name its product goes by.
+  const product = (n: string) => tiles.find((t) => t.name === n)?.title ?? titleOf(n);
+  const connected = new Set(tiles.filter((t) => t.view.state === "connected").map((t) => t.name));
+  const waiting = (l: Listing) => (conns.data ? l.consent.needs.filter((n) => !connected.has(n)).map(product) : []);
+  const target = open ? listings.find((l) => isEntry(l, open)) : undefined;
+  // An `entry` that is already here (an installed add-on or a teammate) opens its details instead.
+  const here = open && !target && mates && modules ? (teammateFor(mates, open) ? { mate: teammateFor(mates, open)!.ref } : modules.some((m) => m.name === open) ? { module: open } : null) : null;
+  const missing = entry && q.data && mates && !listings.some((l) => isEntry(l, entry)) && !here && !teammateFor(mates, entry) && !modules?.some((m) => m.name === entry) && gone !== entry ? entry : null;
+  const clearEntry = () => (setOpen(null), location.hash.includes("entry=") && location.replace("#/agents/add"));
+  const add = async (m: ModuleRow) => {
+    const had = (mates ?? []).filter((r) => r.module === m.name && r.onTeam).map((r) => r.ref);
+    if (await sw.live.save([{ subject: { kind: "module", module: m.name }, value: { on: true, ...(m.source ? { source: m.source } : {}) }, base: m.rev }])) setJoined({ module: m.name, title: m.title, had });
+  };
+  const needle = search.trim().toLowerCase();
+  const cards = useMemo(() => {
+    const out: Card[] = [];
+    for (const r of mates ?? []) {
+      const mod = modules?.find((m) => m.name === r.module);
+      out.push({ key: r.ref, kind: "teammates", source: sourceOf(mod), rank: r.onTeam ? 2 : 0, text: `${r.name} ${r.job} ${r.sample} ${r.module} ${r.connections.map(product).join(" ")}`, node: (i) => <TeammateCard key={r.ref} row={r} i={i} marked={r.ref === setup} mod={mod} product={product} roster={roster.data?.roster ?? []} onAdd={(m) => void add(m)} onOpen={() => setPane({ mate: r.ref })} /> });
+    }
+    const teammateModules = new Set((mates ?? []).map((r) => r.module));
+    for (const m of modules ?? []) {
+      if (m.on || teammateModules.has(m.name)) continue;
+      out.push({ key: `m:${m.name}`, kind: "addons", source: sourceOf(m), rank: 1, text: `${m.name} ${m.title} ${m.description}`, node: (i) => <AddonCard key={m.name} i={i} name={m.title} desc={m.description} foot={`Add-on${m.tier === "official" ? "" : ` · ${publisher(m)}`}`} onOpen={() => (location.hash = `#/agents/modules/${m.name}`)} action={<Button size="sm" onClick={() => void add(m)}>Add</Button>} /> });
+    }
+    for (const l of listings) {
+      const need = l.consent.needs.length ? `needs ${l.consent.needs.map(product).join(", ")}` : "";
+      out.push({ key: `l:${l.marketplace}/${l.name}`, kind: l.consent.recipe ? "recipes" : "addons", source: l.marketplace, rank: 1, text: `${l.name} ${l.title} ${l.description}`, node: (i) => <AddonCard key={`${l.marketplace}/${l.name}`} i={i} name={l.title || titleOf(l.name)} desc={l.description} foot={[l.consent.recipe ? "Recipe" : "Add-on", marketName(l.marketplace), need].filter(Boolean).join(" · ")} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>} /> });
+    }
+    return out.sort((a, b) => a.rank - b.rank);
+  }, [mates, q.data, conns.data, roster.data, setup]);
+  const markets = [...new Set([...listings.map((l) => l.marketplace), ...(sources.data?.marketplaces ?? []).map((m) => m.name)])].filter((m) => m !== "aidenhq").sort();
+  const shown = cards.filter((c) => (kind === "all" || c.kind === kind) && (source === "all" || c.source === source) && (!needle || c.text.toLowerCase().includes(needle)));
+  if (!q.data || !mates)
+    return q.error ? <EmptyState action={<Button variant="primary" onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load what you can add.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />;
+  const building = openBuilds((roster.data?.roster ?? []).map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
+  const added = sw.live.receipt && joined ? joined : null;
+  const mate = added ? mates.find((r) => r.module === added.module && r.onTeam && !added.had.includes(r.ref)) : undefined;
+  const person = mate && roster.data?.roster.find((a) => a.key === mate.key);
+  const first = (mate?.connections ?? []).map((n) => tiles.find((t) => t.name === n)).find(Boolean);
+  const sourceCount = sources.data?.marketplaces.length ?? 0;
+  return (
+    <>
+      {q.data.problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
+      {missing && <Banner tone="warn" action={<Button size="sm" variant="quiet" onClick={() => setGone(missing)}>Dismiss</Button>}>No add-on is called {missing}.</Banner>}
+      {added && (
+        <div className="receipt" role="status">
+          {mate && <Face seed={mate.key} {...faceProps(mate.face)} size={32} label={mate.name} />}
+          <span>
+            <b>{mate ? `${mate.name} joined your team.` : `${added.title} is on.`}</b>{" "}
+            {mate?.connections.length ? `Connect ${mate.connections.map(product).join(" and ")} so ${mate.name} can start.` : !mate ? <a href="#/connections">Connect what it needs.</a> : null}
+          </span>
+          <span className="describe-row">
+            {first ? actionOf(first, true) : mate?.connections.length ? <LinkButton size="sm" variant="primary" href="#/connections">Connect</LinkButton> : mate && <LinkButton size="sm" variant="primary" href={`#/agents/t/${mate.key}`}>Open {mate.name}</LinkButton>}
+            {person && <Button size="sm" onClick={() => setNaming(person.key)}>Give {person.name} a name</Button>}
+            <Button size="sm" variant="quiet" disabled={sw.live.busy} onClick={() => void sw.live.undo()}>Undo</Button>
+          </span>
+        </div>
+      )}
+      {!added && <SavedReceipt live={sw.live} />}
+      {added && sw.live.error && <p className="offline" role="alert">{sw.live.error}</p>}
+      {building.length > 0 && (
+        <Section title="Hires under way" count={building.length}>
+          <div className="apps-cards">{building.map((b) => <BuildCard key={b.name} b={b} href={`#/agents/m/apps/hire/${b.name}`} />)}</div>
+        </Section>
+      )}
+      <DescribeBar />
+      <div className="tools-row one">
+        <Input type="search" placeholder="Search by job, name or app" aria-label="Search what you can add" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <Segmented label="Kind" value={kind} onChange={setKind} options={[["all", "Everything"], ["teammates", "Teammates"], ["addons", "Add-ons"], ["recipes", "Recipes"]]} />
+        <span className="src">
+          <Select aria-label="Source" value={source} onChange={setSource} options={[["all", "All sources"], ["aidenhq", "AidenHQ"], ...((modules ?? []).some((m) => m.tier === "local") ? [["yours", "Your add-ons"] as const] : []), ...markets.map((m) => [m, marketName(m)] as const)]} />
+        </span>
+      </div>
+      {shown.length ? (
+        <div className="team-grid">{shown.map((c, i) => c.node(i))}</div>
+      ) : (
+        <EmptyState action={needle || kind !== "all" || source !== "all" ? <Button onClick={() => (setSearch(""), setKind("all"), setSource("all"))}>Clear filters</Button> : undefined}>
+          {needle ? <strong>Nothing matches "{search.trim()}".</strong> : <><strong>Nothing more to add.</strong> New listings show here when a source adds one.</>}
+        </EmptyState>
+      )}
+      <p className="muted add-foot-line">
+        From AidenHQ{sourceCount ? ` and ${sourceCount} source${sourceCount === 1 ? "" : "s"} you added` : ""}.{" "}
+        <button type="button" className="link-btn" aria-expanded={managing} onClick={() => setManaging(!managing)}>Manage sources</button>
+      </p>
+      {managing && <Marketplaces rows={sources.data?.marketplaces} error={sources.error} live={sw.live} />}
+      <InstallDialog target={target} waiting={target ? waiting(target) : []} reload={q.reload} onInstalled={sw.live.adopt} onClose={clearEntry} />
+      {sw.dialog}
+      <TeammatePane pane={pane ?? here} mates={mates} mods={modules ?? []} tiles={tiles} owner={session?.role !== "member"} onClose={() => (setPane(null), here && clearEntry())} onAdd={(m) => void add(m)} />
+      {naming && roster.data?.roster.some((a) => a.key === naming) && (
+        <RenameDialog hire agent={roster.data.roster.find((a) => a.key === naming)!} roster={roster.data.roster} live={sw.live} open onClose={() => setNaming(null)} />
+      )}
+    </>
+  );
+}
+
+/** A card of an add-on or a recipe: its name opens its details, one press adds it. */
+function AddonCard({ i, name, desc, foot, action, onOpen }: { i: number; name: string; desc: string; foot: string; action: React.ReactNode; onOpen: () => void }) {
+  return (
+    <article className={`ui-tile mate-tile add-tile enter ${hueClass(name)}`} style={cssVars({ "--i": Math.min(i, 12) })}>
+      <div className="ui-tile-head">
+        <Monogram name={name} />
+        <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{name}</button></h3>
+      </div>
+      <p className="ui-tile-desc">{desc}</p>
+      <div className="add-foot"><span>{foot}</span>{action}</div>
+    </article>
+  );
+}
+
+/**
+ * One teammate. Not on the team: Add turns its add-on on. On the team: Connect while it still needs a connection, else Open,
+ * and Start while its routines (or its helpers') are paused.
+ */
+function TeammateCard({ row, i, marked, mod, product, roster, onAdd, onOpen }: { row: TeammateRow; i: number; marked: boolean; mod?: ModuleRow | undefined; product: (n: string) => string; roster: RosterAgent[]; onAdd: (m: ModuleRow) => void; onOpen: () => void }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState(false);
+  const start = async () => {
+    setBusy(true);
+    try {
+      const r = await agentsApi.start(row.ref);
+      setStarted(true);
+      setNote(r.resumed ? `${row.name} is set up: ${r.resumed === 1 ? "one routine" : `${r.resumed} routines`} resumed.` : `${row.name} is set up.`);
+    } catch (e) {
+      setNote(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const needs = row.onTeam && row.connections.length > 0;
+  const paused = row.onTeam && roster.some((a) => (a.key === row.key || row.staff.includes(a.key)) && a.schedules.some((s) => s.paused));
+  const foot = !row.onTeam ? `Teammate${row.connections.length ? ` · needs ${row.connections.map(product).join(", ")}` : ""}` : needs ? `On your team · needs ${row.connections.map(product).join(", ")}` : paused ? "On your team · routines paused" : "On your team";
+  return (
+    <article className={`ui-tile mate-tile add-tile enter ${hueClass(row.key)}${marked ? " ui-tile-needs" : ""}`} style={cssVars({ "--i": Math.min(i, 12) })} data-ref={row.ref}>
+      <div className="ui-tile-head">
+        <Face seed={row.key} {...faceProps(row.face)} size={40} label={row.name} />
+        <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{row.name} · {row.job}</button></h3>
+      </div>
+      {row.sample && <p className="ui-tile-desc">{row.sample}</p>}
+      {note && <p className="add-note" role="status">{note}</p>}
+      {started && <FirstLook row={row} />}
+      <div className="add-foot">
+        <span>{foot}</span>
+        <span className="describe-row">
+          {!row.onTeam ? (
+            mod ? <Button size="sm" onClick={() => onAdd(mod)}>Add</Button> : <LinkButton size="sm" href={`#/agents/add?entry=${encodeURIComponent(row.module)}`}>Add</LinkButton>
+          ) : needs ? (
+            <LinkButton size="sm" href="#/connections">Connect</LinkButton>
+          ) : (
+            <>
+              <LinkButton size="sm" variant="quiet" href={`#/agents/t/${row.key}`}>Open</LinkButton>
+              {paused && <Button size="sm" disabled={busy} title="Resumes its paused routines" onClick={() => void start()}>{busy ? "Starting…" : "Start"}</Button>}
+            </>
+          )}
+        </span>
+      </div>
+    </article>
+  );
+}
+
+/**
+ * The page's one primary action: describe the job in a sentence and the Agent Architect looks for an existing teammate first, then
+ * designs one. "New teammate: <text>" goes to its chat; the owner lands in the hire's Studio, which holds the request open by its
+ * identifier until the Architect's record exists. Without the agent builder on the roster the bar says where to turn it on.
+ */
+function DescribeBar() {
+  // The roster follows module and agent changes, so turning the agent builder on from this page enables the bar.
+  const roster = useQuery(QUERIES.roster);
+  const builder = roster.data ? roster.data.roster.some((a) => a.key === BUILDER_KEYS.teammate && a.state !== "paused") : roster.error ? false : null;
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const requests = useRef(sendRequests());
+  const claude = useBuildInClaude("teammate");
+  const job = text.trim();
+  const file = async () => {
+    if (!job || busy) return;
+    setBusy(true);
+    setError("");
+    const words = `New teammate: ${job}`;
+    try {
+      const { identifier } = await chatApi.start(BUILDER_KEYS.teammate, words, requests.current.idFor(words));
+      // The owner may have moved on while it was filed: only the page that asked is taken to the Studio.
+      if (location.hash.startsWith("#/agents/add")) location.hash = `#/agents/m/apps/hire/${identifier.toLowerCase()}`;
+    } catch (e) {
+      setError(`Couldn't ask the Agent Architect: ${errText(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="describe ui-card" onSubmit={(e) => (e.preventDefault(), void file())}>
+      <label htmlFor="hire-describe">Describe who you need</label>
+      <div className="describe-row">
+        <Input id="hire-describe" placeholder="One sentence, like: chase unpaid invoices" value={text} disabled={builder === false} onChange={(e) => setText(e.target.value)} />
+        <Button type="submit" variant="primary" disabled={!job || busy || !builder}>{busy ? "Asking…" : "Design this teammate"}</Button>
+        <Button type="button" variant="quiet" title="Copies a prompt for your own Claude Code or Codex session; the teammate lands here when it is done" onClick={() => void claude.start(job)}>Build it in Claude Code instead</Button>
+      </div>
+      {claude.panel}
+      {builder === false ? (
+        <p>Describing a new teammate needs the agent builder. <a href="#/agents/add?view=installed">Turn it on in Installed</a>.</p>
+      ) : error ? (
+        <p className="hire-bar-error" role="alert">{error}</p>
+      ) : (
+        <p>The Agent Architect checks your team first, so two don't do the same job.</p>
+      )}
+    </form>
+  );
+}
+
+/**
+ * The detail pane of a teammate (or a module that brings one): what it does, a sample of its work, what it needs turned on and
+ * connected, then the one action. A connection with a sign-in connects here; any other opens its page on Connections.
+ * Only the owner hires; the pane says so rather than offering a button that would be refused.
+ */
+export function TeammatePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pane: { mate: string } | { module: string } | null; mates: TeammateRow[]; mods: ModuleRow[]; tiles: ConnectionTile[]; owner: boolean; onClose: () => void; onAdd: (m: ModuleRow) => void }) {
+  const row = pane && "mate" in pane ? mates.find((r) => r.ref === pane.mate) : undefined;
+  const mod = pane ? mods.find((m) => m.name === ("mate" in pane ? row?.module : pane.module)) : undefined;
+  const title = row ? `${row.name} · ${row.job}` : mod?.title ?? "";
+  const needs = row?.connections ?? [];
+  return (
+    <Dialog
+      open={!!pane && !!(row || mod)}
+      onClose={onClose}
+      title={title}
+      actions={
+        <>
+          <Button variant="quiet" onClick={onClose}>Close</Button>
+          {row?.onTeam ? <LinkButton variant="primary" href={`#/agents/t/${row.key}`}>Open {row.name}</LinkButton> : mod && owner ? <Button variant="primary" onClick={() => (onAdd(mod), onClose())}>{row ? `Add ${row.name}` : `Set up ${mod.title}`}</Button> : null}
+        </>
+      }
+    >
+      {row && (
+        <div className="hire-pane-who">
+          <Face seed={row.key} {...faceProps(row.face)} size={56} label={row.name} />
+          <p>{row.sample || mod?.description}</p>
+        </div>
+      )}
+      {!row && mod && <p>{mod.description}</p>}
+      {mod && mod.requires.length > 0 && <p className="hire-pane-note">Needs {mod.requires.join(", ")} turned on too.</p>}
+      {row && row.staff.length > 0 && <p className="hire-pane-note">Behind the scenes: {row.staff.join(", ")}.</p>}
+      {needs.length > 0 && (
+        <section className="hire-pane-needs" aria-label="What it needs">
+          <h4>Connect what it needs</h4>
+          <ul>
+            {needs.map((n) => {
+              const t = tiles.find((x) => x.name === n);
+              return (
+                <li key={n}>
+                  <span>{t?.title ?? n}</span>
+                  {(t && actionOf(t)) ?? <LinkButton size="sm" href="#/connections">Set up</LinkButton>}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+      {row && (
+        <Disclosure summary="Advanced">
+          <dl className="hire-facts">
+            <dt>Add-on</dt>
+            <dd><code>{row.module}</code></dd>
+            <dt>Turns on</dt>
+            <dd>{mod?.requires.length ? mod.requires.join(", ") : "nothing else"}</dd>
+            <dt>Connects</dt>
+            <dd>{row.connections.length ? row.connections.join(", ") : "nothing more"}</dd>
+            {mod && (
+              <>
+                <dt>Source</dt>
+                <dd>{publisher(mod) || "Built in"}</dd>
+              </>
+            )}
+          </dl>
+        </Disclosure>
+      )}
+      {!owner && <p className="hire-pane-note" role="note">Only the owner can add teammates.</p>}
+    </Dialog>
+  );
+}

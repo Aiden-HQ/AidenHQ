@@ -27,14 +27,10 @@ export type Route =
   | { kind: "scheduled" }
   | { kind: "teammates" }
   | { kind: "teammate"; key: string; chat?: string; /** Pre-fills the composer (#/agents/t/<key>?text=…). */ text?: string }
-  | { kind: "agents" }
   | { kind: "agent"; key: string; tab: AgentTab }
-  /** Hiring (#/agents/hire): `setup` opens that teammate's setup (a ref), `install` a module id's. */
-  | { kind: "hire"; setup?: string; install?: string }
-  | { kind: "modules" }
+  /** Add (#/agents/add): `view=installed` and `show=features` pick the list; `entry` opens that add-on's install dialog, `setup` marks a teammate's card (a ref). */
+  | { kind: "add"; view?: "installed"; show?: "features"; entry?: string; setup?: string }
   | { kind: "module"; name: string; tab: ModuleTab }
-  /** The Library (#/agents/library); `entry` opens that entry's install dialog. */
-  | { kind: "library"; entry?: string }
   | { kind: "costs" }
   | { kind: "flow" }
   | { kind: "decisions" }
@@ -51,7 +47,7 @@ export type Route =
   | { kind: "help" }
   /** #/design: the design kit's catalogue (fixture text only). */
   | { kind: "design" }
-  /** `back`: where Done returns (#/connections/setup/<module>?return=library:<entry> from the Library's "Connect first"). */
+  /** `back`: where Done returns (#/connections/setup/<module>?return=library:<entry> from an add-on's install). */
   | { kind: "setup"; module: string; back?: string };
 
 /** An address's path and its query (after the first `?`, still encoded). */
@@ -66,7 +62,10 @@ const splitQuery = (h: string): [string, string] => {
  * cannot be rewritten, so the rows stay ([R:delivery.checkpoints]). `#/t/`, `#/approvals/` and `#/r/` never move.
  */
 export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string }[] = [
-  { from: /^fleet\/library$/, to: () => "agents/library" },
+  { from: /^(fleet\/library|agents\/library|agents\/hire)$/, to: () => "agents/add" },
+  { from: /^agents\/modules$/, to: () => "agents/add?view=installed" },
+  // All agents is part of Team now; an agent's own page keeps its address.
+  { from: /^agents\/all$/, to: () => "agents" },
   { from: /^settings\/connections(\/add)?$/, to: (m) => `connections${m[1] ?? ""}` },
   { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
   // A chat link an agent sends (#/c/<task>) opens that task.
@@ -114,16 +113,13 @@ const chunk = <M, P extends object>(load: () => Promise<M>, pick: (m: M) => Comp
 };
 const Costs = chunk(() => import("./Costs"), (m) => m.CostsView);
 const Flow = chunk(() => import("./Flow"), (m) => m.FlowView);
-const Crew = chunk(() => import("./Agents"), (m) => m.CrewView);
-const Library = chunk(() => import("./Library"), (m) => m.LibraryView);
 const Scheduled = chunk(() => import("./Scheduled"), (m) => m.ScheduledView);
-const Modules = chunk(() => import("./Modules"), (m) => m.ModulesView);
 const AgentPage = chunk(() => import("./AgentPage"), (m) => m.AgentPage);
 const ModulePage = chunk(() => import("./ModulePage"), (m) => m.ModulePage);
 const ModuleView = chunk(() => import("./ModuleView"), (m) => m.ModuleView);
 const AppsPage = chunk(() => import("./modules/apps-platform/page"), (m) => m.AppsPage);
 const Team = chunk(() => import("./Team"), (m) => m.TeamView);
-const Hire = chunk(() => import("./Hire"), (m) => m.Hire);
+const Add = chunk(() => import("./Add"), (m) => m.AddView);
 const Decisions = chunk(() => import("./Decisions"), (m) => m.DecisionsView);
 // #/design is the kit's catalogue for people building the board: only a dev build has it (the production bundle drops the page).
 const Design = import.meta.env.DEV ? chunk(() => import("./Design"), (m) => m.DesignView) : undefined;
@@ -182,77 +178,56 @@ const PAGES = [
   },
   {
     view: "teammates",
-    kinds: ["teammates", "teammate"],
+    kinds: ["teammates", "teammate", "agent"],
     match: (path, q) => {
       if (path === "agents") return { kind: "teammates" };
+      // #/agents/all/<key>[/<tab>]: an agent's own page.
+      const own = new RegExp(`^agents/all/(${KEY})(?:/(${AGENT_TABS}))?$`).exec(path);
+      if (own) return { kind: "agent", key: sub(own, 1), tab: AGENT_TAB_LIST.find((t) => t === own[2]) ?? "overview" };
       // #/agents/t/<key>[/c/<chat>][?text=…]: a teammate's chat: the Chat tab of its agent page.
       const m = new RegExp(`^agents/t/(${KEY})(?:/c/([A-Za-z0-9-]{1,40}))?$`).exec(path);
       const text = q.get("text") ?? undefined;
       return m ? { kind: "teammate", key: sub(m, 1), ...(m[2] ? { chat: m[2] } : {}), ...(text ? { text } : {}) } : null;
     },
-    title: "Agents",
-    nav: { name: "Teammates", icon: "agents", href: "#/agents" },
+    title: "Team",
+    nav: { name: "Team", icon: "agents", href: "#/agents" },
     chunk: Team.load,
     warm: [QUERIES.roster],
-    render: (c) => (c.page.kind === "teammate" ? <AgentPage.View key={c.page.key} agentKey={c.page.key} tab="chat" chat={c.page.chat} text={c.page.text} /> : <Team.View />),
+    render: (c) =>
+      c.page.kind === "teammate" ? <AgentPage.View key={c.page.key} agentKey={c.page.key} tab="chat" chat={c.page.chat} text={c.page.text} />
+      : c.page.kind === "agent" ? <AgentPage.View key={c.page.key} agentKey={c.page.key} tab={c.page.tab} />
+      : <Team.View />,
   },
   {
-    view: "agents",
-    kinds: ["agents", "agent"],
-    match: (path) => {
-      if (path === "agents/all") return { kind: "agents" };
-      const m = new RegExp(`^agents/all/(${KEY})(?:/(${AGENT_TABS}))?$`).exec(path);
-      return m ? { kind: "agent", key: sub(m, 1), tab: AGENT_TAB_LIST.find((t) => t === m[2]) ?? "overview" } : null;
-    },
-    title: "All agents",
-    nav: { name: "All agents", icon: "agents", href: "#/agents/all" },
-    chunk: Crew.load,
-    warm: [QUERIES.roster],
-    render: (c) => (c.page.kind === "agent" ? <AgentPage.View key={c.page.key} agentKey={c.page.key} tab={c.page.tab} /> : <Crew.View />),
-  },
-  {
-    view: "hire",
+    view: "add",
+    kinds: ["add", "module"],
     match: (path, q) => {
-      if (path !== "agents/hire") return null;
-      const param = (k: string, rx: RegExp) => { const v = q.get(k); return v !== null && rx.test(v) ? v : undefined; };
-      const found = { setup: param("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/), install: param("install", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?$/) };
-      // #/agents/hire?install=<module> opens that module's install: the Library's install dialog for it.
-      if (found.install && !found.setup) {
-        history.replaceState(null, "", `#/agents/library?entry=${encodeURIComponent(found.install)}`);
-        return { kind: "library", entry: found.install };
-      }
-      return { kind: "hire", ...(found.setup ? { setup: found.setup } : {}), ...(found.install ? { install: found.install } : {}) };
-    },
-    title: "Hire",
-    nav: { name: "Hire", icon: "hire", href: "#/agents/hire" },
-    chunk: Hire.load,
-    render: (c) => <Hire.View key={c.page.kind === "hire" ? `${c.page.setup ?? ""}|${c.page.install ?? ""}` : ""} setup={c.page.kind === "hire" ? c.page.setup : undefined} install={c.page.kind === "hire" ? c.page.install : undefined} />,
-  },
-  {
-    view: "modules",
-    kinds: ["modules", "module"],
-    match: (path) => {
-      if (path === "agents/modules") return { kind: "modules" };
       const m = new RegExp(`^agents/modules/([a-z0-9-]+(?:@[a-z0-9-]+)?)(?:/(${MODULE_TAB_LIST.join("|")}))?$`).exec(path);
-      return m ? { kind: "module", name: sub(m, 1), tab: MODULE_TAB_LIST.find((t) => t === m[2]) ?? "overview" } : null;
+      if (m) return { kind: "module", name: sub(m, 1), tab: MODULE_TAB_LIST.find((t) => t === m[2]) ?? "overview" };
+      if (path !== "agents/add") return null;
+      const param = (k: string, rx: RegExp) => { const v = q.get(k); return v !== null && rx.test(v) ? v : undefined; };
+      const setup = param("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/);
+      // `install=<module>` is what an older link calls `entry`.
+      const name = /^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$/;
+      const install = param("install", name);
+      const entry = param("entry", name) ?? install;
+      if (install) history.replaceState(null, "", `#/agents/add?entry=${encodeURIComponent(install)}`);
+      return {
+        kind: "add",
+        ...(q.get("view") === "installed" ? { view: "installed" as const } : {}),
+        ...(q.get("show") === "features" ? { show: "features" as const } : {}),
+        ...(entry ? { entry } : {}),
+        ...(setup ? { setup } : {}),
+      };
     },
-    title: "Modules",
-    nav: { name: "Modules", icon: "modules", href: "#/agents/modules" },
-    chunk: Modules.load,
+    title: "Add",
+    nav: { name: "Add", icon: "hire", href: "#/agents/add" },
+    chunk: Add.load,
     warm: [QUERIES.modules],
-    render: (c) => (c.page.kind === "module" ? <ModulePage.View key={c.page.name} name={c.page.name} tab={c.page.tab} /> : <Modules.View />),
-  },
-  {
-    view: "library",
-    match: (path, q) => {
-      if (path !== "agents/library") return null;
-      const entry = q.get("entry") ?? "";
-      return { kind: "library", ...(/^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$/.test(entry) ? { entry } : {}) };
-    },
-    title: "Library",
-    nav: { name: "Library", icon: "library", href: "#/agents/library" },
-    chunk: Library.load,
-    render: (c) => <Library.View entry={c.page.kind === "library" ? c.page.entry : undefined} />,
+    render: (c) =>
+      c.page.kind === "module" ? <ModulePage.View key={c.page.name} name={c.page.name} tab={c.page.tab} />
+      : c.page.kind === "add" ? <Add.View view={c.page.view} show={c.page.show} entry={c.page.entry} setup={c.page.setup} />
+      : null,
   },
   // Costs and Flow keep their own state after the path (a Flow tab, Costs' query).
   {
@@ -329,7 +304,7 @@ const PAGES = [
   {
     match: at(/^connections\/setup\/([a-z0-9-]{1,63})$/, (m, q) => {
       const ret = q.get("return") ?? "";
-      const back = ret === "scheduled" ? "#/tasks/scheduled" : /^library:[a-z0-9][a-z0-9@-]{0,126}$/.test(ret) ? `#/agents/library?entry=${encodeURIComponent(ret.slice(8))}` : undefined;
+      const back = ret === "scheduled" ? "#/tasks/scheduled" : /^library:[a-z0-9][a-z0-9@-]{0,126}$/.test(ret) ? `#/agents/add?entry=${encodeURIComponent(ret.slice(8))}` : undefined;
       return { kind: "setup", module: sub(m, 1), ...(back ? { back } : {}) };
     }),
   },

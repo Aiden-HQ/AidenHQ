@@ -59,7 +59,7 @@ export function SetupFlow({ module, inline, onDone }: { module: string; inline?:
     return () => ((live = false), off());
   }, [module, pressed]);
   const body = !flows || !tile ? (
-    <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
+    <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This add-on has no setup." : "Loading…"}</p>
   ) : (
     <Ways module={module} flows={flows} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onPressed={() => setPressed((n) => n + 1)} onDone={onDone} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
   );
@@ -145,7 +145,7 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
       setSkipping(false);
     }
   };
-  if (!flow) return <p className="setup-hint">This module has no setup.</p>;
+  if (!flow) return <p className="setup-hint">This add-on has no setup.</p>;
   const complete = done || n >= flow.steps.length;
   return (
     <div className="setup-ways">
@@ -165,7 +165,7 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
       {complete && inline && <p className="setup-ok-line">Set up.</p>}
       {!complete && !inline && (
         <footer className="setup-foot">
-          <span className="setup-hint">Not now? Skip it and finish later from <a href="#/agents/modules">Modules</a>.</span>
+          <span className="setup-hint">Not now? Skip it and finish later from <a href="#/agents/add?view=installed">Add › Installed</a>.</span>
           <Button disabled={skipping} onClick={() => void skip()}>Skip this step</Button>
           {skipError && <span className="setup-error" role="alert">{skipError}</span>}
         </footer>

@@ -1,6 +1,7 @@
 // Shared by the Modules list, Hire and a module's page: a module's state in one word, who published it, and the on/off switch
 // with its turn-off confirm. On and off is the `module` setting, saved live with Undo.
 import { useState } from "react";
+import { ADDON_STATE } from "../../sdk/src/state-names";
 import { useLiveSave } from "./live-save";
 import type { ModuleRow } from "./kernel-modules";
 import { Banner, Button, Dialog, StatusDot, Switch, type StatusTone } from "./ui";
@@ -14,11 +15,11 @@ export const pinned = (m: Pick<ModuleRow, "source">) => (m.source ? m.source.sha
 
 /** A module's state in one tone and word: refused with its reason, on but not running, on, or off. */
 export function moduleState(m: Pick<ModuleRow, "on" | "running" | "why">): { tone: StatusTone; word: string } {
-  if (m.why) return { tone: "failed", word: "Needs a fix" };
+  if (m.why) return { tone: "failed", word: ADDON_STATE.cantRun };
   if (m.on && !m.running) return { tone: "needs", word: "Starting or stopped" };
   // Turned off, but its service keeps running until the updater applies the change.
   if (!m.on && m.running) return { tone: "needs", word: "Turning off" };
-  return m.on ? { tone: "working", word: "On" } : { tone: "done", word: "Off" };
+  return m.on ? { tone: "working", word: ADDON_STATE.on } : { tone: "done", word: ADDON_STATE.off };
 }
 
 /** A marketplace advisory against the commit a module runs at: said at the top, with its details. The fix is an ordinary update; nothing changes by itself. */
@@ -64,7 +65,7 @@ export function useModuleSwitch(reload: () => unknown) {
         </>
       }
     >
-      <p>Its agents, routines and connections stop. Their tasks and the module's data are kept, and turning it back on resumes. You can undo this for 30 seconds.</p>
+      <p>Its agents, routines and connections stop. Their tasks and the add-on's data are kept, and turning it back on resumes. You can undo this for 30 seconds.</p>
       {ask && ask.neededBy.length > 0 && <p><b>Also stops {ask.neededBy.join(", ")}:</b> {ask.neededBy.length > 1 ? "they need" : "it needs"} {ask.title}.</p>}
     </Dialog>
   );

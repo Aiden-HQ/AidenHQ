@@ -1,6 +1,7 @@
-// Tasks › Scheduled (#/tasks/scheduled): everything that runs on its own, one row per schedule. Each row: what runs and who
-// runs it, its time in words, the next and last run, Run now (the schedule doesn't move), Change time (one English field) and
-// Pause. Rows are the board read's `schedules`; saves are live revisions of the schedule's fields.
+// Tasks › Scheduled (#/tasks/scheduled): everything that runs on its own, the owner's routines first and AidenHQ's own upkeep
+// under Maintenance. Each row: the switch, what runs and who runs it, its time in words, the next run, how the last one went,
+// Run now (the schedule doesn't move) and Change (the time, one English field). Rows are the board read's `schedules`; saves are
+// live revisions of the schedule's fields.
 import { useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
@@ -10,8 +11,9 @@ import { useQuery } from "./cache";
 import { QueryPage } from "./QueryPage";
 import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
+import { WORK_STATE } from "../../sdk/src/state-names";
 import { agoLabel, errText, inZone } from "./util";
-import { EmptyState, PageHeader, Tag } from "./ui";
+import { EmptyState, Section, Switch } from "./ui";
 import { ScheduleField, readSchedule } from "./ScheduleField";
 import { cap } from "./format";
 import { displayName } from "./connection-groups";
@@ -24,24 +26,37 @@ const message = (e: unknown) =>
 
 export function ScheduledView() {
   const q = useQuery(QUERIES.board);
-  const header = <PageHeader title="Scheduled" sub="Everything that runs on its own. Times are in each schedule's time zone." actions={<a className="btn" href="#/agents/library">Browse the library</a>} />;
   const loading = <div className="sched-rows">{[0, 1, 2].map((i) => <div key={i} className="sched-row"><SkeletonLines lines={2} /></div>)}</div>;
+  const more = <a className="quiet-link" href="#/agents/add">Add more</a>;
   return (
-    <QueryPage q={q} what="what's scheduled" label="Scheduled" className="mods lib" header={header} skeleton={loading}>
-      {({ schedules: rows }) =>
-        rows.length === 0 ? (
-          <EmptyState action={<a className="btn primary" href="#/agents/library">Browse the library</a>}>
-            <strong>Nothing is scheduled yet.</strong> Install a recipe, or ask Aiden in your own words: "Every weekday at 9, list my overdue tasks."
-          </EmptyState>
-        ) : (
-          <div className="sched-rows">{rows.map((r) => <ScheduleRow key={r.id} r={r} stale={q.stale} reload={q.reload} />)}</div>
-        )
-      }
+    <QueryPage q={q} what="what's scheduled" label="Scheduled" className="mods lib" header={null} skeleton={loading}>
+      {({ schedules: rows }) => {
+        if (!rows.length)
+          return (
+            <EmptyState action={<a className="btn primary" href="#/agents/add">Add to your team</a>}>
+              <strong>Nothing is scheduled yet.</strong> Add a recipe, or ask Aiden in your own words: "Every weekday at 9, list my overdue tasks."
+            </EmptyState>
+          );
+        // One zone for everything is said once; a routine read in another one says its own.
+        const zones = [...new Set(rows.map((r) => r.tz))];
+        const zone = zones.length === 1 ? zones[0] : undefined;
+        const yours = rows.filter((r) => !r.maintenance);
+        const upkeep = rows.filter((r) => r.maintenance);
+        const list = (of: ScheduledRow[]) => <div className="sched-rows">{of.map((r) => <ScheduleRow key={r.id} r={r} zone={zone} stale={q.stale} reload={q.reload} />)}</div>;
+        return (
+          <>
+            <Section title="Yours" hint={zone ? `Times are ${zone} time.` : "Times are in each routine's time zone."} aside={more}>
+              {yours.length ? list(yours) : <p className="mod-none">Nothing of yours is scheduled. Add a recipe, or ask Aiden to do something every week.</p>}
+            </Section>
+            {upkeep.length > 0 && <Section title="Maintenance" hint="What AidenHQ runs to look after itself.">{list(upkeep)}</Section>}
+          </>
+        );
+      }}
     </QueryPage>
   );
 }
 
-function ScheduleRow({ r, stale, reload }: { r: ScheduledRow; stale: boolean; reload: () => Promise<void> }) {
+function ScheduleRow({ r, zone, stale, reload }: { r: ScheduledRow; zone: string | undefined; stale: boolean; reload: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
@@ -86,29 +101,26 @@ function ScheduleRow({ r, stale, reload }: { r: ScheduledRow; stale: boolean; re
   const failedLast = r.last?.state === "failed" || r.last?.state === "refused";
   return (
     <article className={`sched-row${r.paused ? " paused" : ""}${failedLast ? " failed" : ""}`}>
+      <Switch on={!r.paused} label={`${r.title}: ${r.paused ? "paused" : "on"}`} disabled={busy} onChange={() => void pause()} />
       <div className="sched-main">
-        <h3 className="sched-title">
-          {r.task ? <a href={`#/t/${r.task}`}>{r.title}</a> : r.title}
-          <Tag>{r.agent.name}</Tag>
-          {r.paused && <Tag tone="needs">Paused</Tag>}
-        </h3>
-        <span className="sched-when">{cap(cronText(r.cron))} · {r.tz}</span>
-        {r.waiting.length > 0 && <span className="sched-waiting">Waiting for {r.waiting.map(displayName).join(", ")}: it skips each slot until then. <a href="#/connections">Connect</a></span>}
-        <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${inZone(r.nextRunAt, r.tz)}` : "No run scheduled"}</span>
-      </div>
-      <div className="sched-last" aria-label="Last due">
-        {r.lastRunAt ? <span className="sched-last-at" title="The last time this schedule came due. A paused schedule skips its slots.">Last due {agoLabel(r.lastRunAt)}</span> : <span className="none">Hasn't come due yet</span>}
-        {r.last && (
+        <h3 className="sched-title">{r.task ? <a href={`#/t/${r.task}`}>{r.title}</a> : r.title}</h3>
+        <span className="sched-when">
+          {r.agent.name} · {cap(cronText(r.cron))}{r.tz !== zone && ` · ${r.tz}`}
+          {!r.paused && (r.nextRunAt ? ` · next ${inZone(r.nextRunAt, r.tz)}` : " · no run scheduled")}
+        </span>
+        {r.paused ? <span className="sched-next">Paused: it won't run until you turn it on.</span>
+        : r.waiting.length > 0 ? <span className="sched-waiting">Waiting for {r.waiting.map(displayName).join(", ")}: it skips each slot until then. <a href="#/connections">Connect</a></span>
+        : r.last ? (
           <span className={`sched-result${failedLast ? " bad" : ""}`}>
-            {failedLast ? "Failed" : r.last.state === "done" ? "Worked" : r.last.state}
+            {failedLast ? WORK_STATE.failed : r.last.state === "done" ? "Worked" : r.last.state}
+            {r.lastRunAt && <span title="The last time this routine came due. A paused one skips its slots."> {agoLabel(r.lastRunAt)}</span>}
             {failedLast && r.last.why ? `: ${r.last.why.text.slice(0, 120)}` : ""} · <a href={`#/r/${r.last.run}`}>{failedLast ? "See why" : "Open run"}</a>
           </span>
-        )}
+        ) : null}
       </div>
       <div className="sched-actions">
         <button className="btn sm" disabled={busy || r.paused || stale} onClick={() => void run()}>Run now</button>
-        <button className="btn sm" disabled={busy} onClick={() => (setText(r.cron), setBase(r.revs.cron), setEditing(!editing))}>Change time</button>
-        <button className="btn sm" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</button>
+        <button className="btn sm" disabled={busy} aria-expanded={editing} aria-label={`Change when ${r.title} runs`} onClick={() => (setText(r.cron), setBase(r.revs.cron), setEditing(!editing))}>Change</button>
       </div>
       {editing && (
         <form className="sched-change" onSubmit={(e) => (e.preventDefault(), readSchedule(text).ok && void change())}>

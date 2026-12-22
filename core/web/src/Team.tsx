@@ -1,32 +1,28 @@
-// Agents › Teammates (#/agents): the agents you can talk to, each a quiet tile: face, "Name", one line on what it is doing, and
-// who works behind it. A tile opens the teammate's Chat tab (#/agents/t/<key>); Rename and Pause are on its menu and save at once,
-// with Undo. Hiring is the page's one primary action.
-import { useEffect, useState } from "react";
+// Agents › Team (#/agents): the people you hand work to, one tile each (face, name, job, what it is doing and the one thing wrong
+// with it), and the helpers behind them under "Behind the scenes". A tile opens the teammate's Chat tab (#/agents/t/<key>); Rename
+// and Pause are on its menu and save at once, with Undo. Adding a teammate is the page's one primary action.
+import { useEffect, useState, type ReactNode } from "react";
 import { teammateNameProblem } from "../../sdk/src/setting-checks";
-import { agentChange, agentRev, agentsApi, enabledRev, isTeammate, teammateOf, type RosterAgent } from "./kernel-agents";
+import { NEEDS_YOU, QUIET_WHY, WORK_STATE } from "../../sdk/src/state-names";
+import { BehindTheScenes, PauseEveryone } from "./Agents";
+import { agentChange, agentRev, agentsApi, enabledRev, isTeammate, teammateOf, type Attention, type RosterAgent, type TeammateRow } from "./kernel-agents";
+import { tasksApi } from "./kernel-tasks";
+import type { ConnectionTile } from "./kernel-connections";
 import { SavedReceipt, useLiveSave } from "./live-save";
-import { QUERIES, useHome } from "./queries";
+import { needHref, needText } from "./needs";
+import { QUERIES, teammatesQuery, useHome } from "./queries";
 import { useQuery } from "./cache";
 import { FleetSkeleton } from "./Skeleton";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
 import { APP_QUERIES } from "./modules/apps-platform/hooks";
 import { needsYou, openBuilds } from "./modules/apps-platform/apps-model";
-import { Button, Dialog, EmptyState, Face, Field, Input, LinkButton, Menu, Page, PageHeader, Tile, faceProps, faceStateOf } from "./ui";
-import { ago, cssVars } from "./util";
+import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
+import { Button, Dialog, EmptyState, Face, Field, Input, LinkButton, Menu, Page, PageHeader, StatusDot, faceProps, faceStateOf, hueClass, type StatusTone } from "./ui";
+import { cssVars, errText, runAt } from "./util";
 import "./team.css";
 
 /** The agents the owner can talk to, Aiden first. */
 const teammatesOf = (roster: RosterAgent[]) => roster.filter(isTeammate).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
-
-/** One line on what a teammate is doing: what needs you, what it works on, or how long it has been idle. */
-export function statusLine(a: RosterAgent, needs: number): string {
-  if (a.state === "paused") return "Paused";
-  if (needs) return `${needs === 1 ? "One thing needs" : `${needs} things need`} you`;
-  if (a.state === "working" || a.state === "queued") return a.state === "queued" ? "About to start" : "Working";
-  if (a.state === "failing") return a.stateNote ? "Its last run failed" : "Failing";
-  return a.lastRunAt && Date.now() - Date.parse(a.lastRunAt) > 60_000 ? `Idle since ${ago(a.lastRunAt)}` : "Idle";
-}
-
 /** The rename dialog: the name saves on the revision as of opening, so a rename made elsewhere meanwhile is refused. `hire` words it as the name step of a hire (Name them X / Keep X). */
 export function RenameDialog({ agent, roster, live, open, onClose, hire }: { agent: RosterAgent; roster: RosterAgent[]; live: ReturnType<typeof useLiveSave>; open: boolean; onClose: () => void; hire?: boolean }) {
   const [name, setName] = useState(agent.name);
@@ -87,10 +83,46 @@ function AgentMenu({ agent, roster, live }: { agent: RosterAgent; roster: Roster
   };
   return (
     <>
-      <Menu label={`${agent.name}: more`} items={[{ label: "Rename", onSelect: () => setRename(true) }, { label: paused ? "Resume" : "Pause", onSelect: () => void toggle() }]} />
+      <Menu label={`${agent.name}: more`} items={[{ label: "Rename", onSelect: () => setRename(true) }, { label: paused ? "Resume" : "Pause", onSelect: () => void toggle() }, { label: "Settings", onSelect: () => (location.hash = `#/agents/all/${agent.key}/settings`) }]} />
       <RenameDialog agent={agent} roster={roster} live={live} open={rename} onClose={() => setRename(false)} />
     </>
   );
+}
+
+/** A tile's one line: its state and what goes with it, and at most one thing wrong with it, with the press that sorts it. */
+type Tile = { tone: StatusTone; state: string; detail?: string; problem?: { text: ReactNode; action: ReactNode } };
+
+type Press = { busy: boolean; run: (f: () => Promise<unknown>) => void };
+
+/** What a teammate is doing and what is wrong with it, most pressing first: not set up, waiting on you, failed, behind, quiet, routines paused. */
+function tileOf(a: RosterAgent, mate: TeammateRow | undefined, o: { needs: { text: string; href: string } | undefined; needCount: number; attention: Attention; connections: ConnectionTile[]; press: Press; live: ReturnType<typeof useLiveSave> }): Tile {
+  const { attention, press } = o;
+  const failed = attention.failed.find((r) => r.agent.key === a.key);
+  const behind = attention.behind.find((r) => r.agent.key === a.key);
+  const quiet = attention.idle.find((r) => r.agent.key === a.key);
+  const next = a.schedules.filter((s) => !s.paused && s.nextRunAt).sort((x, y) => x.nextRunAt!.localeCompare(y.nextRunAt!))[0];
+  const title = (name: string) => o.connections.find((t) => t.name === name)?.title ?? name;
+  const notSetUp = mate?.onTeam && mate.connections.length > 0 ? mate.connections.map(title) : undefined;
+  const state: Pick<Tile, "tone" | "state" | "detail"> =
+    a.state === "paused" ? { tone: "needs", state: WORK_STATE.paused }
+    : o.needCount ? { tone: "needs", state: NEEDS_YOU, detail: o.needs?.text }
+    : notSetUp ? { tone: "idle", state: WORK_STATE.notSetUp }
+    : a.state === "working" ? { tone: "working", state: WORK_STATE.working, detail: a.now[0]?.title }
+    : a.state === "queued" ? { tone: "idle", state: WORK_STATE.queued }
+    : a.state === "failing" || failed ? { tone: "failed", state: WORK_STATE.failed }
+    : quiet ? { tone: "needs", state: WORK_STATE.quiet }
+    : { tone: "idle", state: WORK_STATE.ready, detail: next ? `${next.title} ${runAt(next.nextRunAt!)}` : undefined };
+  const act = (label: string, f: () => Promise<unknown>) => <Button size="sm" disabled={press.busy} onClick={() => press.run(f)}>{label}</Button>;
+  const problem: Tile["problem"] =
+    a.state === "paused" ? { text: "Takes no new work.", action: act("Resume", () => o.live.save([agentChange(a.id, "enabled", true, enabledRev(a))])) }
+    : notSetUp ? { text: `Connect ${notSetUp.join(" and ")}.`, action: <LinkButton size="sm" href="#/connections">Set up {a.name}</LinkButton> }
+    : o.needCount && o.needs ? { text: o.needCount > 1 ? `${o.needCount} things wait for you.` : "", action: <LinkButton size="sm" href={o.needs.href}>Review</LinkButton> }
+    : failed ? { text: <a href={`#/t/${failed.task.id}`}>{failed.task.title} failed{failed.why ? `: ${failed.why.text}` : "."}</a>, action: act("Try again", () => tasksApi.retry(failed.task.id)) }
+    : behind ? { text: `Missed updates from ${behind.sources.join(", ") || behind.kinds.join(", ") || "what it listens for"}.`, action: act("Catch up", () => agentsApi.resync(behind.id)) }
+    : quiet ? { text: `${QUIET_WHY}: ${quiet.task.title}`, action: <LinkButton size="sm" href={`#/t/${quiet.task.id}`}>Open</LinkButton> }
+    : mate?.onTeam && a.module === mate.module && a.schedules.some((s) => s.paused) ? { text: "Routines paused.", action: act("Start", () => agentsApi.start(mate.ref)) }
+    : undefined;
+  return { ...state, problem };
 }
 
 export function TeamView() {
@@ -98,18 +130,59 @@ export function TeamView() {
   const home = useHome().data;
   const live = useLiveSave(rosterQ.reload);
   const hires = useQuery(APP_QUERIES.teammateBuilds);
-  const roster = rosterQ.data?.roster;
-  const header = <PageHeader title="Your team" sub="Each teammate owns one part of your work. Talk to them by name; the agents behind them do the rest." actions={<LinkButton variant="primary" href="#/agents/hire">Hire a teammate</LinkButton>} />;
-  if (!roster) return <Page label="Team">{header}{rosterQ.error ? <EmptyState>Couldn't load your team: {rosterQ.error}</EmptyState> : <FleetSkeleton groups={[4]} />}</Page>;
+  const mates_ = useQuery(teammatesQuery).data?.rows;
+  const conns = useQuery(QUERIES.connections).data;
+  const claude = useBuildInClaude("teammate");
+  const [pausing, setPausing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const data = rosterQ.data;
+  const roster = data?.roster;
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await f();
+      await rosterQ.reload();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const header = (
+    <PageHeader
+      title="Your team"
+      sub="The people you hand work to. Aiden leads them."
+      actions={
+        <>
+          <LinkButton variant="primary" href="#/agents/add">Add a teammate</LinkButton>
+          <Menu
+            label="Pause every agent, or build one in Claude"
+            items={[...(roster?.some((a) => a.state !== "paused") ? [{ label: "Pause every agent", onSelect: () => setPausing(true) }] : []), { label: "Build in Claude", onSelect: () => void claude.start() }]}
+          />
+        </>
+      }
+    />
+  );
+  if (!data || !roster)
+    return (
+      <Page className="team" label="Team">
+        {header}
+        {rosterQ.error ? <EmptyState action={<Button variant="primary" onClick={() => void rosterQ.reload()}>Try again</Button>}><strong>Couldn't load your team.</strong> {rosterQ.error}</EmptyState> : <FleetSkeleton groups={[4]} />}
+      </Page>
+    );
   const mates = teammatesOf(roster);
-  const needs = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key).length ?? 0;
+  const needsOf = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key) ?? [];
   // Hires under way: a teammate being designed or just built that is not yet on the team.
   const building = openBuilds(mates.map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
-  const staffOf = (a: RosterAgent) => roster.filter((r) => r.reportsTo === a.id && !isTeammate(r)).map((r) => r.name);
+  const connections = conns ? [...conns.tiles, ...conns.added] : [];
   return (
     <Page className="team" label="Team">
       {header}
       <div className="team-bar"><SavedReceipt live={live} /></div>
+      {claude.panel}
+      {error && <p className="offline" role="alert">{error}</p>}
       {building.length > 0 && (
         <div className="apps-cards team-builds" aria-label="Hires under way">
           {building.map((b) => <BuildCard key={b.name} b={b} href={`#/agents/m/apps/hire/${b.name}`} />)}
@@ -118,28 +191,42 @@ export function TeamView() {
       {mates.length ? (
         <div className="team-grid">
           {mates.map((a, i) => {
-            const n = needs(a.key);
-            const staff = staffOf(a);
+            const rows = needsOf(a.key);
+            const first = rows[0];
+            const mate = mates_?.find((r) => r.key === a.key);
+            const job = teammateOf(a)?.job;
+            const t = tileOf(a, mate, { needs: first && { text: needText(first), href: needHref(first) }, needCount: rows.length, attention: data.attention, connections, press: { busy, run: (f) => void run(f) }, live });
             return (
               <div key={a.key} className="enter" style={cssVars({ "--i": i })}>
-                <Tile
-                  href={`#/agents/t/${a.key}`}
-                  name={a.key}
-                  title={teammateOf(a) ? `${a.name} · ${teammateOf(a)!.job}` : a.name}
-                  tone={n ? "needs" : undefined}
-                  face={<Face seed={a.key} {...faceProps(teammateOf(a)?.face)} state={faceStateOf(a, n > 0)} size={64} label={a.name} />}
-                  foot={staff.length ? `Behind the scenes: ${staff.join(", ")}` : "Works on its own"}
-                  action={<AgentMenu agent={a} roster={roster} live={live} />}
-                >
-                  {statusLine(a, n)}
-                </Tile>
+                <article className={`ui-tile mate-tile ${hueClass(a.key)}${t.tone === "needs" && rows.length ? " ui-tile-needs" : t.tone === "failed" ? " ui-tile-failed" : ""}`}>
+                  <div className="ui-tile-head">
+                    <Face seed={a.key} {...faceProps(teammateOf(a)?.face)} state={faceStateOf(a, rows.length > 0)} size={44} label={a.name} />
+                    <h3 className="ui-tile-title">
+                      <a href={`#/agents/t/${a.key}`}>{a.name}</a>
+                      {job && <span className="job">{job}</span>}
+                    </h3>
+                    <AgentMenu agent={a} roster={roster} live={live} />
+                  </div>
+                  <div className="tile-state">
+                    <StatusDot tone={t.tone}>{t.state}</StatusDot>
+                    {t.detail && <span>{t.detail}</span>}
+                  </div>
+                  {t.problem && (
+                    <div className="mate-problem">
+                      <span>{t.problem.text}</span>
+                      {t.problem.action}
+                    </div>
+                  )}
+                </article>
               </div>
             );
           })}
         </div>
       ) : (
-        <EmptyState action={<LinkButton variant="primary" href="#/agents/hire">Hire a teammate</LinkButton>}>No teammate yet. Hire one to take a part of your work.</EmptyState>
+        <EmptyState action={<LinkButton variant="primary" href="#/agents/add">Add a teammate</LinkButton>}>No teammate yet. Add one to take a part of your work.</EmptyState>
       )}
+      <BehindTheScenes roster={roster} attention={data.attention} reload={rosterQ.reload} />
+      <PauseEveryone open={pausing} onClose={() => setPausing(false)} roster={roster} live={live} />
     </Page>
   );
 }

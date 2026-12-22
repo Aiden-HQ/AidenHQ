@@ -35,8 +35,7 @@ export const SECTIONS: { name: string; groups: { label?: string; views: NavView[
   {
     name: AGENTS,
     groups: [
-      { views: ["teammates", "agents", "hire"] },
-      { label: "Add to your team", views: ["modules", "library"] },
+      { views: ["teammates", "add"] },
       { label: "How it's going", views: ["costs", "flow", "decisions"] },
     ],
   },
@@ -44,6 +43,10 @@ export const SECTIONS: { name: string; groups: { label?: string; views: NavView[
   { name: "Settings", groups: [{ views: ["settings"] }] },
 ];
 const viewsOf = (sec: (typeof SECTIONS)[number]) => sec.groups.flatMap((g) => g.views);
+/** Every feature still to set up (Add › Installed). */
+const MORE_FEATURES = "#/agents/add?view=installed&show=features";
+/** The features that are set up, in order: the sidebar, the phone's More sheet and Search list the same ones. */
+const setUp = (pages: PageRow[]) => byOrder(pages.filter((p) => p.ready));
 /** A module's page (board.pages) lives under Agents. */
 const pageHref = (p: { id: string }) => `#/agents/m/${p.id}`;
 /** A view's door; a module page's view is "page", under Agents. */
@@ -51,17 +54,18 @@ const sectionOf = (view: string) => SECTIONS.find((s) => viewsOf(s).some((v) => 
 const iconOf = (p: PageRow): IconName => (isIcon(p.icon) ? p.icon : "modules");
 const byOrder = (pages: PageRow[]) => [...pages].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
 
-type SideLink = { key: string; name: string; href: string; icon: IconName; on: boolean; view?: NavView };
+type SideLink = { key: string; name: string; href: string; icon: IconName; on: boolean; view?: NavView; quiet?: true };
 /**
- * The door's sidebar for `view`: its own pages in their groups, then (Agents only) the enabled modules' pages under
- * "Features". Null when the door has one page, or for Settings (its own category nav).
+ * The door's sidebar for `view`: its own pages in their groups, then (Agents only) the features that are set up and one quiet
+ * "More features". Null when the door has one page, or for Settings (its own category nav).
  */
 export function sidebarOf(view: string, pages: PageRow[], page?: string): { label?: string; links: SideLink[] }[] | null {
   const sec = sectionOf(view);
   if (!sec || viewsOf(sec).length < 2) return null;
   const groups = sec.groups.map((g) => ({ label: g.label, links: g.views.map((v): SideLink => ({ key: v, view: v, name: navOf(v).name, href: navOf(v).href, icon: navOf(v).icon, on: view === v })) }));
-  if (sec.name !== AGENTS || !pages.length) return groups;
-  return [...groups, { label: "Features", links: byOrder(pages).map((p) => ({ key: `m-${p.id}`, name: p.title, href: pageHref(p), icon: iconOf(p), on: view === "page" && page === p.id })) }];
+  if (sec.name !== AGENTS) return groups;
+  const features = setUp(pages).map((p) => ({ key: `m-${p.id}`, name: p.title, href: pageHref(p), icon: iconOf(p), on: view === "page" && page === p.id }));
+  return [...groups, ...(features.length ? [{ label: "Features", links: features }] : []), { links: [{ key: "more-features", name: "More features", href: MORE_FEATURES, icon: "plus" as const, on: false, quiet: true }] }];
 }
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -112,7 +116,7 @@ export function TopNav({ view, needs, working, onNav, spend, onPalette }: {
               {/* A count of zero keeps its space, so the door is the width it will be once Home answers. */}
               {first === "home" && <span className="tn-badge" key={needs} hidden={needs === 0} aria-hidden={needs === 0 || undefined} title={`${needs} thing${needs === 1 ? " needs" : "s need"} you`}>{needs || 0}</span>}
               {sec.name === AGENTS && working > 0 && <span className="tn-live" title={`${working} agent${working === 1 ? "" : "s"} working now`}><i /></span>}
-              {sec.name === AGENTS && spend && (
+              {sec.name === AGENTS && spend && spend.day.spent > 0 && (
                 <span className={`tn-spend${over ? " over" : ""}`} title={`Spent today: ${usd(spend.day.spent)} of ${usd(spend.day.cap)}`}>
                   <Ticker value={spend.day.spent} format={usd} />
                 </span>
@@ -148,7 +152,7 @@ export function SubNav({ view, onNav, pages, page }: { view: string; onNav: (v: 
           {g.links.map((l) => (
             <a
               key={l.key}
-              className={`sn-item${l.on ? " on" : ""}`}
+              className={`sn-item${l.on ? " on" : ""}${l.quiet ? " quiet" : ""}`}
               href={l.href}
               title={l.name}
               aria-current={l.on ? "page" : undefined}
@@ -185,7 +189,7 @@ export function PhoneSub({ view, onNav }: { view: string; onNav: (v: NavView) =>
 /** "GitHub needs reconnecting", or how many do: the line under Connections in More. */
 export const reconnectLine = (names: string[]) => (!names.length ? undefined : names.length === 1 ? `${names[0]} needs reconnecting` : `${names.length} connections need reconnecting`);
 
-/** The phone's doors: Home · Tasks · Ask Aiden (centre) · Agents · More (Connections, Settings, Features, the brief and Search). */
+/** The phone's doors: Home · Tasks · Ask Aiden (centre) · Agents · More (Connections, Settings, the set-up features and Search). */
 export function BottomBar({ view, needs, working, onNav, pages, page, reconnect, onPalette }: { view: string; needs: number; working: number; onNav: (v: NavView) => void; pages: PageRow[]; page?: string; /** The reconnect line under Connections. */ reconnect?: string; onPalette: () => void }) {
   const [more, setMore] = useState(false);
   const askOpen = useAskOpen();
@@ -233,13 +237,12 @@ export function BottomBar({ view, needs, working, onNav, pages, page, reconnect,
           <div className="bb-sheet" role="dialog" aria-label="More">
             {link("connections", "Connections", "plug", hrefOf("connections"), door === "Connections", reconnect)}
             {link("settings", "Settings", "settings", hrefOf("settings"), door === "Settings")}
-            {pages.length > 0 && (
-              <>
-                <div className="bb-sep" />
-                <h3 className="bb-head">Features</h3>
-                <div className="bb-two">{byOrder(pages).map((p) => link(`m-${p.id}`, p.title, iconOf(p), pageHref(p), view === "page" && page === p.id))}</div>
-              </>
-            )}
+            <div className="bb-sep" />
+            <h3 className="bb-head">Features</h3>
+            <div className="bb-two">
+              {setUp(pages).map((p) => link(`m-${p.id}`, p.title, iconOf(p), pageHref(p), view === "page" && page === p.id))}
+              {link("more-features", "More features", "plus", MORE_FEATURES)}
+            </div>
             <div className="bb-sep" />
             <div className="bb-two">
               <button type="button" className="sn-item" onClick={() => (setMore(false), onPalette())}>
@@ -308,13 +311,13 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
       ...THEMES.filter(([t]) => t !== theme).map(([t, name]) => ({ id: `theme-${t}`, kind: "Action", label: t === "system" ? "Use system theme" : `Switch to ${name.toLowerCase()} theme`, icon: "palette" as const, run: () => (onClose(), setTheme(t)) })),
       ...tasks.map((t) => ({ ...t, run: () => (onClose(), t.run()) })),
       ...NAV.map((n) => ({ id: `v-${n.view}`, kind: "Go to", label: n.name, icon: n.icon, run: nav(n.href) })),
-      ...byOrder(pages).map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: iconOf(p), run: nav(pageHref(p)) })),
+      ...setUp(pages).map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: iconOf(p), run: nav(pageHref(p)) })),
       ...CATEGORIES.map((c) => ({ id: `s-${c.key}`, kind: "Settings", label: c.name, icon: "settings" as const, run: nav(`#/settings/${c.key}`) })),
       ...roster.filter(isTeammate).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: `${a.name} · ${a.teammate!.job}`, icon: "agents" as const, run: nav(`#/agents/t/${a.key}`) })),
       ...roster.filter((a) => !isTeammate(a)).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
       ...earlier.map((c) => ({ id: `chat-${c.id}`, kind: "Chat", label: c.title, hint: c.agent.name, icon: "chat" as const, run: nav(`#/agents/t/${c.agent.key}/c/${c.id}`) })),
       ...apps.map((a) => ({ id: `app-${a.name}`, kind: "App", label: a.title || a.name, icon: "apps" as const, run: nav(`#/agents/m/apps/${a.name}`) })),
-      ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Module", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
+      ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Add-on", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },
       { id: "report", kind: "Action", label: "Report a problem", icon: "help", run: nav("#/settings/privacy?report") },
     ];
@@ -322,7 +325,7 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
-    if (!t) return entries.filter((e) => e.kind !== "Module" && e.kind !== "Settings" && !e.id.startsWith("theme-")).slice(0, 14);
+    if (!t) return entries.filter((e) => e.kind !== "Add-on" && e.kind !== "Settings" && !e.id.startsWith("theme-")).slice(0, 14);
     return entries
       .map((e) => ({ e, s: Math.max(score(e.label, t), score(e.hint ?? "", t) - 300, e.kind.toLowerCase().startsWith(t) ? 100 : -1) }))
       .filter((x) => x.s >= 0)
@@ -349,7 +352,7 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
             value={q}
             onChange={(e) => (setQ(e.target.value), setAt(0))}
             onKeyDown={onKey}
-            placeholder="Jump to a page, teammate, chat or module…"
+            placeholder="Jump to a page, teammate, chat or add-on…"
             role="combobox"
             aria-expanded="true"
             aria-controls="palette-list"

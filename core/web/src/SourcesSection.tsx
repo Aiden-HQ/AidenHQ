@@ -85,7 +85,7 @@ export function SourcesSection() {
 /** Why a connected source has nothing in its warehouse tables yet, and how to give it coverage. */
 function coverageNote(c: SourceCoverage) {
   const settings = c.settings.map((s) => s.title).join(" / ");
-  const link = <a href={`#/agents/modules/${c.module}/settings`}>{c.module} module&apos;s settings</a>;
+  const link = <a href={`#/agents/modules/${c.module}/settings`}>{c.module} add-on&apos;s settings</a>;
   return c.bulkIngest
     ? <>warehouse ingest has nothing to copy yet: no warehouse scope is listed yet. Check {settings} in the {link}; the source picks up its coverage at the next listing, and resyncing rebuilds the tables at once.</>
     : <>warehouse ingest has nothing to copy yet: no warehouse scope is listed yet. Check {settings} in the {link} and turn on Ingest everything; the source picks it up at the next listing, and resyncing rebuilds the tables at once.</>;

@@ -1,10 +1,11 @@
-// An agent's Settings tab: its model (the pick for the provider in use), how many jobs it runs at once, its routines and what it may
-// touch. Each control is an `agent`, `schedule` or `grant` subject saved at once; the receipt under the page's title offers Undo,
+// An agent's Settings tab: what it can use, who may ask it and its routines; beside them its model (the pick for the provider in
+// use) with how many jobs it runs at once, and how it is described. Each control is an `agent`, `schedule` or `grant` subject saved at once; the receipt under the page's title offers Undo,
 // and a save that lost to another change shows the current value.
 import { useEffect, useState } from "react";
 import { AgentGrants } from "./AgentGrants";
+import { AgentServices } from "./AgentServices";
 import type { AgentPage } from "./kernel-agents";
-import { type ScheduledRow } from "./kernel-ops";
+import { opsApi, type ScheduledRow } from "./kernel-ops";
 import { providerName } from "./kernel-provider";
 import { settingsApi, type RevisionRow, type SettingRow } from "./kernel-settings";
 import { QUERIES, settingsQuery } from "./queries";
@@ -14,7 +15,7 @@ import { FieldConflict, useFieldDrafts, type useLiveSave } from "./live-save";
 import { ScheduleField } from "./ScheduleField";
 import { Button, Disclosure, Field, Input, ModelPicker, Section, Select, Switch } from "./ui";
 import { useModelCatalog } from "./useModelCatalog";
-import { ago, runAt as when } from "./util";
+import { ago, errText, runAt as when } from "./util";
 
 const EFFORTS = ["low", "medium", "high", "max"] as const;
 type Models = Record<string, { model: string; effort: string } | undefined>;
@@ -23,13 +24,17 @@ const field = (page: AgentPage, name: string): SettingRow | undefined => page.se
 export function AgentSettings({ page, live, reload }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown }) {
   return (
     <div className="agp-settings">
-      <Model page={page} live={live} />
-      <Parallel page={page} live={live} />
-      <Described page={page} live={live} />
-      <Routines page={page} live={live} reload={reload} />
-      <AgentGrants page={page} live={live} />
-      <Details page={page} />
-      <Recent page={page} live={live} />
+      <div className="agp-col">
+        <AgentGrants page={page} live={live} />
+        {page.services && <AgentServices key={`${page.services.rev}:${JSON.stringify(page.services.rows)}`} agentKey={page.profile.key} name={page.profile.name} card={page.services} live={live} />}
+        <Routines page={page} live={live} reload={reload} />
+      </div>
+      <div className="agp-col">
+        <Model page={page} live={live} />
+        <Described page={page} live={live} />
+        <Details page={page} />
+        <Recent page={page} live={live} />
+      </div>
     </div>
   );
 }
@@ -60,6 +65,7 @@ function Model({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiv
         <Button variant="primary" disabled={!provider || !row || live.busy || !dirty || !model.trim()} onClick={() => provider && void save({ ...picks, [provider]: { model: model.trim(), effort } })}>Save</Button>
         {mine && <Button variant="quiet" disabled={live.busy} onClick={() => provider && void save(Object.fromEntries(Object.entries(picks).filter(([k]) => k !== provider)))}>Use the default</Button>}
       </div>
+      <Parallel page={page} live={live} />
     </Section>
   );
 }
@@ -72,13 +78,15 @@ function Parallel({ page, live }: { page: AgentPage; live: ReturnType<typeof use
   const num = Number(n);
   const bad = !Number.isInteger(num) || num < 1;
   return (
-    <Section title="Parallel jobs" hint="How many jobs it runs at once. More finish sooner and spend faster.">
+    <div className="agp-jobs">
+      <span className="agp-described-label">Jobs at once</span>
+      <span className="mod-none">More finish sooner and spend faster.</span>
       <div className="agp-field">
-        <Input type="number" aria-label="Parallel jobs" min={1} step={1} aria-invalid={bad} value={n} onChange={(e) => setN(e.target.value)} />
+        <Input type="number" aria-label="Jobs at once" min={1} step={1} aria-invalid={bad} value={n} onChange={(e) => setN(e.target.value)} />
         <Button variant="primary" disabled={!row || live.busy || bad || num === value} onClick={() => row && void live.save([{ subject: row.subject, value: num, base: row.rev }])}>Save</Button>
         {bad && <span className="live-note live-bad" role="alert">Use a whole number, 1 or more.</span>}
       </div>
-    </Section>
+    </div>
   );
 }
 
@@ -101,7 +109,7 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
   const bad = dirty.map((r) => problem(drafts(r.field).draft, r.max)).find(Boolean);
   const send = (changes: { subject: SettingRow["subject"]; value: unknown; base: number }[]) => live.save(changes).catch((e: unknown) => (live.fail(e), false));
   return (
-    <Section title="How it is described" hint="Teammates read this to decide who gets a task. Your wording replaces the module's until you reset it.">
+    <Section title="How it's described" hint="Teammates read this to decide who gets a task. Your wording replaces the add-on's until you reset it.">
       <div className="agp-described">
         {rows.map(({ field: name, label, hint, row }) => {
           // Reset needs a module default to go back to: an agent made by hand has none.
@@ -118,7 +126,7 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
                 )}
               </label>
               <div className="agp-described-note">
-                <span>{row?.overridden ? (def ? `The module says: ${def}` : "Your wording") : hint}</span>
+                <span>{row?.overridden ? (def ? `The add-on says: ${def}` : "Your wording") : hint}</span>
                 {d.conflict && <FieldConflict keepMine={d.keepMine} useTheirs={d.useTheirs} disabled={live.busy} />}
                 {row?.overridden && def !== undefined && (
                   <Button variant="quiet" disabled={live.busy} onClick={() => row && void send([{ subject: row.subject, value: null, base: row.rev }]).then((ok) => ok && d.follow())}>Reset</Button>
@@ -136,7 +144,7 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
   );
 }
 
-/** Its routines: each pauses or resumes at once, on the revision the Scheduled page reads. */
+/** Its routines: each pauses or resumes at once, on the revision the Scheduled page reads; Run now runs one without moving it. */
 function Routines({ page, live, reload }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown }) {
   // The board carries every schedule (the Scheduled page's read).
   const board = useQuery(QUERIES.board);
@@ -146,17 +154,44 @@ function Routines({ page, live, reload }: { page: AgentPage; live: ReturnType<ty
   return (
     <Section title="Routines" hint="Each runs on its schedule while it is on.">
       <ul className="agp-routines">
-        {mine.map((s) => (
-          <li key={s.id}>
-            <span>{s.title}</span>
-            <span className="agp-routine-when">{s.paused ? "Paused" : s.nextRunAt ? `Next ${when(s.nextRunAt)}` : ""}</span>
-            <Switch on={!s.paused} label={`${s.title}: ${s.paused ? "paused" : "on"}`} disabled={live.busy} onChange={(on) => void live.save([{ subject: { kind: "schedule", schedule: s.id, field: "paused" }, value: !on, base: s.revs.paused }]).then(() => void load()).then(reload)} />
-            <RoutineTime key={`${s.revs.cron}.${s.revs.tz}`} s={s} live={live} done={() => void load().then(reload)} />
-            <RoutineModel key={`${s.revs.model}`} s={s} live={live} done={() => void load().then(reload)} />
-          </li>
-        ))}
+        {mine.map((s) => <Routine key={s.id} s={s} live={live} done={() => void load().then(reload)} />)}
       </ul>
     </Section>
+  );
+}
+
+function Routine({ s, live, done }: { s: ScheduledRow; live: ReturnType<typeof useLiveSave>; done: () => void }) {
+  const [changing, setChanging] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const run = async () => {
+    setBusy(true);
+    setNote("");
+    try {
+      await opsApi.runNow(s.id);
+      setNote("Started. The result arrives as a message.");
+      done();
+    } catch (e) {
+      setNote(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <li>
+      <Switch on={!s.paused} label={`${s.title}: ${s.paused ? "paused" : "on"}`} disabled={live.busy} onChange={(on) => void live.save([{ subject: { kind: "schedule", schedule: s.id, field: "paused" }, value: !on, base: s.revs.paused }]).then(done)} />
+      <span>{s.title}</span>
+      <span className="agp-routine-when">{s.paused ? "Paused" : s.nextRunAt ? `Next ${when(s.nextRunAt)}` : ""}</span>
+      <Button size="sm" disabled={busy || s.paused} onClick={() => void run()}>Run now</Button>
+      <Button size="sm" variant="quiet" aria-expanded={changing} aria-label={`Change when ${s.title} runs`} onClick={() => setChanging(!changing)}>Change</Button>
+      {note && <p className="agp-routine-time mod-none" role="status">{note}</p>}
+      {changing && (
+        <div className="agp-routine-time">
+          <RoutineTime key={`${s.revs.cron}.${s.revs.tz}`} s={s} live={live} done={done} />
+          <RoutineModel key={`${s.revs.model}`} s={s} live={live} done={done} />
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -168,8 +203,8 @@ function Details({ page }: { page: AgentPage }) {
   return (
     <Section title="Details">
       <dl className="fleet-facts">
-        <dt>From</dt>
-        <dd>{p.module ? `${titleOf(p.module)} module` : "Your agent"}</dd>
+        <dt>Came from</dt>
+        <dd>{p.module ? `${titleOf(p.module)} add-on` : "You made it"}</dd>
         <dt>Reports to</dt>
         <dd>{boss ? <a href={`#/agents/all/${boss.key}`}>{boss.name}</a> : "Nobody"}</dd>
       </dl>
@@ -177,7 +212,7 @@ function Details({ page }: { page: AgentPage }) {
   );
 }
 
-const WHAT: Record<string, string> = { name: "Name", enabled: "Paused or resumed", models: "Model", max_parallel: "Parallel jobs" };
+const WHAT: Record<string, string> = { name: "Name", enabled: "Paused or resumed", models: "Model", max_parallel: "Jobs at once" };
 
 /** The settings changes to this agent (not its handbook, which has its own History), newest first. */
 function Recent({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
@@ -242,7 +277,7 @@ export function RoutineModel({ s, live, done }: { s: ScheduledRow; live: ReturnT
   return (
     <div className="agp-routine-time">
       <Disclosure summary={s.model ? `Runs on ${s.model}` : "Runs on the agent's model"}>
-        <ModelPicker label={`${s.title}: model`} value={model} onChange={setModel} catalog={catalog} recommended={[]} none={s.modelDefault ? `The module's model (${s.modelDefault})` : "The agent's model"} onOpen={refreshCatalog} />
+        <ModelPicker label={`${s.title}: model`} value={model} onChange={setModel} catalog={catalog} recommended={[]} none={s.modelDefault ? `The add-on's model (${s.modelDefault})` : "The agent's model"} onOpen={refreshCatalog} />
         <Button size="sm" variant="primary" disabled={live.busy || model.trim() === (s.model ?? "")} onClick={() => save(model.trim() || null)}>Save model</Button>
         {s.model !== s.modelDefault && <Button size="sm" variant="quiet" disabled={live.busy} onClick={() => save(null)}>{s.modelDefault ? `Reset to ${s.modelDefault}` : "Reset to the agent's model"}</Button>}
       </Disclosure>

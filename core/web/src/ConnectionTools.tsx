@@ -39,7 +39,7 @@ export function ConnectionTools({ connection, title }: { connection: string; tit
       <Dialog open={open} onClose={() => setOpen(false)} title={`${title} tools`} wide actions={<Button onClick={() => setOpen(false)}>Close</Button>}>
         {error && <Banner tone="danger">{error}</Banner>}
         {!tools && !error && <SkeletonLines lines={4} />}
-        {tools && tools.length === 0 && <p className="setup-hint">No tools are listed yet. They arrive when the module loads.</p>}
+        {tools && tools.length === 0 && <p className="setup-hint">No tools are listed yet. They arrive when the add-on loads.</p>}
         {tools && CLASSES.map(([cls, heading]) => {
           const rows = tools.filter((t) => t.class === cls);
           return rows.length === 0 ? null : (
