@@ -92,7 +92,7 @@ product, safety and delivery changes, [conventions-web.md](docs/conventions-web.
 One line per pair: when the left changes, update the right in the same PR (the rules live on the right; don't restate them).
 
 - The Board's IA, Get started (`core/web/src/GettingStarted.tsx`, `Hire.tsx`) or Home → `docs/design/board-ui.md`,
-  `docs/design/guided-setup.md`, the distro's site pages (`site/workspace`, `site/start`, `site/install`) and an owner MCP tool
+  `docs/design/guided-setup.md`, the distro's site pages (`site/product`, `site/install`) and an owner MCP tool
   for each onboarding step.
 - The owner MCP's tools (`core/src/board/mcp.ts` `OWNER_TOOLS`) → `docs/design/guided-setup.md` Part 3 and the distro's
   `site/prompt.md` ("After the user authenticates the MCP").
