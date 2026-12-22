@@ -52,7 +52,6 @@ a.tl-task:hover { text-decoration: underline; }
 @keyframes tl-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* Settings and Handbook tabs: one field per row, text boxes full width, the receipt under the header. */
-.agp-saved { min-height: 1.25rem; }
 .agp-hb { display: grid; gap: 22px; max-width: 760px; }
 .agp-settings { display: grid; gap: 22px; grid-template-columns: minmax(0, 1fr); align-items: start; max-width: 1280px; }
 @media (min-width: 1100px) { .agp-settings { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); } }
@@ -86,3 +85,11 @@ a.tl-task:hover { text-decoration: underline; }
 .agp-described .agp-text { font-family: inherit; font-size: var(--text-md); }
 .agp-routines li { flex-wrap: wrap; }
 .agp-routine-time { flex-basis: 100%; }
+/* One compact header on a phone: the menu stays beside the name, and nothing empty sits between it and the tabs. */
+.agp-saved:not(:has(*)) { display: none; }
+@media (max-width: 700px) {
+  .page.wide.agp:not(.first-chat) { gap: 12px; }
+  .agp:not(.first-chat) .ui-crumb { display: none; }
+  .agp:not(.first-chat) .ui-head-row { flex-wrap: nowrap; align-items: flex-start; gap: 12px; }
+  .agp:not(.first-chat) .ui-head-actions { width: auto; }
+}

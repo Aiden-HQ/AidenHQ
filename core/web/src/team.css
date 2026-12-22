@@ -81,7 +81,6 @@
 .first-head { display: flex; align-items: center; gap: 12px; padding: 0 var(--gutter) 12px; border-bottom: 1px solid var(--border); }
 .first-head h1 { margin: 0; font-size: var(--text-lg); }
 .first-head > :last-child { margin-left: auto; }
-.first-chat .agp-saved:not(:has(*)) { display: none; }
 .first-chat .mate-chat { height: calc(100dvh - 170px); max-height: none; }
 .first-chat .conv-head { display: none; }
 .first-chat .ui-sc { border: 0; background: none; box-shadow: none; }
