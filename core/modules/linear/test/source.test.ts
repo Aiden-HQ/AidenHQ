@@ -109,6 +109,105 @@ test("an entity-tool set whose search returns only references hydrates them thro
     await checkExpected(w, expected);
   }), 120_000);
 
+const entitiesOf = (v: unknown) => (v as { entities: Record<string, unknown>[] }).entities;
+const without = (x: Record<string, unknown>, keys: string[]) => Object.fromEntries(Object.entries(x).filter(([k]) => !keys.includes(k)));
+
+test("an entity search issue missing a mapped field is hydrated through RetrieveEntities", async () => {
+  const vendor = linearVendor(100, { tools: "entity" });
+  vendor.changed();
+  const iso = (ms: number) => new Date(T0.getTime() + ms).toISOString();
+  const issueSelect = (args: Record<string, unknown>) => {
+    const sel = args.selectByType as { Issue?: Record<string, unknown> } | undefined;
+    return sel?.Issue !== undefined && Object.hasOwn(sel.Issue, "title");
+  };
+  const host = {
+    tools: {
+      call: async (_c: string, tool: string, args: Record<string, unknown>) => {
+        const answer = vendor.answer(tool, args);
+        if (tool === "SearchEntities" && args.type === "Issue") {
+          return { kind: "ok", result: { ...(answer as object), entities: entitiesOf(answer).map((x) => without(x, ["description", "priority", "project"])) } };
+        }
+        if (tool === "RetrieveEntities" && issueSelect(args)) {
+          return { kind: "ok", result: { ...(answer as object), entities: entitiesOf(answer).map((x) => ({ ...x, description: "details", priority: "High", project: { name: "Launch" } })) } };
+        }
+        return { kind: "ok", result: answer };
+      },
+    },
+    host: async () => ({ rows: [] }),
+  } as never;
+  const impl = linear(() => new Date(iso(60 * MIN)));
+  const page = await impl.fetch({ scope: "issues", account: "a" } as never, { since: iso(-120 * MIN) }, "live", {}, host);
+  const rows = page.items.filter((i) => i.table === "issue").map((i) => i.row ?? {});
+  expect(rows.find((r) => r.issue_id === "eng-1")).toMatchObject({ description: "details", priority: "High", project: "Launch" });
+});
+
+test("an entity search cycle missing its team is hydrated, and a cycle whose team stays unknown is dropped", async () => {
+  const vendor = linearVendor(100, { tools: "entity" });
+  const iso = (ms: number) => new Date(T0.getTime() + ms).toISOString();
+  const cycleSelect = (args: Record<string, unknown>) => (args.selectByType as { Cycle?: unknown } | undefined)?.Cycle !== undefined;
+  let withTeam = true;
+  const host = {
+    tools: {
+      call: async (_c: string, tool: string, args: Record<string, unknown>) => {
+        const answer = vendor.answer(tool, args);
+        if (tool === "SearchEntities" && args.type === "Team") {
+          return { kind: "ok", result: { entities: [...entitiesOf(answer), { id: "t2", key: "OPS", name: "Ops", type: "Team" }] } };
+        }
+        if (tool === "SearchEntities" && args.type === "Cycle") {
+          return { kind: "ok", result: { ...(answer as object), entities: entitiesOf(answer).map((x) => without(x, ["team"])) } };
+        }
+        if (tool === "RetrieveEntities" && cycleSelect(args) && !withTeam) {
+          return { kind: "ok", result: { ...(answer as object), entities: entitiesOf(answer).map((x) => without(x, ["team"])) } };
+        }
+        return { kind: "ok", result: answer };
+      },
+    },
+    host: async () => ({ rows: [] }),
+  } as never;
+  const impl = linear(() => new Date(iso(60 * MIN)));
+  const cycles = async () =>
+    (await impl.fetch({ scope: "issues", account: "a" } as never, { since: iso(-120 * MIN) }, "live", {}, host)).items
+      .filter((i) => i.table === "cycle")
+      .map((i) => i.row ?? {});
+  expect(await cycles()).toEqual([expect.objectContaining({ cycle_id: "cy1", team: "ENG" })]);
+  withTeam = false;
+  expect(await cycles()).toEqual([]);
+});
+
+test("an entity search comment without an issue reference is hydrated, and fails when none is available", async () => {
+  const vendor = linearVendor(100, { tools: "entity" });
+  vendor.changed();
+  const iso = (ms: number) => new Date(T0.getTime() + ms).toISOString();
+  let withIssue = true;
+  const host = {
+    tools: {
+      call: async (_c: string, tool: string, args: Record<string, unknown>) => {
+        const answer = vendor.answer(tool, args);
+        if (tool === "RetrieveEntities") {
+          const wanted = (args.entities as { type?: string }[] | undefined) ?? [];
+          const issue = (args.selectByType as { Issue?: Record<string, unknown> } | undefined)?.Issue;
+          if (wanted.some((e) => e.type === "Issue") && issue !== undefined && Object.hasOwn(issue, "comments")) {
+            return { kind: "ok", result: { ...(answer as object), entities: entitiesOf(answer).map((x) => without(x, ["comments"])) } };
+          }
+          if (wanted.some((e) => e.type === "Comment")) {
+            return { kind: "ok", result: { ...(answer as object), entities: entitiesOf(answer).map((x) => (withIssue ? { ...x, issueId: "eng-3" } : without(x, ["issueId"]))) } };
+          }
+        }
+        return { kind: "ok", result: answer };
+      },
+    },
+    host: async () => ({ rows: [] }),
+  } as never;
+  const impl = linear(() => new Date(iso(60 * MIN)));
+  const comments = async () =>
+    (await impl.fetch({ scope: "issues", account: "a" } as never, { since: iso(-120 * MIN) }, "live", {}, host)).items
+      .filter((i) => i.table === "comment")
+      .map((i) => i.row ?? {});
+  expect((await comments()).map((c) => [c.comment_id, c.issue_id]).sort()).toEqual([["c0", "eng-3"], ["c1", "eng-3"]]);
+  withIssue = false;
+  await expect(comments()).rejects.toThrow("has no issue reference");
+});
+
 test("a reference tool unavailable under both names skips its table and the issues walk still succeeds", () =>
   withWorld(suite, async (w, v) => {
     await suite.play(w, v);

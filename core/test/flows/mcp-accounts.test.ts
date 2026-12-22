@@ -212,7 +212,7 @@ routines:
   const agent = AgentId.parse((await w.q("select id from core.agents where key = 'reader'"))[0]?.id);
   const defaulted = AgentId.parse((await w.q("select id from core.agents where key = 'defaulted'"))[0]?.id);
   const granted = async (id: AgentId) =>
-    (await w.q("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'chat' order by tool", [w.ws, id])).map((r) => String(r.tool));
+    (await w.q("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'chat'", [w.ws, id])).map((r) => String(r.tool)).sort();
   expect(await granted(agent)).toEqual(["RetrieveEntities", "SearchEntities", "get_issue", "list_comments"]);
   expect(await granted(defaulted)).toEqual(["RetrieveEntities", "get_issue"]);
   const [schedule] = (await w.q("select task_template from core.schedules where key = 'reads.watch'")) as { task_template: { tools?: string[] } }[];
@@ -231,8 +231,10 @@ routines:
   const gaps = () => w.core.store.tx((tx) => requiredToolGaps(tx, w.ws, agent, "item-1"));
   expect((await gaps()).missing).toEqual([]);
   const drift = async () =>
-    (await w.q("select tool, drift from core.tools where workspace_id = $1 and connection = 'chat' and tool in ('get_issue', 'list_comments', 'RetrieveEntities', 'SearchEntities') order by tool", [w.ws])) as { tool: string; drift: string | null }[];
-  expect((await drift()).map((r) => [r.tool, r.drift])).toEqual([
+    ((await w.q("select tool, drift from core.tools where workspace_id = $1 and connection = 'chat' and tool in ('get_issue', 'list_comments', 'RetrieveEntities', 'SearchEntities')", [w.ws])) as { tool: string; drift: string | null }[])
+      .map((r): [string, string | null] => [r.tool, r.drift])
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  expect(await drift()).toEqual([
     ["RetrieveEntities", null],
     ["SearchEntities", null],
     ["get_issue", null],
@@ -241,16 +243,16 @@ routines:
   // One family gone while the shared entity tool still serves the other drifts only the gone capability.
   v.state.tools = [tool("SearchEntities")];
   await w.host.refresh();
-  expect(Object.fromEntries((await drift()).map((r) => [r.tool, r.drift]))).toEqual({
+  expect(Object.fromEntries(await drift())).toEqual({
     RetrieveEntities: null,
     SearchEntities: null,
     get_issue: expect.stringContaining("gone upstream"),
     list_comments: null,
   });
-  expect((await gaps()).missing.map((m) => m.name)).toEqual(["chat.get_issue"]);
+  expect((await gaps()).missing.map((m) => m.name).sort()).toEqual(["chat.get_issue"]);
   // The vendor listing none of either family drifts every member and fails preflight.
   v.state.tools = [tool("unrelated")];
   await w.host.refresh();
-  expect((await drift()).every((r) => typeof r.drift === "string" && r.drift.includes("gone upstream"))).toBe(true);
-  expect((await gaps()).missing.map((m) => m.name)).toEqual(["chat.RetrieveEntities", "chat.SearchEntities", "chat.get_issue", "chat.list_comments"]);
+  expect((await drift()).every((r) => typeof r[1] === "string" && r[1].includes("gone upstream"))).toBe(true);
+  expect((await gaps()).missing.map((m) => m.name).sort()).toEqual(["chat.RetrieveEntities", "chat.SearchEntities", "chat.get_issue", "chat.list_comments"]);
 }, 60_000);

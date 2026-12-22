@@ -124,16 +124,20 @@ const TEAM_SELECT = fields("id", "key", "name");
 const CYCLE_SELECT = fields("id", "team", "number", "name", "startsAt", "endsAt");
 const PROJECT_SELECT = fields("id", "name", "state", "lead", "targetDate", "url", "updatedAt");
 
+const issueRefOf = (x: Entity): string | undefined =>
+  str(x.issueId) ?? str(obj(x.issue)?.id) ?? str(obj(x.issue)?.identifier) ?? str(x.issue);
+
 const complete: Record<string, (x: Entity) => boolean> = {
   User: (x) => idOf(x) !== undefined && x.name !== undefined && x.email !== undefined && x.displayName !== undefined,
   Issue: (x) =>
     idOf(x) !== undefined && x.identifier !== undefined && x.updatedAt !== undefined && x.title !== undefined &&
+    x.description !== undefined && x.priority !== undefined && x.project !== undefined &&
     (x.status !== undefined || x.state !== undefined) && x.assignee !== undefined && (x.createdBy !== undefined || x.creator !== undefined) &&
     x.team !== undefined && x.labels !== undefined && x.createdAt !== undefined && x.url !== undefined,
   Team: (x) => idOf(x) !== undefined && x.key !== undefined && x.name !== undefined,
-  Cycle: (x) => idOf(x) !== undefined && x.number !== undefined && x.name !== undefined && x.startsAt !== undefined && x.endsAt !== undefined,
+  Cycle: (x) => idOf(x) !== undefined && x.number !== undefined && x.name !== undefined && x.startsAt !== undefined && x.endsAt !== undefined && (x.team !== undefined || x.teamId !== undefined),
   Project: (x) => idOf(x) !== undefined && x.name !== undefined && x.state !== undefined && x.lead !== undefined && x.targetDate !== undefined && x.url !== undefined && x.updatedAt !== undefined,
-  Comment: (x) => idOf(x) !== undefined && x.body !== undefined && x.createdAt !== undefined && x.url !== undefined && (x.user !== undefined || x.author !== undefined),
+  Comment: (x) => idOf(x) !== undefined && x.body !== undefined && x.createdAt !== undefined && x.url !== undefined && (x.user !== undefined || x.author !== undefined) && issueRefOf(x) !== undefined,
 };
 
 const assigneeOf = (x: Entity) => {
@@ -165,16 +169,19 @@ const filterCycles = (list: Entity[], args: Record<string, unknown>): Entity[] =
   return list.filter((x) => {
     const team = obj(x.team);
     const id = str(x.teamId) ?? str(team?.id);
-    const key = str(team?.key);
-    return (id === undefined && key === undefined) || id === teamId || key === teamId;
+    const key = str(x.teamKey) ?? str(team?.key) ?? (typeof x.team === "string" ? x.team : undefined);
+    return id === teamId || key === teamId;
   });
 };
 const filterComments = (list: Entity[], args: Record<string, unknown>, strict = false): Entity[] => {
   const want = typeof args.issueId === "string" ? args.issueId : undefined;
   if (!want) return list;
   return list.filter((x) => {
-    const id = str(x.issueId) ?? str(obj(x.issue)?.id) ?? str(obj(x.issue)?.identifier) ?? str(x.issue);
-    if (id === undefined) return !strict;
+    const id = issueRefOf(x);
+    if (id === undefined) {
+      if (strict) throw new ShapeError(`SearchEntities: comment ${idOf(x) ?? "?"} has no issue reference`);
+      return true;
+    }
     return id === want || id.toUpperCase() === want.toUpperCase();
   });
 };
