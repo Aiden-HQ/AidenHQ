@@ -130,7 +130,7 @@ behind or has a gap.
 
 ## Reading
 
-The apps-platform module (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools:
+The apps-platform module (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools (and `waiting_replies`, below):
 
 - `warehouse_query`: one read-only SELECT as the `readonly` login (15 s limit, 200 rows, 200,000-byte result cap). Grants are
   the real control. Rows are untrusted data.
@@ -170,6 +170,35 @@ Acking a filtered read therefore never moves another read's cursor past rows it 
 later of its own cursor and the unfiltered one. GitHub project scopes hash their canonical `org/number` key, and a read also
 consults the pre-canonical spelling so an existing mixed-case cursor keeps its position. A channel, repo or project with no row in any view of that source is refused,
 with the nearest real values, so a guessed scope can't read nothing silently.
+
+## Waiting replies
+
+`apps.waiting_replies(days, limit)` (`core/modules/apps-platform/src/waiting.ts`) answers "which messages need my reply" in one
+call, so the matching is code and the model only judges what matters. It returns the conversations of the last `days` (14)
+where someone else spoke last and the message is direct to the owner, names them, or follows them in a thread they wrote in;
+direct messages and mentions first, then threads, newest first, 20 unless `limit` says (at most 30). Each has its source, name,
+kind, `since` (the oldest unanswered message), the last three unanswered messages cut short, and a link where the app has one.
+An owner's message or recorded reaction answers what came before it: anywhere in a direct conversation; in a group, the same
+thread (the main line counts as one) or a thread under the message. Bots, muted and archived chats are left out; the
+Slack warehouse holds no mutes, archives or reactions, so those are not honoured there; DMs a bot of the instance is in
+(`src_slack.bot_dm`) never count. A source holding nothing as old as the period is named in `held_only_from` with its oldest
+message's time. Mail is not held in the warehouse, so it is not covered. A source holding no message is not listed in `checked`, and with none the tool
+says so rather than "nothing is waiting".
+
+The tool names no source. Each chat source declares one view, `src_<source>.chat_messages`, with these columns, and any source
+that does is covered:
+
+| Column | Meaning |
+|---|---|
+| `conversation`, `id` | the conversation's key and the message's id in it |
+| `thread` | the id of the message the thread hangs under; null on the main line and for that message itself |
+| `name`, `sender` | the person or group, and who wrote this message |
+| `kind` | `direct` (every message is to the owner) or `group` |
+| `sent_at`, `text`, `url` | when, what, and a link (null where the app has none) |
+| `from_owner`, `to_owner`, `owner_reacted` | the owner wrote it; it names or replies to them; they reacted to it |
+| `ignore` | from a bot or a notice, or in a muted or archived conversation |
+
+Deleted and system messages are left out of the view.
 
 ## People
 

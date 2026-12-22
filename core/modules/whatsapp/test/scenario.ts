@@ -27,7 +27,7 @@ export const scenario: Fact[] = [
   { phase: "live", u: message(GROUP, "G3", 3 * MIN, { mentions_me: true, reply_to_message_id: "G1", thread_root_id: "G1" }) },
   { phase: "live", u: message(DM, "M2", 4 * MIN, { sender: "111@s.whatsapp.net", outgoing: true, from_owner: true }) },
   { phase: "live", u: { kind: "edit", chat: DM, message_id: "M1", text: "synthetic text M1, edited", at: at(5 * MIN), revision: "1796558700:ab12cd34" } },
-  { phase: "live", u: { kind: "reaction", chat: DM, message_id: "M1", reactor: "5551@s.whatsapp.net", emoji: "+" } },
+  { phase: "live", u: { kind: "reaction", chat: DM, message_id: "M1", reactor: "5551@s.whatsapp.net", emoji: "+", from_me: false } },
   { phase: "live", u: { kind: "revoke", chat: GROUP, message_id: "G1", lids: [] } },
   { phase: "live", u: { kind: "revoke", chat: PAIRED, message_id: "X1", lids: ["lid0@lid"] } },
   { phase: "live", u: { kind: "chat", chat: { ...DM, muted: true } } },
