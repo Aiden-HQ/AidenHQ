@@ -14,14 +14,14 @@ export type Mate = { key: string; name: string; job?: string; face?: { src?: str
 export const jobOf = (mates: Mate[], key: string) => mates.find((m) => m.key === key)?.job;
 const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
 
-type ComposerProps = { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean };
+type ComposerProps = { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; /** A starter was chosen (its words are in the box already). */ onStarter?: () => void; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean };
 
 export function Composer(props: ComposerProps) {
   // A draft key names one draft: changing it remounts the box, so its words and files belong to the key it shows.
   return <ComposerBox key={props.draftKey} {...props} />;
 }
 
-function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, crew = [], autoFocus, onSend, starters = [], dropZone, locked }: ComposerProps) {
+function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, crew = [], autoFocus, onSend, starters = [], onStarter, dropZone, locked }: ComposerProps) {
   const mobile = useMobile();
   // The words taken from `draftFrom`, removed from it once they are saved under this box's own key.
   const migrated = useRef<string | null>(null);
@@ -163,7 +163,7 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
       {starters.length > 0 && !text && (
         <div className="starters">
           {starters.map((s) => (
-            <button key={s} className="btn starter" disabled={locked} onClick={() => (setText(s), box.current?.focus())}>
+            <button key={s} className="btn starter" disabled={locked} onClick={() => (setText(s), box.current?.focus(), onStarter?.())}>
               {s}
             </button>
           ))}

@@ -157,8 +157,9 @@ export async function providerReadiness(store: Pick<Store, "pool">, ws: Workspac
   return `${p.label} isn't ready: ${v.label.toLowerCase()}${v.why ? `. ${v.why}` : ""}`;
 }
 
+const MODEL_PROVIDER = { kind: "setting", key: "model_provider" } as const;
 // The provider the `model_provider` setting selects to run the agents.
-const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId) => z.string().catch("openrouter").parse((await settings.read(ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId) => z.string().catch("openrouter").parse((await settings.read(ws, [MODEL_PROVIDER]))[0]?.value);
 
 /**
  * Home's Get started facts read from the connection rows: the model is ready when the selected model provider is
@@ -473,11 +474,24 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return d.signin.primary(id, ctx.input.account);
   });
 
+  // The first model sign-in of an install with no working model becomes the provider it runs on: nothing is left to choose. A
+  // provider that has ever worked stays chosen, whatever its state now.
+  const activate = async <T extends object>(ctx: { ws: WorkspaceId; user: UserId }, id: ProviderInfo["id"], r: T): Promise<T> => {
+    if (!("state" in r) || r.state !== "connected") return r;
+    const [cur] = await d.settings.read(ctx.ws, [MODEL_PROVIDER]);
+    const active = await activeProvider(d.settings, ctx.ws);
+    if (active === id) return r;
+    const { rows } = await store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and (status = 'connected' or last_ok_at is not null)", [ctx.ws, active]);
+    // A save that loses to another leaves that choice standing; the page still offers "Use".
+    if (!rows.length) await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: MODEL_PROVIDER, value: id, base: cur?.rev ?? 0 }], "board");
+    return r;
+  };
+
   // Where a sign-in stands: a device login in progress is polled once, Claude's pasted code is finished, anything else is
   // checked live.
   const test = on("POST /api/connections/:id/test", async (ctx) => {
     const id = ctx.params.id ?? "";
-    if (isProvider(id)) return d.provider.test(ctx.ws, id, ctx.input.code);
+    if (isProvider(id)) return activate(ctx, id, await d.provider.test(ctx.ws, id, ctx.input.code));
     if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
     // The paste way: the address a loopback sign-in ended on redeems its single-use state, for this connection only.
     if (ctx.input.url) {
@@ -594,7 +608,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
   const providerKey = on("POST /api/models/providers/:id/key", async (ctx) => {
     const p = d.providers.find((x) => x.id === ctx.params.id);
     if (!p?.key) return refuse("no_key", `${ctx.params.id ?? ""} takes no pasted key`);
-    return d.provider.setKey(ctx.ws, p.id, ctx.input.key);
+    return activate(ctx, p.id, await d.provider.setKey(ctx.ws, p.id, ctx.input.key));
   });
 
   // A one-time code the owner sends from their own account, so the connection's module learns which identity is theirs.

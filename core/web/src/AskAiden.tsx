@@ -8,13 +8,13 @@ import { jobOf } from "./Composer";
 import { ChatList } from "./ChatList";
 import { chatApi, sendRequests } from "./kernel-chat";
 import { QUERIES, chatsQuery } from "./queries";
+import { useAidenOpening } from "./aiden-opening";
 import { load, useQuery } from "./cache";
-import { askKey } from "./Shell";
 import { toast } from "./toast";
-import { Button, Face, Kbd, SidePanel, faceProps } from "./ui";
+import { Button, Face, SidePanel, faceProps } from "./ui";
 
 const FRONT = "chief-of-staff";
-// The empty chat's example asks: a schedule in plain words and the library, then the two everyday ones.
+// The example asks above the composer once the chat has begun (an empty one opens with `useAidenOpening`'s).
 const STARTERS = ["Every weekday at 9, list my overdue tasks", "What can you do?", "What needs me today?", "Hire a teammate…"];
 
 /** The panel's state, outside React: any button, key or page opens it. `agent`: whose chat it shows; `chat`: one of its other chats, or "new" (none: its channel chat); `textAt`: counts requests to put words in the composer, so the same words asked for twice seed twice. */
@@ -76,6 +76,7 @@ function AskPanel() {
   const matched = roster.find((r) => r.key === store.agent);
   const agent = matched ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
   const chats = useQuery(chatsQuery(agent.key));
+  const opening = useAidenOpening(agent.key);
   const close = useCallback(() => {
     store.open = false;
     emit();
@@ -158,9 +159,9 @@ function AskPanel() {
         ) : store.chat === "new" ? (
           <ChatFrame><FirstMessage key={`new:${agent.key}`} agent={agent} mates={mates} intercept={intercept} draftKey={`draft:new:${agent.key}`} fresh started={(task) => show(task)} /></ChatFrame>
         ) : store.chat ? (
-          <Conversation key={store.chat} task={store.chat} agent={agent} mates={mates} variant="sheet" intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
+          <Conversation key={store.chat} task={store.chat} agent={agent} mates={mates} variant="sheet" intercept={intercept} opening={opening} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
         ) : (
-          <AgentChat key={agent.key} agent={agent} mates={mates} variant="sheet" intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
+          <AgentChat key={agent.key} agent={agent} mates={mates} variant="sheet" intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} opening={opening} />
         )}
       </SidePanel>
     </div>

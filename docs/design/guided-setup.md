@@ -1,4 +1,4 @@
-# Guided setup: a light install (account, authenticator), then Home with Get started
+# Guided setup: a light install (account, authenticator), then Aiden's chat
 
 The default module set ("the bundle" below) is `core/modules/defaults.json` `bundle`.
 
@@ -11,7 +11,7 @@ A non-technical tester tried to set up AidenHQ and was overwhelmed at every stag
 - not knowing what to do after it.
 
 The owner's direction: the initial setup is extremely light and only gets the person talking to Aiden. Onboarding then
-sets up one teammate on the owner's own data and where the team reaches them, every step skippable, and lands on Home
+sets up one teammate on the owner's own data and where the team reaches them, every step skippable, on Home
 (Part 2 and Part 3).
 
 Success: a person who has never used SSH pastes one prompt into their own AI (Claude Code, Codex, ...). They watch the
@@ -27,7 +27,8 @@ no key, file or command they have to understand.
    - The install ends with one clickable link.
    - **Everything installs before the link, with visible progress.** No background stage: when the link arrives,
      everything works.
-2. **First browser screen = account, authenticator.** Then Home: nothing else blocks reaching it, and Home works without a model.
+2. **First browser screen = account, authenticator.** Then Aiden's chat: nothing else blocks reaching it, and the chat and
+   Home work without a model.
 3. **Get started, on Home** (Part 2), one expanding item per thing left; everything but the model is skippable:
    - connect a model (required);
    - start the recommended teammate, set up on the owner's own data, its first look run in the background;
@@ -71,22 +72,32 @@ no key, file or command they have to understand.
 
 ## Design
 
-### Part 1: first-run page
+### Part 1: first-run page and Aiden's first chat
 
-One short page behind a single-use setup link (`core/src/board/firstrun.ts`; the link lives 24 hours and a reload resumes at
-the first unfinished step), in this order:
+One short page behind a single-use setup link (`core/src/board/firstrun.ts`; the link lives 24 hours in every exposure mode and
+a reload resumes at the first unfinished step), in this order:
 1. **Name, email, password.**
 2. **Authenticator.** It explains itself in one line ("an app on your phone, like Google Authenticator, that shows a
    6-digit code") and shows the QR code and the manual key.
-3. **Model.** An OpenRouter key (`core/src/board/firstrun.ts` requires one unless it is already stored). The other ways in
-   (`core/src/models/signin.ts`: OpenRouter's OAuth PKCE Connect, the ChatGPT plan's device-code sign-in
-   ([chatgpt-codex-backend.md](chatgpt-codex-backend.md)), the Claude plan's login) are offered in Settings after setup, not on this page.
-   - **Model ready means a real reply.** Before anything is saved, one small call to the provider's default model proves the
-     sign-in. A plan at its limit or an account with no credit says so, with a retry, never a broken chat later.
-   - A new ChatGPT login is checked in memory and saved only when it works; the saved one stays until then.
 
-On finish, the kernel signs the owner in and sends them to the board's Home. The account and authenticator steps already done
-are kept across a failure; a retry never starts over.
+It asks for no model and no key. A key the installer put in the vault is recorded as the OpenRouter connection at finish. A
+used or expired link's screen gives the installer command for a new one (`curl -fsSL https://get.aidenhq.ai | sh -s --
+--link`, on the server or in the Mac's Terminal).
+
+On finish, the kernel signs the owner in and the page opens **Aiden's chat** (`#/agents/t/chief-of-staff`). The account and
+authenticator steps already done are kept across a failure; a retry never starts over.
+
+**The empty chat** (`core/web/src/aiden-opening.tsx`) is static words from the board, with no model call: a short greeting and
+three starters that work with nothing connected. A starter only fills the box. With no working model the greeting says so
+under one **Connect a model** button; choosing a starter keeps it as the unsent draft and opens Settings › Model and provider
+(`?then=<page>`), which returns there once the model in use is connected.
+
+**Connecting a model** happens in one place, Settings › Model and provider, reached from the chat or Get started:
+OpenRouter's key, the ChatGPT plan's device-code sign-in ([chatgpt-codex-backend.md](chatgpt-codex-backend.md)) or the
+Claude plan's login (`core/src/models/signin.ts`). On an install whose chosen provider has never worked, the first one that
+connects becomes the chosen one (`core/src/board/connections.ts`); otherwise the owner chooses with Use and Save.
+**Model ready means a real reply:** one small call to the provider's default model proves the sign-in. A plan at its limit or
+an account with no credit says so, with a retry. A new ChatGPT login is checked in memory and saved only when it works.
 
 ### Part 2: Get started (board, on Home)
 

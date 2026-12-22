@@ -77,6 +77,38 @@ const open = async (state: { thread: unknown }, extra?: (path: string, method: s
   return m;
 };
 
+describe("Aiden's first chat", () => {
+  it("with no model, keeps a chosen starter, sends the owner to connect one and brings them back with it ready", async () => {
+    let ready = false;
+    const starter = "Help me plan my week: ask me what's on my plate";
+    const tile = () => ({ id: "chatgpt", label: "ChatGPT", terms: "", connection: "chatgpt", view: { state: ready ? "connected" : "not_connected", label: ready ? "Connected" : "Not connected" }, account: null, key: false });
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/agents/t/chief-of-staff", (path) => {
+      if (path === "/api/agents") return answer(agents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
+      if (path === "/api/home") return answer({ ...home, getStarted: { phase: "open", steps: [], model: { ready, state: ready ? "ready" : "auth" }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: false, tips: { hidden: false, dismissed: [] } } });
+      if (path === "/api/connections") return answer({ tiles: [], added: [], organisations: [], organisation: { chosen: null, suggested: null }, model: { active: "chatgpt", providers: [tile()] } });
+      return undefined;
+    });
+    const chips = () => [...el.querySelectorAll<HTMLButtonElement>(".mate-chat button.starter")];
+    expect(el.querySelector(".mate-chat .conv-empty")?.textContent).toContain("I need an AI model before I can reply.");
+    expect(chips()).toHaveLength(3);
+    await act(async () => chips().find((b) => b.textContent === starter)!.click());
+    await settle();
+    expect(location.hash).toBe("#/settings/model?then=agents/t/chief-of-staff");
+    // The owner signs in on that page; its next read says the model works.
+    ready = true;
+    await act(async () => void (await refetchMounted()));
+    await settle();
+    expect(location.hash).toBe("#/agents/t/chief-of-staff");
+    await settle();
+    expect(el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!.value).toBe(starter);
+    expect(el.querySelector(".mate-chat .conv-empty")?.textContent).not.toContain("AI model");
+    expect(sent.filter((s) => s.method === "POST" && s.path.includes("chat"))).toEqual([]);
+  });
+});
+
 describe("Ask Aiden", () => {
   it("opens on ⌘J with focus in its composer, leaves the page usable, and closes on Escape", async () => {
     const needs = { kind: "open", id: "t1", since: "2026-11-26T07:00:00Z", task: { id: "t1", identifier: "WOR-815", title: "Reply to Sam" }, agent: null };
@@ -627,7 +659,7 @@ describe("a chat that doesn't exist yet", () => {
     expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
     expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't send: upload refused");
-    expect(el.querySelector("#ask-aiden .conv-empty")?.textContent).toContain("Ask about anything");
+    expect(el.querySelector("#ask-aiden .conv-empty")?.textContent).toContain("I'm Aiden");
     // The words made the chat even though the file did not attach: the owner can step into it instead of being held here.
     const into = [...el.querySelectorAll<HTMLButtonElement>("#ask-aiden button")].find((b) => b.textContent === "Open the chat")!;
     expect(into).not.toBeNull();
