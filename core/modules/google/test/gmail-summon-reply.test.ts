@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseManifest, SEND_HEADER, type HostApi } from "@aidenhq/core-sdk";
+import { parseManifest, SEND_HEADER, SEND_PROVENANCE, type HostApi } from "@aidenhq/core-sdk";
 import { checkPlan } from "../../../src/modhost/index.ts";
 import { type Api, GoogleApiError, type Google, GOOGLE } from "../src/client.ts";
 import { gmailWrites, summonReads } from "../src/gmail-writes.ts";
@@ -106,8 +106,8 @@ test("a reply carries the agent-send mark, so even one too long to keep its sign
   const a = { ...AT_ADDRESS("m1"), text: `${"word ".repeat(1200)}\n\nSent by Ada` };
   const { ctx } = setup({ conversations: [a.conversation] });
   const text = rawOf(await tool.plan(await tool.args!(a, ctx), ctx));
-  const header = new RegExp(`${SEND_HEADER}: ([0-9a-f]{32})\\r\\n`).exec(text)?.[1];
-  expect(header).toBeDefined();
+  const header = new RegExp(`${SEND_HEADER}: ([^\\r\\n]+)\\r\\n`).exec(text)?.[1];
+  expect(header).toBe(SEND_PROVENANCE);
   // As the mailbox's own sent copy, the mail feed's own test reads it as an agent's send.
   expect(agentSend({ id: "s1", threadId: "t1", labelIds: ["SENT"], payload: { headers: [{ name: SEND_HEADER, value: header! }] } })).toBe(true);
   // The same reply planned again is the same mail (a retried intent hashes the same).

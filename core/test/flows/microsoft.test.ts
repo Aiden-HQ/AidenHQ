@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { SEND_PROVENANCE } from "@aidenhq/core-sdk";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { CONN, microsoftWorld, type MicrosoftWorld } from "../microsoft-world.ts";
 import { until } from "../until.ts";
@@ -81,7 +82,7 @@ test("a new mail goes out in one sendMail call, signed, to exactly the given rec
   expect(body.message.body.content.trimEnd()).toBe(`See you at five.\n\n${MAIL_SIGNATURE}`);
   expect(body.saveToSentItems).toBe(true);
   // The mail source skips Sent Items entries carrying this header as the agent's own sends.
-  expect((body.message as { internetMessageHeaders?: { name: string; value: string }[] }).internetMessageHeaders?.find((x) => x.name === "X-AidenHQ-Token")?.value).toMatch(/^[0-9a-f]{32}$/);
+  expect((body.message as { internetMessageHeaders?: { name: string; value: string }[] }).internetMessageHeaders?.find((x) => x.name === "X-AidenHQ-Token")?.value).toBe(SEND_PROVENANCE);
   // An explicitly empty cc goes out as an empty list too.
   expect((json(await send(m, { to: ["ann@example.test"], cc: [], subject: "Plan", body: "Hi." })) as { message: { ccRecipients: unknown } }).message.ccRecipients).toEqual([]);
 }, 60_000);

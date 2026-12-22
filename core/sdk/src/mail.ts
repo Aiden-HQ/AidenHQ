@@ -1,7 +1,9 @@
 // What both mail connections (Gmail, Outlook) agree on.
 
-/** The header every agent send carries: its token, durable provenance that a message in the owner's sent mail is an agent's own. */
+/** The header every agent send carries: fixed provenance that a message in the owner's sent mail is an agent's own. */
 export const SEND_HEADER = "X-AidenHQ-Token";
+/** Fixed, non-secret value written in SEND_HEADER by every agent mail send. */
+export const SEND_PROVENANCE = "aidenhq-agent-send";
 
 const NO_REPLY = /^(?:.*[-_.+])?(?:no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?|notify|alerts?)(?:[-_.+].*)?$/i;
 
