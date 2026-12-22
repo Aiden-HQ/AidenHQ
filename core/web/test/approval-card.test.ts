@@ -23,8 +23,9 @@ async function mount(partial: boolean, complete = false) {
   }));
   const el = await mountNode(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true })));
   const approve = () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.classList.contains("approve"))!;
+  const showFull = () => [...el.querySelectorAll<HTMLButtonElement>(".approval-actions button")].find((b) => b.textContent === "Show full request");
   const openDetails = () => act(async () => el.querySelector<HTMLElement>("details.approval-full summary")!.click());
-  return { el, paths, approve, openDetails, release: () => act(async () => (release(), await new Promise((r) => setTimeout(r, 20)))) };
+  return { el, paths, approve, showFull, openDetails, release: async () => (await act(async () => release()), await settle(2)) };
 }
 
 it("approves in one tap, with the action on the button, when the card shows every argument", async () => {
@@ -39,24 +40,28 @@ it("approves in one tap, with the action on the button, when the card shows ever
 });
 
 it("keeps Approve off until the full request is opened when the card does not show everything", async () => {
-  const { el, paths, approve, openDetails, release } = await mount(false);
+  const { el, paths, approve, showFull, release } = await mount(false);
   expect(approve().disabled).toBe(true);
   await release();
   expect(paths).toEqual(["/api/writes/w1?full=true"]);
   expect(el.textContent).toContain('"thread":"Weekly"');
   expect(el.querySelector<HTMLDetailsElement>("details.approval-full")?.open).toBe(false);
   expect(el.querySelector(".approval-blocked")?.textContent).toBe("Not everything is shown above. Open the full request to approve.");
-  expect(approve().disabled).toBe(true);
-  await openDetails();
+  // While it is blocked the one primary button is the way there; Approve takes its place once the request is open.
+  expect(approve()).toBeUndefined();
+  await act(async () => showFull()!.click());
+  await settle(2);
   expect(el.querySelector<HTMLDetailsElement>("details.approval-full")?.open).toBe(true);
+  expect(showFull()).toBeUndefined();
   expect(approve().disabled).toBe(false);
 });
 
 it("keeps Approve off when the request shown is only a preview", async () => {
-  const { approve, openDetails, release } = await mount(true);
+  const { approve, showFull, openDetails, release } = await mount(true);
   await release();
   await openDetails();
-  expect(approve().disabled).toBe(true);
+  expect(approve()).toBeUndefined();
+  expect(showFull()).toBeDefined();
 });
 
 it("puts the content first, then the full request and the explanation behind closed folds", async () => {

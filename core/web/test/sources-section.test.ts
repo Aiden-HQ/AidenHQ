@@ -3,14 +3,19 @@
 import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { clearCache } from "../src/cache";
-import { SourcesSection } from "../src/SourcesSection";
+import { SourceList, useSources } from "../src/SourcesSection";
 import { stubGlobal } from "./stubs";
 import { mountNode } from "./render";
 
 const row = (o: object) => ({ source: "github", account: "acme", scope: "issues", state: "live", coveredTo: new Date().toISOString(), baselineFrom: null, historyAll: false, fails: 0, error: null, auth: null, behind: false, gap: false, empty: false, why: null, resync: false, ...o });
+// A connection's saved copy, as its details render it.
+function SourcesSection() {
+  const s = useSources();
+  return createElement(SourceList, { sources: s, rows: s.rows, coverage: s.coverage });
+}
 const wait = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
 
-describe("warehouse sources", () => {
+describe("a saved copy", () => {
   it("reads each scope in words, offers Resync or Try again where it helps, and links only web addresses", async () => {
     const sent: { path: string; method: string }[] = [];
     const sources = [
@@ -41,10 +46,10 @@ describe("warehouse sources", () => {
     // A scope the bulk rule retired says why; an empty source says its passes report rows over no tables. Both offer Resync.
     expect(li("bitbucket").textContent).toContain("Retired");
     expect(li("bitbucket").textContent).toContain("bulk ingest is off");
-    expect(li("bitbucket").textContent).toContain("Ingest everything");
+    expect(li("bitbucket").textContent).toContain("turns on the saved copy");
     expect(li("gitlab").textContent).toContain("Empty");
     expect(li("gitlab").textContent).toContain("warehouse tables hold none");
-    expect(li("gitlab").textContent).toContain("Ingest everything");
+    expect(li("gitlab").textContent).toContain("turns on the saved copy");
     await act(async () => [...li("gmail").querySelectorAll("button")].find((b) => b.textContent === "Resync")!.click());
     await wait();
     expect(sent.some((s) => s.method === "POST" && s.path === "/api/sources/gmail/acme/issues/resync")).toBe(true);
@@ -89,15 +94,14 @@ describe("warehouse sources", () => {
     stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ sources: [], missingCoverage }) })));
     const el = await mountNode(createElement(SourcesSection, {}));
     await wait();
-    expect(el.textContent).toContain("Warehouse sources");
     const notes = [...el.querySelectorAll(".conn-coverage li")];
     expect(notes).toHaveLength(2);
     expect(notes[0]!.textContent).toContain("nothing to copy yet");
     expect(notes[0]!.textContent).toContain("Synced organizations and users / Warehouse coverage");
-    expect(notes[0]!.textContent).toContain("Ingest everything");
+    expect(notes[0]!.textContent).toContain("turn on Keep a saved copy");
     expect(notes[0]!.textContent).toContain("resyncing rebuilds the tables");
     expect(notes[1]!.textContent).toContain("no warehouse scope is listed yet");
-    expect(notes[1]!.textContent).not.toContain("turn on Ingest everything");
+    expect(notes[1]!.textContent).not.toContain("turn on Keep a saved copy");
     expect(notes[1]!.querySelector("a")?.getAttribute("href")).toBe("#/agents/modules/linear/settings");
   });
 });

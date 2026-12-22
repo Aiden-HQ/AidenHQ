@@ -127,7 +127,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const who = decider(r);
   const kind = r.d_state === "pending" ? "pending-owner" : (who ?? "none");
   const opened = await tx.query("select body from events.log where workspace_id = $1 and kind = 'decision.opened' and body->>'write' = $2 order by position desc limit 1", [ws, id]);
-  const note = z.object({ reason: z.string().optional() }).safeParse(opened.rows[0]?.body);
+  const note = z.object({ reason: z.string().optional(), by: z.string().optional() }).safeParse(opened.rows[0]?.body);
   const asked = r.origin_task ? await tx.query("select body, created_authority, created_by->>'kind' as by_kind from core.tasks where workspace_id = $1 and id = $2", [ws, r.origin_task]) : undefined;
   const path = [`${r.agent_name ?? "An agent"} asked to ${r.tool} on ${r.connection}`];
   if (who === "code") path.push("It ran at once: nothing about it needs a person");
@@ -152,7 +152,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
     summary: cachedSummary(r.summary, summaryState(kind, r.d_state, r.state)),
     decider: { kind, words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },
     path,
-    review: refusedWhy ? { note: refusedWhy } : note.success && note.data.reason ? { note: note.data.reason } : null,
+    review: refusedWhy ? { note: refusedWhy, concern: true } : note.success && note.data.reason ? { note: note.data.reason, concern: note.data.by !== "autonomy" } : null,
     ownerReason: r.d_reason,
     asked: text.success && text.data.body ? fence(text.data.body.slice(0, 2000), !(text.data.by_kind === "user" && text.data.created_authority === "owner")) : null,
     request: {

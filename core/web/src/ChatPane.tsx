@@ -3,6 +3,7 @@
 // journaled reply replaces it. A chat is settled out of the active list and comes back when anything is said on it. Shown on a
 // agent page's Chat tab (AgentChat.tsx), in Ask Aiden (AskAiden.tsx) and as a task's side chat (Drawer.tsx).
 import { CopyReply, FailedRun, ReplyFiles, stepWords, type Step } from "./ChatReply";
+import { ReadAloud } from "./ReadAloud";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
@@ -551,11 +552,12 @@ const LineView = memo(function LineView({ l, mates, prefix, task, files, notRigh
         <>
           <div className="msg-actions">
             <CopyReply text={l.text} />
-            {!notRight || l.corrected ? null : told ? (
+            <ReadAloud id={l.id} text={l.text} />
+            {notRight && !l.corrected && (told ? (
               <span className="muted small" role="status">Noted: {l.name} has your correction.</span>
             ) : (
               <button className="link-btn small" aria-expanded={fixing} onClick={() => setFixing(!fixing)} title="Tell the agent this reply was wrong (recorded as a correction)">Not right</button>
-            )}
+            ))}
           </div>
           {fixing && notRight && !l.corrected && (
             <>

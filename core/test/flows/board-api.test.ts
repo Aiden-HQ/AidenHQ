@@ -620,7 +620,7 @@ test("the owner decides a card and resolves an unknown delivery from the Board",
   expect(calls).toHaveLength(1);
   const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
   const why = await x.call("GET", "/api/writes/:id", { params: { id: write } });
-  expect(why.body).toMatchObject({ decider: { kind: "owner" }, review: { note: "deletes data" }, request: { connection: "chat", tool: "send", args: { untrusted: true } } });
+  expect(why.body).toMatchObject({ decider: { kind: "owner" }, review: { note: "deletes data", concern: true }, request: { connection: "chat", tool: "send", args: { untrusted: true } } });
   expect((await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } })).body).toMatchObject({ code: "not_pending" });
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
 });
@@ -1161,6 +1161,9 @@ test("a file a run attached belongs to that run's reply; one the owner uploaded 
   x.bodies.set(maker, async (a: AttemptCtx) => {
     await x.tx((t) => attach(t, a.task, { name: "chart.png", mime: "image/png", bytes: Buffer.from("png"), by: { kind: "agent", agent: a.agent, attempt: a.attempt } }));
     await a.comment("reply", "Here is the chart.");
+    // A progress notice after it is not the reply.
+    await x.tx((t) => comment(t, a.task, { body: "Filing it.", by: { kind: "agent", agent: a.agent, attempt: a.attempt } }));
+    await x.q("update core.comments set kind = 'notice' where body = 'Filing it.'");
     return {};
   });
   const task = await x.task(maker, { title: "Chart the tickets" });

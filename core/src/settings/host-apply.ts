@@ -1,4 +1,4 @@
-import { Service } from "@aidenhq/core-sdk";
+import { Service, whenKeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId, errText, log } from "../kinds/index.ts";
@@ -138,7 +138,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const shares = z.record(z.string(), Service).catch({});
     for (const m of (await tx.query("select services from core.modules where workspace_id = $1 and tier = 'official' and state = 'loaded'", [ws])).rows) {
       for (const s of Object.values(shares.parse(m.services))) {
-        if (s.share) for (const k of Object.keys(s.when ?? {})) if (!doorValues.has(k)) doorValues.set(k, String((await asOf(k)) ?? ""));
+        if (s.share) for (const k of whenKeys(s.when)) if (!doorValues.has(k)) doorValues.set(k, String((await asOf(k)) ?? ""));
       }
     }
     const moduleDoor = Boolean(await doorService(tx, ws, (k) => doorValues.get(k) ?? "", foreign));

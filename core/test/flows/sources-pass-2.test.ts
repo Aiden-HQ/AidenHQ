@@ -161,9 +161,9 @@ test("a fleet resync_source on an absent scope leaves reconcile to decide, expla
       const steward = await stewardOf(s);
       const args = { op: "resync_source", source: "test", account: "acct", scope: "org:acme", reason: "the coverage settings were saved" };
       const off = await fleetOp(s, steward, args);
-      expect(off).toMatchObject({ kind: "failed", error: expect.stringContaining('"Ingest everything"') });
+      expect(off).toMatchObject({ kind: "failed", error: expect.stringContaining('"Keep a saved copy"') });
       expect(cards.at(-1)).toMatchObject({ bound: { sentence: expect.stringContaining('acct_orgs "Synced organizations"') } });
-      // Ingest everything on and the scope now declared: prepare lets it through (no vendor call) and the resync reconciles,
+      // Keep a saved copy on and the scope now declared: prepare lets it through (no vendor call) and the resync reconciles,
       // creates the scope and walks its history.
       s.needs.bulk = true;
       await s.w.q("update core.connections set bulk_ingest = true where name = 'test'");

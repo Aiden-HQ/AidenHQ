@@ -23,7 +23,7 @@ count; Agents carries a live dot while agents work and today's spend. A door wit
 | Home | `#/`, `#/approvals/<id>` | Greeting, Get started, Your day, Needs you, You're waiting on, Today, Since you last looked, Your team. `#/approvals/<id>` opens that card in Home's drawer. |
 | Tasks | `#/tasks[?view=mine\|delegated\|planning\|all]`, `#/tasks/scheduled`, `#/t/<id>`, `#/r/<id>` | Mine, Delegated, Planning (the owner's five columns) and All (Planning plus Needs attention, with the agents' working and queued work in Today and their done today in Done), then Scheduled; a task's page and a run's trace open over the page beneath. |
 | Agents | `#/agents`, `#/agents/t/<key>[/c/<chat>]`, `#/agents/all[/<key>[/<tab>]]`, `#/agents/hire`, `#/agents/modules[/<name>[/<tab>]]`, `#/agents/library`, `#/agents/costs`, `#/agents/flow`, `#/agents/decisions`, `#/agents/m/<id>[/<sub>]` | Teammates, All agents, Hire, Modules, Library, Costs, Flow, Decisions, then each enabled module's pages under "Features". |
-| Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: every connection's tile, Add connection, Organisation, setup flows. No AI-model sign-in lives here. |
+| Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: what needs the owner, what is connected, services to add (with their saved copy in each one's details), adding in two steps, Organisation, setup flows. No AI-model sign-in lives here. |
 | Settings | `#/settings[/<page>]` | You (General, Notifications, Accounts and devices), Agents (Model and provider, Autonomy, Spend), System (Updates, Board access). |
 
 Also `#/help`, `#/sign-in` and `#/consent` (no door).
@@ -201,7 +201,9 @@ looked** (stacked on a phone in that order), then Your team: only teammates (an 
   is on it, unshortened and readable. An argument the layout does not know, an id that points at content held elsewhere,
   nested data, attachments, a cut value, hidden characters or a plan with more than one changing request make it
   incomplete, and Approve stays off until "Show full
-  request" is opened. The decision is bound to the digest of the whole request either way.
+  request" is opened. The decision is bound to the digest of the whole request either way. While Approve is blocked the
+  primary button is "Show full request", which opens and scrolls to it. The reviewer's line is amber only when it objected
+  (`review.concern`).
 - **A chat** says which tool runs now (the stream's `step` event: names only, never arguments), why a failed run stopped with
   one action for that cause (`board/reads/failure.ts`; the raw reason under "Technical details"), and shows the files a run
   attached inside its reply (`core.attachments.attempt_id`), from the signed-in attachment route. Answers have Copy.
@@ -247,8 +249,8 @@ teammates as "Name · Role" everywhere (`TeammateChip`: Home's team, Teammates, 
 
 ## Connections and Settings
 
-- **Connections** shows each connection as a tile; a connection that worked and stopped shows its reconnect state on its own
-  tile (no second banner on this door; elsewhere `ReconnectBanner.tsx` sits above every page). Each detail has "Ingest
-  everything" (`bulk_ingest`).
+- **Connections** ([connections-simple.md](connections-simple.md)): a connection that worked and stopped shows its reconnect
+  state under Needs you (no second banner on this door; elsewhere `ReconnectBanner.tsx` sits above every page). Each detail
+  has "Keep a saved copy" (`bulk_ingest`) and that copy's sources.
 - **Settings** pages are listed in the table above; Autonomy is a three-way choice (`off`, `tier0`, `full`) and Spend holds
   the day, month and per-task limits.

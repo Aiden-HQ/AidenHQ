@@ -72,6 +72,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   const { busy, setBusy, run } = useBusy();
   // The digest of the full request the explanation shows: Approve waits for it.
   const [shown, setShown] = useState<string | null>(null);
+  const [openFull, setOpenFull] = useState(0);
   const [card, setCard] = useState<WriteCard | null>(null);
   const task = useTask(row.task?.id ?? "");
   const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
@@ -90,7 +91,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
     </p>
   ) : row.kind === "approval" ? (
     <>
-      <Decide d={row.decision} card={card} shown={shown} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} />
+      <Decide d={row.decision} card={card} shown={shown} onShowFull={() => setOpenFull((n) => n + 1)} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} />
       {later}
     </>
   ) : row.kind === "open" ? (
@@ -116,7 +117,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   const drawer = (body: React.ReactNode, foot: React.ReactNode, heading = row.title) => (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={foot}>
       <div className="home-detail">
-        <h3 className="home-detail-title" title={heading}>{heading}</h3>
+        <h3 className="home-detail-title whole" title={heading}>{heading}</h3>
         {body}
       </div>
     </RowDrawer>
@@ -131,7 +132,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
     </details>
   );
   // A card and a question put their content first and their actions at the foot, in reach of a thumb.
-  if (row.kind === "approval") return drawer(<ExplainPanel write={row.decision.id} onShown={setShown} onCard={setCard} />, <>{actions}{open}</>);
+  if (row.kind === "approval") return drawer(<ExplainPanel write={row.decision.id} openFull={openFull} onShown={setShown} onCard={setCard} />, <>{actions}{open}</>);
   if (row.kind === "answer" && !receipt) {
     // A short question is the heading itself; anything longer keeps the heading short. What the agent wrote and what it asks
     // are both written out above the answer unless the heading already says them.
@@ -201,6 +202,7 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
   const [shown, setShown] = useState<string | null>(null);
   // The explanation's own row, so a card opened by an imported id, or older than Needs you's newest, still has its buttons.
   const [row, setRow] = useState<DecisionRow | null>(null);
+  const [openFull, setOpenFull] = useState(0);
   const [card, setCard] = useState<WriteCard | null>(null);
   const [resolved, setResolved] = useState<"delivered" | "failed" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -234,8 +236,8 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
           )
         )}
         {error && <p className="decide-error" role="alert">{error}</p>}
-        <ExplainPanel write={write} reread={reads} onShown={setShown} onRow={setRow} onCard={setCard} />
-        {row && <Decide d={row} card={card} shown={shown} onDecided={onClose} onRefused={() => setReads((n) => n + 1)} />}
+        <ExplainPanel write={write} reread={reads} openFull={openFull} onShown={setShown} onRow={setRow} onCard={setCard} />
+        {row && <Decide d={row} card={card} shown={shown} onShowFull={() => setOpenFull((n) => n + 1)} onDecided={onClose} onRefused={() => setReads((n) => n + 1)} />}
       </div>
     </RowDrawer>
   );

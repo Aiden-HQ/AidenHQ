@@ -370,7 +370,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   );
   const files = await tx.query("select id, name, mime, octet_length(bytes) as size, attempt_id from core.attachments where workspace_id = $1 and task_id = $2 order by name", [i.ws, id]);
   // A file a run attached belongs to that run's last reply.
-  const replyOf = new Map(comments.rows.map((x) => CommentRow.parse(x)).filter((m) => m.author.kind === "agent" && m.author.attempt).map((m) => [m.author.attempt!, m.id]));
+  const replyOf = new Map(comments.rows.map((x) => CommentRow.parse(x)).filter((m) => m.kind === "comment" && m.author.kind === "agent" && m.author.attempt).map((m) => [m.author.attempt!, m.id]));
   const parent = r.parent_id ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.parent_id]) : undefined;
   const kids = await tx.query("select id, number, title, status from core.tasks where workspace_id = $1 and parent_id = $2 order by number", [i.ws, id]);
   const merged = r.merged_into ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.merged_into]) : undefined;

@@ -72,7 +72,7 @@ export function CardContent({ card, connection, tool }: { card: WriteCard; /** W
  * shows every argument (`card.complete`), and otherwise waits until the full request has been opened (`shown`, from ExplainPanel). The kernel decides against that digest, so a card that
  * changed meanwhile fails alone and says so. A decision sent stays sent: the buttons come back only if it failed.
  */
-export function Decide({ d, card, shown, hold, size, onDecided, onRefused, onBusy }: { d: DecisionRow; /** The write as its card shows it, once read: its button says the action. */ card?: WriteCard | null; /** The digest of the request shown whole beside it (on the card or opened in full). */ shown: string | null; hold?: boolean; size?: "sm"; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (as: "approve" | "reject") => void; /** Called when the kernel refused because the card changed or already ended: the view reads its current state. */ onRefused?: () => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
+export function Decide({ d, card, shown, onShowFull, hold, size, onDecided, onRefused, onBusy }: { /** Opens the full request where it is shown: the one thing to do while Approve is blocked. */ onShowFull: () => void; d: DecisionRow; /** The write as its card shows it, once read: its button says the action. */ card?: WriteCard | null; /** The digest of the request shown whole beside it (on the card or opened in full). */ shown: string | null; hold?: boolean; size?: "sm"; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (as: "approve" | "reject") => void; /** Called when the kernel refused because the card changed or already ended: the view reads its current state. */ onRefused?: () => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
@@ -108,7 +108,7 @@ export function Decide({ d, card, shown, hold, size, onDecided, onRefused, onBus
       ) : (
         <div className="approval-actions">
           {blocked && <p className="approval-blocked">{blocked} Open the full request to approve.</p>}
-          <Button size={size} variant="primary" className="approve" onClick={() => void decide("approve")} disabled={off || !whole}>{busy === "approve" ? "Approving…" : (card?.action ?? "Approve")}</Button>
+          {blocked ? <Button size={size} variant="primary" onClick={onShowFull}>Show full request</Button> : <Button size={size} variant="primary" className="approve" onClick={() => void decide("approve")} disabled={off || !whole}>{busy === "approve" ? "Approving…" : (card?.action ?? "Approve")}</Button>}
           <Button size={size} onClick={() => setRejecting(true)} disabled={off}>Reject…</Button>
         </div>
       )}
@@ -121,10 +121,16 @@ export function Decide({ d, card, shown, hold, size, onDecided, onRefused, onBus
  * The write read whole: its content, the AI reviewer's line, the full request behind one fold and the explanation behind
  * another. Another party's words (the request, the reviewer's note) are plain text.
  */
-export function ExplainPanel({ write, reread, onShown, onRow, onCard }: { write: string; /** A number that changes when the explanation must be read again. */ reread?: number; /** Called with the digest once the whole request shows: at once when the card carries every argument, else when the full request is opened. */ onShown?: (digest: string) => void; /** Called with the write's own decision row (read by any id the write opens by). */ onRow?: (row: DecisionRow) => void; /** Called once the card is in, for a header's title and the button's words. */ onCard?: (card: WriteCard) => void }) {
+export function ExplainPanel({ write, reread, openFull = 0, onShown, onRow, onCard }: { write: string; /** A number that changes when the full request is asked for from outside: it opens and scrolls into view. */ openFull?: number; /** A number that changes when the explanation must be read again. */ reread?: number; /** Called with the digest once the whole request shows: at once when the card carries every argument, else when the full request is opened. */ onShown?: (digest: string) => void; /** Called with the write's own decision row (read by any id the write opens by). */ onRow?: (row: DecisionRow) => void; /** Called once the card is in, for a header's title and the button's words. */ onCard?: (card: WriteCard) => void }) {
   const [x, setX] = useState<Explanation | null>(null);
   const [error, setError] = useState("");
   const full = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const el = full.current;
+    if (!openFull || !el) return;
+    el.open = true;
+    el.scrollIntoView?.({ block: "start" });
+  }, [openFull]);
   useEffect(() => {
     let live = true;
     opsApi.explain(write, true).then(
@@ -146,7 +152,7 @@ export function ExplainPanel({ write, reread, onShown, onRow, onCard }: { write:
   return (
     <div className="home-explain-body">
       <CardContent card={x.card} connection={x.request.connection} tool={x.request.tool} />
-      {x.review && <p className="write-card-note"><b>{x.row.state === "refused" && x.decider.kind === "none" ? "Why it was refused:" : "AI reviewer:"}</b> {x.review.note}</p>}
+      {x.review && <p className={`write-card-note${x.review.concern ? " concern" : ""}`}><b>{x.row.state === "refused" && x.decider.kind === "none" ? "Why it was refused:" : x.review.concern ? "AI reviewer:" : "Why you are deciding:"}</b> {x.review.note}</p>}
       {x.outcome && <p className={`approval-outcome${x.outcome.ok ? "" : " bad"}`}>{x.outcome.text}</p>}
       {req.partial && <p className="home-muted">Shortened here; the whole request is what the decision covers.</p>}
       <details className="approval-fold approval-full" ref={full} onToggle={(e) => e.currentTarget.open && !req.partial && onShown?.(x.digest)}>
@@ -204,6 +210,7 @@ export function ApprovalCard({ d, open, inline, unfold, hold, refresh }: { d: De
   // A pending card always shows its content; a decided one on demand.
   const [explained, setExplained] = useState(false);
   const [request, setRequest] = useState<string | null>(null);
+  const [openFull, setOpenFull] = useState(0);
   const [card, setCard] = useState<WriteCard | null>(null);
   // One decided while on screen stays open; one already decided when it arrived folds in a chat.
   const [seenPending] = useState(forOwner(d));
@@ -261,8 +268,8 @@ export function ApprovalCard({ d, open, inline, unfold, hold, refresh }: { d: De
           {explained ? "Hide the request" : "Show the request"}
         </button>
       )}
-      {(explained || forOwner(d)) && <ExplainPanel write={d.id} onShown={setRequest} onCard={setCard} />}
-      <Decide d={d} card={card} shown={request} hold={hold} onRefused={refresh} />
+      {(explained || forOwner(d)) && <ExplainPanel write={d.id} openFull={openFull} onShown={setRequest} onCard={setCard} />}
+      <Decide d={d} card={card} shown={request} onShowFull={() => setOpenFull((n) => n + 1)} hold={hold} onRefused={refresh} />
     </li>
   );
 }

@@ -18,7 +18,7 @@ const firstLine = (t: string) => t.split("\n").map((l) => l.replace(/^[#>*\s-]+|
 // What waits on the owner: asks (a reply wait on the owner), cards (pending decisions), the owner's tasks labelled
 // needs-response, failed work awaiting a retry on owner-created tasks, and unknown writes no agent can settle. A task waiting on a
 // decision shows as its card only, and a task waiting on another agent's reply is that agent's to answer.
-const NEEDS_BODY = `with n as (
+const needsBody = (agent: string) => `with n as (
     select 'answer' as kind, t.id::text as id, t.updated_at as since, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name, q.body as extra,
       t.waiting_on->>'wait' as wait, null::jsonb as fact
     from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
@@ -59,6 +59,7 @@ const NEEDS_BODY = `with n as (
       left join lateral (select coalesce(a.ended_at, a.started_at) as at, a.why, ${failureFacts("a")} as fact from core.attempts a
         where a.workspace_id = t.workspace_id and a.task_id = t.id and a.state = 'failed' order by a.started_at desc limit 1) f on true
     where p.workspace_id = $1 and ${FAILED("p")} and t.status = 'open' and t.created_by->>'kind' = 'user' and t.merged_into is null and ${awake("'task:' || t.id")}
+      and (${agent}::text is null or g.key = ${agent})
     order by t.id)
     union all
     -- An unknown write the owner was asked about, or one whose checks ended with no open task an agent holds. A system receipt
@@ -70,8 +71,8 @@ const NEEDS_BODY = `with n as (
       and (x.owner_needed_at is not null or (x.proof_ended_at is not null and not (t.assignee_agent_id is not null and ${OPEN_TASK("t")})))
       and ${awake("'write:' || x.id")}
   )`;
-const NEEDS = `${NEEDS_BODY} select *, count(*) over () as total from n where ($6::text is null or agent_key = $6) order by since desc, id offset $4 limit $5`;
-const NEEDS_COUNT = `${NEEDS_BODY} select count(*) as count from n where ($4::text is null or agent_key = $4)`;
+const NEEDS = `${needsBody("$6")} select *, count(*) over () as total from n where ($6::text is null or agent_key = $6) order by since desc, id offset $4 limit $5`;
+const NEEDS_COUNT = `${needsBody("$4")} select count(*) as count from n where ($4::text is null or agent_key = $4)`;
 
 /** What waits on the owner. `agentKey` narrows it to the needs the board attributes to one agent, with `total` over all of them. */
 export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, page: { offset: number; limit: number } = { offset: 0, limit: PER_CARD }, agentKey: string | null = null): Promise<Needs> {
