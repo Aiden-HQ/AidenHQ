@@ -120,7 +120,8 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
       // Named as soon as the vendor names it: an answer cut after this still trues up to its real cost.
       if (generationId) await d.store.tx((tx) => stampGeneration(tx, row, generationId));
       const out = await read(res, route);
-      await settle({ costUsd: out.costUsd, generationId }, "ok", res.status, startedAt);
+      // A dictation whose answer reported no cost stays held: the reconciler reads it from the generation.
+      if (out.costUsd !== undefined || !generationId) await settle({ costUsd: out.costUsd, generationId }, "ok", res.status, startedAt);
       return { value: out.value };
     } catch (e) {
       log("error", "board", `speech: ${model} failed`, e instanceof Error ? e.name : "error");
