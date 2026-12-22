@@ -449,8 +449,10 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
         const [count] = await wh.rows(z.object({ n: z.coerce.number() }), `select count(*) as n from ${qual(t)} where entity = any($1::text[])`, [t.left]);
         const rows = count?.n ?? 0;
         const why = `the change history of ${t.left.join(", ")}, whose rows are not carried`;
-        kinds[ref] = { legacy: rows, imported: 0, dropped: rows ? { [why]: rows } : {} };
-        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_history", ref, why: `${rows} row${rows === 1 ? "" : "s"} left: ${why}` }));
+        if (rows) {
+          kinds[ref] = { legacy: rows, imported: 0, dropped: { [why]: rows } };
+          await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_history", ref, why: `${rows} row${rows === 1 ? "" : "s"} left: ${why}` }));
+        }
       }
     }
     await restoreForeignKeys(ctx.owner, ctx.ws);
