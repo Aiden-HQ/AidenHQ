@@ -622,6 +622,8 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     if (await probe().tailnet()) return;
     await tailscaleUp(exec, f.tsKeyFile).catch((e: unknown) => say(`${errText(e)} (TS_AUTHKEY)`));
   };
+  /** The install runs in the Mac's Linux VM: the installer says so, and a later command reads what it recorded. */
+  const macVm = () => (process.env.AIDENHQ_HOST_KIND?.trim() || telemetry.hostKind()) === "mac-vm";
   const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({
     say,
     store,
@@ -670,6 +672,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       // The uninstall takes back the ufw rules it made for the launcher; one it can't is said, and the uninstall goes on.
       await syncLauncherRules(exec, []).catch((e: unknown) => console.error(`updater: removing the launcher's ufw rules failed (${errText(e)}); remove the rules marked aidenhq-launcher by hand`));
     },
+    macVm: macVm(),
     sshTunnel: async () => {
       // sudo drops SSH_CONNECTION: the bootstrap passes the operator's own as AIDENHQ_SSH_CONNECTION, and a direct `sudo aidenhq-updater
       // link` finds it on the sudo's ancestor shell.
@@ -691,7 +694,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     if (e instanceof Busy) return null;
     throw e;
   });
-  return { telemetry, grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets, resumePending: () => resumePending({ store, pending, verify: (release, sha256) => verified(release, true, undefined, sha256), upgrade: apiDeps.upgrade, selfUpdate }) };
+  return { telemetry, grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, macVm, newest, verified, forwardVerified, running, verifyExposure, compose, secrets, resumePending: () => resumePending({ store, pending, verify: (release, sha256) => verified(release, true, undefined, sha256), upgrade: apiDeps.upgrade, selfUpdate }) };
 }
 
 export { chooseDefault };

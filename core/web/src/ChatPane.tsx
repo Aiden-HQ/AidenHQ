@@ -44,7 +44,10 @@ const Speaker = ({ name, agentKey, size, mates }: { name: string; agentKey?: str
 
 // ------------------------------------------------------------------ the conversation
 
-type Chat = { agent: { key: string; name: string }; mates: Mate[]; /** The page of a teammate's chats, or Ask Aiden's sheet (`WORDS`). */ variant?: "page" | "sheet"; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
+type Chat = { agent: { key: string; name: string }; mates: Mate[]; /** The page of a teammate's chats, or Ask Aiden's sheet (`WORDS`). */ variant?: "page" | "sheet"; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** What an empty chat opens with, over `empty` and `starters`. */ opening?: Opening; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
+
+/** A chat nothing has been said in yet: its greeting, its example asks, and what choosing one does beyond filling the box. */
+export type Opening = { greeting: React.ReactNode; starters: string[]; needsModel?: () => void; waiting?: boolean };
 
 /** What a conversation says and shows by where it sits: a teammate's page settles chats; Ask Aiden's sheet archives them, without a face or the attempts strip. */
 const WORDS = { page: { settle: "Settle", settled: "Settled", face: true, attempts: true }, sheet: { settle: "Archive", settled: "Archived", face: false, attempts: false } } as const;
@@ -81,7 +84,7 @@ export function PendingBubble({ text, files, state, error, failedLabel = "Not se
 }
 
 /** One chat's thread, with its composer, live reply text and the Settle / Bring back button. */
-export function Conversation({ agent: asked, task, mates, variant = "page", intercept, seed, onSeeded, starters, empty, draftFrom }: Chat & { task: string }) {
+export function Conversation({ agent: asked, task, mates, variant = "page", intercept, seed, onSeeded, starters, empty, opening, draftFrom }: Chat & { task: string }) {
   const words = WORDS[variant];
   const mobile = useMobile();
   const query = useQuery(threadQuery(task));
@@ -293,7 +296,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
           }}
         >
           <div className="conv-inner">
-            {!lines.length && !sending.length && <p className="conv-empty muted">{empty ?? "No messages yet."}</p>}
+            {!lines.length && !sending.length && <div className="conv-empty muted">{opening?.greeting ?? empty ?? "No messages yet."}</div>}
             {rows}
             {(thread.decisions.length > 0 || (thread.expired?.length ?? 0) > 0) && (
               <ul className="approval-list inline">
@@ -314,7 +317,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
         <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} />
-        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
+        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={opening && !lines.length && !sending.length ? opening.starters : starters} needsModel={!lines.length && !sending.length ? opening?.needsModel : undefined} waiting={!lines.length && !sending.length && opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
         <aside className="ws-panel" aria-label="Details">
@@ -368,7 +371,7 @@ const filesOnly = (n: number) => (n === 1 ? "Attached a file" : `Attached ${n} f
  * chat beside the agent's others (`chats.start`); otherwise the message goes to the agent's channel chat (`chat.send`), which it makes.
  * `draftKey` keeps the unsent words.
  */
-export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, onSeeded, starters, empty, started, onOpening }: Pick<Chat, "agent" | "mates" | "intercept" | "seed" | "onSeeded" | "starters" | "empty"> & { draftKey: string; fresh?: boolean; started: (task: string) => void; /** True while the first message's files are still landing. */ onOpening?: (opening: boolean) => void }) {
+export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, onSeeded, starters, empty, opening, started, onOpening }: Pick<Chat, "agent" | "mates" | "intercept" | "seed" | "onSeeded" | "starters" | "empty" | "opening"> & { draftKey: string; fresh?: boolean; started: (task: string) => void; /** True while the first message's files are still landing. */ onOpening?: (opening: boolean) => void }) {
   const mobile = useMobile();
   const requests = useRef(sendRequests());
   // The words the kernel has taken: the composer drops them from its own state at once, not only from storage.
@@ -471,7 +474,7 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
     <>
       <div className="conv-scroll">
         <div className="conv-inner">
-          <p className="conv-empty muted">{empty ?? (fresh ? `A new chat with ${agent.name}. Your first message starts it; your other chats stay as they are.` : `Say hello to ${agent.name}: the first message starts your chat.`)}</p>
+          <div className="conv-empty muted">{opening?.greeting ?? empty ?? (fresh ? `A new chat with ${agent.name}. Your first message starts it; your other chats stay as they are.` : `Say hello to ${agent.name}: the first message starts your chat.`)}</div>
           {pending && <PendingBubble text={pending.text} files={pending.files.map((f) => f.name)} state={pending.state} error={pending.error} failedLabel={pending.landed ? "Attachment not sent" : undefined} retry={() => retry(pending)} />}
         </div>
       </div>
@@ -479,7 +482,7 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
         <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => (carryDraft(draftKey, `draft:${unattached}`, ""), carryDraftFiles(draftKey, `draft:${unattached}`), dropDraftFile(draftKey), started(unattached))}>Open the chat</button></div>
       )}
       {notice && <div className="alert" role="status">{notice}</div>}
-      <Composer key={`${agent.key}:${seed?.n ?? 0}`} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={draftKey} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} accepted={accepted} locked={pending?.state === "sending"} />
+      <Composer key={`${agent.key}:${seed?.n ?? 0}`} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={opening && !pending ? opening.starters : starters} needsModel={opening?.needsModel} waiting={opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={draftKey} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} accepted={accepted} locked={pending?.state === "sending"} />
     </>
   );
 }

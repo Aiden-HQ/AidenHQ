@@ -8,6 +8,7 @@ import type { RosterAgent } from "./kernel-agents";
 import { QUERIES, chatsQuery } from "./queries";
 import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
+import { useAidenOpening } from "./aiden-opening";
 import { TeammateReach } from "./TeammateReach";
 import { Card, Disclosure, SectionCard } from "./ui";
 import { go } from "./route";
@@ -39,14 +40,15 @@ function ChatCard({ a, chat, text }: { a: RosterAgent; chat?: string; text?: str
   const agent = { key: a.key, name: a.name };
   const mates = useMates();
   const chats = useQuery(chatsQuery(a.key));
-  const props = { agent, mates };
+  const opening = useAidenOpening(a.key, chat);
+  const props = { agent, mates, opening };
   // A `?text=` prefill fills the box once: consumed when it lands, so the composer the first send mounts doesn't add it again.
   const [prefill, setPrefill] = useState(text ?? "");
   const seeded = () => (setPrefill(""), history.replaceState(null, "", location.hash.split("?")[0]));
   const body = (
     <div className="mate-chat">
       {chat === "new" ? (
-        <ChatFrame><FirstMessage key="new" agent={agent} mates={mates} draftKey={`draft:new:${agent.key}`} fresh started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} /></ChatFrame>
+        <ChatFrame><FirstMessage key="new" {...props} draftKey={`draft:new:${agent.key}`} fresh started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} /></ChatFrame>
       ) : chat ? (
         <Conversation key={chat} task={chat} {...props} draftFrom={chats.data?.current === chat ? `draft:first:${a.key}` : undefined} />
       ) : (

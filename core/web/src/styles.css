@@ -527,6 +527,8 @@ kbd {
 .notes-list { animation: msg-in 180ms var(--ease) both; margin: 4px 0 8px; padding: 8px 12px; list-style: none; border-left: 2px solid var(--border); font-size: var(--text-base); color: var(--muted); display: grid; gap: 8px; }
 .notice { margin: 6px 0 6px var(--indent); font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; animation: msg-in 200ms var(--ease) both; }
 .conv-empty { margin: 32px 0; text-align: center; font-size: var(--text-base); }
+/* A short phone screen keeps the empty chat's button above its starters. */
+@media (max-width: 640px) { .conv-empty { margin: 8px 0; } }
 .approval-list.inline { margin: 12px 0 12px var(--indent); animation: msg-in 220ms var(--ease) both; }
 .approval-card.inline { box-shadow: var(--shadow); }
 .live-row { width: 100%; max-width: calc(var(--conv-w) + 2 * var(--gutter)); margin: 0 auto; padding: 10px var(--gutter) 2px calc(var(--gutter) + var(--indent)); font-size: var(--text-base); color: var(--muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; border-top: 1px solid var(--border); animation: msg-in 200ms var(--ease) both; }
@@ -571,7 +573,7 @@ kbd {
 .composer-note { font-size: var(--text-xs); color: var(--danger); margin-top: 6px; }
 .drop-hint { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--accent-soft) 85%, transparent); border: 2px dashed var(--accent); border-radius: 12px; color: var(--accent); font-weight: 600; z-index: 5; pointer-events: none; max-width: none; margin: 0; }
 .starters { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-bottom: 10px; }
-.btn.starter { font-size: var(--text-base); color: var(--muted); }
+.btn.starter { max-width: 100%; white-space: normal; text-align: center; font-size: var(--text-base); color: var(--muted); }
 .btn.starter:hover { color: var(--text); }
 .ws-composer .mention-offers { position: static; margin-bottom: 6px; }
 
@@ -977,6 +979,7 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
 .firstrun .ui-stepper { width: min(100%, 360px); }
 .firstrun-form { display: flex; flex-direction: column; gap: 12px; width: min(100%, 360px); text-align: left; }
 .firstrun-form .btn { align-self: stretch; }
+.firstrun-command { display: block; max-width: min(100%, 460px); font-family: var(--mono); font-size: var(--text-base); text-align: left; overflow-wrap: anywhere; user-select: all; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
 .firstrun-qr { width: 200px; height: 200px; align-self: center; border-radius: 12px; }
 .firstrun-key { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .firstrun-key code { font-family: var(--mono); font-size: var(--text-md); display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }

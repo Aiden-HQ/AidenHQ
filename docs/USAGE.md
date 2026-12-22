@@ -14,6 +14,10 @@ things to you. You rarely need to open anything else.
 when the instance uses `login: oidc`.
 See [design/access.md](design/access.md#exposure-modes).
 
+**Your first visit:** finishing setup opens your chat with Aiden, with three starters: which messages need your reply
+(Aiden helps you connect your mail first), what your team can do, and planning your week. If no
+model is connected yet, **Connect a model** there takes you to Settings and back to your message.
+
 ## A day
 
 - **Morning:** the brief arrives as a push (weekdays 08:30 in your timezone). It says what needs you and what is handled.
