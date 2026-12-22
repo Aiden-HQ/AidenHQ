@@ -33,6 +33,7 @@ test("code fenced on one line keeps its words, and a fenced block still opens on
   const r = renderTelegram("Run this:\n```echo hello```\n```sh\nls\n```\nThen report back.");
   expect(r.text).toBe("Run this:\necho hello\nls\nThen report back.");
   expect(types(r)).toEqual([["echo hello", "Code", undefined], ["ls", "Pre", undefined]]);
+  expect(renderTelegram("Use ``ls`` or `pwd`").text).toBe("Use ls or pwd");
   expect(types(renderTelegram("````\n**ls**\n````"))).toEqual([["**ls**", "Pre", undefined]]);
   expect(types(renderTelegram("[x](https://a.b/?q=```y```)"))).toEqual([["x", "TextUrl", "https://a.b/?q=```y```"]]);
 });
