@@ -69,13 +69,15 @@ export async function waitingReplies(input: unknown, ctx: HostApi): Promise<unkn
     try {
       // A source nobody connected holds no messages: it was not checked, and the answer must not read as "nothing waiting".
       if (!(await read(`SELECT 1 AS held FROM ${view} LIMIT 1`)).length) continue;
+      let from: string | undefined;
       // A first sync may hold less than the period asked: nothing found before its oldest message is not "nothing waiting".
       if (!(await read(`SELECT 1 AS held FROM ${view} WHERE sent_at <= $1::timestamptz LIMIT 1`, [since])).length) {
         const [{ oldest } = { oldest: undefined }] = await read(`SELECT min(sent_at) AS oldest FROM ${view}`);
-        shorter[source] = z.coerce.date().parse(oldest).toISOString();
+        from = z.coerce.date().parse(oldest).toISOString();
       }
       for (const row of await read(sql(view), [since, limit + 1])) found.push({ source, ...Entry.parse(row) });
       checked.push(source);
+      if (from) shorter[source] = from;
     } catch (err) {
       // One source's broken view (a third-party module's) never hides the others: it is named as unread.
       console.error(`waiting_replies: ${source} could not be read`, err instanceof Error ? err.message : String(err));

@@ -38,7 +38,7 @@ export const decl: SourceDecl = {
     COALESCE(NULLIF(m.text, ''), '[' || COALESCE(m.media_kind, 'message') || ']') AS text,
     CASE WHEN c.type = 'dm' AND m.chat_jid LIKE '%@s.whatsapp.net' THEN 'https://wa.me/' || split_part(m.chat_jid, '@', 1) END AS url,
     COALESCE(m.mentions_me OR m.replies_to_me, false) AS to_owner,
-    EXISTS (SELECT 1 FROM src_whatsapp.reaction r WHERE r.workspace_id = m.workspace_id AND r.chat_jid = m.chat_jid AND r.message_id = m.message_id AND r.emoji <> '' AND r.from_me) AS owner_reacted,
+    EXISTS (SELECT 1 FROM src_whatsapp.reaction r WHERE r.workspace_id = m.workspace_id AND r.chat_jid = m.chat_jid AND r.message_id = m.message_id AND r.emoji <> '' AND COALESCE(r.from_me, c.type = 'dm' AND r.reactor <> m.sender_jid)) AS owner_reacted,
     (COALESCE(c.muted, false) OR COALESCE(c.archived, false)) AS ignore
   FROM src_whatsapp.message m
   LEFT JOIN src_whatsapp.chat c ON c.workspace_id = m.workspace_id AND c.chat_jid = m.chat_jid

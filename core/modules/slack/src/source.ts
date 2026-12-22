@@ -751,7 +751,8 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     }
   }
   // Kept by the live walks too, not only the daily directory, so an existing install learns it within the hour.
-  if (walk === "live" && !week) items.push(ownerRow(iso(now), me), ...(dm?.target && !eventOnly ? [botDmRow(iso(now), team.team, channel)] : []));
+  if (walk === "live" && !week) items.push(ownerRow(iso(now), me));
+  if (!week && dm?.target && !eventOnly) items.push(botDmRow(iso(now), team.team, channel));
   // A readable pass ends the accessibility gap, so a later one records a new range.
   const del = [...KEYS.map((k) => key(k)), "inaccessible"];
   // When this live poll began (`polled` is the scope's, never a walk's, so it is never deleted); the weekly read of the older threads.
