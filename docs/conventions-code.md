@@ -60,8 +60,10 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   `node scripts/ci-local.ts` before a push:
   - Every PR push: the suites and core flow tests the diff affects (Bun's import graph plus each changed module's tests and
     named flows); a change to a true root (`core/src/kinds`, `core/src/store`, `core/sdk`, migrations, lockfiles, CI itself)
-    runs every flow test. Locally:
-    `node scripts/ci-local.ts` (`--list` shows the selection; core flows need `cd core && bun run db`).
+    runs every flow test. Run locally with `node scripts/ci-local.ts` (`--list` shows the selection; core flows need
+    `cd core && bun run db`): in an agent box or a ship fix round it runs only the narrowed set (the changed tests and the
+    touched modules' own flows), including for a shared-root change, and CI runs the full import-graph set; `FULL=1` runs
+    everything.
   - Main: every core flow test (`cd core && bun run test`) plus the small suites, in balanced legs.
   - Nightly, a PR or main push touching their paths (`.github/ci/areas.json` `tiers`) and every release cut, on the exact sha released:
     `cd core && bun run test:sandbox` (gVisor sandbox), `bun run test:image` (the release image) and `bun run test:restart` (in

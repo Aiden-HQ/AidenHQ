@@ -5,6 +5,7 @@ import { dirname, join, normalize } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreExtra, coreScope, coreTests, legsFor, packLegs, restartTests, suitesFor, tierFor } from "../../.github/ci/select.ts";
+import { narrowCoreFlows, select } from "../ci-local.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const map = JSON.parse(readFileSync(`${root}.github/ci/areas.json`, "utf8"));
@@ -89,4 +90,29 @@ test("the plan packs files into legs sized to their timings, longest first", () 
   assert.ok(mixed.length >= 2);
   for (const l of mixed) assert.equal(l.timeout, l.files.includes("./test/restart/") ? 120_000 : 30_000, l.files);
   assert.ok(mixed.every((l) => !(l.files.includes("./test/restart/") && l.files.includes("./test/schedule.test.ts"))));
+});
+
+test("agent box and ship fix rounds narrow shared-root changes locally; CI keeps every flow", () => {
+  const prompt = ["core/prompts/reviewer.md"];
+  const incident = ["core/prompts/reviewer.md", "core/modules/ai-reviewer/cases/clean-summoned-reply-provenance-header.json"];
+  for (const files of [prompt, incident]) assert.equal(coreScope(map, files), "all");
+  // A prompt-only change selects nothing rather than falling back to the full sweep.
+  assert.deepEqual(narrowCoreFlows(prompt, all, "all"), []);
+  // The incident's two-file diff runs the touched module's own test and the upgrade guards, not all flows.
+  assert.deepEqual(narrowCoreFlows(incident, all, "all"), [
+    "modules/ai-reviewer/test/eval.test.ts",
+    "test/flows/module-world.test.ts",
+    "test/flows/real-modules-load.test.ts",
+    "test/flows/upgrade-problems.test.ts",
+  ]);
+  assert.ok(all.length > 4);
+  assert.deepEqual(narrowCoreFlows(incident, all, "none"), []);
+});
+
+test("an explicit FULL=1 run selects every suite, not only the diff's", () => {
+  const docs = ["docs/design/access.md"];
+  assert.deepEqual(select(docs, false).suites.map((s) => s.name), ["lint"]);
+  const every = select(docs, true);
+  assert.equal(every.all, true);
+  assert.equal(every.suites.length, map.suites.length);
 });
