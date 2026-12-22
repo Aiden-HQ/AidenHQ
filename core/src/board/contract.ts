@@ -1070,6 +1070,8 @@ export const ModuleRow = z.object({
   name: z.string(),
   title: z.string(),
   description: z.string(),
+  /** What the Board says, and asks about, before turning it on. */
+  turnOnNote: z.string().optional(),
   tier: z.enum(["official", "local", "third-party"]),
   on: z.boolean(),
   running: z.boolean(),

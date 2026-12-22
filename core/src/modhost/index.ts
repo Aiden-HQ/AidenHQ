@@ -145,6 +145,8 @@ export type ModuleHostOpts = {
 };
 export type ModuleHost = {
   registry: Registry;
+  // Where the kernel reaches a module's service.
+  serviceUrl(module: string, service: string, port: number): string;
   // The modules loaded now (their core.modules rows in state 'loaded'), sorted: the context's `modules()` port.
   loaded(): string[];
   // Every loaded module's skills, whatever its tier: the context's `skills()` port.
@@ -956,6 +958,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   };
 
   return {
+    serviceUrl: o.serviceUrl ?? defaultServiceUrl,
     registry,
     loaded: () => [...registry.modules.keys()].sort(),
     skills: () => skills,

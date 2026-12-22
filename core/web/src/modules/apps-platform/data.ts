@@ -4,8 +4,6 @@
 import type { C, Of } from "../../kernel";
 
 export const APPS_PAGE = "apps";
-/** Module pages the Board draws itself, in place of the generic page frame. */
-export const NATIVE_PAGES: ReadonlySet<string> = new Set([APPS_PAGE]);
 /** The agents that build: the apps platform's own, and the agent builder's. */
 export const BUILDER_KEYS = { app: "app-maintainer", teammate: "architect" } as const;
 

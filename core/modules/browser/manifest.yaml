@@ -1,23 +1,27 @@
 protocol: 2
 version: 0.1.0
-core: ^3.23.0
+core: ^3.25.0
 name: browser
 title: Browser
-description: "A real browser on this server, with your logins kept, that your agents use and you can take over."
-# Starts off (about 0.5 GB to download) and is not offered until its Browser page ships.
+description: "Preview: a real browser on this server, with your sign-ins kept, that your agents use and you can take over."
+# Starts off: nobody gets its download, or agents acting as them on signed-in sites, unasked.
 opt_in: true
-unlisted: true
+turn_on_note: "Preview. Downloads about 0.5 GB once and uses about 1 GB of memory while pages are open. Agents you let use it work freely on sites you sign in to there, as you; you can take over at any time. Use a separate account for them where you can."
 # One headed Chromium and the bridge in front of it, built from core/modules/browser by the release, which pins the image. It runs
 # only under gVisor, on a network of its own where only the kernel can reach it (release-pins.json `isolated`).
 services:
   browser:
     port: 8080
     credential: true
+    # The live screen: the Board's Browser page opens it through the kernel.
+    sockets:
+      screen: { path: /screen, query: [viewer] }
     limits: { memory: 2g, cpus: 2, pids: 512 }
 # The worker holds who has the browser (one task, or the owner) in its own schema, and is the only one that tells the service (src/contract.ts).
 connections:
   browser:
     title: Browser
+    about: A browser your agents use as you
     transport: { kind: worker }
     # A page's words are anyone's.
     returns: untrusted
@@ -54,8 +58,6 @@ pages:
     icon: external
     order: 12
     connection: browser
-    view: ui://browser/page
-    static: true
     tools: [browser_state, browser_take, browser_done, browser_skip, browser_reset]
 migrations: true
 retention:

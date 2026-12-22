@@ -925,15 +925,16 @@ test("consent shown is consent held: a drift since the preview refuses, a retry 
   expect(await w.row("chaser")).toMatchObject({ state: "loaded", source: { sha: pin.sha, consent: classed.effective } });
 }, 120_000);
 
-test("the shipped browser starts switched off and is listed only once someone switches it on", async () => {
+test("the shipped browser starts switched off and says what turning it on costs", async () => {
   const official = temp("ahq-official-");
   cpSync(new URL("../../modules/browser", import.meta.url).pathname, join(official, "browser"), { recursive: true });
   const w = await libraryWorld({ official });
   expect(await w.row("browser")).toMatchObject({ state: "loaded", enabled: false });
-  const listed = async () => ((await w.call("GET", "/api/modules")).body as { modules: { name: string }[] }).modules.map((m) => m.name);
-  expect(await listed()).not.toContain("browser");
+  // Off from this first start: nothing of it is published.
+  expect(await w.q("select 1 from core.tools where connection = 'browser'")).toEqual([]);
+  const listed = async () => ((await w.call("GET", "/api/modules")).body as { modules: { name: string; turnOnNote?: string }[] }).modules.find((m) => m.name === "browser");
+  expect((await listed())?.turnOnNote).toContain("0.5 GB");
   await w.pin("browser", { on: true });
   await w.reload();
   expect(await w.row("browser")).toMatchObject({ enabled: true });
-  expect(await listed()).toContain("browser");
 });

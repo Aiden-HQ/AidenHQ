@@ -255,6 +255,12 @@ teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat he
   lists the rest. A page's proposed settings change shows in the bar outside the frame
   and saves only on the owner's click, through the same revision API. How a module is built:
   [core/AGENTS.md](../../core/AGENTS.md).
+  Two pages the Board draws itself (`nativePage` in the SDK): **Apps** and **Browser** (`modules/browser/`). Browser is the
+  screen of the browser the owner and agents share (noVNC over the module's socket), who drives it with a link to the task,
+  one primary button (Take control, then Done; Skip while an agent waits) and "Forget all sign-ins". It reads
+  `browser_state` while open (every 2 s, 20 s when hidden: the module frees a lost viewer's control). A tab is one viewer.
+  On a touch device a hidden input raises the keyboard; paste is typed as keys, so it stays in no remote clipboard.
+  A module with a `turn_on_note` (what it uses, what it lets agents do) asks with it before it is turned on.
 - **The model picker** (`ui/ModelPicker.tsx`) is the one picker everywhere; Settings › Model and provider holds the provider
   choice, its sign-in, reconnect and key, and the role picks.
 

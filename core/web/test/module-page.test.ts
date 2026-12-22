@@ -177,6 +177,25 @@ describe("Add › Installed", () => {
     expect(document.body.textContent).toContain("Turn off GITHUB?");
   });
 
+  it("Browse asks with the module's note before Add turns it on", async () => {
+    const sent = stubKernel((p, m) => {
+      if (p === "/api/modules") return { modules: [mod("browser", { on: false, running: false, turnOnNote: "About 0.5 GB to download." })], library: [], problems: [] };
+      if (p === "/api/settings" && m === "POST") return { revision: "rev-1", rev: {} };
+      if (p === "/api/marketplaces") return { marketplaces: [] };
+      if (p === "/api/connections") return { tiles: [], added: [], groups: [] };
+      return undefined;
+    });
+    const el = await mount(createElement(AddView, {}));
+    await settle();
+    await act(async () => button(el, "Add").click());
+    await settle();
+    expect(document.body.textContent).toContain("About 0.5 GB to download.");
+    expect(sent.filter((s) => s.path === "/api/settings" && s.method === "POST")).toHaveLength(0);
+    await act(async () => button(document.body, "Turn on").click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body).toMatchObject({ changes: [{ subject: { kind: "module", module: "browser" }, value: { on: true }, base: 3 }] });
+  });
+
 });
 
 describe("Add: readiness", () => {

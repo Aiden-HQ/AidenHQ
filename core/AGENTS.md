@@ -69,6 +69,10 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   own work) and `tools.owner_only` (the owner's page actions, which no agent holds), `waits.arm`'s `resume`, `owner.ask`,
   `owner.waiting` and `owner.settle` for modules with owner-granted tools, `kernel.boot`, the `task.replied` event by name, and a
   worker's `import { z } from "zod"` (the SDK's own `z`).
+  Module API 3.24 adds `connections.<name>.about` (the few words under a connection's name in a list).
+  Module API 3.25 adds `turn_on_note` (only for a module the release ships: the Board asks with it before turning the module on)
+  and, official only, `services.<name>.sockets` (`<id>: { path, query }`): the service's WebSocket endpoints
+  the owner's Board page opens through the kernel's relay (`/api/sockets/<module>/<service>/<id>`, `src/board/sockets.ts`).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

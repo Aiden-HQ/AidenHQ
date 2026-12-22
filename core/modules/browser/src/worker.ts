@@ -57,16 +57,10 @@ const OWNER = {
 };
 const TOOLS = { ...AGENT, ...OWNER };
 
-const PAGE = `<!doctype html><meta charset="utf-8"><title>Browser</title><p>The Browser page comes with the next update.</p><script>/*kit:js*/</script>`;
-
 export default defineModule({
   tools: { browser: Object.fromEntries(Object.entries(TOOLS).map(([name, t]) => [name, t.handler])) },
   hooks: { tools: () => ({ browser: Object.fromEntries(Object.entries(TOOLS).map(([name, t]) => [name, describeTool(t)])) }) },
   ops: {
-    page: (rest) => {
-      if (rest !== "browser") throw new Error(`browser has no page ${rest}`);
-      return { contents: [{ uri: "ui://browser/page", mimeType: "text/html;profile=mcp-app", text: PAGE }] };
-    },
     subscriber: (rest, input, ctx) => {
       if (rest === "browser.on_core") return onCore(input, ctx);
       if (rest === "browser.on_due") return onDue(input, ctx);

@@ -68,7 +68,8 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   const here = open && !target && mates && modules ? (teammateFor(mates, open) ? { mate: teammateFor(mates, open)!.ref } : modules.some((m) => m.name === open) ? { module: open } : null) : null;
   const missing = entry && q.data && mates && !listings.some((l) => isEntry(l, entry)) && !here && !teammateFor(mates, entry) && !modules?.some((m) => m.name === entry) && gone !== entry ? entry : null;
   const clearEntry = () => (setOpen(null), location.hash.includes("entry=") && location.replace("#/agents/add"));
-  const add = async (m: ModuleRow) => {
+  const add = (m: ModuleRow) => sw.turnOn(m, () => save(m));
+  const save = async (m: ModuleRow) => {
     const had = (mates ?? []).filter((r) => r.module === m.name && r.onTeam).map((r) => r.ref);
     const revision = await sw.live.save([{ subject: { kind: "module", module: m.name }, value: { on: true, ...(m.source ? { source: m.source } : {}) }, base: m.rev }]);
     if (revision) setJoined({ module: m.name, title: m.title, had, revision });
@@ -78,12 +79,12 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
     const out: Card[] = [];
     for (const r of mates ?? []) {
       const mod = modules?.find((m) => m.name === r.module);
-      out.push({ key: r.ref, kind: "teammates", source: sourceOf(mod), rank: r.onTeam ? 2 : 0, text: `${r.name} ${r.job} ${r.does} ${r.sample} ${r.module} ${products(r.connections).join(" ")}`, node: (i) => <TeammateCard key={r.ref} row={r} i={i} marked={r.ref === setup} mod={mod} products={products} roster={roster.data?.roster ?? []} onAdd={(m) => void add(m)} onOpen={() => setPane({ mate: r.ref })} /> });
+      out.push({ key: r.ref, kind: "teammates", source: sourceOf(mod), rank: r.onTeam ? 2 : 0, text: `${r.name} ${r.job} ${r.does} ${r.sample} ${r.module} ${products(r.connections).join(" ")}`, node: (i) => <TeammateCard key={r.ref} row={r} i={i} marked={r.ref === setup} mod={mod} products={products} roster={roster.data?.roster ?? []} onAdd={add} onOpen={() => setPane({ mate: r.ref })} /> });
     }
     const teammateModules = new Set((mates ?? []).map((r) => r.module));
     for (const m of modules ?? []) {
       if (m.on || teammateModules.has(m.name)) continue;
-      out.push({ key: `m:${m.name}`, kind: "addons", source: sourceOf(m), rank: 1, text: `${m.name} ${m.title} ${m.description}`, node: (i) => <AddonCard key={m.name} i={i} name={m.title} desc={m.description} foot={`Add-on${m.tier === "official" ? "" : ` · ${publisher(m)}`}`} onOpen={() => (location.hash = `#/agents/modules/${m.name}`)} action={<Button size="sm" onClick={() => void add(m)}>Add</Button>} /> });
+      out.push({ key: `m:${m.name}`, kind: "addons", source: sourceOf(m), rank: 1, text: `${m.name} ${m.title} ${m.description}`, node: (i) => <AddonCard key={m.name} i={i} name={m.title} desc={m.description} foot={`Add-on${m.tier === "official" ? "" : ` · ${publisher(m)}`}`} onOpen={() => (location.hash = `#/agents/modules/${m.name}`)} action={<Button size="sm" onClick={() => add(m)}>Add</Button>} /> });
     }
     for (const l of listings) {
       const need = l.consent.needs.length ? `needs ${products(l.consent.needs).join(", ")}` : "";
@@ -149,7 +150,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
       {managing && <Marketplaces rows={sources.data?.marketplaces} error={sources.error} live={sw.live} />}
       <InstallDialog target={target} waiting={target ? waiting(target) : []} reload={q.reload} onInstalled={sw.live.adopt} onClose={clearEntry} />
       {sw.dialog}
-      <TeammatePane pane={pane ?? here} mates={mates} mods={modules ?? []} tiles={tiles} owner={session?.role !== "member"} onClose={() => (setPane(null), here && clearEntry())} onAdd={(m) => void add(m)} />
+      <TeammatePane pane={pane ?? here} mates={mates} mods={modules ?? []} tiles={tiles} owner={session?.role !== "member"} onClose={() => (setPane(null), here && clearEntry())} onAdd={add} />
       {naming && roster.data?.roster.some((a) => a.key === naming) && (
         <RenameDialog hire agent={roster.data.roster.find((a) => a.key === naming)!} roster={roster.data.roster} live={sw.live} open onClose={() => setNaming(null)} />
       )}

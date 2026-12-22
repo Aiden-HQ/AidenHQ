@@ -48,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.24.0";
+export const MODULE_API = "3.25.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -970,6 +970,12 @@ export const Service = z.strictObject({
   // The settings that must hold for the service to run (`primer_mode: self-host`), or a list of clauses any of which places it; otherwise it is not placed.
   when: z.union([z.record(z.string(), z.string()), z.array(z.record(z.string(), z.string())).min(1)]).optional(),
   volume: z.boolean().optional(),
+  // WebSocket endpoints of the service that the owner's Board page opens through the kernel's relay, by id
+  // (`/api/sockets/<module>/<service>/<id>`). `query` names the parameters passed on (each an opaque id), all required.
+  // Official modules only (OWNER_IDENTITY_ONLY): what passes through is the owner's own screen and input.
+  sockets: z
+    .record(name, z.strictObject({ path: z.string().regex(/^(\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$/, "a plain path on the service, like /screen"), query: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,30}$/)).max(4).default([]) }))
+    .optional(),
   // The service is the module's own web app: AidenHQ admins open it at the module door (the gate's door host for the install's exposure).
   // Official modules only (OWNER_IDENTITY_ONLY): the door serves at the Board's origin; the kernel serves one door per install.
   share: z.literal(true).optional(),
@@ -1087,8 +1093,18 @@ export const PageEntry = z.strictObject({
   secret_maps: z.array(z.strictObject({ secret: text, keys_from: text, fields: z.array(SecretField) })).optional(),
 });
 export type PageEntry = z.infer<typeof PageEntry>;
-/** The `apps` page is the Board's own native view on the apps platform's tools: no module serves a frame for it. */
+/** Pages the Board draws itself on their module's tools (no module serves a frame for them), and whose page each is. */
 export const NATIVE_APPS_PAGE = "apps";
+const NATIVE_PAGES: Record<string, (m: { name: string; powers?: readonly string[] | undefined }) => boolean> = {
+  [NATIVE_APPS_PAGE]: (m) => m.powers?.includes("apps_host") === true,
+  browser: (m) => m.name === "browser",
+};
+/** `own`: the Board draws this module's page `id`. `taken`: the id is the Board's and this module may not have it. */
+export function nativePage(id: string, m: { name: string; powers?: readonly string[] | undefined }): "own" | "taken" | undefined {
+  const owns = Object.hasOwn(NATIVE_PAGES, id) ? NATIVE_PAGES[id] : undefined;
+  return owns && (owns(m) ? "own" : "taken");
+}
+export const isNativePageId = (id: string) => Object.hasOwn(NATIVE_PAGES, id);
 export const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
 const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, digits and -, starting with a letter"), PageEntry);
 
@@ -1180,6 +1196,9 @@ export const Manifest = z.strictObject({
   core: z.string({ error: `set core: the module API versions this module works with, such as ^${MODULE_API}` }).regex(CORE_RANGE, `the module API versions this module works with, as a caret range such as "^${MODULE_API}"`),
   title: text,
   description: text,
+  // What turning it on costs or allows (memory, downloads, acting as the owner): the Board says it and asks first
+  // (RELEASE_ONLY: the Board reads an off module's manifest only from the ones it ships).
+  turn_on_note: z.string().min(1).max(400).optional(),
   // A module that starts off, until the owner switches it on: one whose containers or cost nobody should get unasked (RELEASE_ONLY).
   opt_in: z.literal(true).optional(),
   // Not offered anywhere yet (the Modules page leaves it out): one the release carries before its parts are complete (RELEASE_ONLY).
@@ -1442,7 +1461,7 @@ export function withLegacyLocalHeader(raw: unknown): unknown {
 
 const connections = (m: Manifest) => Object.entries(m.connections ?? {});
 const onConnection = (field: string, holds: (c: Connection) => boolean) => (m: Manifest) => connections(m).flatMap(([c, def]) => (holds(def) ? [`connections.${c}.${field}`] : []));
-const declared = (key: "adapter_env" | "secret_probes" | "opt_in" | "unlisted") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
+const declared = (key: "adapter_env" | "secret_probes" | "opt_in" | "unlisted" | "turn_on_note") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
 
 /**
  * The manifest keys that speak with the owner's authority or reach the owner as the owner's own: only an official module
@@ -1457,6 +1476,7 @@ export const OWNER_IDENTITY_ONLY = [
   "powers: owner_words",
   "services.<name>.share",
   "services.<name>.env: settings.door_url",
+  "services.<name>.sockets",
 ] as const;
 const ownerIdentityUses: Record<(typeof OWNER_IDENTITY_ONLY)[number], (m: Manifest) => string[]> = {
   "connections.<name>.returns: trusted": onConnection("returns: trusted", (c) => c.returns === "trusted"),
@@ -1466,6 +1486,7 @@ const ownerIdentityUses: Record<(typeof OWNER_IDENTITY_ONLY)[number], (m: Manife
   "connections.<name>.tools.owner_granted": onConnection("tools.owner_granted", (c) => c.tools.owner_granted !== undefined),
   "powers: owner_words": (m) => (m.powers?.includes("owner_words") ? ["powers: owner_words"] : []),
   "services.<name>.share": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.share ? [`services.${svc}.share`] : [])),
+  "services.<name>.sockets": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.sockets ? [`services.${svc}.sockets`] : [])),
   "services.<name>.env: settings.door_url": (m) =>
     Object.entries(m.services ?? {}).flatMap(([svc, def]) => Object.entries(def.env ?? {}).flatMap(([k, v]) => (v.includes(`\${settings.${SERVICE_DOOR_SETTING}}`) ? [`services.${svc}.env.${k}`] : []))),
 };
@@ -1482,6 +1503,7 @@ const ISOLATION_ONLY: Record<string, (m: Manifest) => string[]> = {
 /** The manifest keys that need the product's own release behind them: only a module it ships may declare them. */
 const RELEASE_ONLY: Record<string, (m: Manifest) => string[]> = {
   opt_in: declared("opt_in"),
+  turn_on_note: declared("turn_on_note"),
   unlisted: declared("unlisted"),
   "services.<name>.credential": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.credential ? [`services.${svc}.credential`] : [])),
 };

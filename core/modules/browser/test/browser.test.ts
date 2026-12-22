@@ -18,7 +18,8 @@ const OTHER = "viewer-two-1234";
 let h: HostWorld;
 const bridge = fakeBridge();
 beforeAll(async () => {
-  h = await moduleWorld({ module: "browser", serviceUrl: () => bridge.url, review: async () => ({ decision: "reject", reason: "a browser step is never reviewed" }), attempts: 1 });
+  // As the owner has it after turning it on: a module that starts off isn't run by a first start.
+  h = await moduleWorld({ module: "browser", edit: { "manifest.yaml": (t) => t.replace("opt_in: true\n", "") }, serviceUrl: () => bridge.url, review: async () => ({ decision: "reject", reason: "a browser step is never reviewed" }), attempts: 1 });
   // What the updater makes when the module is switched on: the kernel sends it to the service, the module never sees it.
   h.vault.put("browser_browser_token", bridge.credential);
   // The strictest autonomy: every step here runs on the owner's grant alone.
