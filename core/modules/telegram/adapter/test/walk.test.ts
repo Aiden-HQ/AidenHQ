@@ -140,6 +140,19 @@ test("a crash in the middle of a walk resumes from the page the kernel kept, loa
   expect(got.size).toBe(1000);
 });
 
+test("a resumed walk loads the chat lists once per TDLib client, not on every page", async () => {
+  // One message per page forces several resumed calls without a long history.
+  const w = world([{ id: 7, history: ids(7, 1, 15) }], (td) => {
+    td.on("getChatHistory", (r: { chat_id: number; from_message_id: number }) => {
+      const next = ids(7, 1, 15).find((m) => r.from_message_id === 0 || m.id < r.from_message_id);
+      return { messages: next ? [next] : [] };
+    });
+  });
+  const r = await w.all(NOW - DAY * 2, NOW);
+  expect(r.updates.filter((u) => u.kind === "message")).toHaveLength(15);
+  expect(w.td.calls.filter((c) => c._ === "loadChats")).toHaveLength(2); // main and archive, once
+});
+
 test("a chat whose history cannot be reached is skipped without a lost range, is not retried, and the walk finishes", async () => {
   for (const [code, message] of [[400, "Chat not found"], [403, "Can't access the chat"]] as const) {
     const w = world([{ id: 7, history: [msg(7, 1, NOW - 100)] }, { id: 8, history: [msg(8, 1, NOW - 90)] }], (td) => {

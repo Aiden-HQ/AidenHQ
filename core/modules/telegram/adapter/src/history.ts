@@ -41,15 +41,20 @@ const unreachable = (err: unknown): boolean => err instanceof TdError && (err.co
 
 const LISTS = [{ _: "chatListMain" }, { _: "chatListArchive" }];
 
-async function loadChatLists(td: TdClient): Promise<void> {
+// TDLib loads a chat list once per client; remember it so a resumed walk's every page does not call loadChats again.
+const listsLoaded = new WeakSet<TdClient>();
+
+async function ensureChatLists(td: TdClient): Promise<void> {
+  if (listsLoaded.has(td)) return;
   for (const list of LISTS) await loadChatList(td, list);
+  listsLoaded.add(td);
 }
 
 /** The chats to read: every member chat of the account (main list and archive) that is not secret or excluded and has a message at or after `since`, newest activity first. */
 async function plan(td: TdClient, since: number, excluded: { has(id: number): boolean }): Promise<number[]> {
   const found = new Map<number, number>();
-  await loadChatLists(td);
   for (const list of LISTS) {
+    await loadChatList(td, list);
     for (const id of (await td.invoke<Td.chats>({ _: "getChats", chat_list: list, limit: 100_000 })).chat_ids) {
       let c: Td.chat;
       try {
@@ -63,6 +68,7 @@ async function plan(td: TdClient, since: number, excluded: { has(id: number): bo
       found.set(id, at);
     }
   }
+  listsLoaded.add(td);
   return [...found].sort((a, b) => b[1] - a[1]).map(([id]) => id);
 }
 
@@ -80,7 +86,7 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
   const todo = async () => (args.chats === undefined ? plan(td, since, o.excluded) : args.chats.map(Number).filter((id) => Number.isSafeInteger(id) && !o.excluded.has(id)));
   // TDLib answers getChat only for chats it has loaded, and a fresh process starts with none: a resumed walk, or a `chats` list planned
   // before a restart, must load the lists first or accessible chats would answer 400 and be retired as unreachable.
-  if (args.page !== undefined || args.chats !== undefined) await loadChatLists(td);
+  if (args.page !== undefined || args.chats !== undefined) await ensureChatLists(td);
   const w: Walk = args.page === undefined ? { todo: await todo(), parked: [], pend: [] } : Walk.parse(JSON.parse(args.page));
   ingest.apply(w.pend);
   w.pend = [];
