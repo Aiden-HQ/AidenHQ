@@ -145,7 +145,13 @@ export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits, now: Dat
     const task = refs.get(t.task);
     return task ? [{ task, spent: t.spent }] : [];
   });
-  return { day: { spent: s.spentDay, cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth }, task: { cap: limits.taskUsd ?? TASK_USD, tasks } };
+  // What has been charged today, as the ledger counts it: never a hold the limit counts, nor a call left at its estimate.
+  const billed = await tx.query(
+    `select coalesce(sum(case when s.status = 'estimated' then 0 else s.cost_usd end), 0)::float8 as usd from core.spend s
+       where s.workspace_id = $1 and s.status <> 'reserved' and not ${isEnvelope("s")} and s.at >= date_trunc('day', $2::timestamptz at time zone $3) at time zone $3`,
+    [ws, now, limits.timezone ?? "UTC"],
+  );
+  return { day: { spent: s.spentDay, billed: z.number().parse(billed.rows[0]?.usd), cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth }, task: { cap: limits.taskUsd ?? TASK_USD, tasks } };
 }
 
 // A schedule's settings revisions, the base a save of each field sends.

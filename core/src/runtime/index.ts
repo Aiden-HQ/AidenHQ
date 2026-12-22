@@ -59,6 +59,8 @@ type CoreDeps = {
   wrapKey?: KeyWrapper;
   now?(): Date;
   attests?(connection: string): boolean;
+  /** Whether a model has ever worked on the install (`WorkDeps.modelWorked`); absent, one has. */
+  modelWorked?: WorkDeps["modelWorked"];
   leaseSeconds?: number;
   retry?: { attempts: number; baseSeconds: number };
   replyExpiryMs?: number;
@@ -506,7 +508,7 @@ export async function startCore(
       return "unknown";
     },
   };
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws) } : {}), ...(waits ? { waits } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(deps.modelWorked ? { modelWorked: deps.modelWorked } : {}), ...(host ? { due: routineDue(host, store, host.registry.ws) } : {}), ...(waits ? { waits } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
   const incidents = incidentPort((fn) => store.tx(fn), () => fleetWork);
   if (host) bindIncidents(host, { store, ws: host.registry.ws, run: incidents });

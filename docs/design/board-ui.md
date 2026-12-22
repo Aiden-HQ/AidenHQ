@@ -15,7 +15,8 @@ and type, grids that add columns, never a narrow column in the middle of a big s
 ## The five doors
 
 The top bar (`TopNav`) holds five doors, then Search (⌘K) and Ask Aiden (⌘J, from anywhere). Home carries the Needs-you
-count; Agents carries a live dot while agents work and today's spend. A door with several pages has a sidebar on its left
+count; Agents carries a live dot while agents work and what today has been charged (the limits also count running calls'
+holds). A door with several pages has a sidebar on its left
 (`sidebarOf` in `Shell.tsx`); on a phone a bottom bar replaces the top bar's doors. The Settings door has its own category nav.
 
 | Door | Routes | Holds |
