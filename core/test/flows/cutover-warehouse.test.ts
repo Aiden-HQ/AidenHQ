@@ -91,7 +91,7 @@ describe("warehouse", () => {
           old_value text, new_value text, url text, observed_at timestamptz not null default now());
         create table src_docs.scope (scope text primary key, cursor text);
         insert into src_docs.doc (source, doc_id, title, revision, trashed) values ('drive', 'f1', 'Roadmap', '7', false), ('drive', 'f2', 'Budget', '3', false);
-        insert into src_docs.change (entity, entity_id, field, old_value, new_value) values ('doc', 'drive/f1', 'title', 'Plan', 'Roadmap');
+        insert into src_docs.change (entity, entity_id, field, old_value, new_value) values ('doc', 'drive/f1', 'title', 'Plan', 'Roadmap'), ('folder', 'drive/d1', 'title', 'A', 'B');
         insert into src_docs.scope values ('drive', 'token-1')`),
     );
     // The new core's Drive declaration, keyed by account.
@@ -108,9 +108,9 @@ describe("warehouse", () => {
     const tail = await stage("tail");
 
     expect(await rowsOf({ store: next.owner }, "select count(*)::int n from src_docs.doc")).toEqual([{ n: 0 }]);
-    // The change log keeps its shape and is carried as before.
-    expect(await rowsOf({ store: next.owner }, "select entity_id, new_value from src_docs.change")).toEqual([{ entity_id: "drive/f1", new_value: "Roadmap" }]);
-    const why = "the new core keys it by account, which legacy never recorded: its rows are not carried, and the source reads its history again";
+    // The documents' change history (its ids name the old key) stays behind with them; the log's other rows are carried.
+    expect(await rowsOf({ store: next.owner }, "select entity, entity_id from src_docs.change")).toEqual([{ entity: "folder", entity_id: "drive/d1" }]);
+    const why = "the new core keys it by account, which legacy never recorded: its rows and their change history are not carried, and the source reads its history again";
     expect(tail.listed.filter((l) => l.ref === "src_docs.doc")).toEqual([{ kind: "warehouse_table", ref: "src_docs.doc", why: `3 rows: ${why}` }]);
     expect(tail.counts.warehouse).toMatchObject({ dropped: { no_table: 1, "not carried": 1 }, kinds: { "src_docs.doc": { legacy: 3, imported: 0, dropped: { [why]: 3 } } } });
     // An empty source is one whose scopes start over in history, not from a carried cursor.
