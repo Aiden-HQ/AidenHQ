@@ -41,6 +41,7 @@ create table handoffs (
 );
 create unique index handoffs_open on handoffs ((outcome is null)) where outcome is null;
 create index handoffs_untold on handoffs (id) where outcome is not null and told_at is null;
+create index handoffs_told on handoffs (told_at);
 
 -- Turns that ended and whose waiting tasks are still to be woken.
 create table ended_turns (

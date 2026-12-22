@@ -297,6 +297,12 @@ test("AidenHQ starts again: control is asked for anew, a waiting task is woken, 
   await rows("update br.control set boot = 'the last process'");
   await pass();
   expect((await state()).handoffId).toBe(asked.handoffId);
+
+  // The call that asked was lost before it was heard to reach the owner, and then the browser started again: the task still hears.
+  await rows("update br.handoffs set asked = false, created_at = now() - interval '3 minutes'");
+  bridge.restart();
+  await pass();
+  (await one.wokenBy("The browser started again while the owner was being asked")).end();
 });
 
 test("an idle agent and an owner whose page is gone give the browser back; one still looking keeps it", async () => {

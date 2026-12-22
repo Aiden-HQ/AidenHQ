@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Refused, text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as bridge from "./bridge.ts";
 import { type CommandRequest, type PageResult, type State } from "./contract.ts";
-import { ask, ended, hold, interrupt, lock, openHandoff, reached, read, settle, start, type Control, type Handoff } from "./store.ts";
+import { ask, ended, hold, interrupt, lock, openHandoff, reached, read, settle, start, unheard, type Control, type Handoff } from "./store.ts";
 
 // One browser, one holder: a task, or the owner on their page. The stored row (store.ts) is the truth; the service is brought to it
 // (`sync`) and refuses anything asked under an older generation, so a late step never acts for a holder that lost the browser.
@@ -353,8 +353,7 @@ export async function onDue(_input: unknown, ctx: HostApi) {
     const gone = (c.holder === "agent" && c.idle && !c.busy) || (c.holder === "owner" && c.unseen);
     // The owner at work on it is not cut off: their hour ends when they give the browser back or leave.
     const late = h && (h.expired || h.unasked) && (c.holder !== "owner" || gone);
-    // Whether it reached the owner was never heard: if it did, it ends there too.
-    if (h?.unasked) await reached(q, h.id);
+    await unheard(q);
     if (h && (over || late)) await settle(q, h, over ? "replied" : h.unasked ? "interrupted" : "expired");
     if (gone || late || (over && c.holder === "free")) await hold(q, c, { holder: "free" });
   });

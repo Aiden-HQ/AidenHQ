@@ -80,4 +80,6 @@ export const start = async (q: Q, id: string) => q.query(`update control set run
 export const ended = (q: Q, id: string, how: "done" | "refused" | "unknown") => q.query("update control set uncertain = $2 = 'unknown' or (uncertain and not ($2 = 'done' and running is not distinct from $1)), running = case when running = $1 then null else running end, seen_at = case when holder = 'agent' then now() else seen_at end", [id, how]);
 /** The question reached the owner. What ended it meanwhile found no question to end, so it is owed again. */
 export const reached = (q: Q, id: string) => q.query("update handoffs set asked = true, told_at = case when outcome = any($2) then now() end where id = $1", [id, KNOWN]);
+/** Whether these reached the owner was never heard (the call was lost): as if they did, so one that did ends there too. */
+export const unheard = (q: Q) => q.query(`update handoffs set asked = true where not asked and created_at < now() - interval '${UNASKED}'`);
 export const ask = (q: Q, h: { id: string; task: string; kind: Handoff["kind"]; reason: string }) => q.query(`insert into handoffs (id, task, kind, reason, expires_at) values ($1, $2, $3, $4, now() + interval '${ANSWER_WITHIN}')`, [h.id, h.task, h.kind, h.reason]);
