@@ -5,3 +5,4 @@ export { noInstanceDetails, withoutInstanceDetails } from "./instance-details.ts
 export { closedIssues, issueRefs } from "./issue-refs.ts";
 export * from "./linked.ts";
 export * from "./maintained-repos.ts";
+export { renderTelegram } from "./telegram-text.ts";

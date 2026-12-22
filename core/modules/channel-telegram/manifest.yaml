@@ -49,7 +49,7 @@ connections:
           routes:
             - POST /bot%3Ctoken%3E/sendMessage
           only:
-            body: [chat_id, text, disable_web_page_preview, reply_markup]
+            body: [chat_id, text, entities, disable_web_page_preview, reply_markup]
       send_typing:
         none: Telegram's "typing…" in the owner's own paired chat, while an answer is being written (the kernel sends it)
         verify:

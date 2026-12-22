@@ -7,6 +7,9 @@ type Out = { text: string; entities: Entity[] };
 // A link's url may hold one level of balanced parentheses (Wikipedia's `Mercury_(planet)`).
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+?)\*\*|(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])|\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/gu;
 
+// Telegram refuses a whole message over one link it can't open: an address whose host has no dot (`http://localhost:8300`).
+const opens = (url: string) => URL.canParse(url) && /[.:]/.test(new URL(url).hostname);
+
 const shift = (es: Entity[], by: number): Entity[] => es.map((e) => ({ ...e, offset: e.offset + by }));
 
 function inline(src: string): Out {
@@ -22,6 +25,11 @@ function inline(src: string): Out {
       continue;
     }
     const inner = inline(m[2] ?? m[3] ?? m[4]!);
+    if (m[5] !== undefined && !opens(m[5])) {
+      entities.push(...shift(inner.entities, text.length));
+      text += `${inner.text} (${m[5]})`;
+      continue;
+    }
     const type = m[2] !== undefined ? { _: "textEntityTypeBold" } : m[3] !== undefined ? { _: "textEntityTypeItalic" } : { _: "textEntityTypeTextUrl", url: m[5] };
     entities.push({ _: "textEntity", offset: text.length, length: inner.text.length, type }, ...shift(inner.entities, text.length));
     text += inner.text;

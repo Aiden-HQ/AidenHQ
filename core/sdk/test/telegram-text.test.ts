@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { renderTelegram } from "../src/format.js";
+import { renderTelegram } from "../src/telegram-text.ts";
 
 const types = (r: ReturnType<typeof renderTelegram>) => r.entities.map((e) => [r.text.slice(e.offset, e.offset + e.length), (e.type as any)._.replace("textEntityType", ""), (e.type as any).url]);
 
@@ -17,4 +17,10 @@ test("the kernel's signature footer is a link", () => {
 
 test("an empty table cell keeps its position under its heading", () => {
   expect(renderTelegram("| Region | Planned | Actual |\n|---|---|---|\n| East | | 8 |").text).toBe("Region · Planned · Actual\nEast · — · 8");
+});
+
+test("an address Telegram can't open stays in view as text, so the message still sends", () => {
+  const r = renderTelegram("See [**T-12**](http://localhost:8300/#/t/T-12) and [the board](https://agents.example.ts.net/#/t/T-12)");
+  expect(r.text).toBe("See T-12 (http://localhost:8300/#/t/T-12) and the board");
+  expect(types(r)).toEqual([["T-12", "Bold", undefined], ["the board", "TextUrl", "https://agents.example.ts.net/#/t/T-12"]]);
 });
