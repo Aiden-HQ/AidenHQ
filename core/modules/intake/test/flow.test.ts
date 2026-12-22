@@ -9,7 +9,8 @@ import { z } from "zod";
 import { append } from "../../../src/events/index.ts";
 import { AgentId, AttemptId, TaskId, type Actor } from "../../../src/kinds/index.ts";
 import { assign, close, createTask } from "../../../src/work/index.ts";
-import { until } from "../../../test/until.ts";
+import { drainModule, holdModule } from "../../../test/modhost-world.ts";
+import { routed, until } from "../../../test/until.ts";
 import { obKey } from "../src/subscriber.ts";
 import { intakeWorld, rows } from "./world.ts";
 
@@ -452,14 +453,15 @@ test("a later routed message in the same pending route attaches its files to the
   const firstKey = `slack:C4:${ts1}:F1`;
   const secondKey = `slack:C4:${ts2}:F2`;
   await x.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'slack', $2, 'first.png', 'image/png', convert_to('first bytes', 'UTF8')), ($1, 'slack', $3, 'second.png', 'image/png', convert_to('second bytes', 'UTF8'))", [x.ws, firstKey, secondKey]);
-  // Both messages are in the same thread and commit before the dispatcher files the first one: both settle as route
+  // Both messages are in the same thread and are routed before Intake is handed either: both settle as route
   // filings under the same route key, so the second message's files must be tracked separately.
+  await holdModule(x, "intake");
   await push(ts1, { thread: "thread-root", files: [{ key: firstKey, name: "first.png" }] });
   await push(ts2, { thread: "thread-root", files: [{ key: secondKey, name: "second.png" }, { name: "huge.mov", why: "over 10 MB, the most a task can hold" }] });
   const marker = "source:slack:C4:thread-root";
-  await settledOn(x, "the route files the task", async () => (await x.q("select 1 from core.task_markers where marker = $1", [marker])).length === 1);
+  await routed(x);
+  await drainModule(x, "intake");
   const [task] = await x.q("select t.id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = $1", [marker]);
-  await settledOn(x, "the later message attaches to the route task", async () => (await x.q("select 1 from core.attachments where task_id = $1 and name = 'second.png'", [task?.id])).length === 1);
   expect(await x.q("select count(distinct task_id)::int as n from core.task_markers where marker like 'source:slack:C4:%'")).toEqual([{ n: 1 }]);
   expect(await x.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1 order by name", [task?.id])).toEqual([
     { name: "first.png", text: "first bytes" },

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { refuse } from "../../src/kinds/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
 import { until } from "../until.ts";
-import { MIN, HOUR, DAY, run, account } from "../fixtures/sources-pass.ts";
+import { MIN, HOUR, DAY, run, account, replayed } from "../fixtures/sources-pass.ts";
 test("first connect takes the live cursor, then reads its history window back announcing it as Day 0", () =>
   run({ historyDays: 7 }, async (s, v) => {
     const t0 = s.now().getTime();
@@ -196,10 +196,7 @@ test("a refused history page cursor restarts the walk inside the same frozen ran
     v.script.push(refusePage);
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
     await s.api.due();
-    await until("the replay walk ends", async () => {
-      const sc = await s.scope();
-      return sc.state === "live" && sc.live_run === null && sc.resync === null && sc;
-    });
+    await replayed(s);
     expect(await s.events()).toEqual(["acct/message:c1/old1", "acct/message:c1/old2", "acct/message:c1/old3"]);
     // Every page, before and after the restart, reads the same walk range; the head was never replaced.
     const walked = v.log.filter((l) => l.includes(":history:"));

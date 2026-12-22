@@ -600,9 +600,6 @@ async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey,
 // A pass's claim on its scope: `live_run` names it and `live_until` (database time) expires it unless its heartbeat renews
 // it, so a kernel that dies mid-pass leaves the scope to the sweep within the claim.
 const CLAIM_SECONDS = 120;
-// Passes in flight per kernel; a due scope past the bound waits for the next tick.
-const PASSES = 16;
-const RESERVE = 32;
 const passes = new WeakMap<SourcesDeps, Set<Promise<void>>>();
 
 // A renewal waits only a release's bound on the scope row (the pass itself may hold it), and one at a time, so renewals never
@@ -695,18 +692,13 @@ export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, a
 async function dueSources(deps: SourcesDeps): Promise<void> {
   const now = deps.now();
   // Only loaded sources on connected connections are candidates, so ineligible rows never crowd the batch. A paused account's
-  // scopes wait for the pause, and a paced one's start only up to its room (its bound less its passes in flight), oldest due
-  // first: one account's backlog never fills the batch while another's scopes are due.
+  // scopes wait for the pause, and an account's start only up to its room (its bound less its passes in flight), oldest due first.
   const loaded = deps.loaded();
-  const running = passes.get(deps) ?? new Set<Promise<void>>();
-  passes.set(deps, running);
   const { rows } = await deps.store.pool.query(
     `with running as (
-       select r.workspace_id, r.source, r.account, count(*) as n from core.source_scopes r
-       join core.source_accounts p using (workspace_id, source, account)
-       where p.max_passes is not null and r.live_run is not null group by 1, 2, 3),
+       select workspace_id, source, account, count(*) as n from core.source_scopes where live_run is not null group by 1, 2, 3),
      due as (
-       select s.workspace_id, s.source, s.account, s.scope, s.next_at, a.max_passes - coalesce(f.n, 0) as room,
+       select s.workspace_id, s.source, s.account, s.scope, s.next_at, least(a.max_passes, $4::int) - coalesce(f.n, 0) as room,
          row_number() over (partition by s.workspace_id, s.source, s.account order by s.next_at, s.scope) as n
        from core.source_scopes s
        join core.source_accounts a using (workspace_id, source, account)
@@ -715,15 +707,14 @@ async function dueSources(deps: SourcesDeps): Promise<void> {
        join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and (c.status = 'connected' or c.outage_since is not null)
        where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
          and (a.paused_until is null or a.paused_until <= $1))
-     select workspace_id, source, account, scope from due where room is null or n <= room order by next_at, scope limit $4`,
-    // A reserve past the free slots, so a locked or no longer due candidate does not leave a slot idle this tick.
-    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), paused.has(deps) || running.size >= PASSES ? 0 : PASSES - running.size + RESERVE],
+     select workspace_id, source, account, scope from due where n <= room order by next_at, scope`,
+    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), OPEN_PASSES],
   );
   const Due = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
   for (const r of rows.map((x) => Due.parse(x))) {
     const src = deps.source(r.source);
     if (!src) continue;
-    if (running.size >= PASSES || paused.has(deps)) break;
+    if (paused.has(deps)) break;
     const claimed = await deps.store.tx(async (tx) => {
       const locked = await tx.query(
         `select runs from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4
@@ -1108,7 +1099,7 @@ export async function scopesRowsGone(deps: SourcesDeps, q: RowsQuery, ws: Worksp
   return new Map(scopes.map((s) => [s, whole]));
 }
 
-/** Whether the connection's "Ingest everything" switch is on, from its stored row. */
+/** whether the connection's "Keep a saved copy" switch is on, from its stored row. */
 export async function bulkIngestOn(deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, connection: string): Promise<boolean> {
   const { rows } = await deps.store.pool.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
   return rows[0]?.bulk_ingest === true;
@@ -1118,7 +1109,7 @@ export async function bulkIngestOn(deps: Pick<SourcesDeps, "store">, ws: Workspa
 export function scopeAbsentRefusal(src: LoadedSource, account: string, scope: string, bulk: boolean): Refusal {
   const settings = src.coverage?.settings ?? [];
   const changes = settings.length ? `set ${settings.map((s) => `${s.key} "${s.title}"`).join(" and ")} in ${src.module}'s settings (#/agents/modules/${src.module}/settings)` : "";
-  if (!bulk) return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: bulk ingest ("Ingest everything") is off for the ${src.connection} connection; turn it on${changes ? `, and ${changes}` : ""}`);
+  if (!bulk) return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: bulk ingest ("Keep a saved copy") is off for the ${src.connection} connection; turn it on${changes ? `, and ${changes}` : ""}`);
   return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: the source declares no such scope under its current settings${changes ? `; ${changes}` : ""}`);
 }
 
@@ -1164,7 +1155,7 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
 
 // The bulk intent a resync restores, in its own transaction: the connection row is taken before the event head, the order
 // reportStatus and the ingest toggle take them, so a status write cannot deadlock it. `restore` runs once the resync's own
-// write is in, and tells the Connections page as the toggle does, so the "Ingest everything" switch does not stay off.
+// write is in, and tells the Connections page as the toggle does, so the "Keep a saved copy" switch does not stay off.
 function bulkIntent(ws: WorkspaceId, connection: string) {
   const Connection = z.object({ module: z.string(), bulk_ingest: z.boolean() });
   return {

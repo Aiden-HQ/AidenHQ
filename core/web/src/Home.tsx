@@ -18,6 +18,9 @@ import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestIt
 import { addDays, ago, clockOpts, todayIn, untilLabel, useMobile, errText, cssVars } from "./util";
 import "./home.css";
 import { toast } from "./toast";
+import { useQuery } from "./cache";
+import { QUERIES } from "./queries";
+import { andList, productNames } from "./shared/library-title";
 
 /** How long a handled row shows its receipt before it slides away (home.css `need-out`). */
 const NOTIFY_KEY = "aidenhq.notify-ask";
@@ -634,9 +637,10 @@ const TODAY_FRESH_MS = 10 * 60_000;
  * The calendar's card. The board reads it on its own timer: `read.at` is when it last landed (null: not yet, after a restart), `read.error` why the
  * newest try failed. An empty answer shows no card; one not yet read shows the card waiting, never an empty day.
  */
-type TodayView = { reading: true } | { reading?: false; events: NonNullable<Home["today"]>["events"]; note: string | null; warn: boolean };
+type TodayView = { lost: string } | { lost?: undefined; reading: true } | { lost?: undefined; reading?: false; events: NonNullable<Home["today"]>["events"]; note: string | null; warn: boolean };
 function todayView(today: Home["today"], read: Home["todayRead"]): TodayView | null {
   const events = today?.events ?? [];
+  if (read?.lost) return { lost: read.lost };
   if (read && read.at === null && !read.error) return { reading: true };
   const readAt = read?.at ? new Date(read.at) : undefined;
   const note = read?.error
@@ -646,7 +650,17 @@ function todayView(today: Home["today"], read: Home["todayRead"]): TodayView | n
       : null;
   return events.length || note ? { events, note, warn: !!read?.error } : null;
 }
+/** A calendar whose sign-in stopped: the product by name, and the way back. */
+function TodayLost({ connection }: { connection: string }) {
+  const conns = useQuery(QUERIES.connections).data;
+  return (
+    <SectionCard title="Today" flush>
+      <p className="home-note home-note-warn" role="status">{andList(productNames([connection], conns ? [...conns.tiles, ...conns.added] : []))} isn't connected. <a href="#/connections">Connect</a></p>
+    </SectionCard>
+  );
+}
 function TodayCard({ view }: { view: TodayView }) {
+  if (view.lost !== undefined) return <TodayLost connection={view.lost} />;
   if (view.reading) {
     return (
       <SectionCard title="Today" flush>

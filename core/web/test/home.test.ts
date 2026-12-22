@@ -66,6 +66,13 @@ describe("Home", () => {
     expect(line.querySelector("a[href='#/agents']")?.textContent).toBe("See your team");
   });
 
+  it("a lost calendar sign-in names the product and links to Connect, never the connection's id", async () => {
+    const { el } = await mount(undefined, () => ({ ...base, todayRead: { at: null, error: null, lost: "google_workspace" } }));
+    expect(el.textContent).toContain("Google workspace isn't connected.");
+    expect(el.textContent).not.toContain("google_workspace");
+    expect(el.querySelector(".home-note a[href='#/connections']")?.textContent).toBe("Connect");
+  });
+
   it("greets the owner and leaves out an empty Today; each Needs you row has its question, who asks and one button", async () => {
     const { el } = await mount();
     expect(el.querySelector("h1")?.textContent).toMatch(/^Good \w+, Alex\.$/);

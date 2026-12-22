@@ -161,9 +161,9 @@ test("a fleet resync_source on an absent scope leaves reconcile to decide, expla
       const steward = await stewardOf(s);
       const args = { op: "resync_source", source: "test", account: "acct", scope: "org:acme", reason: "the coverage settings were saved" };
       const off = await fleetOp(s, steward, args);
-      expect(off).toMatchObject({ kind: "failed", error: expect.stringContaining('"Ingest everything"') });
+      expect(off).toMatchObject({ kind: "failed", error: expect.stringContaining('"Keep a saved copy"') });
       expect(cards.at(-1)).toMatchObject({ bound: { sentence: expect.stringContaining('acct_orgs "Synced organizations"') } });
-      // Ingest everything on and the scope now declared: prepare lets it through (no vendor call) and the resync reconciles,
+      // Keep a saved copy on and the scope now declared: prepare lets it through (no vendor call) and the resync reconciles,
       // creates the scope and walks its history.
       s.needs.bulk = true;
       await s.w.q("update core.connections set bulk_ingest = true where name = 'test'");
@@ -250,6 +250,30 @@ test("after a limit the account's passes in flight stay within its bound", () =>
     // Each good page widens the bound by one, so the rest follow.
     await until("every scope was read again", async () => (await s.w.q("select count(*)::int as n from core.source_scopes where live_run is null and covered_to > $1", [new Date(s.now().getTime() - MIN)]))[0].n === 6 || undefined);
     expect((await account(s)).limits).toBe(0);
+  }), 30_000);
+
+// The bound is each account's own: with every read held open, two accounts' backlogs fill their own passes and a third account's
+// scope, due last of all, still starts.
+test("one account's backlog never holds up another's due scope", () =>
+  run({ scopes: Array.from({ length: 10 }, (_, i) => ({ scope: `c${i}`, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
+    for (const a of ["busy", "second", "quiet"]) await s.api.connect(s.w.ws, "test", a);
+    await until("every scope has been read", async () => {
+      await s.api.due();
+      return (await s.w.q("select count(*)::int as n from core.source_scopes where live_run is null and covered_to is not null"))[0].n === 30 || undefined;
+    });
+    const fetch = v.calls.fetch;
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    v.calls.fetch = async (...args) => (await gate, fetch(...args));
+    const at = (minutes: number) => new Date(s.now().getTime() + minutes * MIN);
+    try {
+      await s.w.q("update core.source_scopes set next_at = case when account = 'busy' then $1::timestamptz when account = 'second' then $2::timestamptz when scope = 'c0' then $3::timestamptz else $4::timestamptz end", [at(-30), at(-20), at(0), at(24 * 60)]);
+      await s.api.due();
+      const running = await s.w.q("select account, count(*)::int as n from core.source_scopes where live_run is not null group by 1 order by 1");
+      expect(running).toEqual([{ account: "busy", n: 8 }, { account: "quiet", n: 1 }, { account: "second", n: 8 }]);
+    } finally {
+      release();
+    }
   }), 30_000);
 
 test("an account's wait: a backoff per limit in a row, the vendor's Retry-After when it names one, and a pause asked on a good page is not a limit", () =>

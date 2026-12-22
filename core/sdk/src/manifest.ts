@@ -46,7 +46,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.19.0";
+export const MODULE_API = "3.20.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -901,7 +901,7 @@ const Entry = z.looseObject({ id: name });
 // its environment is literals or the module's own settings, its image is pinned by digest, and it states its limits. The
 // kernel places it (official modules through the release's foreign runtimes, others through module_services).
 // Core settings a service may read besides its module's own (the kernel fills them for every tier).
-export const SERVICE_OWNER_SETTINGS: readonly string[] = ["owner_name", "owner_email"];
+export const SERVICE_OWNER_SETTINGS: readonly string[] = ["owner_name", "owner_email", "speech"];
 /** `${settings.door_url}` in a service's environment: where the module door serves a `share` service, filled by the updater from the install's exposure (never a setting). */
 const SERVICE_DOOR_SETTING = "door_url";
 /** A service's `when` may test `connected_<connection>`: "true" while that connection (any module's) is connected, else "false", as the host reads it
@@ -909,6 +909,14 @@ const SERVICE_DOOR_SETTING = "door_url";
 export const CONNECTED_KEY = /^connected_([a-z][a-z0-9_]{0,40})$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)(_|$)/i;
+/** A service's `when`: settings that must all hold, or a list of such clauses of which one must hold (Whisper serves a connected bot or on-server dictation). */
+export type ServiceWhen = Record<string, string> | Record<string, string>[];
+const whenClauses = (when: ServiceWhen | undefined): Record<string, string>[] => (Array.isArray(when) ? when : [when ?? {}]);
+/** Every setting key a `when` tests. */
+export const whenKeys = (when: ServiceWhen | undefined): string[] => [...new Set(whenClauses(when).flatMap(Object.keys))];
+/** Whether a `when` holds for the settings `get` reads; no `when` always holds. */
+export const whenHolds = (when: ServiceWhen | undefined, get: (key: string) => string | undefined): boolean =>
+  whenClauses(when).some((clause) => Object.entries(clause).every(([k, v]) => get(k) === v));
 /** One of a module's own foreign-runtime containers (`services:`): the kernel reads the stored declarations with it too. */
 export const Service = z.strictObject({
   image: z.string().regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/, "pin the image by digest: <repository>@sha256:<64 hex digits>"),
@@ -925,8 +933,8 @@ export const Service = z.strictObject({
       }
     })
     .optional(),
-  // The module's settings that must hold for the service to run (`primer_mode: self-host`); otherwise it is not placed.
-  when: z.record(z.string(), z.string()).optional(),
+  // The settings that must hold for the service to run (`primer_mode: self-host`), or a list of clauses any of which places it; otherwise it is not placed.
+  when: z.union([z.record(z.string(), z.string()), z.array(z.record(z.string(), z.string())).min(1)]).optional(),
   volume: z.boolean().optional(),
   // The service is the module's own web app: AidenHQ admins open it at the module door (the gate's door host for the install's exposure).
   // Official modules only (OWNER_IDENTITY_ONLY): the door serves at the Board's origin; the kernel serves one door per install.
@@ -1300,7 +1308,7 @@ export const Manifest = z.strictObject({
         if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "env", k], `\${settings.${key}} names no setting of this module: declare it under settings, or write the value`);
       }
     }
-    for (const key of Object.keys(def.when ?? {})) if (!CONNECTED_KEY.test(key) && (!m.settings || !Object.hasOwn(m.settings, key))) fail(["services", svc, "when", key], `${key} names no setting of this module`);
+    for (const key of whenKeys(def.when)) if (!CONNECTED_KEY.test(key) && !SERVICE_OWNER_SETTINGS.includes(key) && (!m.settings || !Object.hasOwn(m.settings, key))) fail(["services", svc, "when", key], `${key} names no setting of this module`);
   }
   // A module's settings join the install's one catalog: each key is a plain setting key, written only by the owner or the module's own write tools.
   const writeTools = new Set(Object.entries(m.connections ?? {}).flatMap(([c, d]) => [...d.tools.write, ...d.tools.destructive].map((t) => `${c}.${t}`)));

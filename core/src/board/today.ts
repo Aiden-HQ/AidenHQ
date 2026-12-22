@@ -116,8 +116,6 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
           delete slot.error;
         }
       }
-      // A lost sign-in is said for the person: the tool's own refusal names the connection by its id, for the agent that called it.
-      else if (decl.lost && got.kind === "refused") slot.error = "it needs reconnecting, on the Connections page";
       else slot.error = (got.kind === "failed" ? got.error : got.kind === "refused" ? got.why : "the calendar's read has no known outcome").slice(0, 300);
       await publish(ws, slot, done);
     };
@@ -154,6 +152,8 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
       // ends it at once, not at the next pass). No slot yet (the kernel just started) is a calendar not yet read, which is not an empty day.
       const decl = await declared(ws);
       if (!decl) return undefined;
+      // A lost sign-in is the whole story: the Board names the product and links to Connect, never the tool's refusal.
+      if (decl.lost) return { read: { at: null, error: null, lost: decl.connection } };
       const slot = slots.get(ws);
       if (!slot || slot.print !== decl.print) return { read: { at: null, error: null } };
       const read = { at: slot.readAt ? slot.readAt.toISOString() : null, error: slot.error ?? null };

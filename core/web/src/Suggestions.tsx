@@ -3,7 +3,8 @@
 import { useLiveSave, SavedReceipt } from "./live-save";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
-import { Button, Section, Tile, TileGrid } from "./ui";
+import { ServiceRow } from "./ServiceRow";
+import { Button, Section } from "./ui";
 
 const list = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? ""));
 
@@ -15,26 +16,16 @@ export function Suggestions() {
   if (!fits.length && !live.receipt) return null;
   const turnOn = (name: string, base: number) => void live.save([{ subject: { kind: "module", module: name }, value: { on: true }, base }]);
   return (
-    <Section title="Fits what you've connected" count={fits.length || undefined}>
+    <Section title="Fits what you've connected">
       <SavedReceipt live={live} />
       {fits.length > 0 && (
-        <>
-          <p className="setup-hint">Official add-ons that use what you just connected. Each does one routine job and sends you a short message; turn one off any time.</p>
-          <TileGrid>
-            {fits.map((s) => (
-              <Tile
-                key={s.name}
-                href={`#/agents/modules/${s.name}`}
-                name={s.title}
-                title={s.title}
-                foot={`Uses ${list(s.because)}`}
-                action={<Button size="sm" disabled={live.busy} onClick={() => turnOn(s.name, s.rev)}>Turn on</Button>}
-              >
-                {s.description}
-              </Tile>
-            ))}
-          </TileGrid>
-        </>
+        <ul className="svc-grid">
+          {fits.map((s) => (
+            <ServiceRow key={s.name} name={s.title} href={`#/agents/modules/${s.name}`} sub={`Uses ${list(s.because)}`}>
+              <Button size="sm" disabled={live.busy} onClick={() => turnOn(s.name, s.rev)}>Turn on</Button>
+            </ServiceRow>
+          ))}
+        </ul>
       )}
     </Section>
   );

@@ -35,6 +35,14 @@ model is connected yet, **Connect a model** there takes you to Settings and back
 - **Chase drafts** (the Open Loops module, from the catalog): when someone owes you something and goes quiet, its agent
   drafts a nudge and asks "Send this chaser?". Say "send" and it becomes a Slack draft in your DMs that you send yourself.
 
+## Talking instead of typing
+
+The microphone in the chat box records until you press it again (up to five minutes); the words land in the box for you to
+edit and send. **Listen** under a reply reads it aloud. Both use OpenRouter with zero data retention by default. Under
+Settings › Model and provider, set **Speech** to On this server to keep audio on your server: dictation only, using the
+Voice notes add-on (about 2 GB of memory, 8 GB of disk), with no reading aloud yet. The microphone needs the board on
+https:// or localhost.
+
 ## Bringing over another assistant's memory
 
 Ask Aiden to import what ChatGPT, Claude or another assistant knows about you. He gives you one prompt to paste there; send

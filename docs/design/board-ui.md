@@ -23,7 +23,7 @@ count; Agents carries a live dot while agents work and today's spend. A door wit
 | Home | `#/`, `#/approvals/<id>` | What needs the owner, their day and the team ([Home](#home)). `#/approvals/<id>` opens that card in Home's drawer. |
 | Tasks | `#/tasks[?view=mine\|delegated\|planning\|all]`, `#/tasks/scheduled`, `#/t/<id>`, `#/r/<id>` | Mine, Delegated and All; Planning (the owner's five columns) opens from "Plan my week". All is Planning plus Needs attention, with the agents' working and queued work in Today and their done today in Done. Then Scheduled; a task's page and a run's trace open over the page beneath. |
 | Agents | `#/agents`, `#/agents/t/<key>[/c/<chat>]`, `#/agents/all/<key>[/<tab>]`, `#/agents/add[?view=installed]`, `#/agents/modules/<name>[/<tab>]`, `#/agents/costs`, `#/agents/flow`, `#/agents/decisions`, `#/agents/m/<id>[/<sub>]` | Team and Add; "How it's going" (Costs, Flow, Decisions); under "Features" the module pages that are set up, then "More features". |
-| Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: every connection's tile, Add connection, Organisation, setup flows. No AI-model sign-in lives here. |
+| Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: what needs the owner, what is connected, services to add (with their saved copy in each one's details), adding in two steps, Organisation, setup flows. No AI-model sign-in lives here. |
 | Settings | `#/settings[/<page>]` | You (General, Notifications, Accounts and devices), Agents (Model and provider, Autonomy, Spend), System (Updates, Board access). |
 
 Also `#/help`, `#/sign-in` and `#/consent` (no door).
@@ -239,8 +239,8 @@ teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat he
 
 ## Connections and Settings
 
-- **Connections** shows each connection as a tile; a connection that worked and stopped shows its reconnect state on its own
-  tile (no second banner on this door; elsewhere `ReconnectBanner.tsx` sits above every page). Each detail has "Ingest
-  everything" (`bulk_ingest`).
+- **Connections** ([connections-simple.md](connections-simple.md)): a connection that worked and stopped shows its reconnect
+  state under Needs you (no second banner on this door; elsewhere `ReconnectBanner.tsx` sits above every page). Each detail
+  has "Keep a saved copy" (`bulk_ingest`) and that copy's sources.
 - **Settings** pages are listed in the table above; Autonomy is a three-way choice (`off`, `tier0`, `full`) and Spend holds
   the day, month and per-task limits.
