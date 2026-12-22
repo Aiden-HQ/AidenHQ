@@ -52,6 +52,8 @@ function refreshAdapters(modules: ModuleHost | undefined): void {
 }
 
 /** The database seam the vector extension upgrade reads and writes, narrowed so its decision is testable without a server. */
+/** How often a saved model key nothing has proven yet is checked again. */
+const KEY_RECHECK_MS = 5 * 60_000;
 export type VectorRow = { installed?: string; available?: string; path?: string | null };
 export type VectorDb = { query(text: string, values?: unknown[]): Promise<{ rows: VectorRow[]; rowCount: number | null }> };
 
@@ -433,6 +435,7 @@ export async function runKernel(env: Env): Promise<void> {
   // what fails is the fleet's incident, probed again hourly until it answers (`settleCanary`).
   let canary: ReturnType<typeof startCanary> | undefined;
   let proofs: ReturnType<typeof startBoxProof> | undefined;
+  let keyRecheck: ReturnType<typeof setInterval> | undefined;
   mountBusy(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, store: core.store, ws });
   mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => (markDrain(), core.pause()) });
   // The operator API (`ops_key`) rides the board's listener; `/metrics` has its own (`metrics_key`, 9464) so no public route can reach it.
@@ -446,7 +449,14 @@ export async function runKernel(env: Env): Promise<void> {
       // A key the install was given (seeded, or imported into the vault) that nothing has checked yet: checked here, so
       // the team starts on it without anyone pressing Test.
       const worked = () => core.store.tx((tx) => modelHasWorked(tx, ws));
-      if (keyed && vault.get(keyed.secret) && !(await worked())) await provider(core.store).test(ws, "openrouter").catch((err: unknown) => log("the saved model key could not be checked", { err: String(err) }));
+      // A check that fails (the provider not answering) is made again until a model works.
+      const checkKey = async () => {
+        if (await worked()) return clearInterval(keyRecheck);
+        if (keyed && vault.get(keyed.secret)) await provider(core.store).test(ws, "openrouter");
+      };
+      const failed = (err: unknown) => log("the saved model key could not be checked", { err: String(err) });
+      keyRecheck = setInterval(() => void checkKey().catch(failed), KEY_RECHECK_MS);
+      await checkKey().catch(failed);
       // A real agent run per route the agents take (box-proof.ts); its carry-forward of old model incidents runs before the probe.
       proofs = startBoxProof({ store: core.store, ws, models, release, configured: configured(core.store), run: core.incidents, log, now: core.work.now, ...(review ? { review } : {}) });
       await proofs.ready;
@@ -542,6 +552,7 @@ export async function runKernel(env: Env): Promise<void> {
     const counted = boardHealth?.stop() ?? Promise.resolve();
     canary?.stop();
     proofs?.stop();
+    clearInterval(keyRecheck);
     void metrics?.stop();
     models.close();
     // The drain starts once the Board's counts are in; the health hour so far gets 2 s to reach the log beside it.
