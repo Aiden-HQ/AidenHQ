@@ -82,7 +82,7 @@ const VIEWS = [
     m.permalink || CASE WHEN m.thread_ts <> m.ts THEN '?thread_ts=' || m.thread_ts || '&cid=' || m.channel_id ELSE '' END AS url,
     COALESCE(m.text ~ ('<@' || o.user_id || '[>|]'), false) AS to_owner, false AS owner_reacted,
     (m.bot_id IS NOT NULL OR m.user_id IS NULL OR m.user_id = 'USLACKBOT' OR COALESCE(u.is_bot, false)
-      OR (COALESCE(m.channel_type, c.channel_type) = 'im' AND (m.team_id, m.channel_id) IN (
+      OR (COALESCE(m.channel_type, c.channel_type, '') = 'im' AND (m.team_id, m.channel_id) IN (
         SELECT b.team_id, b.channel_id FROM src_slack.message b JOIN src_slack.owner w ON w.workspace_id = b.workspace_id AND w.team_id = b.team_id
         WHERE b.channel_type = 'im' GROUP BY b.team_id, b.channel_id, w.user_id HAVING bool_or(b.bot_id IS NOT NULL) AND NOT bool_or(COALESCE(b.user_id = w.user_id, false))
       ))) AS ignore

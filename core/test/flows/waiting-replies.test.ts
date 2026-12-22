@@ -139,4 +139,11 @@ test("a WhatsApp reaction by the owner answers a message", async () => {
   await w.insert("src_whatsapp.message", { chat_jid: "other@g.us", message_id: "z", sender_jid: "999@s.whatsapp.net", outgoing: true, sent_at: ago(100), text: "hi", deleted: false });
   await w.insert("src_whatsapp.reaction", { chat_jid: chat, message_id: "a", reactor: "999@s.whatsapp.net", emoji: "👍" });
   expect((await w.ask()).waiting).toEqual([]);
+  // In a group the reactor is the owner because they have sent from that address, here only in another chat.
+  const group = "crew@g.us";
+  await w.insert("src_whatsapp.chat", { chat_jid: group, type: "group", name: "Crew", muted: false, archived: false });
+  await w.insert("src_whatsapp.message", { chat_jid: group, message_id: "g", sender_jid: chat, outgoing: false, sent_at: ago(2), text: "@owner ok?", mentions_me: true, replies_to_me: false, deleted: false });
+  expect((await w.ask()).waiting).toMatchObject([{ name: "Crew", kind: "mention" }]);
+  await w.insert("src_whatsapp.reaction", { chat_jid: group, message_id: "g", reactor: "999@s.whatsapp.net", emoji: "👍" });
+  expect((await w.ask()).waiting).toEqual([]);
 }, 120_000);
