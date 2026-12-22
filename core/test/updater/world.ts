@@ -98,6 +98,7 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     disk: async () => (rec("disk"), { free: 500e9, total: 1000e9 }),
     dbBytes: async () => (rec("dbBytes"), 1e9),
     missingImageBytes: async () => (rec("missingImageBytes"), 2e9),
+    images: async (m) => Object.values(m.images),
     prune: async () => rec("prune"),
     moduleMigrationsChanged: async () => (rec("moduleMigrationsChanged"), host.modules),
     selfDigest: async () => (rec("selfDigest"), host.digest),

@@ -16,7 +16,7 @@ type Doc = { services: Record<string, Svc>; volumes?: Record<string, unknown>; n
 
 const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as Pins;
 // The images the release workflow builds itself (aidenhq-distro's release-core.yml), which the pins may not name.
-const BUILT = new Set(["telegram-adapter", "whatsapp-adapter", "gate", "computer", "monitoring-prometheus", "monitoring-grafana", "server-manager-ssh", "primer-server", "voice-whisper", "primer-db"]);
+const BUILT = new Set(["telegram-adapter", "whatsapp-adapter", "gate", "computer", "monitoring-prometheus", "monitoring-grafana", "server-manager-ssh", "primer-server", "voice-whisper", "primer-db", "browser"]);
 const DIGEST = `sha256:${"9".repeat(64)}`;
 // The release as the workflow writes it: the pins, plus a digest for each image it builds.
 const release: CoreManifest = manifest({ images: { ...manifest().images, ...pins.images, ...Object.fromEntries([...BUILT].map((b) => [b, `ghcr.io/aiden-hq/${b}@${DIGEST}`])) }, foreign: pins.foreign });
@@ -44,7 +44,7 @@ const declaring = readdirSync(modulesDir)
 const SELF_HOST = { primer: { primer_mode: "self-host", owner_email: "ada@example.com", owner_name: "Ada" }, monitoring: { grafana_root_url: "https://host.tailnet.ts.net:8444" }, voice: { connected_telegram_bot: "true" } };
 
 test("the release pins every service of every official module that declares one, with the manifest's image and settings", () => {
-  expect(declaring.map((d) => d.module).sort()).toEqual(["monitoring", "primer", "server-manager", "voice"]);
+  expect(declaring.map((d) => d.module).sort()).toEqual(["browser", "monitoring", "primer", "server-manager", "voice"]);
   for (const { module, services } of declaring) {
     const entry = pins.foreign[module]?.services;
     expect([module, Object.keys(entry ?? {}).sort()]).toEqual([module, Object.keys(services).sort()]);

@@ -284,6 +284,41 @@
         ]
       },
       "service": {}
+    },
+    "browser": {
+      "services": {
+        "browser": {
+          "image": "browser",
+          "isolated": {
+            "bridge": "ahq-browser",
+            "subnet": "10.231.11.0/24"
+          },
+          "credential": true,
+          "volumes": [
+            "profile:/data"
+          ],
+          "tmp": "512m",
+          "shm": "512m",
+          "healthcheck": {
+            "test": [
+              "CMD",
+              "bun",
+              "/app/service/src/health.ts"
+            ],
+            "interval": "10s",
+            "timeout": "8s",
+            "retries": 6
+          },
+          "limits": {
+            "memory": "2g",
+            "cpus": 2,
+            "pids": 512
+          }
+        }
+      },
+      "owners": {
+        "profile": "1000:1000"
+      }
     }
   }
 }

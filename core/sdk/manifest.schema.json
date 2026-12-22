@@ -26,6 +26,14 @@
       "type": "string",
       "minLength": 1
     },
+    "opt_in": {
+      "type": "boolean",
+      "const": true
+    },
+    "unlisted": {
+      "type": "boolean",
+      "const": true
+    },
     "requires": {
       "type": "array",
       "items": {
@@ -3678,6 +3686,10 @@
             "type": "boolean",
             "const": true
           },
+          "credential": {
+            "type": "boolean",
+            "const": true
+          },
           "limits": {
             "type": "object",
             "properties": {
@@ -3704,7 +3716,6 @@
           }
         },
         "required": [
-          "image",
           "port",
           "limits"
         ],

@@ -1,0 +1,16 @@
+protocol: 2
+version: 0.1.0
+core: ^3.19.0
+name: browser
+title: Browser
+description: "A real browser on this server, with your logins kept, that your agents use and you can take over."
+# Starts off (about 0.5 GB to download) and is not offered until its tools and Browser page ship.
+opt_in: true
+unlisted: true
+# One headed Chromium and the bridge in front of it, built from core/modules/browser by the release, which pins the image. It runs
+# only under gVisor, on a network of its own where only the kernel can reach it (release-pins.json `isolated`).
+services:
+  browser:
+    port: 8080
+    credential: true
+    limits: { memory: 2g, cpus: 2, pids: 512 }

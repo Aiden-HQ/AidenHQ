@@ -27,7 +27,8 @@
     "evals",
     "modules/*/src",
     "modules/*/test",
-    "modules/*/recipe"
+    "modules/*/recipe",
+    "modules/browser/service/src"
   ],
   "exclude": [
     "test/fixtures/modules/broken",

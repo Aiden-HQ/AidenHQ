@@ -65,6 +65,8 @@ export interface Host {
   disk(): Promise<{ free: number; total: number }>;
   dbBytes(): Promise<number>;
   missingImageBytes(images: string[]): Promise<number>;
+  /** The release's images this install runs (module-services.ts `neededImages`). */
+  images(release: CoreManifest): Promise<string[]>;
   /** Whether the target image packages other official-module migrations than the running one (they run at the kernel's start, so
    * they need the pre-upgrade dump as core migrations do). An image that cannot say counts as different. */
   moduleMigrationsChanged(from: CoreManifest, to: CoreManifest): Promise<boolean>;
@@ -138,7 +140,6 @@ export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "a
 /** Where a dev build keeps the updater it compiled, beside its manifest, until the run's self-update installs it (`replaceBinary`
  *  reads it under the release asset's own name). */
 export const devUpdaterFile = (dir: string, release: string, arch: ReturnType<typeof archKey>): string => join(dir, `${release}-aidenhq-updater-${arch}`);
-const images = (m: CoreManifest) => Object.values(m.images);
 /** An alert id: once per attempt (a resumed step never tells twice; a retry of the same release tells again). */
 const said = (s: UpdaterState, what: string) => `${s.to.release}:${s.attempt}:${what}`;
 /** An update incident (incident-contract.md): cause `update:<what>`, the attempt its episode. Its id is `<cause>:<episode>`. */
@@ -373,13 +374,13 @@ async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): P
       }
       case "preflight": {
         const due = dumpDue(s.to, await host.installedSchema());
-        const missingImages = await host.missingImageBytes(images(s.to));
+        const missingImages = await host.missingImageBytes(await host.images(s.to));
         const check = async () => preflight({ ...(await host.disk()), missingImages, dbBytes: due ? await host.dbBytes() : 0, dumpDue: due });
         const pf = due ? await ensureDumpRoom(host, check) : await check();
         return pf.ok ? { ok: true, dumpDue: due } : pf;
       }
       case "pulled":
-        await host.pull(images(s.to));
+        await host.pull(await host.images(s.to));
         if (!s.dumpDue && s.from && (await host.moduleMigrationsChanged(s.from, s.to))) {
           // A module's migration makes the dump due after preflight reserved none: its room is checked now, while the old release serves.
           const pf = await ensureDumpRoom(host, async () => preflight({ ...(await host.disk()), missingImages: 0, dbBytes: await host.dbBytes(), dumpDue: true }));

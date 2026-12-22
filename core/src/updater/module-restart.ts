@@ -7,9 +7,9 @@ import { Refused } from "./manifest.ts";
 
 export const RESTART_MS = 5 * 60_000;
 /** Module networks are the updater's (`joinModuleNetworks`), never the launcher's sweep: a kernel restart rejoins them itself. */
-const MODULE_NETWORK = /^aidenhq-mod-/;
+const MODULE_NETWORK = /^aidenhq-(mod|isolated)-/;
 
-export function serviceRestart(d: { exec: Exec; compose: string[]; joinModuleNetworks(): Promise<void>; now?: () => number; sleep?: (ms: number) => Promise<unknown>; deadlineMs?: number }) {
+export function serviceRestart(d: { exec: Exec; compose: string[]; joinModuleNetworks(): Promise<void>; before?(service: string): Promise<void>; now?: () => number; sleep?: (ms: number) => Promise<unknown>; deadlineMs?: number }) {
   const { exec, compose } = d;
   // A monotonic clock: a host clock step never turns a cut-off recreate into a refusal.
   const now = d.now ?? (() => performance.now());
@@ -56,6 +56,7 @@ export function serviceRestart(d: { exec: Exec; compose: string[]; joinModuleNet
     }
   };
   return async (service: string): Promise<void> => {
+    await d.before?.(service);
     const at = now();
     const was = await idOf(service, true);
     const before = await networksOf(service);
