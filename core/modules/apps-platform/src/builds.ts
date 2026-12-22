@@ -283,6 +283,8 @@ export async function reconcileBuilds(ctx: HostApi, by?: number): Promise<boolea
         }
         throw err;
       }
+      // The first lookup skipped anything not confirmed cancelled, so an unknown or no-longer-cancelled task keeps its
+      // records; the next pass's lookup decides again.
       if (now?.status !== "cancelled") {
         try {
           await passTx(ctx, `restoring ${task}'s reopened builds`, async (q) => {
