@@ -1,9 +1,11 @@
 ---
 name: connect-something
-description: "Helps the owner connect a service: for one with a module (Gmail, Google, Slack, Microsoft 365) it checks the module, walks them through its setup steps in chat and sends them to the board's setup page for the secrets; for a system with no module (a remote MCP server or a plain web API) it fills the Add connection form and replies with its prefilled link. Use when they ask to connect, add or hook up a service or an account, or paste an API's docs."
+description: "Helps the owner connect a service: for one with a module (Gmail, Google, Slack, Microsoft 365) it checks the module, walks them through its setup steps in chat and sends them to the board's setup page for the secrets; for a system with no module (a remote MCP server or a plain web API) it fills the Add connection form and replies with its prefilled link. Use when they ask to connect, add or hook up a service or an account, or paste an API's docs, and when what they ask for needs mail, calendar or messages that are not connected (\"show me which messages need my reply\")."
 ---
 
 # Connecting something
+
+**An ask that needs what isn't connected** (which messages need their reply, what is in their mail or on their calendar): check `fleet_catalog` `section: "connections"` first. With no mail or chat source connected, say so in one line, ask where their messages are (Gmail, Microsoft 365 or Slack), then walk them through it as below and say you answer their question once it is connected.
 
 A module's own connection is made on its board setup page; any other system on the board's **Add a custom connection** form (Connections). You fill what you can from their words; they enter any secret and press the page's buttons there. A secret never passes through chat: if they paste one, don't repeat it, and tell them to enter it on the page or form.
 

@@ -157,8 +157,9 @@ export async function providerReadiness(store: Pick<Store, "pool">, ws: Workspac
   return `${p.label} isn't ready: ${v.label.toLowerCase()}${v.why ? `. ${v.why}` : ""}`;
 }
 
+const MODEL_PROVIDER = { kind: "setting", key: "model_provider" } as const;
 // The provider the `model_provider` setting selects to run the agents.
-const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId) => z.string().catch("openrouter").parse((await settings.read(ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId) => z.string().catch("openrouter").parse((await settings.read(ws, [MODEL_PROVIDER]))[0]?.value);
 
 /**
  * Home's Get started facts read from the connection rows: the model is ready when the selected model provider is
@@ -349,6 +350,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       },
       model: {
         active,
+        // Whether any provider has ever worked: the model page is simpler until one has.
+        worked: rows.some((x) => isProvider(x.name) && (x.row.status === "connected" || x.row.last_ok_at !== null)),
         providers: d.providers.map((p) => {
           const j = rows.find((x) => x.name === p.id);
           const view = connectionView(j ? viewRow(j.row) : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.key ? "none" : "redirect", route: { via: "none", why: "" } } });
@@ -475,11 +478,27 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return d.signin.primary(id, ctx.input.account);
   });
 
+  // The first model sign-in of an install with no working model becomes the provider it runs on: nothing is left to choose. A
+  // provider that has ever worked stays chosen, whatever its state now.
+  const activate = async <T extends object>(ctx: { ws: WorkspaceId; user: UserId }, id: ProviderInfo["id"], r: T): Promise<T> => {
+    if (!("state" in r) || r.state !== "connected") return r;
+    const [cur] = await d.settings.read(ctx.ws, [MODEL_PROVIDER]);
+    const active = await activeProvider(d.settings, ctx.ws);
+    if (active === id) return r;
+    const { rows } = await store.pool.query("select name, status, last_ok_at from core.connections where workspace_id = $1 and name = any($2::text[])", [ctx.ws, [id, active]]);
+    // The row decides, not the check's answer: a key replaced while its check ran is that save's to report.
+    const ready = rows.some((c) => c.name === id && c.status === "connected");
+    const worked = rows.some((c) => c.name === active && (c.status === "connected" || c.last_ok_at !== null));
+    // A save that loses to another leaves that choice standing; the page still offers "Use".
+    if (ready && !worked) await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: MODEL_PROVIDER, value: id, base: cur?.rev ?? 0 }], "board");
+    return r;
+  };
+
   // Where a sign-in stands: a device login in progress is polled once, Claude's pasted code is finished, anything else is
   // checked live.
   const test = on("POST /api/connections/:id/test", async (ctx) => {
     const id = ctx.params.id ?? "";
-    if (isProvider(id)) return d.provider.test(ctx.ws, id, ctx.input.code);
+    if (isProvider(id)) return activate(ctx, id, await d.provider.test(ctx.ws, id, ctx.input.code));
     if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
     // The paste way: the address a loopback sign-in ended on redeems its single-use state, for this connection only.
     if (ctx.input.url) {
@@ -596,7 +615,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
   const providerKey = on("POST /api/models/providers/:id/key", async (ctx) => {
     const p = d.providers.find((x) => x.id === ctx.params.id);
     if (!p?.key) return refuse("no_key", `${ctx.params.id ?? ""} takes no pasted key`);
-    return d.provider.setKey(ctx.ws, p.id, ctx.input.key);
+    return activate(ctx, p.id, await d.provider.setKey(ctx.ws, p.id, ctx.input.key));
   });
 
   // A one-time code the owner sends from their own account, so the connection's module learns which identity is theirs.
