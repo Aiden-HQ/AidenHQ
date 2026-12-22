@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { recordNotice, type OwnerNotice } from "../../../src/events/index.ts";
+import { boardPart } from "../../../src/board/index.ts";
 import { netPolicy } from "../../../src/modhost/index.ts";
 import { fakeHttp } from "../../../test/fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
@@ -38,8 +39,8 @@ function root(): string {
 }
 
 // Every `chat.postMessage` the fake Slack received, with the token it was sent as: `auth.test` calls share the vendor.
-const posts: { authorization: string | undefined; body: { channel: string; thread_ts?: string; text: string; username?: string } }[] = [];
-const body = () => z.object({ channel: z.string(), thread_ts: z.string().optional(), text: z.string() }).parse(posts.at(-1)?.body);
+const posts: { authorization: string | undefined; body: { channel: string; thread_ts?: string; text?: string; markdown_text?: string; blocks?: unknown[]; username?: string } }[] = [];
+const body = () => z.object({ channel: z.string(), thread_ts: z.string().optional(), text: z.string().optional(), markdown_text: z.string().optional(), blocks: z.array(z.unknown()).optional() }).parse(posts.at(-1)?.body);
 let n = 0;
 const notice = (x: HostWorld, n2: OwnerNotice) => x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `n:${++n}`, actor: { kind: "system" }, notice: n2 }));
 const pass = (x: HostWorld) => x.core.pass();
@@ -53,6 +54,8 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
     instance: { agentRules: { [agent.key]: "You answer your own Slack threads." } },
     dirs: { official: root() },
     livenessMs: 10_000,
+    parts: { board: boardPart },
+    withBoard: { listen: { port: 0 }, origin: "https://board.example" },
     // slack.com is forwarded to the fake vendor, which records every post.
     net: {
       ...netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
@@ -82,9 +85,13 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   await x.vault.put("secrets/slack/slack_agent_apps", JSON.stringify({ ada: { app_token: appAuth, bot_token: "xoxb-ada" } }));
   await x.db.owner.pool.query('insert into "mod_slack".agent_apps (agent, app_id, bot_user, team, state) values ($1, $2, $3, $4, \'connected\')', ["ada", "A0ADA", "UBOT", "T1"]);
 
-  await notice(x, { kind: "alert", text: "Prod is down." });
+  await notice(x, { kind: "alert", text: "**Prod** is down: [#7](#/t/T-7), told to <!channel>." });
   await until("the DM notice is sent", async () => (await pass(x), posts.length === 1));
-  expect(body()).toMatchObject({ channel: "D0OWNER1", text: "Prod is down." });
+  expect(body()).toMatchObject({
+    channel: "D0OWNER1",
+    text: "Prod is down: #7, told to < !channel>.",
+    blocks: [{ type: "header" }, { type: "markdown", text: "**Prod** is down: [#7](https://board.example/#/t/T-7), told to < !channel>." }],
+  });
   expect(body()).not.toHaveProperty("thread_ts");
 
   // The owner asked in a thread: the answer lands there, on that channel.
@@ -95,9 +102,9 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
 
   // A DM thread that came in through an agent's own Slack app: the reply goes out as that app, whose bot is in the DM.
   const posted = posts.length;
-  await notice(x, { kind: "reply", text: "Answered here.", via: "slack", channel: "D0ADA123", thread: "1712345678.999999", entry: "slack:app:A0ADA" });
+  await notice(x, { kind: "reply", text: "**Answered** here.", via: "slack", channel: "D0ADA123", thread: "1712345678.999999", entry: "slack:app:A0ADA" });
   await until("the app's threaded reply is sent", async () => (await pass(x), posts.length === posted + 1));
-  expect(body()).toMatchObject({ channel: "D0ADA123", thread_ts: "1712345678.999999", text: "Answered here." });
+  expect(body()).toMatchObject({ channel: "D0ADA123", thread_ts: "1712345678.999999", text: "Answered here.", blocks: [{ type: "markdown", text: "**Answered** here." }] });
   expect(posts.at(-1)?.authorization).toBe("Bearer xoxb-ada");
 
   // A summoned reply through the bot (someone reached Ada there): in the summons' thread, under Ada's name, signed for her.
@@ -105,13 +112,13 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   await x.q("update core.agents set name = 'Ada' where id = $1", [ada]);
   await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_bot', 'summon_reply')", [x.ws, ada]);
   let result: unknown;
-  x.bodies.set(ada, async (a) => ((result = await a.tool("reply", { connection: "slack_bot", tool: "summon_reply", args: { conversation: "slack|default|C0TEAM123|1712345678.123456|slack:bot", message: "C0TEAM123:1712345678.200000", text: "The build is green." } })), {}));
+  x.bodies.set(ada, async (a) => ((result = await a.tool("reply", { connection: "slack_bot", tool: "summon_reply", args: { conversation: "slack|default|C0TEAM123|1712345678.123456|slack:bot", message: "C0TEAM123:1712345678.200000", text: "The build is [green](#/t/T-8)." } })), {}));
   const before = posts.length;
   await x.task(ada);
   expect(await until("the summoned reply", async () => result, 20_000)).toMatchObject({ kind: "ok" });
   expect(posts).toHaveLength(before + 1);
   expect(posts.at(-1)?.body).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456", username: "Ada" });
-  expect(body().text).toStartWith("The build is green.\n\n");
+  expect(body().markdown_text).toStartWith("The build is [green](https://board.example/#/t/T-8).\n\n");
   expect(posts.at(-1)?.authorization).toBe("Bearer xoxb-test");
 
   // The owner's own summons answered from their account: their sign-in posts, in the thread, signed, and only into the conversation
@@ -161,7 +168,7 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   expect(posts.at(-1)?.authorization).toBe("Bearer xoxp-test");
   expect(posts.at(-1)?.body).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456" });
   expect(posts.at(-1)?.body).not.toHaveProperty("username");
-  expect(body().text).toStartWith("On it, as me.\n\n");
+  expect(body().markdown_text).toStartWith("On it, as me.\n\n");
 
   // The agent's timeline chat (no conversation of its own) answers in a DM its own filed claim names, and in no other.
   const dm = { conversation: "slack|default|D0SHARED1|", message: "D0SHARED1:1712345700.000100", text: "Back in the DM." };

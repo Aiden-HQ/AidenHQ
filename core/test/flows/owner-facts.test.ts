@@ -70,7 +70,7 @@ afterEach(async () => {
 });
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
 
-test("a notice or an owner task that names a closed task carries its status; open tasks and other numbers are left as written", async () => {
+test("a notice or an owner task that names a closed task carries its status, and a link to a task opens it on the Board whatever host it was given; open tasks and other numbers are left as written", async () => {
   w = await loopWorld();
   const agent = await w.agent("briefer");
   const old = await w.task(agent, { title: "Old decision" });
@@ -85,6 +85,7 @@ test("a notice or an owner task that names a closed task carries its status; ope
       events: calls(
         call("n1", "core__notify", { kind: "info", text: `Waiting on you: #${number}, and #${openNumber}; see PR #${number}` }),
         call("n3", "core__notify", { kind: "info", text: `Reopened: #${openNumber} (done)` }),
+        call("n5", "core__notify", { kind: "info", text: `[#${number}](https://board.made-up.example/#/tasks/${number}), [open](#/t/${openNumber}), [PR #${number}](https://github.com/o/r/pull/${number}), [other](https://x.example/tasks/999999)` }),
         call("n4", "core__notify", { kind: "decision", text: "Pick", questions: [{ question: `Should #${number} stay open?`, options: ["Yes", "No"] }] }),
         call("n2", "core__task_create", { title: `Brief for #${number}`, body: `- #${number} still waiting on your decision, as T-${number}` }),
       ),
@@ -93,7 +94,7 @@ test("a notice or an owner task that names a closed task carries its status; ope
   );
   const task = await w.task(agent, { title: "brief" });
   await w.settled(task);
-  expect((await w.events("notice.owner")).map((e) => (e.body as { text: string }).text)).toEqual([`Waiting on you: #${number} (done), and #${openNumber}; see PR #${number}`, `Reopened: #${openNumber}`, expect.stringContaining(`Should #${number} (done) stay open?`)]);
+  expect((await w.events("notice.owner")).map((e) => (e.body as { text: string }).text)).toEqual([`Waiting on you: #${number} (done), and #${openNumber}; see PR #${number}`, `Reopened: #${openNumber}`, `[#${number} (done)](#/t/T-${number}), [open](#/t/T-${openNumber}), [PR #${number}](https://github.com/o/r/pull/${number}), [other](https://x.example/tasks/999999)`, expect.stringContaining(`Should #${number} (done) stay open?`)]);
   const brief = await w.q("select title, body from core.tasks where title like 'Brief for%'");
   expect(brief).toEqual([{ title: `Brief for #${number} (done)`, body: `- #${number} (done) still waiting on your decision, as T-${number} (done)` }]);
 });

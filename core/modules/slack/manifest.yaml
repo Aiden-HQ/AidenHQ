@@ -187,7 +187,6 @@ connections:
     sends:
       post:
         signs: text
-        sign_as: mrkdwn
         to_person: true
         route:
           first: slack_bot.slack_post
@@ -266,22 +265,20 @@ connections:
             body: [channel, timestamp, name]
       summon_reply:
         signs: text
-        sign_as: mrkdwn
         to_person: true
         verify:
           format: json
           content:
             arg: text
-            at: /text
+            at: /markdown_text
           fixed:
             /unfurl_links: false
           routes:
             - POST /api/chat\.postMessage
           only:
-            body: [channel, text, unfurl_links, unfurl_media, thread_ts]
+            body: [channel, markdown_text, unfurl_links, unfurl_media, thread_ts]
       post:
         signs: text
-        sign_as: mrkdwn
         to_person: true
         listed:
           arg: channel
@@ -296,7 +293,7 @@ connections:
             at: /channel
           content:
             arg: text
-            at: /text
+            at: /markdown_text
           fixed:
             /unfurl_links: false
           routes:
@@ -306,7 +303,7 @@ connections:
             at: /users
             answer: /channel/id
           only:
-            body: [channel, text, unfurl_links, thread_ts]
+            body: [channel, markdown_text, unfurl_links, thread_ts]
   # The agents' own Slack apps (setting `slack_agent_apps`, tokens in the secret of the same name): each app's bot reacts and posts as
   # itself. The account of a write is the agent's entry of the map, pinned by the module's hook:args from the caller (never from an
   # argument) and proven again right before the send (recheck), so a replaced token never sends as a bot that was not proven.
@@ -340,20 +337,19 @@ connections:
     sends:
       summon_reply:
         signs: text
-        sign_as: mrkdwn
         to_person: true
         recheck: true
         verify:
           format: json
           content:
             arg: text
-            at: /text
+            at: /markdown_text
           fixed:
             /unfurl_links: false
           routes:
             - POST /api/chat\.postMessage
           only:
-            body: [channel, text, unfurl_links, unfurl_media, thread_ts]
+            body: [channel, markdown_text, unfurl_links, unfurl_media, thread_ts]
       add_reaction:
         none: an emoji reaction carries no message text
         recheck: true
@@ -373,7 +369,7 @@ connections:
             at: /channel
           content:
             arg: text
-            at: /text
+            at: /blocks/0/text
           fixed:
             /unfurl_links: false
             /unfurl_media: false
@@ -383,7 +379,6 @@ connections:
             body: [channel, text, blocks, unfurl_links, unfurl_media, thread_ts]
       post:
         signs: text
-        sign_as: mrkdwn
         to_person: true
         recheck: true
         listed:
@@ -396,7 +391,7 @@ connections:
             at: /channel
           content:
             arg: text
-            at: /text
+            at: /markdown_text
           fixed:
             /unfurl_links: false
           routes:
@@ -406,7 +401,7 @@ connections:
             at: /users
             answer: /channel/id
           only:
-            body: [channel, text, unfurl_links, thread_ts]
+            body: [channel, markdown_text, unfurl_links, thread_ts]
   slack_bot:
     title: Slack (Aiden's bot)
     why: Lets Aiden post and take messages in Slack as its own bot; Connect Slack sets it up.
@@ -448,22 +443,20 @@ connections:
     sends:
       summon_reply:
         signs: text
-        sign_as: mrkdwn
         to_person: true
         verify:
           format: json
           content:
             arg: text
-            at: /text
+            at: /markdown_text
           fixed:
             /unfurl_links: false
           routes:
             - POST /api/chat\.postMessage
           only:
-            body: [channel, text, unfurl_links, unfurl_media, thread_ts, username]
+            body: [channel, markdown_text, unfurl_links, unfurl_media, thread_ts, username]
       slack_post:
         signs: text
-        sign_as: mrkdwn
         to_person: true
         listed:
           arg: channel
@@ -475,7 +468,7 @@ connections:
             at: /channel
           content:
             arg: text
-            at: /text
+            at: /markdown_text
           fixed:
             /unfurl_links: false
           routes:
@@ -485,7 +478,7 @@ connections:
             at: /users
             answer: /channel/id
           only:
-            body: [channel, text, unfurl_links, thread_ts, username]
+            body: [channel, markdown_text, unfurl_links, thread_ts, username]
       add_reaction:
         none: an emoji reaction carries no message text
         verify:

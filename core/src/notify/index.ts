@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { backoff, clip } from "@aidenhq/core-sdk";
+import { backoff } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
-import { isMap, TaskId, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
+import { isMap, TaskId, taskIdentifier, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
 import { ownerClock, zoneOr } from "../schedule/index.ts";
 import { lockNotice, type Store, type Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
@@ -11,6 +11,7 @@ export { tapDecision, tapFromChannel, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
 export { decisionText };
 import { serialPass } from "../proc/index.ts";
+import { boardLinks, clipMarkdown } from "../text/index.ts";
 import { blocksAgentWork } from "../work/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 
@@ -47,6 +48,8 @@ type Deps = {
   systemResume: SystemResume;
   // May a phone's Approve and Reject decide a write on this connection (the owner's Phone approvals setting)?
   phoneDecides(tx: Tx, call: { connection: string; tool: string }): Promise<boolean>;
+  // The Board's address, which a notice's links to Board pages carry in a channel.
+  board?: string;
   now?: () => Date;
   backstopMs?: number;
   // Re-checks a held notice before the digest sends it (`upgradeProblems`); absent, each held row goes as recorded.
@@ -317,10 +320,10 @@ export function createNotices(d: Deps) {
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
-      const all = await tx.query("select id, source, text, dedupe_key, subject from core.notices where workspace_id = $1 and state = 'digest' order by created_at, id for update", [d.ws]);
+      const all = await tx.query("select n.id, n.source, n.text, n.dedupe_key, n.subject, t.number as task from core.notices n left join core.tasks t on t.id = n.task_id where n.workspace_id = $1 and n.state = 'digest' order by n.created_at, n.id for update of n", [d.ws]);
       // One line per notice key: a later line with the same key replaces the earlier (a brief's "updated" is the "ready" line's
       // successor), and a key the owner was already told another way (delivered, or on its way, as an alert) is not told again.
-      const rows = all.rows.map((r) => z.object({ id: z.string(), source: z.string(), text: z.string(), dedupe_key: z.string(), subject: z.string().nullable() }).parse(r));
+      const rows = all.rows.map((r) => z.object({ id: z.string(), source: z.string(), text: z.string(), dedupe_key: z.string(), subject: z.string().nullable(), task: z.coerce.number().nullable() }).parse(r));
       // Told: a notice of the same key sent or queued at or after the held line, so a recovery after an alert is still news; or
       // an alert or decision delivered about the same subject (a connection's need), from a day before the line on.
       const told = new Set(
@@ -355,7 +358,12 @@ export function createNotices(d: Deps) {
       }
       const dropped = rows.filter((r) => !kept.includes(r));
       if (dropped.length) await tx.query("update core.notices set state = 'duplicate' where workspace_id = $1 and id = any($2::uuid[])", [d.ws, dropped.map((r) => r.id)]);
-      const lines = kept.map((r) => `- ${clip((rebuilt.get(r.id) ?? r.text).replace(/\s+/g, " ").trim(), LINE_MAX)}`);
+      // A line cut short links its task, where the whole text is. The address goes in before the lines are packed by size.
+      const lines = kept.map((r) => {
+        const whole = (rebuilt.get(r.id) ?? r.text).replace(/\s+/g, " ").trim();
+        const line = clipMarkdown(whole, LINE_MAX);
+        return boardLinks(`- ${line}${line !== whole && r.task !== null ? ` [Open](#/t/${taskIdentifier(r.task)})` : ""}`, d.board);
+      });
       const owed = await stillWaiting(tx, d.ws, now());
       if (owed) lines.push(`- ${owed}`);
       const batches: string[][] = [];
@@ -499,7 +507,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
         // Where the owner asked, in a thread, the chat and the thread root go to that channel's send, so a reply lands in
         // the thread it answers. Another channel gets the words alone.
         const to = n.to_channel && n.to_thread && module === n.prefer ? { channel: n.to_channel, thread: n.to_thread, ...(n.to_entry ? { entry: n.to_entry } : {}) } : {};
-        const args = { kind: n.kind, text: view?.text ?? n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}), ...to };
+        const args = { kind: n.kind, text: boardLinks(view?.text ?? n.text, d.board), ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}), ...to };
         r = await d.systemWrite(d.ws, { connection: send.connection, tool: send.tool, args, run, name: "send", claim });
       }
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;

@@ -12,7 +12,7 @@ import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { collapse, proves, quotedFromWrite, targetOf } from "./readback.ts";
 import { defaultPorts, type AskSeams, type Executor, type ResumeCheck, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 import { isOwner, ownerId } from "../identity/index.ts";
-import { toPersonProblem } from "../text/index.ts";
+import { boardLinks, toPersonProblem } from "../text/index.ts";
 
 const SignAsOf = z.enum(SIGN_AS);
 type Refused = Extract<Verdict, { kind: "refused" }>;
@@ -37,6 +37,8 @@ type WriteDeps = {
   authorizeAgent?(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string; of?: string[] }, call: { connection: string; tool: string; args?: unknown; account?: string; destination?: string | null; effect?: string }, authority: Authority): Promise<Authorized | Refused>;
   // The signature template, per workspace (settings binds it to `agent_signature`).
   signature(ws: WorkspaceId): string;
+  // The Board's address, which a signed text's links to Board pages carry.
+  board?: string;
   // How a write goes at intent, read in the intent transaction (settings binds it to autonomy): run it, have the
   // reviewer decide, or have the reviewer read it and the owner decide. Absent, only destructive writes are reviewed.
   route?(tx: Tx, ws: WorkspaceId, access: "write" | "destructive"): Promise<Route>;
@@ -284,7 +286,7 @@ const recordOf = (w: WriteRow): WriteRecord => ({
 });
 
 // The signature goes on the declared field before the digest, so a decision binds to exactly what is sent.
-function signed(args: unknown, field: string | null, template: string, agent: string, as: SignAs): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
+function signed(args: unknown, field: string | null, template: string, agent: string, as: SignAs, board: string | undefined): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
   if (!field) return { kind: "signed", args, signed: null };
   if (args === null || typeof args !== "object" || Array.isArray(args)) return refuse("bad_args", `the tool signs ${field}: pass an object`);
   // A write that leaves the signed field out sends nothing in it, so there is nothing to sign; one that sets it signs it.
@@ -295,7 +297,7 @@ function signed(args: unknown, field: string | null, template: string, agent: st
   for (const at of found) {
     const text = fieldAt(args, at);
     if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${at} is empty: write the message`);
-    out = withField(out, at, signText(template, agent, text, as));
+    out = withField(out, at, signText(template, agent, boardLinks(text, board), as));
   }
   return { kind: "signed", args: out, signed: { field, signature: agentSignature(template, agent, as) } };
 }
@@ -426,7 +428,7 @@ export function createWrites(d: WriteDeps) {
     if (said) return said;
     // The signature is written in the text format the tool declares (`sends.sign_as`), so its link renders in that channel.
     const as = signs ? await store.tx((tx) => signAsOf(tx, ws, call)) : "markdown";
-    const s = signed(prepared.args, signs, d.signature(ws), signer, as);
+    const s = signed(prepared.args, signs, d.signature(ws), signer, as, d.board);
     if (s.kind === "refused") return s;
     return { prepared, as, s };
   }

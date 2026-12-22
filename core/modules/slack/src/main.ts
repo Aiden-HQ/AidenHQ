@@ -1,5 +1,4 @@
 import { callingAgent, defineModule, z, type HostApi, type PlanResult, isMap } from "@aidenhq/core-sdk";
-import { toSlackMrkdwn } from "./mrkdwn.ts";
 import { argsOf, Refused, str } from "./args.ts";
 import page from "./page.html" with { type: "text" };
 import { appApi, bot, ownerOf, sourceOp } from "./live.ts";
@@ -21,10 +20,8 @@ import { channelReadPublic } from "./public-read.ts";
 
 const POST_CHANNEL = /^[CGDU][A-Z0-9]{6,}$/;
 const POST_MAX = 3000;
-const NOTICE_SECTION_MAX = 2900;
 
-
-// An agent's post goes out exactly as signed: Slack reads the agent's markdown as mrkdwn, and a special mention
+// An agent's post goes out exactly as signed, as Markdown that Slack itself renders (`markdown_text`); a special mention
 // (`<!here>`, `<!channel>`, a user group) is refused rather than rewritten, so an agent never pages a whole channel.
 // What a post names, checked: the channel, the text and the thread.
 function postArgs(input: unknown): { channel: string; text: string; thread: string | undefined } {
@@ -51,7 +48,7 @@ async function botPost(input: unknown, ctx: HostApi): Promise<PlanResult> {
 export function slackPost(input: unknown, username?: string, o: { preview?: false } = {}): PlanResult {
   const { channel, text, thread } = postArgs(input);
   const json = { "content-type": "application/json; charset=utf-8" };
-  const post = (to: unknown) => ({ method: "POST", path: "/chat.postMessage", headers: json, body: { channel: to, text, unfurl_links: false, ...(o.preview === false ? { unfurl_media: false } : {}), ...(username ? { username } : {}), ...(thread ? { thread_ts: thread } : {}) } });
+  const post = (to: unknown) => ({ method: "POST", path: "/chat.postMessage", headers: json, body: { channel: to, markdown_text: text, unfurl_links: false, ...(o.preview === false ? { unfurl_media: false } : {}), ...(username ? { username } : {}), ...(thread ? { thread_ts: thread } : {}) } });
   // A user id: Slack opens (or finds) the bot's DM with that person when the write is sent, after review, and the post
   // goes to the conversation it answers with.
   if (channel.startsWith("U")) return { requests: [{ method: "POST", path: "/conversations.open", headers: json, body: { users: channel } }, post({ $ref: "0#/channel/id" })] };
@@ -165,10 +162,9 @@ async function appArgs(input: unknown, ctx: HostApi) {
   return { args: i.recheck === true ? args : { ...args, as_bot: proven }, account: agent };
 }
 
-const alertBlocks = (text: string) => [
-  { type: "header", text: { type: "plain_text", text: "🚨 Needs you now" } },
-  { type: "section", text: { type: "mrkdwn", text: text.slice(0, NOTICE_SECTION_MAX) } },
-];
+// The words Slack shows in a notification, which renders no Markdown: links down to their labels, without the marks.
+const preview = (md: string) => md.replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, "$1").replace(/\*\*|`/g, "");
+const markdown = (text: string) => ({ type: "markdown", text });
 
 // One-tap answers on a notice about a task: its options as buttons, each carrying its label, the task and (for an ask) the wait,
 // which `owner.ts` turns back into the owner's reply on a press. What the owner sees must be what is sent: a label of printable
@@ -191,13 +187,13 @@ export function tapBlock(questions: string[], task: unknown, wait: unknown): Rec
 }
 
 // A notice to the owner's own command channel (the DM the owner paired in), or, when the notice names a thread the owner
-// asked in, there: the reply lands in that conversation, never on the channel's main timeline. Agent text is escaped to a
-// small mrkdwn subset, so it can't form links, mentions or broadcasts; options, when a notice has them, read as a list.
+// asked in, there: the reply lands in that conversation, never on the channel's main timeline. The words are Markdown that Slack
+// renders; options, when a notice has them, read as a list under the words.
 async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   const a = argsOf(input);
   const questions = Array.isArray(a.questions) ? a.questions.filter((q): q is string => typeof q === "string") : [];
-  const words = [str(a, "text") ?? "", ...questions.map((q, i) => `${i + 1}. ${q}`)].join("\n");
-  const text = toSlackMrkdwn(words);
+  // Words that quote a special mention (`<!channel>`) still reach the owner, as text that pages no one.
+  const words = (str(a, "text") ?? "").replace(/<!/g, "< !");
   // A thread the bot cannot post in is a normal send failure (the notice waits and retries), never a post to the timeline.
   const thread = str(a, "thread");
   // Where a notice goes is the kernel's to name for a reply it composes (a system receipt with no attempt). An agent asking
@@ -217,11 +213,14 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   if (!channel) throw new Refused(thread === undefined ? "no owner is paired with the Slack bot yet" : "a threaded notice names no channel");
   if (!POST_CHANNEL.test(channel)) throw new Refused("the notice's channel is not a Slack channel id");
   if (thread !== undefined && !TS.test(thread)) throw new Refused("the notice's thread is not a Slack message timestamp");
-  // Buttons only beside the whole prompt: a cut-off one (the Board holds the rest) carries none.
-  const taps = text.length <= NOTICE_SECTION_MAX ? tapBlock(questions, a.task, a.wait) : undefined;
-  const shown = [{ type: "section", text: { type: "mrkdwn", text: text.slice(0, NOTICE_SECTION_MAX) } }];
-  const body = a.kind === "alert" ? { channel, text, blocks: [...alertBlocks(text), ...(taps ? [taps] : [])] } : taps ? { channel, text, blocks: [...shown, taps] } : { channel, text };
-  return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { ...body, unfurl_links: false, unfurl_media: false, ...(thread === undefined ? {} : { thread_ts: thread }) } }] };
+  const taps = tapBlock(questions, a.task, a.wait);
+  const blocks = [
+    ...(a.kind === "alert" ? [{ type: "header", text: { type: "plain_text", text: "🚨 Needs you now" } }] : []),
+    markdown(words),
+    ...(questions.length ? [markdown(questions.map((q, i) => `${i + 1}. ${q}`).join("\n"))] : []),
+    ...(taps ? [taps] : []),
+  ];
+  return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, text: preview(words), blocks, unfurl_links: false, unfurl_media: false, ...(thread === undefined ? {} : { thread_ts: thread }) } }] };
 }
 
 // The owner's Slack user id (the account paired with the bot, else the one signed in to the bot's workspace; null until either) and each
@@ -261,7 +260,7 @@ const POST_INPUT = {
   additionalProperties: false,
   properties: {
     channel: { type: "string", pattern: "^[CGDU][A-Z0-9]{6,}$", description: "channel id (C…, G…), DM conversation id (D…) or user id (U…)" },
-    text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
+    text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "the message in Markdown" },
     thread_ts: { type: "string", description: "reply in this thread" },
   },
 };
@@ -282,7 +281,7 @@ const SUMMON_REPLY_INPUT = {
   properties: {
     conversation: { type: "string", description: "the summoned conversation (the kernel's key)" },
     message: { type: "string", description: "the summoning message's id, <channel>:<ts>" },
-    text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
+    text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "the message in Markdown" },
     preview: { type: "boolean", description: "false: Slack shows no preview of any link or file in the text (the kernel's reply to someone other than the owner)" },
   },
 };

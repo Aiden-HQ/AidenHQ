@@ -22,7 +22,7 @@ test("no buttons without a task, past five options, or for a label that is not p
 
 test("an agent's post goes out under the agent's own name", () => {
   const plan = slackPost({ channel: "C0123ABCD", text: "On it." }, "Aria");
-  expect(plan).toMatchObject({ requests: [{ body: { channel: "C0123ABCD", text: "On it.", username: "Aria" } }] });
+  expect(plan).toMatchObject({ requests: [{ body: { channel: "C0123ABCD", markdown_text: "On it.", username: "Aria" } }] });
   expect(JSON.stringify(slackPost({ channel: "C0123ABCD", text: "On it." }))).not.toContain("username");
 });
 
