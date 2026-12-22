@@ -440,8 +440,11 @@ test("host apply settles after a restart", async () => {
 
 test("a retired exposure value left in the journal is pushed as unset, so it blocks no host push", async () => {
   const { x, u, host, save } = await hostWorld();
+  // The save wakes a push by itself: the updater stays away until the journal holds the retired value.
+  u.box.down = true;
   const r = await save("exposure", "local");
   await x.q("update core.revision_changes set after = to_jsonb('cloudflare'::text) where workspace_id = $1 and revision_id = $2 and subject_key = 'setting:exposure'", [x.ws, r]);
+  u.box.down = false;
   await host.kick();
   expect(u.pushes.at(-1)?.exposure).toBeNull();
 });
