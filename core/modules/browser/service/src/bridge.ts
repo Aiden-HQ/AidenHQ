@@ -1,5 +1,6 @@
 // The contract (../../src/contract.ts) over one browser: who may act (instance, generation, mode), one command at a time, a command
 // id answered without running twice, control changes that fence and drain, and reset.
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { COMMAND_DEADLINE_MS, CONTRACT, CONTROL_DEADLINE_MS, type CommandReply, type CommandRequest, type ControlReply, type ControlRequest, type ErrorCode, type Mode, type Op, type PageResult, type ResetReply, type ResetRequest, type State } from "../../src/contract.ts";
 import { chromium, driver, pages, stopLoading } from "./browser.ts";
@@ -142,7 +143,8 @@ export function bridge() {
 
     async command(req: z.infer<typeof CommandRequest>): Promise<Command> {
       if (req.instanceId !== instanceId) return failure("stale_instance", "The browser has restarted since.");
-      const asked = JSON.stringify(req.command);
+      // A fingerprint, so that remembering every id of a long-lived browser stays small.
+      const asked = createHash("sha256").update(JSON.stringify(req.command)).digest("base64");
       const seen = commands.get(req.id);
       if (seen) return seen.command !== asked ? failure("id_reused", "This id was used for another command.") : (seen.reply ?? { ok: true, state: "pending" });
       if (req.generation !== generation) return failure("stale_generation", "Control has changed since.");
