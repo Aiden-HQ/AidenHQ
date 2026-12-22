@@ -239,6 +239,7 @@ export async function reconcileBuilds(ctx: HostApi, by?: number): Promise<boolea
       cursor = task;
       continue;
     }
+    const cancelled = state;
     // The task lookup above is outside this transaction: lock the task and builds, delete only the matching records, and
     // record their app.changed effects in the same transaction.
     const batch = builds.slice(0, PASS_BUILDS - gone);
@@ -246,11 +247,11 @@ export async function reconcileBuilds(ctx: HostApi, by?: number): Promise<boolea
     let removed: { key: string; app: string }[];
     try {
       removed = await passTx(ctx, `removing ${task}'s cancelled builds`, async (q) => {
-        for (const lock of [`task:uuid:${state.id.toLowerCase()}`, `task:num:${state.number}`].sort()) await q("select pg_advisory_xact_lock(hashtext($1))", [lock]);
+        for (const lock of [`task:uuid:${cancelled.id.toLowerCase()}`, `task:num:${cancelled.number}`].sort()) await q("select pg_advisory_xact_lock(hashtext($1))", [lock]);
         for (const b of batch) await q("select pg_advisory_xact_lock(hashtext($1))", [`build:${b.key}`]);
         const { rows: deletedRows } = await q(
           `delete from builds where key = any($1::text[]) and stage <> 'live' and ${matches("$2", "$3")} returning key, body->>'name' as name`,
-          [batch.map((b) => b.key), state.id, String(state.number)],
+          [batch.map((b) => b.key), cancelled.id, String(cancelled.number)],
         );
         const deleted = deletedRows.map((r) => ({ key: String(r.key), app: String(r.name ?? "") }));
         if (deleted.length)

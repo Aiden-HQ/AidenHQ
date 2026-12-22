@@ -63,6 +63,7 @@ type Opts = {
   userSources?: { source: string; users: { user_id: string; email: string; display_name?: string; handle?: string; is_bot?: boolean }[] }[];
   links?: { source: string; source_user_id: string; person_id: number }[];
   failSources?: string[];
+  transientSources?: string[];
   builds?: BuildRow[];
   tasks?: TaskRow[];
   onPreviewPut?: (a: { app: string; pr: number; sha: string }) => void;
@@ -456,6 +457,7 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
       const source = /from src_([a-z][a-z0-9_]{0,39})\.users/.exec(a.sql)?.[1];
       if (!source) throw new Error(`fake warehouse query not handled: ${a.sql}`);
       if (o.failSources?.includes(source)) throw new Error(`relation "src_${source}.users" does not exist`);
+      if (o.transientSources?.includes(source)) throw new Error("connection terminated unexpectedly");
       const users = (o.userSources ?? []).find((x) => x.source === source)?.users ?? [];
       const rows = users
         .filter((u) => u.user_id > String(a.params[0] ?? ""))
@@ -728,4 +730,28 @@ test("the people scan skips a staged source whose users read fails and finishes"
   expect(w.warehouseCalls.some((c) => c.sql.includes("from src_linear.users"))).toBe(true);
   expect([...w.links.values()].sort()).toEqual([1, 1]);
   expect(w.hostCallsInTx).toEqual([]);
+});
+
+test("the people scan retries a transient source read instead of skipping it", async () => {
+  setSystemTime(new Date(BASE));
+  const deadline = BASE + 30_000;
+  const o: Opts = {
+    userSources: [
+      { source: "slack", users: [{ user_id: "U1", email: "ada@x.test" }] },
+      { source: "github", users: [{ user_id: "g1", email: "ada@x.test" }] },
+    ],
+    transientSources: ["slack"],
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  await runPass(ctx, [{ position: "pt-transient", kind: "apps-platform.tick", body: { name: "people" } }]);
+  expect(w.scan).toMatchObject({ phase: "users", source: "slack", after_user: "" });
+  expect(w.warehouseCalls.some((c) => c.sql.includes("from src_slack.users"))).toBe(true);
+  expect(w.warehouseCalls.some((c) => c.sql.includes("from src_github.users"))).toBe(false);
+
+  o.transientSources = [];
+  const second = await runPass(ctx, [{ position: "pt-transient-2", kind: "apps-platform.tick", body: { name: "people" } }]);
+  expect(second.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
+  expect(w.scan).toBeUndefined();
+  expect([...w.links.values()].sort()).toEqual([1, 1]);
 });

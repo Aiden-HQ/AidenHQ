@@ -288,7 +288,9 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
 
   let wantCursor = snap.previewCursor;
   let wantMore = false;
-  for (const [n, w] of [...snap.want.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+  // Advance before a start attempt so a prefix the kernel keeps refusing or cutting cannot starve later previews; the
+  // cursor clears once the sweep finishes, and later sweeps try the entry again.
+  for (const [n, w] of [...snap.want.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const skipPut = n <= wantCursor;
     if (!inPass(ctx, by)) {
       passMore = true;
