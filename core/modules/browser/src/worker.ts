@@ -7,12 +7,13 @@ import { HANDOFF_KINDS } from "./store.ts";
 // and the stored holder in line (control.ts). What an agent types is passed to the service and kept out of every message here.
 
 type Page = Awaited<ReturnType<typeof step>>;
-/** How much of a page's snapshot one answer carries, so it is read whole. */
+/** How much of a page's snapshot one answer carries, as the JSON the model reads (cut at 16,000 characters). */
 const SNAPSHOT_PART = 12_000;
 const shown = (p: Page, from = 0) => {
   const { snapshot, ...page } = p;
   if (snapshot === undefined) return page;
-  const end = from + SNAPSHOT_PART;
+  let end = Math.min(from + SNAPSHOT_PART, snapshot.length);
+  for (let size; (size = JSON.stringify(snapshot.slice(from, end)).length) > SNAPSHOT_PART + 2; ) end = from + Math.floor(((end - from) * SNAPSHOT_PART) / size);
   return { ...page, snapshot: snapshot.slice(from, end), ...(snapshot.length > end ? { more: `this is part of the page: browser_snapshot with from ${end} reads on` } : {}) };
 };
 

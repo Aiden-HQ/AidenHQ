@@ -54,7 +54,7 @@ const PendingRow = z.object({
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 export const WaitOnRow = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("reply"), run: z.string().optional(), wait: z.string(), requester: RequesterRow, asker: z.object({ module: z.string(), authority: Authority }).optional() }),
+  z.object({ kind: z.literal("reply"), run: z.string().optional(), wait: z.string(), requester: RequesterRow, asker: z.object({ module: z.string(), authority: Authority, tools: z.array(z.string()).optional() }).optional() }),
   z.object({ kind: z.literal("decision"), run: z.string().optional(), wait: z.string(), decision: z.string(), write: WriteId.optional() }),
   z.object({ kind: z.literal("delivery"), run: z.string(), wait: z.string(), write: WriteId }),
 ]);
@@ -379,7 +379,7 @@ export async function resumeWait(w: Pick<W, "tx" | "ws" | "engine">, wait: strin
 async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor, due?: Date, hold?: boolean, provenance?: Provenance) {
   switch (fx.kind) {
     case "enqueue":
-      await enqueue(w, { agent: fx.agent, task, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}), ...(due ? { due } : {}), ...(hold ? { hold } : {}), ...(provenance ? { provenance } : {}) });
+      await enqueue(w, { agent: fx.agent, task, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}), ...(fx.tools ? { tools: fx.tools } : {}), ...(due ? { due } : {}), ...(hold ? { hold } : {}), ...(provenance ? { provenance } : {}) });
       return;
     case "redirect": {
       const { rows } = await w.tx.query(

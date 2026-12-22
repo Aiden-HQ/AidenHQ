@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Refused, text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as bridge from "./bridge.ts";
 import { type CommandRequest, type PageResult, type State } from "./contract.ts";
-import { ask, ended, hold, interrupt, lock, openHandoff, read, settle, start, type Control, type Handoff, type Outcome } from "./store.ts";
+import { ask, ended, hold, interrupt, lock, openHandoff, reached, read, settle, start, type Control, type Handoff, type Outcome } from "./store.ts";
 
 // One browser, one holder: a task, or the owner on their page. The stored row (store.ts) is the truth; the service is brought to it
 // (`sync`) and refuses anything asked under an older generation, so a late step never acts for a holder that lost the browser.
@@ -33,16 +33,20 @@ async function begin(ctx: HostApi): Promise<void> {
 
 /** The service's state now. A browser that started again ends whatever the last one was doing. */
 async function observe(ctx: HostApi): Promise<ServiceState> {
-  const s = await bridge.state(ctx);
-  if ((await read(ctx.db)).instance !== s.instanceId) {
-    await ctx.db.tx(async (q) => {
+  for (;;) {
+    const was = (await read(ctx.db)).instance;
+    const s = await bridge.state(ctx);
+    if (s.instanceId === was) return s;
+    const saved = await ctx.db.tx(async (q) => {
       const c = await lock(q);
-      if (c.instance === s.instanceId) return;
-      if (c.instance !== null) await interrupt(q, c, "interrupted: the browser started again");
+      // Another call saw a start meanwhile: this answer may be the older one.
+      if (c.instance !== was) return false;
+      if (was !== null) await interrupt(q, c, "interrupted: the browser started again");
       await q.query("update control set instance = $1", [s.instanceId]);
+      return true;
     });
+    if (saved) return s;
   }
-  return s;
 }
 
 /** Tells the service who holds the browser, until it has the newest. */
@@ -57,7 +61,7 @@ async function sync(ctx: HostApi, seen?: ServiceState): Promise<void> {
     } else if (s.instanceId === c.instance) {
       const r = await bridge.control(ctx, { instanceId: s.instanceId, expectedGeneration: s.generation, generation: c.generation, mode: c.holder === "free" ? "none" : c.holder, ...(c.viewer ? { controllerId: c.viewer } : {}) });
       if (r.ok) {
-        await ctx.db.query("update control set acked = $1, uncertain = uncertain or ($2 and holder = 'owner') where generation = $1", [r.generation, r.interrupted]);
+        await ctx.db.query("update control set acked = $1, uncertain = uncertain or $2 where generation = $1", [r.generation, r.interrupted]);
         if ((await read(ctx.db)).generation === r.generation) return;
       } else if (r.code !== "stale_generation" && r.code !== "stale_instance") throw new Error(`the browser did not change hands: ${r.message}`);
     }
@@ -108,12 +112,15 @@ const taskOf = (ctx: HostApi): string => {
   return ctx.call.ref.task;
 };
 
+/** The task no longer waits on this question: it was answered in words. */
+const answered = async (ctx: HostApi, h: Handoff) => h.asked && !(await ctx.host("owner.waiting", { key: h.id, task: h.task })).waiting;
+
 /** Takes the browser for the calling task, or waits its turn: refused with why, and the task woken when the browser is free. */
 async function claim(ctx: HostApi, task: string, step?: string): Promise<Control> {
   const got = await ctx.db.tx(async (q) => {
     const c = await lock(q);
     const h = await openHandoff(q);
-    if (h?.task === task) return { why: "you asked the owner to act in the browser and have not heard back. End your turn: the answer wakes you" };
+    if (h?.task === task) return { asked: h };
     if (h || c.holder === "owner" || (c.holder === "agent" && c.task !== task)) return { turn: c.turn, by: h || c.holder === "owner" ? "the owner" : "another task" };
     if (c.busy) return { why: "your last step in the browser is still running: make one at a time" };
     const mine = c.holder === "agent" ? c : await hold(q, c, { holder: "agent", task });
@@ -121,6 +128,12 @@ async function claim(ctx: HostApi, task: string, step?: string): Promise<Control
     return { mine };
   });
   if (got.mine) return got.mine;
+  if (got.asked) {
+    if (!(await answered(ctx, got.asked))) throw new Refused("you asked the owner to act in the browser and have not heard back. End your turn: the answer wakes you");
+    // Answered in words, and this run is the one that answer woke: its event may still be on its way here.
+    await settle(ctx.db, got.asked, "replied");
+    return claim(ctx, task, step);
+  }
   if (got.turn === undefined) throw new Refused(got.why);
   const key = turnKey(got.turn);
   await ctx.host("waits.arm", { key, label: "the browser to be free", resume: true });
@@ -145,23 +158,23 @@ export async function step(ctx: HostApi, op: Op): Promise<Page> {
   const s = await reach(ctx);
   running(s);
   const mine = await claim(ctx, task, id);
-  let known = true;
+  let how: Parameters<typeof ended>[2] = "refused";
   try {
     await handed(ctx, s);
     const now = await read(ctx.db);
     if (now.instance !== s.instanceId) throw new Refused(RESTARTED);
     if (now.generation !== mine.generation) throw new Refused(HANDS);
-    known = false;
+    how = "unknown";
     const r = await bridge.command(ctx, { instanceId: s.instanceId, generation: mine.generation, id, command: op });
-    if (r.ok && r.state === "done") return (known = true), r.result;
+    if (r.ok && r.state === "done") return (how = "done"), r.result;
     if (r.ok || r.code === "timeout") throw new Error("the browser did not say how this step ended: it may have happened. Take a snapshot before going on");
-    known = true;
+    how = "refused";
     if (r.code === "stale_instance") throw new Refused(RESTARTED);
     if (r.code === "stale_generation" || r.code === "wrong_mode") throw new Refused(HANDS);
     if (r.code === "stale_ref") throw new Refused(`the page changed since your snapshot, so nothing was done: take a new one (${r.message})`);
     throw new Refused(r.message);
   } finally {
-    await ctx.db.tx((q) => ended(q, id, known));
+    await ctx.db.tx((q) => ended(q, id, how));
   }
 }
 
@@ -225,14 +238,16 @@ export async function handToOwner(ctx: HostApi, a: { kind: Handoff["kind"]; reas
     });
     throw new Refused(text(asked.why));
   }
-  await ctx.db.query("update handoffs set asked = true where id = $1", [id]);
+  await reached(ctx.db, id);
   await settleSoon(ctx);
   return { handed_over: true, next: "The owner was asked. End your turn now: you are woken when they are done." };
 }
 
 // ---- The owner's page.
 
-const Shown = (c: Control, h: Handoff | undefined, s: Pick<ServiceState, "browser" | "profile">) => ({
+/** A question still on its way to the owner has nothing to answer yet. */
+const shownTo = (h: Handoff | undefined) => (h?.asked ? h : undefined);
+const Shown = (c: Control, open: Handoff | undefined, s: Pick<ServiceState, "browser" | "profile">, h = shownTo(open)) => ({
   generation: c.generation,
   holder: c.holder,
   ...(c.task ?? h?.task ? { taskId: c.task ?? h?.task } : {}),
@@ -275,7 +290,8 @@ export const take = (ctx: HostApi, a: { generation: number; viewer: string }) =>
 
 /** The owner is finished (`done`) or leaves what was asked (`skipped`): the question ends once, and the browser is free. */
 export const giveBack = (ctx: HostApi, outcome: "done" | "skipped", a: { generation: number; viewer: string; handoffId?: string | undefined }) =>
-  press(ctx, a.viewer, async (q, c, h) => {
+  press(ctx, a.viewer, async (q, c, open) => {
+    const h = shownTo(open);
     if (c.generation !== a.generation || (a.handoffId !== undefined && h?.id !== a.handoffId)) return { applied: false, why: CHANGED };
     if (c.holder === "owner" && c.viewer !== a.viewer) return { applied: false, why: "Another page is in control. Take control here first." };
     if (!h && c.holder !== "owner") return { applied: false, why: "Nothing is waiting for you in the browser." };
@@ -311,6 +327,11 @@ export async function onCore(input: unknown, ctx: HostApi) {
     const e = TaskEvent.safeParse(raw);
     if (!e.success) continue;
     const { kind, taskId, position } = e.data;
+    if (kind === "task.replied") {
+      // The reply may be to an earlier question of this task than the one open now.
+      const h = await openHandoff(ctx.db);
+      if (h?.task !== taskId || !(await answered(ctx, h))) continue;
+    }
     const changed = await ctx.db.tx(async (q) => {
       const c = await lock(q);
       const h = await openHandoff(q);

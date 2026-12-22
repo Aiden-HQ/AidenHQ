@@ -60,20 +60,23 @@ export async function hold(q: Q, c: Control, to: Holder, why = "the browser is f
   if (free) await q.query("insert into ended_turns (turn, outcome) values ($1, $2) on conflict do nothing", [c.turn, why]);
   await q.query(
     `update control set generation = generation + 1, holder = $1, task = $2, viewer = $3, seen_at = now(), running = null, running_until = null,
-       turn = turn + $4, uncertain = uncertain and $1 = 'owner'`,
+       turn = turn + $4`,
     [to.holder, to.holder === "agent" ? to.task : null, to.holder === "owner" ? to.viewer : null, free ? 1 : 0],
   );
   return read(q);
 }
 
-/** The holder and any question end because what they acted on is gone (the browser started again). */
+/** The holder and any question end because what they acted on is gone (the browser started again). Always a new generation, so a page that saw the last browser acts on nothing in this one. */
 export async function interrupt(q: Q, c: Control, why: string): Promise<void> {
   const h = await openHandoff(q);
   if (h) await settle(q, h, "interrupted");
-  if (h || c.holder !== "free") await hold(q, c, { holder: "free" }, why);
+  await hold(q, c, { holder: "free" }, why);
 }
 
 /** Marks a step as started. */
 export const start = async (q: Q, id: string) => q.query(`update control set running = $1, running_until = now() + interval '${STEP}', seen_at = now()`, [id]);
-export const ended = (q: Q, id: string, known: boolean) => q.query("update control set uncertain = case when running = $1 then not $2 else uncertain or not $2 end, running = case when running = $1 then null else running end, seen_at = case when holder = 'agent' then now() else seen_at end", [id, known]);
+/** Marks it as over. What may have happened stays marked until a later step ends well; a refused one says nothing about it. */
+export const ended = (q: Q, id: string, how: "done" | "refused" | "unknown") => q.query("update control set uncertain = $2 = 'unknown' or (uncertain and not ($2 = 'done' and running is not distinct from $1)), running = case when running = $1 then null else running end, seen_at = case when holder = 'agent' then now() else seen_at end", [id, how]);
+/** The question reached the owner. What ended it meanwhile found no question to end, so it is owed again. */
+export const reached = (q: Q, id: string) => q.query("update handoffs set asked = true, told = outcome is not null and outcome = any($2) where id = $1", [id, KNOWN]);
 export const ask = (q: Q, h: { id: string; task: string; kind: Handoff["kind"]; reason: string }) => q.query(`insert into handoffs (id, task, kind, reason, expires_at) values ($1, $2, $3, $4, now() + interval '${ANSWER_WITHIN}')`, [h.id, h.task, h.kind, h.reason]);

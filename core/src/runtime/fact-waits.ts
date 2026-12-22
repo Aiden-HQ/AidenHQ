@@ -5,7 +5,7 @@ import { Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/i
 import { holds, lowest } from "../policy/index.ts";
 import { declaresOwnerGranted, HostRefused, type LiveCall, type ModuleHost } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { armFactWait, askAndWait, endFactWaits, moduleAskKey, settleAsk, type WorkDeps } from "../work/index.ts";
+import { armFactWait, askAndWait, askOpen, endFactWaits, moduleAskKey, settleAsk, type WorkDeps } from "../work/index.ts";
 
 const Attempt = z.object({ work_item: z.string().nullable(), authority: Authority, bound: z.boolean() });
 
@@ -19,6 +19,7 @@ export function bindFactWaits(host: ModuleHost, d: { store: Store; ws: Workspace
   const End = HostFns["waits.end"].args;
   const Ask = HostFns["owner.ask"].args;
   const Settle = HostFns["owner.settle"].args;
+  const Open = HostFns["owner.waiting"].args;
   const boot = randomUUID();
   const ownerGranted = (m: LiveCall["module"]) => declaresOwnerGranted(m.manifest);
   // The call's own attempt, its task locked: the call may have outlived it, and only the attempt that still holds the task waits it.
@@ -69,7 +70,7 @@ export function bindFactWaits(host: ModuleHost, d: { store: Store; ws: Workspace
         const number = z.coerce.number().parse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [d.ws, at.task])).rows[0]?.number);
         const link = `[${a.page.label}](${d.board ?? ""}${d.board ? "/" : ""}#/agents/m/${a.page.id})`;
         const by = { actor: { kind: "agent" as const, agent: ref.agent, attempt: ref.attempt }, authority: at.authority, effect: { key: moduleAskKey(call.module.name, a.key), item: at.item } };
-        const no = await askAndWait(w, by, { id: at.task, number }, { question: `${a.question}\n\n${link}`, route: { ownerCall: true }, asker: { module: call.module.name, authority: at.authority } });
+        const no = await askAndWait(w, by, { id: at.task, number }, { question: `${a.question}\n\n${link}`, route: { ownerCall: true }, asker: call.module.name });
         return no ? { asked: false, why: no.why } : { asked: true };
       });
     },
@@ -81,6 +82,15 @@ export function bindFactWaits(host: ModuleHost, d: { store: Store; ws: Workspace
     async (call, args) => {
       const a = Settle.parse(args);
       return d.store.tx(async (tx) => ({ settled: await settleAsk({ ...d.work, tx, ws: d.ws }, call.module.name, TaskId.parse(a.task), a) }));
+    },
+    ownerGranted,
+  );
+  host.registerHostFn(
+    "owner.waiting",
+    Open,
+    async (call, args) => {
+      const a = Open.parse(args);
+      return d.store.tx(async (tx) => ({ waiting: await askOpen({ ...d.work, tx, ws: d.ws }, call.module.name, TaskId.parse(a.task), a.key) }));
     },
     ownerGranted,
   );

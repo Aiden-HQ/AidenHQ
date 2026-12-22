@@ -26,11 +26,12 @@ page, and it works only in the owner's own work, in every autonomy mode. The pag
 ## What may have happened
 
 A step goes to the service once, under its write's effect key. No answer, or an answer that says the end is not known, is recorded as
-`unknown`, never repeated, and shown on the page (`uncertain`) until the next step that ends well. The task is told to look at the page and settle it.
+`unknown`, never repeated, and shown on the page (`uncertain`) until the next step that ends well, whoever makes it. The task is told to look at the page and settle it.
 
 ## Starting again
 
-- A browser that starts again (a new `instanceId`) ends the holder and any open question as interrupted.
+- A browser that starts again (a new `instanceId`) ends the holder and any open question as interrupted, and
+  raises the generation, so a page that saw the last one changes nothing in the new one.
 - A kernel that starts again (`kernel.boot`) drops the holder, so control is asked for again, and wakes who waited. An open question stays: the
   page it is about is still there.
 - What failed to be told (the service down, a crash) is done by the work pass: at once on `browser.due`, else each minute.

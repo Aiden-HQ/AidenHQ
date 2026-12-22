@@ -9,7 +9,7 @@ export type Requester = { kind: "agent"; agent: AgentId; task: TaskId } | { kind
 // run. A detached decision wait is a self-task holding a write made elsewhere; a detached reply wait is an imported
 // owner wait (E8-6). A delivery wait is always a run's (an earlier kernel's).
 /** The module that asked the owner for a run, and the authority that run had: what the end of its question carries (`settleAsk`). */
-export type Asker = { module: string; authority: Authority };
+export type Asker = { module: string; authority: Authority; tools?: string[] | undefined };
 export type WaitOn =
   | { kind: "reply"; run?: string | undefined; wait: string; requester: Requester; asker?: Asker | undefined }
   | { kind: "decision"; run?: string | undefined; wait: string; decision: string; write?: WriteId | undefined }
@@ -38,14 +38,15 @@ export type TaskEvent =
   | { kind: "delivery_resolved"; payload: unknown }
   | { kind: "wait_expired"; wait: string }
   // The module that asked ends its own question, with what came of it as the agent's input.
-  | { kind: "ask_settled"; wait: string; input: Input }
+  | { kind: "ask_settled"; wait: string; input: Input; tools?: string[] | undefined }
   // A run ended (failed, refused or stopped): a wait it held can no longer be answered, so it goes, with nobody to resume.
   | { kind: "run_ended"; run: string }
   | { kind: "close"; as: "done" | "cancelled" }
   | { kind: "reopen"; by: Actor; authority: Authority };
 
 export type TaskEffect =
-  | { kind: "enqueue"; agent: AgentId; input: Input; comment?: string }
+  // `tools`: the recipe scope of the run this input carries on.
+  | { kind: "enqueue"; agent: AgentId; input: Input; comment?: string; tools?: string[] }
   | { kind: "signal"; wait: string; payload: unknown }
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
@@ -130,7 +131,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     }
     case "ask_settled": {
       if (t.waiting?.kind !== "reply" || t.waiting.wait !== e.wait) return { state: t, effects: [] };
-      return { state: { ...t, status: "open", waiting: null }, effects: enqueue(e.input) };
+      return { state: { ...t, status: "open", waiting: null }, effects: enqueue(e.input).map((fx) => ({ ...fx, ...(e.tools ? { tools: e.tools } : {}) })) };
     }
     case "run_ended": {
       if (t.waiting?.run !== e.run) return { state: t, effects: [] };

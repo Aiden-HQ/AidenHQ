@@ -148,6 +148,16 @@ test("only the owner's own save grants one: no manifest, no stray row, no agent'
   expect(await until("the change to answer", async () => asked)).toMatchObject({ kind: "refused", code: "owner_grants" });
   expect(reviewed).toEqual([]);
   expect(await save({ kind: "grant", agent: asker, connection: "desk" }, ["restart"])).toMatchObject({ code: "owner_only" });
+
+  // A team member inherits none of its template's, and keeps the one the owner gave it through a later sync.
+  expect(await save({ kind: "grant", agent: clerk, connection: "desk" }, ["note", "press", "through"])).toHaveProperty("revision");
+  const team = (name: string) => save({ kind: "setting", key: "teams" }, { desk: { template: "desk.clerk", members: { mina: { name } } } });
+  expect(await team("Mina")).toHaveProperty("revision");
+  const mina = (await h.q("select id from core.agents where key = 'mina'"))[0]?.id;
+  expect(await grants(mina)).toEqual(["note", "through"]);
+  expect(await save({ kind: "grant", agent: mina, connection: "desk" }, ["press"])).toHaveProperty("revision");
+  expect(await team("Mina B")).toHaveProperty("revision");
+  expect(await grants(mina)).toEqual(["press"]);
 }, 60_000);
 
 test("a grant taken away between a write's record and its sending stops it", async () => {

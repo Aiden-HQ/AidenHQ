@@ -76,12 +76,14 @@ export const HostFns = {
   "waits.arm": fn(z.strictObject({ key: z.string().min(1).max(200), label: z.string().min(1).max(200), resume: z.literal(true).optional() }), z.looseObject({ armed: z.boolean() })),
   "waits.end": fn(z.strictObject({ key: z.string().min(1).max(200), outcome: z.string().min(1).max(500) }), z.looseObject({ ended: z.number() })),
   // A question to the owner for the calling run's task, whose reply wakes it, with a link to one of the module's own pages.
-  // `owner.settle` ends that question with what came of it, once; false when it is no longer open. Both only for a module with `tools.owner_granted`.
+  // `owner.settle` ends that question with what came of it, once; false when it is no longer open. All three only for a module with `tools.owner_granted`.
   "owner.ask": fn(
     z.strictObject({ key: z.string().regex(/^[A-Za-z0-9_.:-]{1,120}$/), question: z.string().trim().min(1).max(2_000), page: z.strictObject({ id: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/), label: z.string().min(1).max(60) }) }),
     z.union([z.looseObject({ asked: z.literal(true) }), z.looseObject({ asked: z.literal(false), why: z.string() })]),
   ),
   "owner.settle": fn(z.strictObject({ key: z.string().min(1).max(120), task: z.uuid(), label: z.string().min(1).max(200), outcome: z.string().min(1).max(500) }), z.looseObject({ settled: z.boolean() })),
+  // Whether that question is still what its task waits on.
+  "owner.waiting": fn(z.strictObject({ key: z.string().min(1).max(120), task: z.uuid() }), z.looseObject({ waiting: z.boolean() })),
   // The kernel process that is running: another id means it started again since.
   "kernel.boot": fn(none, z.looseObject({ id: z.string() })),
   "owner.words": fn(z.strictObject({ comment: z.uuid() })),

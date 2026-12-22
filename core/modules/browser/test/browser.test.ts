@@ -3,7 +3,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { AgentId, TaskId } from "../../../src/kinds/index.ts";
-import { close as closeTask, comment, type AttemptCtx } from "../../../src/work/index.ts";
+import { close as closeTask, comment, createTask, type AttemptCtx } from "../../../src/work/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { moduleWorld, saveSetting } from "../../../test/module-world.ts";
@@ -44,7 +44,7 @@ afterEach(() => {
 });
 type Run = { a: AttemptCtx; call(tool: string, args?: Record<string, unknown>): Promise<ToolResult>; end(): void };
 /** An agent the owner gave the browser to, on a task the owner filed: each of its runs is driven by the test, call by call. */
-async function worker(name: string) {
+async function worker(name: string, tools?: string[]) {
   const agent: AgentId = await h.agent(`${name}-${randomUUID().slice(0, 8)}`);
   const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "grant", agent, connection: "browser" }, value: AGENT_TOOLS, base: 0 }], "board");
   if (!("revision" in saved)) throw new Error(JSON.stringify(saved));
@@ -57,7 +57,7 @@ async function worker(name: string) {
     await over.promise;
     return {};
   });
-  const task: TaskId = await h.task(agent);
+  const task: TaskId = tools ? await h.tx((t) => createTask(t, { title: "t", body: "b", assignee: { agent }, by: h.owner, authority: "owner", tools })) : await h.task(agent);
   const run = (n: number) => until(`${name}'s run ${n}`, async () => runs[n - 1], 20_000);
   // The first run after the first that `words` woke; the runs between end at once.
   const wokenBy = (words: string) =>
@@ -158,6 +158,9 @@ test("a lost answer is recorded as unknown and the step is not made again", asyn
   bridge.loseNext = true;
   expect((await r.call("browser_click", { ref: "@e1" })).kind).toBe("unknown");
   expect(await state()).toMatchObject({ holder: "agent", uncertain: true });
+  // A refused step says nothing about the lost one; a step that ends well does.
+  expect((await r.call("browser_click", { ref: "@e99" })).kind).not.toBe("ok");
+  expect(await state()).toMatchObject({ uncertain: true });
   expect((await r.call("browser_snapshot")).kind).toBe("ok");
   expect(await state()).not.toHaveProperty("uncertain");
   expect(bridge.ran.map((x) => x.op)).toEqual(["open", "click", "snapshot"]);
@@ -223,7 +226,7 @@ test("a hand-over ends once however it ends: skipped, out of time, answered in w
   said.r.end();
   await h.tx((w) => comment(w, said.task, { body: "I signed in, go ahead.", by: h.owner }));
   const w2 = await said.wokenBy("I signed in, go ahead.");
-  await until("the hand-over to end", async () => !("handoffId" in (await state())));
+  // It goes on at once, whether or not the module has heard of the reply yet.
   expect((await w2.call("browser_snapshot")).kind).toBe("ok");
   await w2.call("browser_finish");
   w2.end();
@@ -305,6 +308,59 @@ test("an idle agent and an owner whose page is gone give the browser back; one s
   expect((await state()).holder).toBe("free");
 });
 
+test("a question not yet with the owner cannot be answered, and one that ends on its way still reaches its task", async () => {
+  // The scope of the run that asked is the scope of the work its answer starts.
+  const scope = [...AGENT_TOOLS.map((t) => `browser.${t}`), "core.task_close"];
+  const w = await worker("early", scope);
+  const r = await w.run(1);
+  await r.call("browser_open", { url: "https://a.example" });
+  const db = await h.db.owner.pool.connect();
+  let asking: Promise<ToolResult>;
+  try {
+    // The question's comment waits here, so all of this happens before it is asked.
+    await db.query("create function public.hold_comment() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock(7); return new; end $$; create trigger hold_comment before insert on core.comments for each row execute function public.hold_comment()");
+    await db.query("select pg_advisory_lock(7)");
+    asking = r.call("browser_hand_to_owner", { kind: "sign_in", reason: "Sign in to a.example." });
+    await until("the hand-over to be on its way", async () => (await rows("select 1 from br.handoffs"))[0]);
+    const s = await state();
+    expect(s).not.toHaveProperty("handoffId");
+    expect(await press("browser_done", { generation: s.generation, viewer: VIEWER })).toMatchObject({ applied: false });
+    bridge.restart();
+    await state();
+  } finally {
+    await db.query("select pg_advisory_unlock(7)");
+    db.release();
+  }
+  expect((await asking).kind).toBe("ok");
+  await rows("drop trigger hold_comment on core.comments; drop function public.hold_comment()");
+  r.end();
+  (await w.wokenBy("The browser started again while the owner was being asked")).end();
+  expect(await h.q("select tools from core.inputs where task_id = $1 and body->>'kind' = 'wait.ended'", [w.task])).toEqual([{ tools: scope }]);
+});
+
+test("a long page is read whole, in parts", async () => {
+  const w = await worker("long");
+  const r = await w.run(1);
+  const was = bridge.snapshot;
+  bridge.snapshot = '"\n'.repeat(9_000);
+  try {
+    let read = "";
+    for (let from: number | undefined = 0; from !== undefined; ) {
+      const got = await r.call("browser_snapshot", { from });
+      if (got.kind !== "ok") throw new Error(JSON.stringify(got));
+      expect(JSON.stringify(got.result).length).toBeLessThan(16_000);
+      const page = got.result as { snapshot: string; more?: string };
+      read += page.snapshot;
+      const next = /from (\d+)/.exec(page.more ?? "");
+      from = next ? Number(next[1]) : undefined;
+    }
+    expect(read).toBe(bridge.snapshot);
+  } finally {
+    bridge.snapshot = was;
+  }
+  r.end();
+});
+
 test("forgetting the sign-ins is checked against what the page showed; a browser that is down refuses steps and says so", async () => {
   const s = await state();
   const was = bridge.instance();
@@ -312,6 +368,12 @@ test("forgetting the sign-ins is checked against what the page showed; a browser
   expect(bridge.instance()).toBe(was);
   expect(await press("browser_reset", { generation: s.generation })).toMatchObject({ applied: true });
   expect(bridge.instance()).not.toBe(was);
+  // A page that saw the browser before it started again forgets nothing in the new one.
+  const seen = await state();
+  bridge.restart();
+  const now = bridge.instance();
+  expect(await press("browser_reset", { generation: seen.generation })).toMatchObject({ applied: false });
+  expect(bridge.instance()).toBe(now);
 
   bridge.down = true;
   expect(await state()).toMatchObject({ browser: "down" });

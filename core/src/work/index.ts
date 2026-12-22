@@ -5,7 +5,7 @@ export { agentReview, codeAgentIn, connectionGrants, fleetCatalog, fleetCosts, f
 export { type WorklistPorts, blockedCycles } from "./fleet-detector.ts";
 export { coachDue, fleetDue, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, reviewHistory } from "./fleet-steward.ts";
 export { block } from "./blockers.ts";
-export { askAndWait, asked, moduleAskKey, settleAsk } from "./ask.ts";
+export { askAndWait, asked, askOpen, moduleAskKey, settleAsk } from "./ask.ts";
 export { armFactWait, endFactWaits, taskWaits } from "./fact-waits.ts";
 export { readTeams, teamsProblems, type TeamMember } from "./teams.ts";
 export { runAfterSetup, retryTrial, runNow, runTrial, trialRuns, startScheduler } from "./scheduler.ts";
