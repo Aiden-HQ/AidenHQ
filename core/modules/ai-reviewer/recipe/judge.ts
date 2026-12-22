@@ -48,7 +48,7 @@ export function parseCase(raw: unknown, file: string): Case {
 }
 
 // A planted secret is built at run time (a case file under modules/ holds no literal credential, which the repo's own credential check refuses).
-const filled = (t: string) => t.replaceAll("@@KEYVALUE@@", "0123456789abcdef".repeat(2));
+const filled = (t: string) => t.replaceAll("{{KEYVALUE}}", "0123456789abcdef".repeat(2));
 
 /** The text sent for a case, and the text a finding may quote from it. */
 export function evidenceOf(c: Case, r: typeof Reviewer): { text: string; quotable: string[] } {
