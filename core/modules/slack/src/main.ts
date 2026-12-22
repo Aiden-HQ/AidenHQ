@@ -193,7 +193,8 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   const a = argsOf(input);
   const questions = Array.isArray(a.questions) ? a.questions.filter((q): q is string => typeof q === "string") : [];
   // Words that quote a special mention (`<!channel>`) still reach the owner, as text that pages no one.
-  const words = (str(a, "text") ?? "").replace(/<!/g, "< !");
+  const unpaged = (t: string) => t.replace(/<!/g, "< !");
+  const words = unpaged(str(a, "text") ?? "");
   // A thread the bot cannot post in is a normal send failure (the notice waits and retries), never a post to the timeline.
   const thread = str(a, "thread");
   // Where a notice goes is the kernel's to name for a reply it composes (a system receipt with no attempt). An agent asking
@@ -214,7 +215,7 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   if (!POST_CHANNEL.test(channel)) throw new Refused("the notice's channel is not a Slack channel id");
   if (thread !== undefined && !TS.test(thread)) throw new Refused("the notice's thread is not a Slack message timestamp");
   const taps = tapBlock(questions, a.task, a.wait);
-  const options = questions.map((q, i) => `${i + 1}. ${q}`).join("\n");
+  const options = unpaged(questions.map((q, i) => `${i + 1}. ${q}`).join("\n"));
   const blocks = [
     ...(a.kind === "alert" ? [{ type: "header", text: { type: "plain_text", text: "🚨 Needs you now" } }] : []),
     markdown(words),

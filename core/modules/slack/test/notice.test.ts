@@ -85,12 +85,12 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   await x.vault.put("secrets/slack/slack_agent_apps", JSON.stringify({ ada: { app_token: appAuth, bot_token: "xoxb-ada" } }));
   await x.db.owner.pool.query('insert into "mod_slack".agent_apps (agent, app_id, bot_user, team, state) values ($1, $2, $3, $4, \'connected\')', ["ada", "A0ADA", "UBOT", "T1"]);
 
-  await notice(x, { kind: "alert", text: "**Prod** is down: [#7](#/t/T-7), told to <!channel>." });
+  await notice(x, { kind: "alert", text: "**Prod** is down: [#7](#/t/T-7), told to <!channel>.", questions: ["Page <!here>", "Wait"] });
   await until("the DM notice is sent", async () => (await pass(x), posts.length === 1));
   expect(body()).toMatchObject({
     channel: "D0OWNER1",
-    text: "Prod is down: #7, told to < !channel>.",
-    blocks: [{ type: "header" }, { type: "markdown", text: "**Prod** is down: [#7](https://board.example/#/t/T-7), told to < !channel>." }],
+    text: "Prod is down: #7, told to < !channel>.\n1. Page < !here>\n2. Wait",
+    blocks: [{ type: "header" }, { type: "markdown", text: "**Prod** is down: [#7](https://board.example/#/t/T-7), told to < !channel>." }, { type: "markdown", text: "1. Page < !here>\n2. Wait" }],
   });
   expect(body()).not.toHaveProperty("thread_ts");
 
