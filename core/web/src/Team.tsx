@@ -8,6 +8,7 @@ import { BehindTheScenes, PauseEveryone } from "./Agents";
 import { agentChange, agentRev, agentsApi, enabledRev, isTeammate, teammateOf, type Attention, type RosterAgent, type TeammateRow } from "./kernel-agents";
 import { tasksApi } from "./kernel-tasks";
 import type { ConnectionTile } from "./kernel-connections";
+import { andList, productNames } from "./shared/library-title";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { needHref, needText } from "./needs";
 import { QUERIES, teammatesQuery, useHome } from "./queries";
@@ -101,8 +102,7 @@ function tileOf(a: RosterAgent, mate: TeammateRow | undefined, o: { needs: { tex
   const behind = attention.behind.find((r) => r.agent.key === a.key);
   const quiet = attention.idle.find((r) => r.agent.key === a.key);
   const next = a.schedules.filter((s) => !s.paused && s.nextRunAt).sort((x, y) => x.nextRunAt!.localeCompare(y.nextRunAt!))[0];
-  const title = (name: string) => o.connections.find((t) => t.name === name)?.title ?? name;
-  const notSetUp = mate?.onTeam && mate.connections.length > 0 ? mate.connections.map(title) : undefined;
+  const notSetUp = mate?.onTeam && mate.connections.length > 0 ? productNames(mate.connections, o.connections) : undefined;
   const state: Pick<Tile, "tone" | "state" | "detail"> =
     a.state === "paused" ? { tone: "needs", state: WORK_STATE.paused }
     : o.needCount ? { tone: "needs", state: NEEDS_YOU, detail: o.needs?.text }
@@ -115,7 +115,7 @@ function tileOf(a: RosterAgent, mate: TeammateRow | undefined, o: { needs: { tex
   const act = (label: string, f: () => Promise<unknown>) => <Button size="sm" disabled={press.busy} onClick={() => press.run(f)}>{label}</Button>;
   const problem: Tile["problem"] =
     a.state === "paused" ? { text: "Takes no new work.", action: act("Resume", () => o.live.save([agentChange(a.id, "enabled", true, enabledRev(a))])) }
-    : notSetUp ? { text: `Connect ${notSetUp.join(" and ")}.`, action: <LinkButton size="sm" href="#/connections">Set up {a.name}</LinkButton> }
+    : notSetUp ? { text: `Connect ${andList(notSetUp)}.`, action: <LinkButton size="sm" href="#/connections">Set up {a.name}</LinkButton> }
     : o.needCount && o.needs ? { text: o.needCount > 1 ? `${o.needCount} things wait for you.` : "", action: <LinkButton size="sm" href={o.needs.href}>Review</LinkButton> }
     : failed ? { text: <a href={`#/t/${failed.task.id}`}>{failed.task.title} failed{failed.why ? `: ${failed.why.text}` : "."}</a>, action: act("Try again", () => tasksApi.retry(failed.task.id)) }
     : behind ? { text: `Missed updates from ${behind.sources.join(", ") || behind.kinds.join(", ") || "what it listens for"}.`, action: act("Catch up", () => agentsApi.resync(behind.id)) }
