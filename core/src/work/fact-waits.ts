@@ -16,16 +16,17 @@ import { applyTask, authorityFor, close, createTask, enqueue, notice, tellReques
 /**
  * Arms the wait (again after it ended: a PR reopened, a deploy asked again; or when the task changed hands since it was armed, the new holder's wait replaces the old one); false when this task's current agent already holds it open. The
  * task's assignee and the recipe scope of the arming run (`item`) are kept, so the end wakes the same agent inside the same scope.
- * A Stop of that item detaches the wait (`stop`): its end is then held news, never a run.
+ * A Stop of that item detaches the wait (`stop`): its end is then held news, never a run. `authority`: the arming run's own, which
+ * the wake then carries (a wait that lets the same work go on); without it the wake is external, as news from outside.
  */
-export async function armFactWait(w: W, task: TaskId, o: { source: string; key: string; label: string; item?: string }): Promise<boolean> {
+export async function armFactWait(w: W, task: TaskId, o: { source: string; key: string; label: string; item?: string; authority?: Authority }): Promise<boolean> {
   const held = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
   const tools = o.item ? await scopeOf(w.tx, w.ws, o.item) : null;
   const r = await w.tx.query(
-    `insert into core.fact_waits (workspace_id, task_id, source, key, label, agent_id, tools, item) values ($1, $2, $3, $4, $5, $6, $7, $8)
-     on conflict (workspace_id, task_id, source, key) do update set ended_at = null, outcome = null, armed_at = now(), label = excluded.label, agent_id = excluded.agent_id, tools = excluded.tools, item = excluded.item
+    `insert into core.fact_waits (workspace_id, task_id, source, key, label, agent_id, tools, item, authority) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     on conflict (workspace_id, task_id, source, key) do update set ended_at = null, outcome = null, armed_at = now(), label = excluded.label, agent_id = excluded.agent_id, tools = excluded.tools, item = excluded.item, authority = excluded.authority
        where core.fact_waits.ended_at is not null or core.fact_waits.agent_id is distinct from excluded.agent_id`,
-    [w.ws, task, o.source, o.key, o.label.slice(0, 200), held.rows[0]?.assignee_agent_id ?? null, tools, o.item ?? null],
+    [w.ws, task, o.source, o.key, o.label.slice(0, 200), held.rows[0]?.assignee_agent_id ?? null, tools, o.item ?? null, o.authority ?? null],
   );
   return (r.rowCount ?? 0) > 0;
 }
@@ -45,7 +46,7 @@ export async function endFactWaits(w: W, o: { source: string; key: string; outco
   for (const task of tasks) {
     // Ended under the lock, so a second end finds nothing open; one occurrence, one wake.
     const done = await w.tx.query(
-      "update core.fact_waits set ended_at = now(), outcome = $5 where workspace_id = $1 and task_id = $2 and source = $3 and key = $4 and ended_at is null and armed_at::text = $6 returning label, armed_at, agent_id, tools",
+      "update core.fact_waits set ended_at = now(), outcome = $5 where workspace_id = $1 and task_id = $2 and source = $3 and key = $4 and ended_at is null and armed_at::text = $6 returning label, armed_at, agent_id, tools, authority",
       [w.ws, task, o.source, o.key, o.outcome, occurrence.get(task)],
     );
     if (!done.rowCount) continue;
@@ -62,7 +63,7 @@ export async function endFactWaits(w: W, o: { source: string; key: string; outco
       key: `wait:${o.source}:${o.key}:${armed.toISOString()}`,
       ...(stopped ? { due: NEVER_RUNS } : {}),
       ...(done.rows[0]?.tools ? { tools: z.array(z.string()).parse(done.rows[0].tools) } : {}),
-      input: { sender: { kind: "system" }, authority: "external", body: { kind: "wait.ended", source: o.source, key: o.key, label: z.string().parse(done.rows[0]?.label), outcome: o.outcome, ...(stopped ? { stopped: true } : {}) } },
+      input: { sender: { kind: "system" }, authority: Authority.nullable().parse(done.rows[0]?.authority ?? null) ?? "external", body: { kind: "wait.ended", source: o.source, key: o.key, label: z.string().parse(done.rows[0]?.label), outcome: o.outcome, ...(stopped ? { stopped: true } : {}) } },
     });
   }
   return ended;

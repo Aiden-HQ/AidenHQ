@@ -1,4 +1,5 @@
 import type { Manifest } from "@aidenhq/core-sdk";
+import { declaresOwnerGranted } from "../modhost/index.ts";
 import type { SecretProbe, SecretShape } from "../../sdk/src/manifest.ts";
 import { CORE_SETTINGS } from "./core-settings.ts";
 import { SettingDecl, type Tier } from "./decide.ts";
@@ -8,9 +9,6 @@ import { SettingDecl, type Tier } from "./decide.ts";
  * `safeguard` is true when the module declares a write check or the fleet's settler: the roles `review_gate`, `publish_facts` and `fleet_ops`.
  */
 const SAFEGUARD_ROLES: readonly string[] = ["review_gate", "publish_facts", "fleet_ops"];
-
-/** Whether a module has tools that run with no review on the owner's own grant (`tools.owner_granted`): only the owner turns it on. */
-export const declaresOwnerGranted = (m: Manifest): boolean => Object.values(m.connections ?? {}).some((c) => c.tools.owner_granted !== undefined);
 
 /** The facts every manifest gives alone: what a loaded module and a bundled one (the settings seed) share. */
 export function manifestFacts(m: Manifest): Pick<ModuleFacts, "requires" | "settings" | "writeTools" | "safeguard" | "ownerGranted"> {

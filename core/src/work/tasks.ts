@@ -54,7 +54,7 @@ const PendingRow = z.object({
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 export const WaitOnRow = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("reply"), run: z.string().optional(), wait: z.string(), requester: RequesterRow }),
+  z.object({ kind: z.literal("reply"), run: z.string().optional(), wait: z.string(), requester: RequesterRow, asker: z.object({ module: z.string(), authority: Authority }).optional() }),
   z.object({ kind: z.literal("decision"), run: z.string().optional(), wait: z.string(), decision: z.string(), write: WriteId.optional() }),
   z.object({ kind: z.literal("delivery"), run: z.string(), wait: z.string(), write: WriteId }),
 ]);

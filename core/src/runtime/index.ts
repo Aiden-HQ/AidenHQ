@@ -740,7 +740,7 @@ export async function startCore(
   const work: WorkDeps = { ...base, engine: started.engine };
   // Admission is real: outsiders' claims filed before it existed close, their running work stopped (idempotent).
   await cutoverUnboundClaims(store, async (tx, ws, task) => (await stop({ ...work, tx, ws }, task, { kind: "system" }, "admission replaced unbound outsider requests"), await close({ ...work, tx, ws }, task, "cancelled", { kind: "system" })));
-  if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
+  if (host) bindFactWaits(host, { store, ws: host.registry.ws, work, ...(origin ? { board: origin } : {}) });
   const w = writes;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
   // A slow module's proof holds up no other reconciling and never overlaps itself.

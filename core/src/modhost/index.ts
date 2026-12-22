@@ -83,7 +83,7 @@ export { AGENT_KEY, browse, settleUnsplitCaches, fetchListed, fetchPinned, liste
 export { READ_MAX } from "./share.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner } from "./sandbox.ts";
 export { devSandbox } from "./sandbox.ts"; // test seam: a flow test builds a local module worker without bwrap
-export { suggestions, type Facts } from "./suggest.ts";
+export { declaresOwnerGranted, suggestions, type Facts } from "./suggest.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, probeAuthorized, RECHECK_MS, type Signin } from "./signin.ts";
 export { type Pairing } from "./owner-code.ts";

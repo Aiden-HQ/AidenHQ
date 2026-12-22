@@ -1,0 +1,70 @@
+protocol: 2
+version: 0.1.0
+core: ^3.19.0
+name: browser
+title: Browser
+description: "A real browser on this server, with your logins kept, that your agents use and you can take over."
+# The browser itself runs in the module's own service (`services.browser`, src/contract.ts); the worker holds who has it (one task,
+# or the owner) in its own schema and is the only one that tells the service. Preview: off until the owner turns it on.
+connections:
+  browser:
+    title: Browser
+    transport: { kind: worker }
+    # A page's words are anyone's.
+    returns: untrusted
+    timeout_s: 120
+    tools:
+      read: [browser_snapshot, browser_state]
+      write: [browser_open, browser_click, browser_type, browser_select, browser_press, browser_scroll, browser_finish, browser_hand_to_owner, browser_take, browser_done, browser_skip]
+      destructive: [browser_reset]
+      # The agent acts as the owner on the sites they signed in to, with no check on each step, so only the owner gives it.
+      owner_granted: [browser_snapshot, browser_open, browser_click, browser_type, browser_select, browser_press, browser_scroll, browser_finish, browser_hand_to_owner]
+      # The Browser page's own buttons.
+      owner_only: [browser_state, browser_take, browser_done, browser_skip, browser_reset]
+    sends:
+      browser_open: { none: "opens a page in the owner's browser; it signs nothing" }
+      browser_click: { none: "clicks in the owner's browser; it signs nothing" }
+      browser_type: { none: "types in the owner's browser, as the owner; it signs nothing" }
+      browser_select: { none: "picks a value in the owner's browser; it signs nothing" }
+      browser_press: { none: "presses a key in the owner's browser; it signs nothing" }
+      browser_scroll: { none: "scrolls the page in the owner's browser" }
+      browser_finish: { none: "gives the browser back for the next task" }
+      browser_hand_to_owner: { none: "asks the owner on the task itself, as its own question" }
+      browser_take: { none: "the owner's own page action: takes control" }
+      browser_done: { none: "the owner's own page action: gives control back" }
+      browser_skip: { none: "the owner's own page action: skips what was asked" }
+      browser_reset: { none: "the owner's own page action: forgets every sign-in" }
+prompts:
+  - id: using
+    file: prompts/using.md
+    when:
+      tools: [browser.browser_open]
+pages:
+  browser:
+    title: Browser
+    icon: external
+    order: 12
+    connection: browser
+    view: ui://browser/page
+    static: true
+    tools: [browser_state, browser_take, browser_done, browser_skip, browser_reset]
+migrations: true
+retention:
+  - { table: handoffs, time_column: created_at, days: 30 }
+events:
+  kinds: [browser.due]
+# What has a time limit: an idle agent, an owner whose page is gone, a question nobody answered.
+ticks:
+  minute:
+    schedule: "* * * * *"
+subscribes:
+  # The task that holds the browser, or asked for the owner, ended or moved on (recorded in the database only).
+  core:
+    handler: on_core
+    filter: { kind: [task.done, task.cancelled, task.assigned, task.replied] }
+  # The work pass: the service is told who holds the browser, and whoever waited is woken.
+  browser:
+    handler: on_due
+    on_behind: resync
+    filter: { kind: [browser.due, browser.tick] }
+worker: { entry: src/worker.ts }

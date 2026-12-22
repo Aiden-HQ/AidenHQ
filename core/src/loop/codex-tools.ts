@@ -6,7 +6,7 @@ import { ModelErrorKind } from "../models/index.ts";
 import type { ToolFailure } from "../kinds/index.ts";
 import { catalogDigest, patchedSpec, grantOnly, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
-import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { askAndWait, OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, pageSpendLimitFor, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
@@ -14,7 +14,6 @@ import type { ToolView } from "./render.ts";
 import { coreRequest, coreToolOf } from "./tools/index.ts";
 import { formMarker, type ToolEnv } from "./core-kit.ts";
 import { Questions } from "../tool-rows/index.ts";
-import { askAndWait } from "./tools/task-ops.ts";
 import { countUse, didYouMean, TAIL_TOOLS, tailCall, tailSignal } from "./tail.ts";
 
 // A Codex run's tools (ADR 0024): what the loop would offer its work item, less what can't run inside one MCP call. Each
