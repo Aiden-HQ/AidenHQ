@@ -444,6 +444,14 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
       if (drift.length) throw new Error(`warehouse: ${t.schema}.${t.name} gained ${drift.join(", ")} after the pre-copy; drop the new core's ${t.schema} and run pre again`);
       if (t.key.length) await reconcile(ctx.owner, wh, ctx.ws, t, n);
       else await copyWhole(ctx.owner, wh, ctx.ws, t, n);
+      if (t.left?.length) {
+        const ref = `${t.schema}.${t.name}`;
+        const [count] = await wh.rows(z.object({ n: z.coerce.number() }), `select count(*) as n from ${qual(t)} where entity = any($1::text[])`, [t.left]);
+        const rows = count?.n ?? 0;
+        const why = `the change history of ${t.left.join(", ")}, whose rows are not carried`;
+        kinds[ref] = { legacy: rows, imported: 0, dropped: rows ? { [why]: rows } : {} };
+        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref, why: `${rows} row${rows === 1 ? "" : "s"} left: ${why}` }));
+      }
     }
     await restoreForeignKeys(ctx.owner, ctx.ws);
     await sequences(ctx.owner, wh);

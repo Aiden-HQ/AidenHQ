@@ -111,8 +111,15 @@ describe("warehouse", () => {
     // The documents' change history (its ids name the old key) stays behind with them; the log's other rows are carried.
     expect(await rowsOf({ store: next.owner }, "select entity, entity_id from src_docs.change")).toEqual([{ entity: "folder", entity_id: "drive/d1" }]);
     const why = "the new core keys it by account, which legacy never recorded: its rows and their change history are not carried, and the source reads its history again";
-    expect(tail.listed.filter((l) => l.ref === "src_docs.doc")).toEqual([{ kind: "warehouse_table", ref: "src_docs.doc", why: `3 rows: ${why}` }]);
-    expect(tail.counts.warehouse).toMatchObject({ dropped: { no_table: 1, "not carried": 1 }, kinds: { "src_docs.doc": { legacy: 3, imported: 0, dropped: { [why]: 3 } } } });
+    const history = "the change history of doc, whose rows are not carried";
+    expect(tail.listed.filter((l) => l.ref.startsWith("src_docs.") && l.ref !== "src_docs.scope")).toEqual([
+      { kind: "warehouse_table", ref: "src_docs.change", why: `1 row left: ${history}` },
+      { kind: "warehouse_table", ref: "src_docs.doc", why: `3 rows: ${why}` },
+    ]);
+    expect(tail.counts.warehouse).toMatchObject({
+      dropped: { no_table: 1, "not carried": 1 },
+      kinds: { "src_docs.doc": { legacy: 3, imported: 0, dropped: { [why]: 3 } }, "src_docs.change": { legacy: 1, imported: 0, dropped: { [history]: 1 } } },
+    });
     // An empty source is one whose scopes start over in history, not from a carried cursor.
     expect(await sourceEmpty(next.owner.pool, ws, "docs")).toEqual({ applied: true, empty: true });
     // Verification counts nothing lost.
