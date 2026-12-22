@@ -5,7 +5,7 @@ import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
-import { type HostWorld } from "../../../test/modhost-world.ts";
+import { drainModule, type HostWorld } from "../../../test/modhost-world.ts";
 import { append } from "../../../src/events/index.ts";
 import { until } from "../../../test/until.ts";
 import { moduleRoot } from "./world.ts";
@@ -93,6 +93,7 @@ export async function connect(x: HostWorld) {
     until(what, async () => {
       x.clock.offsetMs += 120_000;
       await api.due();
+      await drainModule(x, "meetings");
       return done();
     }, 20_000);
 }
@@ -101,7 +102,11 @@ export async function connect(x: HostWorld) {
 export const store = async (x: HostWorld, sql: string) => (await x.db.owner.tx((t) => t.query(sql))).rows;
 
 // The module's own wake for what it owes: its tick.
-export const tick = (x: HostWorld) => x.tx((w) => append(w.tx, w.ws, { source: "meetings", sourceId: `tick:work:${step++}`, kind: "meetings.tick", actor: { kind: "system" }, body: { name: "work", slot: String(step) } }));
+export async function tick(x: HostWorld) {
+  await drainModule(x, "meetings");
+  await x.tx((w) => append(w.tx, w.ws, { source: "meetings", sourceId: `tick:work:${step++}`, kind: "meetings.tick", actor: { kind: "system" }, body: { name: "work", slot: String(step) } }));
+  await drainModule(x, "meetings");
+}
 
 export const published = (x: HostWorld) => x.q("select source_id, kind from events.log where source = 'meetings' and kind = 'meeting_published' order by position");
 

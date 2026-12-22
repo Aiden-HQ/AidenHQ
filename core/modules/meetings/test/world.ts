@@ -1,7 +1,7 @@
 // Loads the real Meetings module beside the real tasks module and stand-ins for the others it names (google and the chief of staff), whose own
 // ports land in their phases. Google's stand-in serves synthetic Meet documents: `doc-1` in two pages, and `doc-rev`,
 // whose text differs from one read to the next.
-import type { HostWorld } from "../../../test/modhost-world.ts";
+import { holdModule, type HostWorld } from "../../../test/modhost-world.ts";
 import { CHIEF_OF_STAFF, moduleRoot as root, moduleWorld, type Stub } from "../../../test/module-world.ts";
 
 const TRANSCRIPT = [
@@ -312,5 +312,7 @@ worker: { entry: src/main.ts }`,
 export const moduleRoot = (): string => root({ module: "meetings", stubs: STUBS, real: ["tasks"] });
 
 export async function meetingsWorld(): Promise<HostWorld> {
-  return moduleWorld({ module: "meetings", stubs: STUBS, real: ["tasks"], review: async () => ({ decision: "approve", reason: "test" }) });
+  const h = await moduleWorld({ module: "meetings", stubs: STUBS, real: ["tasks"], review: async () => ({ decision: "approve", reason: "test" }) });
+  await holdModule(h, "meetings");
+  return h;
 }
