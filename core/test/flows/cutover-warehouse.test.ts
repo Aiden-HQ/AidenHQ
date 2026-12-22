@@ -113,7 +113,7 @@ describe("warehouse", () => {
     const why = "the new core keys it by account, which legacy never recorded: its rows and their change history are not carried, and the source reads its history again";
     const history = "the change history of doc, whose rows are not carried";
     expect(tail.listed.filter((l) => l.ref.startsWith("src_docs.") && l.ref !== "src_docs.scope")).toEqual([
-      { kind: "warehouse_table", ref: "src_docs.change", why: `1 row left: ${history}` },
+      { kind: "warehouse_history", ref: "src_docs.change", why: `1 row left: ${history}` },
       { kind: "warehouse_table", ref: "src_docs.doc", why: `3 rows: ${why}` },
     ]);
     expect(tail.counts.warehouse).toMatchObject({

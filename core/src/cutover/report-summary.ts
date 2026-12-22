@@ -48,6 +48,7 @@ const LABELS: Record<string, [string, string]> = {
   "module-work": ["module work item not filed", "module work items not filed"],
   warehouse: ["legacy warehouse that did not exist (no warehouse rows to carry)", "legacy warehouses that did not exist (no warehouse rows to carry)"],
   warehouse_table: ["warehouse table not carried as it was", "warehouse tables not carried as they were"],
+  warehouse_history: ["warehouse change log that left some history behind", "warehouse change logs that left some history behind"],
   vault: ["vault secret kept as the new vault had it", "vault secrets kept as the new vault had them"],
   "archive-task": ["archive notice that could not be filed", "archive notices that could not be filed"],
   pairing: ["pairing carried as your identity on a connection", "pairings carried as your identity on a connection"],
