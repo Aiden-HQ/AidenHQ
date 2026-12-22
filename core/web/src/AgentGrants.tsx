@@ -9,13 +9,15 @@ import type { Change, SettingSubject } from "./kernel-settings";
 import type { useLiveSave } from "./live-save";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
+import { serviceFor } from "./gallery";
+import { Logo } from "./Logo";
 import { titleOf } from "./shared/library-title";
-import { Button, Dialog, Monogram, RowDrawer, Section, Tag } from "./ui";
+import { Button, Dialog, RowDrawer, Section, Tag } from "./ui";
 
 type Grant = AgentPage["grants"][number];
 type Live = ReturnType<typeof useLiveSave>;
 /** One row: an app, or everything of AidenHQ's own. */
-type Row = { key: string; title: string; conns: Grant[]; tile?: ConnectionTile | undefined };
+type Row = { key: string; title: string; logo?: string | undefined; conns: Grant[]; tile?: ConnectionTile | undefined };
 
 const held = (c: Grant) => c.tools.filter((t) => t.granted);
 
@@ -43,7 +45,7 @@ export function AgentGrants({ page, live }: { page: AgentPage; live: Live }) {
   const tileOf = (id: string) => tiles.find((t) => t.name === id && t.view.label !== "Built in");
   const own = page.grants.filter((c) => !tileOf(c.id));
   const rows: Row[] = [
-    ...page.grants.flatMap((c): Row[] => { const tile = tileOf(c.id); return tile ? [{ key: c.id, title: tile.title, conns: [c], tile }] : []; }),
+    ...page.grants.flatMap((c): Row[] => { const tile = tileOf(c.id); return tile ? [{ key: c.id, title: tile.title, logo: serviceFor(tile.module, conns?.added.find((a) => a.name === tile.name)?.def.url)?.logo, conns: [c], tile }] : []; }),
     ...(own.length ? [{ key: "aidenhq", title: "AidenHQ", conns: own }] : []),
   ];
   const can = rows.filter((r) => r.conns.some((c) => held(c).length));
@@ -56,7 +58,7 @@ export function AgentGrants({ page, live }: { page: AgentPage; live: Live }) {
         <ul className="list-card access">
           {can.map((r) => (
             <li key={r.key} data-row={r.key}>
-              <Monogram name={r.title} />
+              <Logo name={r.title} {...(r.logo ? { logo: r.logo } : {})} />
               <span className="li-text"><b>{r.title}</b><span>{verbs(r.conns)}{r.tile && r.tile.view.state !== "connected" && <> {r.tile.view.label}.</>}</span></span>
               <span className="li-acts"><Button size="sm" aria-label={`Change what ${page.profile.name} can do in ${r.title}`} onClick={() => setEditing(r.key)}>Change</Button></span>
             </li>
@@ -71,7 +73,7 @@ export function AgentGrants({ page, live }: { page: AgentPage; live: Live }) {
             const off = r.tile && r.tile.view.state !== "connected";
             return (
               <li key={r.key}>
-                <Monogram name={r.title} />
+                <Logo name={r.title} {...(r.logo ? { logo: r.logo } : {})} />
                 <span className="li-text"><b>{r.title}</b>{off && <span>{CONNECTION_STATE.notConnected}</span>}</span>
                 <span className="li-acts">
                   {off && <a className="quiet-link" href="#/connections">Connect</a>}
