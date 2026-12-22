@@ -160,9 +160,9 @@ function botsOf(o: Paired): Record<string, Target> {
   return { ...(o.bot ? { [o.bot]: RECEIVER } : {}), ...own };
 }
 
-// What classification reads of the instance: the owner's DM, the bots messages may be addressed to, and the workspace's bots from the
-// ingested directory. A message's mentions are looked up in the directory when `observe` sees its text (once per user), not the
-// whole directory up front. `dm`: what the one DM being mapped is with (`conversationOf`).
+// What classification reads of the instance: the bots messages may be addressed to, what the one DM being mapped is with, and the
+// workspace's bots from the ingested directory. A message's mentions are looked up in the directory when `observe` sees its text
+// (once per user), not the whole directory up front. `dm`: what the one DM being mapped is with (`conversationOf`).
 export function routeFor(read: Env["read"], team: string, o: Paired, dm?: Dm): Route {
   const bots = new Set<string>();
   const checked = new Set<string>();
@@ -173,7 +173,7 @@ export function routeFor(read: Env["read"], team: string, o: Paired, dm?: Dm): R
     for (const r of await read("bots", [team, ids])) bots.add(String(r.user_id));
   };
   const named = botsOf(o);
-  return { team, ...(Object.keys(named).length ? { bots: named } : {}), ...(dm?.target ? { dm: dm.target } : {}), ...(dm?.members ? { members: dm.members } : {}), ...(dm?.size ? { size: dm.size } : {}), isBot: (u) => (bots.has(u) ? true : undefined), observe, ...(o.channel ? { ownerChannel: o.channel } : {}) };
+  return { team, ...(Object.keys(named).length ? { bots: named } : {}), ...(dm?.target ? { dm: dm.target } : {}), ...(dm?.members ? { members: dm.members } : {}), ...(dm?.size ? { size: dm.size } : {}), isBot: (u) => (bots.has(u) ? true : undefined), observe };
 }
 
 // The one rule for who is the owner on a copy of a message, live or polled: the sign-in's own user where the workspace has no

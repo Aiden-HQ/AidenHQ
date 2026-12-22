@@ -267,9 +267,9 @@ export const BOT_ENTRY = "slack:bot";
 export const APP_ENTRY = "slack:app:";
 
 export type Target = { to: string; entry: string };
-// What classification reads of the instance: the owner's command DM, the bots of ours by user id (the instance's and each agent's
-// app), and, for one DM, the bot of ours that is in it and who is in it.
-export type Route = { team?: string; ownerChannel?: string; bots?: Record<string, Target>; dm?: Target | undefined; members?: string[] | undefined; size?: number | undefined; isBot?: (user: string) => boolean | undefined; observe?: (text: string) => Promise<void> };
+// What classification reads of the instance: the bots of ours by user id (the instance's and each agent's app) and, for one
+// DM, the bot of ours that is in it and who is in it.
+export type Route = { team?: string; bots?: Record<string, Target>; dm?: Target | undefined; members?: string[] | undefined; size?: number | undefined; isBot?: (user: string) => boolean | undefined; observe?: (text: string) => Promise<void> };
 
 const KINDS = new Set(["message", "app_mention"]);
 // The owner's task emoji: reacting with it hands a message to Intake.
@@ -282,12 +282,12 @@ const HUMAN = /^[UW][A-Z0-9]{2,}$/;
 export const mentionedUsers = (text: string): string[] => [...text.matchAll(MENTION)].map((m) => m[1] ?? "");
 
 // Who a message is addressed to, decided once for every copy of it (live, poll, any reader) from its text and place, never from
-// who delivered it: only a person's plain message addresses a bot. A DM goes to the bot of ours that is in it (the owner's own
-// command DM to nobody); anywhere else, the first of our bots its text names.
-export function addressedTo(text: string, type: string | undefined, channel: string, o: { human: boolean; route: Route | undefined }): Target | undefined {
+// who delivered it: only a person's plain message addresses a bot. A DM goes to the bot of ours that is in it (undefined when
+// its peer is no bot of ours); anywhere else, the first of our bots its text names.
+export function addressedTo(text: string, type: string | undefined, o: { human: boolean; route: Route | undefined }): Target | undefined {
   const route = o.route;
   if (!route || !o.human) return undefined;
-  if (type === "im") return channel === route.ownerChannel ? undefined : route.dm;
+  if (type === "im") return route.dm;
   for (const m of text.matchAll(MENTION)) {
     const bot = m[1] ?? "";
     const t = route.bots?.[bot];
@@ -399,7 +399,7 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const bot = subtype === "bot_message" || Boolean(str(ev.bot_id) || str(ev.app_id));
   // A human's file share or broadcast reply is still a person's message (addressed like a plain one).
   const human = !bot && HUMAN.test(str(ev.user) ?? "") && (!subtype || OWN_SUBTYPES.has(subtype));
-  const target = addressedTo(mentions, type, channel, { human, route });
+  const target = addressedTo(mentions, type, { human, route });
   const inChannel = type ? CHANNEL_TYPES.has(type) : /^[CG]/.test(channel);
   const root = str(ev.thread_ts);
   const thread = inChannel ? (root ?? ts) : root && root !== ts ? root : undefined;
