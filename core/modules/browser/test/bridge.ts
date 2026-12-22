@@ -8,16 +8,16 @@ const fail = (code: string, message: string): Reply => ({ ok: false, code, messa
 
 export function fakeBridge() {
   let starts = 0;
-  const fresh = () => ({ instanceId: `instance-${++starts}`, generation: 0, mode: "none" as z.output<typeof State>["mode"], controllerId: null as string | null, control: "" });
+  type Started = Pick<z.output<typeof State>, "instanceId" | "generation" | "mode" | "controllerId"> & { control: string };
+  const fresh = (): Started => ({ instanceId: `instance-${++starts}`, generation: 0, mode: "none", controllerId: null, control: "" });
   let b = fresh();
   let url = "about:blank";
   let browser: z.output<typeof State>["browser"] = "up";
   const outcomes = new Map<string, Reply>();
   /** Every step that really ran, in order. */
   const ran: { id: string; op: string }[] = [];
-  const f = {
+  const f: { snapshot: string; hold?: { release: Promise<void>; entered: () => void } | undefined; loseNext: boolean; down: boolean } = {
     snapshot: "heading Welcome\nbutton Sign in [ref=e1]",
-    hold: undefined as { release: Promise<void>; entered: () => void } | undefined,
     loseNext: false,
     down: false,
   };

@@ -250,9 +250,10 @@
       "services": {
         "whisper": {
           "image": "voice-whisper",
-          "when": {
-            "connected_telegram_bot": "true"
-          },
+          "when": [
+           { "connected_telegram_bot": "true" },
+           { "speech": "server" }
+          ],
           "read_only": false,
           "env": {
             "HOME": "/data/whisper",

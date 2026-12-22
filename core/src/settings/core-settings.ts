@@ -52,6 +52,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     values: ["off", "tier0", "full"],
     writers: ["owner"],
   },
+  speech: {
+    title: "Speech",
+    doc: "Where the board turns speech into text and reads replies aloud. openrouter (default): Whisper large v3 turbo and Kokoro on OpenRouter, only at providers that keep nothing. server: dictation runs on this server (the Voice notes add-on: about 2 GB of memory and 8 GB of disk) and reading aloud is off, as no on-server voice ships yet. Telegram voice notes are always turned into text on this server.",
+    default: "openrouter",
+    values: ["openrouter", "server"],
+    writers: ["owner"],
+  },
   exposure: {
     title: "Board access",
     doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset: an install keeps its current route; a first install takes the updater's choice (tailnet if the host is on one, else its public IPv4, else local). The updater applies a change to the firewall.",
