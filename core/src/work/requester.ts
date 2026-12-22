@@ -48,7 +48,9 @@ async function factsOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId): Promise<Fa
 
 // Whoever asked for the task: the agent of an open parent that made it; the settler (the agent of the module providing
 // `fleet_ops`) when that requester is gone or nobody asked (a schedule's or the system's task); the owner when the owner or
-// a connector asked, on an agent's chat, and as the last resort. The settler's own tasks and those of the agent it reports to
+// a connector asked, on an agent's chat, and as the last resort. A checked owner call goes straight to the owner; a question
+// never routes to its own parent (held by the asking agent), falling through to the settler and then the owner. The settler's
+// own tasks and those of the agent it reports to
 // (the one that brings the owner their calls) go to the owner, except a child's answer on the settler's own task (its parked
 // failure is the settler's to settle) and fleet work's question that is no owner call: that one is the settler's to decide,
 // unless the Steward marked the task as the owner's decision. That manager's told words
@@ -56,14 +58,16 @@ async function factsOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId): Promise<Fa
 // resort, never of an idle child.
 function routeOf(f: Facts, purpose: Purpose): Route {
   const told = purpose !== "answer" && purpose !== "idle";
+  const question = typeof purpose === "object";
   const q = typeof purpose === "object" ? purpose.question : undefined;
   const owner = (lastResort: boolean, fleet = false): Route => ({ kind: "owner", notice: purpose === "failure" || (lastResort && purpose !== "idle"), ...(fleet ? { fleet: true } : {}) });
   if (f.chat || f.created_by.kind === "user" || f.created_by.kind === "connector") return owner(false);
+  if (q?.ownerCall === true) return owner(true);
   const manager = f.assignee !== null && f.settler_reports_to === f.assignee;
   const settles = q?.ownerCall === false && f.fleet && !(q.ownerDecision === true && f.owner_decision);
   if (told && manager && !settles) return owner(true);
   const parentLive = f.parent_status === "open" || f.parent_status === "waiting_owner";
-  if (f.created_by.kind === "agent" && f.parent_id && parentLive && f.parent_agent && f.parent_enabled) return { kind: "agent", agent: f.parent_agent, task: f.parent_id };
+  if (f.created_by.kind === "agent" && f.parent_id && parentLive && f.parent_agent && f.parent_enabled && !(question && f.parent_agent === f.assignee)) return { kind: "agent", agent: f.parent_agent, task: f.parent_id };
   if (f.settler && (f.settler !== f.assignee || purpose === "answer") && (!manager || settles)) return { kind: "settler", agent: f.settler };
   return owner(f.created_by.kind === "agent", settles);
 }
