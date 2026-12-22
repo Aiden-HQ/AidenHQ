@@ -95,7 +95,7 @@ export function createLoop(d: LoopDeps): {
         agentInbox: inbox,
         agentStream: (ref, delta) => stream.publish(ref, delta),
         agentCalls: (attempt) =>
-          codexCalls({ ...d, ...host, ...ports, store, billedCall: billing.billedCall, attempt }),
+          codexCalls({ ...d, ...host, ...ports, store, billedCall: billing.billedCall, attempt, step: stream.step }),
       };
     },
   };

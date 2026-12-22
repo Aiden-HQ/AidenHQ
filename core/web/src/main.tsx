@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { InstallSheet } from "./InstallSheet";
 import { FirstRun } from "./FirstRun";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { watchErrors } from "./error-report";
@@ -42,6 +43,7 @@ function Root() {
   return (
     <ErrorBoundary resetKey={route}>
       <App />
+      <InstallSheet />
     </ErrorBoundary>
   );
 }

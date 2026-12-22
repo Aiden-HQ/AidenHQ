@@ -11,7 +11,6 @@ export { ownerNotice, ownerUpdates, refusedUpdate, startUpdates, updateRefusals 
 export { upgradeProblems } from "./problems.ts";
 export { HOUR_KIND, errorRow, hourEvents, startHealthTelemetry, tableName } from "./telemetry-health.ts";
 export { startTelemetry, type PrivacyState } from "./telemetry.ts";
-export { runCause } from "./telemetry-runs.ts";
 export { startBoardHealth } from "./telemetry-board.ts";
 export { reportProblems } from "./telemetry-report.ts";
 export { checkNextRelease, checkPinDrift, checkRefusedModules, type AddedModule, type NextRelease } from "./module-compat.ts";

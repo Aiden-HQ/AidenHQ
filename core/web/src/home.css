@@ -41,6 +41,8 @@
 .home-drawer-open:hover { text-decoration: underline; }
 .home-detail { display: grid; gap: 18px; min-width: 0; }
 .home-detail-title { margin: 0; font-size: var(--text-xl); font-weight: 650; letter-spacing: -0.015em; line-height: 1.3; text-wrap: pretty; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+/* A card's or a question's heading is what is being decided: never cut. */
+.home-detail-title.whole { display: block; }
 .home-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
 .home-detail-actions .approval-decide { display: contents; }
 .home-detail-actions .approval-decide .decide-error { flex-basis: 100%; margin: 0; }
@@ -143,3 +145,18 @@
 .home-note { margin: 0; padding: 10px 16px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: var(--text-sm); color: var(--muted); }
 .home-note:first-child { border-top: 0; background: none; padding-block: 18px; font-size: var(--text-md); }
 .home-note-warn { color: var(--warn-text); background: color-mix(in srgb, var(--warn) 10%, var(--surface)); }
+
+/* A card and a question in the drawer: content, then the actions at the foot. */
+.home-drawer-foot:has(.approval-decide) { justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.home-drawer-foot .approval-decide, .home-drawer-foot .approval-actions { display: contents; }
+.home-drawer-foot .approval-blocked, .home-drawer-foot .decide-error { flex-basis: 100%; }
+.home-drawer-foot .home-drawer-open { margin-left: auto; }
+.home-drawer-foot:has(> .btn) { gap: 12px; align-items: center; }
+.qsheet { display: grid; gap: 12px; }
+.qsheet-opts { display: grid; gap: 8px; }
+.qsheet-opts .q-opt { min-height: 48px; justify-content: space-between; font-size: var(--text-body); }
+.qsheet-own { display: flex; gap: 8px; }
+.qsheet-own .q-own { flex: 1; min-width: 0; min-height: 44px; }
+.qsheet-foot { position: sticky; bottom: -1px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); background: var(--surface); }
+.qsheet-foot .home-drawer-open { margin-left: auto; }
+@media (max-width: 860px) { .home-drawer-head .ui-kbd { display: none; } }
