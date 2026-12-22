@@ -6,6 +6,12 @@ Task-level behaviour the kernel enforces in code. Paths are relative to `core/` 
 
 - Waits on a fact (`src/work/fact-waits.ts`, `core.fact_waits`): a task waits on (source, key) and the source ends it with a one-line outcome, which wakes the task's agent once (`wait.ended`), in the ending transaction; a module arms and ends its own through the host functions `waits.arm {key,label}` (the calling attempt's task) and `waits.end {key,outcome}` (source = the calling module). An unknown write is one such wait (source `core:writes`, key `write:<id>`): the owning module proves it through `hook:status` (http and worker connections; no handler is `unsupported`, an answer of `unknown` is "not yet"), and a proven outcome moves the write through `resolve` and ends the wait, the same transition as the owner's word. An unprovable write stays `unknown`, is told once on its task and never resent; no task is made for it. `stale` (`scheduler.ts`) skips a task agent work waits on (`work/blocking.ts`, `blocksAgentWork`).
 
+A chat waiting for a connection is one of these (`src/work/connect-wait.ts`, source `connections`): one row per sign-in the
+owner may pick, keyed `<connection>|<access>|<account>`. The router ends it on a `connection.account` or `connection.status`
+event once the sign-in holds what was asked (the named account, the access's scopes), and drops the other rows. A failed
+sign-in (`connection.signin_failed`) keeps its reason on the open row for the chat to show. Visits to Connections that no
+chat asked for have no row, so they wake nothing.
+
 ## Repeating a task
 
 `task_recurring` (and the Board's repeat) turns a task into a schedule of its own (`recur`, `src/work/tasks.ts`). Downtime

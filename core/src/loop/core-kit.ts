@@ -1,7 +1,7 @@
 import type { LinkedFact, LinkedTask } from "@aidenhq/core-sdk/official";
 import type { FilingGate, RunLogPort } from "../sandbox/index.ts";
 import { z } from "zod";
-import { Actor, AgentId, refuse, TaskId, UserId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, refuse, TaskId, UserId, type AttemptRef, type ConnectSignins, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Models } from "../models/index.ts";
 import { PolicyRefused, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -50,6 +50,8 @@ export type Ports = {
   // Where untrusted attachments are parsed (the module host's sandbox); without it a PDF reads as having no text.
   isolated?: IsolatedRun;
   setupGuide?: SetupGuidePort;
+  // The sign-ins a chat may ask the owner to connect (`connect_request`).
+  connects?: ConnectSignins;
   // How `web.fetch` reaches the public web (the module host's net policy); without it no page is read.
   fetchPage?: PageFetch;
   // Keyword search over the install's tasks (`task_search` with `query`); absent, a search by words finds nothing to read.
@@ -72,6 +74,7 @@ export type Ports = {
 export const pickPorts = (d: { [K in keyof Ports]?: Ports[K] | undefined }): Ports => ({
   ...(d.isolated ? { isolated: d.isolated } : {}),
   ...(d.setupGuide ? { setupGuide: d.setupGuide } : {}),
+  ...(d.connects ? { connects: d.connects } : {}),
   ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
   ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
   ...(d.deploy ? { deploy: d.deploy } : {}),

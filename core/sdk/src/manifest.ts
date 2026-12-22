@@ -46,7 +46,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.19.0";
+export const MODULE_API = "3.20.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -596,6 +596,10 @@ const Signin = z.strictObject({
   disconnect: z.boolean().optional(),
   // An adapter's sign-in that can also link by a code typed in the vendor's app for the owner's number, instead of a QR code.
   phone: z.boolean().optional(),
+  // What signing in here gives, by kind (`mail`): a chat that needs that kind offers this sign-in on its Connect card. `label` is
+  // the owner's word for it, `scopes` the grants of which an account holds at least one (none named: any account), and `before`
+  // what the owner should know before leaving to set it up.
+  access: z.record(name, z.strictObject({ label: text.max(40), scopes: z.array(z.string().min(1)).max(12).optional(), before: text.max(300).optional() })).optional(),
 }).superRefine((s, ctx) => {
   const first = (s.callback_path ?? `/${s.id}/callback`).split("/")[1] ?? "";
   if (RESERVED_SEGMENTS.has(first)) ctx.addIssue({ code: "custom", path: [s.callback_path ? "callback_path" : "id"], message: `a callback under /${first}/ would shadow the kernel's own routes: pick another path` });
@@ -618,6 +622,9 @@ const SetupStep = z.discriminatedUnion("kind", [
       kind: z.literal("paste"),
       // The secret the pasted value is saved as.
       secret: text.optional(),
+      // The vendor hands this client out as a downloaded file (Google's OAuth client JSON, a Web application client): the step also
+      // takes that file, saving its client id as this step's secret and its client secret as the one named here.
+      client_file: name.optional(),
       // A paste needed only while its secret is unsaved (Slack's bot token, which an https Allow saves): done once saved.
       if_unsaved: z.literal(true).optional(),
     })

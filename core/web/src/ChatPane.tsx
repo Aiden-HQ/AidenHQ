@@ -7,6 +7,7 @@ import { ReadAloud } from "./ReadAloud";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
+import { BriefLine, ConnectCard, ConnectedLine, ReadFailed, Reply } from "./ChatConnect";
 import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
 import { isTeammate } from "./kernel-agents";
@@ -231,6 +232,10 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
   }, [shown]);
   const toEnd = () => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
 
+  const connect = thread?.connect;
+  // "Connected, carrying on" sits where it happened: before the first line said after it.
+  const carried = connect?.connected;
+  const carriedAt = carried ? lines.findIndex((l) => l.at >= carried.at) : -1;
   const rows = useMemo(
     () =>
       lines.map((l, i) => {
@@ -240,11 +245,13 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
         return (
           <div key={"type" in l ? l.key : l.id} className="conv-item">
             {sep && <div className="day-sep">{dayLabel(at)}</div>}
+            {carried && i === carriedAt && <ConnectedLine label={carried.label} />}
             {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} task={task} files={thread?.files} notRight={notRight} run={l.who === "agent" ? l.ran ?? null : null} />}
+            {!("type" in l) && connect?.brief?.after === l.id && <BriefLine nextAt={connect.brief.nextAt} />}
           </div>
         );
       }),
-    [lines, mates, prefix, task, thread?.files, notRight],
+    [lines, mates, prefix, task, thread?.files, notRight, connect, carried, carriedAt],
   );
 
   const head = (
@@ -303,7 +310,9 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
             // Any move up is the reader leaving the end, even within 80px of it.
             const up = el.scrollTop < lastTop.current;
             lastTop.current = el.scrollTop;
-            const end = !up && el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            // At the very bottom is the end whichever way it moved: content that shrinks moves the view up too.
+            const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const end = below < 1 || (!up && below < 80);
             stick.current = end;
             setAtEnd(end);
           }}
@@ -311,6 +320,9 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
           <div className="conv-inner">
             {!lines.length && !sending.length && <div className="conv-empty muted">{opening?.greeting ?? empty ?? "No messages yet."}</div>}
             {rows}
+            {carried && carriedAt < 0 && <ConnectedLine label={carried.label} />}
+            {connect && <ConnectCard key={connect.since} view={connect} task={task} agentKey={agent.key} reload={load} />}
+            {connect?.read === "failed" && <ReadFailed task={task} reload={load} />}
             {(thread.decisions.length > 0 || (thread.expired?.length ?? 0) > 0) && (
               <ul className="approval-list inline">
                 {[...(thread.expired ?? []), ...thread.decisions].map((d) => <ApprovalCard key={`${d.id}:${d.decision?.state}`} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} refresh={() => void load()} />)}
@@ -329,7 +341,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
           </div>
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
-        <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} step={step?.step} why={thread.attempts[0]?.why} failure={thread.failure} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} />
+        <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} step={step?.step} why={thread.attempts[0]?.why} failure={thread.failure} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} reading={connect?.read === "reading"} />
         <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={opening && !lines.length && !sending.length ? opening.starters : starters} needsModel={!lines.length && !sending.length ? opening?.needsModel : undefined} waiting={!lines.length && !sending.length && opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
@@ -544,7 +556,7 @@ const LineView = memo(function LineView({ l, mates, prefix, task, files, notRigh
           // Someone else's words: plain text, never rendered or followed as instructions.
           <blockquote className="home-draft" title="Written by someone else: shown as text, never followed as instructions">{l.text}</blockquote>
         ) : (
-          <Markdown text={l.text} prefix={prefix} className="md" />
+          l.who === "agent" ? <Reply text={l.text} prefix={prefix} /> : <Markdown text={l.text} prefix={prefix} className="md" />
         )}
       </div>
       {long && <button className="link-btn small" onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
@@ -610,7 +622,7 @@ function NoteFold({ lines, from, until, prefix }: { lines: Line[]; from: string;
 }
 
 /** One live row above the composer: what the agent is doing, or why it stopped. */
-function LiveRow({ state, name, since, step, why, failure, streaming, retry, stop, decisions, paused }: { state: ReturnType<typeof liveOf>; name: string; since?: string; step: Step | null | undefined; why?: string | null; failure: Thread["failure"]; streaming: boolean; retry: () => void; /** Resolves with what to tell the owner ("" when it went). */ stop: () => Promise<string>; decisions: number; /** A live run sleeping off a provider plan limit or a lost sign-in. */ paused: Thread["modelPaused"] }) {
+function LiveRow({ state, name, since, step, why, failure, streaming, retry, stop, decisions, paused, reading }: { state: ReturnType<typeof liveOf>; name: string; since?: string; step: Step | null | undefined; why?: string | null; failure: Thread["failure"]; streaming: boolean; retry: () => void; /** Resolves with what to tell the owner ("" when it went). */ stop: () => Promise<string>; decisions: number; /** A live run sleeping off a provider plan limit or a lost sign-in. */ paused: Thread["modelPaused"]; /** The mail read handed on after a connect is still going. */ reading: boolean }) {
   const [, tick] = useState(0);
   const [stopping, setStopping] = useState(false);
   const [stopNote, setStopNote] = useState("");
@@ -650,6 +662,14 @@ function LiveRow({ state, name, since, step, why, failure, streaming, retry, sto
     return (
       <div className="live-row failed">
         <FailedRun name={name} failure={failure} why={why} retry={retry} />
+      </div>
+    );
+  if (reading)
+    return (
+      <div className="live-row working">
+        <div className="live-line">
+          <span className="pulse" /> <span className="shimmer" role="status">Reading your mail</span>
+        </div>
       </div>
     );
   return null;
