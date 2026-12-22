@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual, createPrivateKey, createPublicKey } from "node:crypto";
-import { Service } from "@aidenhq/core-sdk";
+import { Service, whenHolds } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { readJson, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
@@ -204,7 +204,7 @@ export async function doorService(db: { query(sql: string, params: unknown[]): P
     const services = z.record(z.string(), Service).catch({}).parse(r.services);
     for (const [service, s] of Object.entries(services).sort(([a], [b]) => a.localeCompare(b))) {
       // `when` is the module's own settings, as the host runs the service by them.
-      if (!s.share || !Object.entries(s.when ?? {}).every(([k, v]) => get(k) === v)) continue;
+      if (!s.share || !whenHolds(s.when, get)) continue;
       return { module: String(r.name), service, port: s.port };
     }
   }

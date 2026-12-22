@@ -52,6 +52,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   Module API 3.17 adds an optional `vocative` boolean to a source's `summon` (default true): whether the owner's message
   opening with the agent's name (`<Name>, …` or `Hi <Name>, …`) summons it; mail declares false so a salutation never summons.
   Module API 3.18 adds `SEND_PROVENANCE`: the fixed, non-secret value agent mail sends write in the `X-AidenHQ-Token` header.
+  Module API 3.19 lets a service's `when` be a list of clauses, any of which places it, and lets `speech` be tested there.
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

@@ -1,5 +1,5 @@
 {
-  "title": "board.reads: a read the Board shows on Home. Today's card is the one with id calendar_today: its tool takes {} and answers { timezone, events: [{ id, start, title, all_day, url? }] } for the owner's day. Compile adds `module`.",
+  "title": "board.reads: a read the Board shows on Home. Today's card is the one with id calendar_today: its tool takes {} and answers { timezone, events: [{ id, start, title, all_day, url? }] } for the owner's day. speech_transcribe is dictation on this server: its tool takes { audio_base64, filename } and answers { text }. Compile adds `module`.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "connection", "tool"],

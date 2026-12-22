@@ -3,6 +3,7 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { whenHolds, type ServiceWhen } from "@aidenhq/core-sdk";
 import { serviceName } from "../../src/kinds/index.ts";
 import { runProvision } from "../../src/lifecycle/index.ts";
 import { vaultWorld } from "../file-vault.ts";
@@ -33,7 +34,7 @@ const declaring = readdirSync(modulesDir)
     const file = join(modulesDir, m, "manifest.yaml");
     const y = (() => {
       try {
-        return Bun.YAML.parse(readFileSync(file, "utf8")) as { services?: Record<string, { image: string; port: number; env?: Record<string, string>; when?: Record<string, string> }> };
+        return Bun.YAML.parse(readFileSync(file, "utf8")) as { services?: Record<string, { image: string; port: number; env?: Record<string, string>; when?: ServiceWhen }> };
       } catch {
         return undefined;
       }
@@ -55,9 +56,18 @@ test("the release pins every service of every official module that declares one,
       else expect([at, pins.images[pinned?.image ?? ""]]).toEqual([at, s.image]);
       // Every variable the manifest sets, the release sets to the same value; the release adds only what a manifest can't say.
       for (const [k, v] of Object.entries(s.env ?? {})) expect([at, k, pinned?.env?.[k]]).toEqual([at, k, v]);
-      expect([at, pinned?.when]).toEqual([at, s.when]);
+      expect<unknown>([at, pinned?.when]).toEqual([at, s.when]);
     }
   }
+});
+
+test("Whisper is placed for a connected bot or for speech on this server, and keeps its memory free otherwise", () => {
+  const when = pins.foreign["voice"]?.services?.["whisper"]?.when;
+  const placed = (settings: Record<string, string>) => whenHolds(when, (k) => settings[k]);
+  expect(placed({ connected_telegram_bot: "false", speech: "server" })).toBe(true);
+  expect(placed({ connected_telegram_bot: "true", speech: "openrouter" })).toBe(true);
+  expect(placed({ connected_telegram_bot: "false", speech: "openrouter" })).toBe(false);
+  expect(placed({})).toBe(false);
 });
 
 // A cutover runs the held kernel beside legacy in the one compose project `aidenhq`, and compose (5.x) matches a project's networks by
