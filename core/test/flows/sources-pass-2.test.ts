@@ -193,7 +193,11 @@ test("a fleet resync_source on an absent scope checks the settler's authority be
       review: async () => ({ decision: "approve" as const, reason: "checked" }),
     },
     async (s, v) => {
+      // The kernel's first-tick reconcile lists every live account once, at any point; let it run before this account
+      // exists so only the fleet resync's own listing is answered below.
+      await s.w.core.pass();
       await s.connect();
+      await s.api.due();
       await s.idle("feed");
       const steward = await stewardOf(s);
       const list = v.calls.scopes;

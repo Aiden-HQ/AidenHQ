@@ -17,6 +17,8 @@ const THREADS = "threads";
 const READ_ITEMS = 200;
 // The file keys a scope remembers staging (the overlap re-reads recent messages): the most recent this many.
 const FILES_KEPT = 500;
+// Why a served conversation no reader of ours can see is recorded as one accessibility loss.
+const NO_READER = "no sign-in, bot or agent app of this instance can read the conversation";
 // What a walk keeps in the scope's module state between pages, each under its walk's prefix.
 const KEYS = ["newest", "readFrom", "seen", "threads", "pending", "after", "reply", "cold"];
 
@@ -460,22 +462,17 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
       return out;
     });
     if (!got) {
-      // A page after the first can't be taken over by another reader (its cursor is the first reader's).
-      if (!first) throw new SlackError("conversations.history", "channel_not_found");
       // An earlier pass or push (or a stored message) proves the conversation was served; one never served was never readable.
       const served = state.served !== undefined || strings(state.type).length > 0 || strings(state.polled).length > 0 || state["live.newest"] !== undefined || state["history.newest"] !== undefined;
       if (!served && (await env.read("stored_message", [team.team, channel])).length === 0) return { unreadable: true as const };
-      // A served conversation no reader can see now is one open accessibility gap, not a new loss on every pass: the live
-      // reach records it and later reaches read nothing until a reader can, each keeping the cursor where it was.
-      // A history walk that finishes unread completes the resync, and the kernel then ends it rather than retrying: the range
-      // it asked for would stay unread after access returns. So it fails while no reader can serve it, whether or not the
-      // gap is marked yet (a live read in the same pass may have succeeded before access was revoked).
-      if (from.until !== undefined) throw new SlackError("conversations.history", "channel_not_found");
-      if (state.inaccessible !== undefined) return { unreadable: true as const };
-      return {
-        lost: { from: iso(since), to: iso(now), why: "no sign-in, bot or agent app of this instance can read the conversation" },
-        state: { set: { inaccessible: [iso(now)] } },
-      };
+      // A served conversation no reader can see now is one open accessibility gap: record the walked range once and read
+      // nothing until a reader can, keeping the cursor where it was. A live walk reaches again, so once the gap is marked it
+      // records nothing new. A history walk ends unread here, so its walked range is still recorded as lost (the live read
+      // may have marked the gap from a later cursor, and Resync has to be able to recover the older range too).
+      const to = from.until === undefined ? now : Date.parse(from.until);
+      const lost = { from: iso(since), to: iso(to), why: NO_READER };
+      if (state.inaccessible !== undefined) return from.until === undefined ? { unreadable: true as const } : { lost };
+      return { lost, state: { set: { inaccessible: [iso(now)] } } };
     }
     reader = got.reader;
     r = got.got;
@@ -888,16 +885,18 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     const channel = week ? scope.slice("week:".length) : scope;
     if (!channel) throw new Error(`slack has no scope ${scope}`);
     // The weekly sweep proves deletions against the last week's live read: a recovery walk of its range has nothing to add,
-    // unless it is reading an accessibility gap that is still open, which must not finish and resolve it.
+    // unless it is reading an accessibility gap that is still open, which must end unread rather than resolve it.
     if (week && from.until !== undefined) {
-      if (state.inaccessible !== undefined) throw new SlackError("conversations.history", "channel_not_found");
+      if (state.inaccessible !== undefined) {
+        return { page: { items: [], done: true, unread: true as const, lost: [{ from: iso(Date.parse(from.since)), to: iso(Date.parse(from.until)), why: NO_READER }] } };
+      }
       return { page: { items: [], done: true } };
     }
     const p = await channelPage(env, me, channel, from, state, week);
     // Nothing was read: keep the live cursor and coverage where they were, so a conversation that becomes readable is backfilled from before the skip.
     if ("unreadable" in p) return { page: { items: [], done: true, unread: true as const } };
     // A lost range keeps the cursor and coverage too: the skipped window is read when a reader can serve it again.
-    if ("lost" in p) return { page: { items: [], done: true, lost: [p.lost], unread: true as const, state: p.state } };
+    if ("lost" in p) return { page: { items: [], done: true, lost: [p.lost], unread: true as const, ...(p.state === undefined ? {} : { state: p.state }) } };
     if (!p.done) return {
       page: {
         items: p.items, done: false, next: { ...held, ...(p.cursor === undefined ? {} : { page: p.cursor }) }, state: p.state,

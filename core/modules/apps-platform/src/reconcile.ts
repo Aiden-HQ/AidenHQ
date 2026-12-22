@@ -136,7 +136,7 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
         const current = (await q("select sha, token, tries, filings, filed_at is not null and filed_at > now() - make_interval(mins => $2) as recent from auto_deploys where app = $1", [app, REFILE_MIN])).rows[0];
         if (!current) return { kind: "none" as const };
         const sha = current.sha === null ? null : String(current.sha);
-        const token = String(current.token);
+        const token = z.string().parse(current.token);
         const tries = Number(current.tries);
         const filings = Number(current.filings);
         if (await settled(q, app, token)) {

@@ -529,6 +529,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   return {
     pass: async () => {
       await Promise.all([loop.run(), routines.run()]);
+      await reconciling.idle();
     },
     ticks,
     retention,
