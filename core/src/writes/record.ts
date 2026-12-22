@@ -97,7 +97,7 @@ const WriteRow = z.object({
   proof_ended_at: z.date().nullable(),
   closed_at: z.date().nullable(),
   wait_task: TaskId.nullable(),
-  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), pin: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional() }).nullable(),
+  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), pin: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional(), ownerGranted: z.literal(true).optional() }).nullable(),
   unreached: z.boolean(),
   policy_id: z.uuid().nullable(),
   ask_id: z.uuid().nullable(),
@@ -130,7 +130,7 @@ const Refused = z.object({ kind: z.literal("refused"), code: z.string(), why: z.
 const Resumable = z.discriminatedUnion("kind", [
   Refused,
   z.object({ kind: z.literal("done"), result: z.unknown() }),
-  z.object({ kind: z.literal("go"), access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional() }),
+  z.object({ kind: z.literal("go"), access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), ownerGranted: z.literal(true).optional() }),
 ]);
 const ToolResultOut = ToolResultRow.or(Refused);
 const Verdict = z.object({ decision: z.enum(["approve", "escalate", "reject"]), reason: z.string() });
@@ -144,9 +144,9 @@ type ResumeAuth = (tx: Tx, w: WriteRow) => Promise<string | undefined>;
 // `via`: the routed tool whose grant authorized this leg (`ToolCall.via`): the claim and a resume authorize through it again.
 // `pin`: on a route's first leg, its second leg's account as the call pinned it, so a resume sends as that account.
 // `boundReply`: the summoned task's own reply, which owns its ask's one reply; `gated`: recorded by `core.answer` after its gate.
-type Rules = { access: string; review: string; rule?: string | undefined; signs: string | null; via?: string | undefined; pin?: string | undefined; boundReply?: true | undefined; gated?: true | undefined; discloses?: true | undefined; destination?: string | undefined };
+type Rules = { access: string; review: string; rule?: string | undefined; signs: string | null; via?: string | undefined; pin?: string | undefined; boundReply?: true | undefined; gated?: true | undefined; discloses?: true | undefined; destination?: string | undefined; ownerGranted?: true | undefined };
 const ruleOf = (r: Rules) => r.rule ?? "ai";
-const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && ruleOf(a) === ruleOf(b) && a.signs === b.signs && a.via === b.via;
+const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && ruleOf(a) === ruleOf(b) && a.signs === b.signs && a.via === b.via && a.ownerGranted === b.ownerGranted;
 // An earlier epoch's write that stands for its call: one still settling, delivered or unknown, or a route's first leg the vendor
 // proved could not reach (its route went on to the second leg, which is found by its own place). Only a first leg carries `pin`.
 const MADE = "(w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') or (w.state = 'failed' and w.unreached and w.rules ? 'pin'))";
@@ -496,7 +496,7 @@ export function createWrites(d: WriteDeps) {
         r.digest,
         key,
         owner.kind === "attempt" || owner.kind === "module" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
-        rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs, ...(rules.via ? { via: rules.via } : {}), ...(rules.pin ? { pin: rules.pin } : {}), ...(rules.boundReply ? { boundReply: true } : {}), ...(rules.gated ? { gated: true } : {}), ...(rules.destination ? { destination: rules.destination } : {}) }) : null,
+        rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs, ...(rules.via ? { via: rules.via } : {}), ...(rules.pin ? { pin: rules.pin } : {}), ...(rules.boundReply ? { boundReply: true } : {}), ...(rules.gated ? { gated: true } : {}), ...(rules.destination ? { destination: rules.destination } : {}), ...(rules.ownerGranted ? { ownerGranted: true } : {}) }) : null,
         r.signed ? JSON.stringify(r.signed) : null,
         prov.policy,
         prov.ask,
@@ -649,7 +649,7 @@ export function createWrites(d: WriteDeps) {
       if (w.rules && !sameRules(v, w.rules)) return changed();
       if (v.access === "read") return refuse("not_a_write", `${w.connection}.${w.tool} is now a read`);
       if (w.ask_id !== null && v.boundReply && (await d.asks.reserveReply(tx, ws, w.ask_id, w.effect_key)) === "lost") return refuse("action_taken", "this ask was already answered");
-      if (d.gate) {
+      if (d.gate && !v.ownerGranted) {
         const approval = await approvalOf(tx, ws, w);
         if (approval?.state !== "approved" && (await d.gate(tx, ws, recordOf(w))) !== "proceed") return refuse("awaiting_owner", "the install's autonomy setting holds this write for the owner");
       }
@@ -746,11 +746,12 @@ export function createWrites(d: WriteDeps) {
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
           // A write that discloses beyond the workspace under a background policy is reviewed whatever the autonomy says.
-          const route: Route = now.discloses ? "review" : d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
+          // An owner-granted tool's grant is its whole approval, in every autonomy mode.
+          const route: Route = now.ownerGranted ? "run" : now.discloses ? "review" : d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
           const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(call.op ?? name), r, { ...v, ...(call.pin ? { pin: call.pin } : {}), ...(call.gatedReply ? { gated: true as const } : {}), ...(call.destination ? { destination: call.destination } : {}) }, raw === undefined ? undefined : { ...raw, ...(call.reuse ? { reuse: true as const } : {}) });
           return out.kind === "write" ? { ...out, route } : out;
         });
-        return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs, ...(v.via ? { via: v.via } : {}) } : rec;
+        return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs, ...(v.via ? { via: v.via } : {}), ...(v.ownerGranted ? { ownerGranted: true as const } : {}) } : rec;
       });
 
     // A destructive write is reviewed once; an escalation opens a decision the run then waits on until its deadline.
@@ -852,7 +853,8 @@ export function createWrites(d: WriteDeps) {
       if (!sameRules(v, f)) return changed();
       // The ask's reply is still this write's (a competing sender's took it: this leg drops).
       if (w.ask_id !== null && v.boundReply && (await d.asks.reserveReply(tx, a.ws, w.ask_id, w.effect_key)) === "lost") return refuse("action_taken", "this ask was already answered");
-      if (!d.gate) return undefined;
+      // The live rule again: the owner's grant still stands (`authorize` read it now), so autonomy holds nothing.
+      if (!d.gate || v.ownerGranted) return undefined;
       if (approved || (await d.gate(tx, a.ws, recordOf(w))) === "proceed") return undefined;
       if (w.policy_id !== null) return noCard;
       if (!o.allowDecision) return refuse("awaiting_owner", "the install's autonomy setting holds this write for the owner");

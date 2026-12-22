@@ -160,7 +160,7 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   const rev: Record<string, number> = {};
   for (const p of plan) {
     const kind = kindOf(p.c.subject);
-    await kind.write(tx, ws, p.c.subject, p.store.value);
+    await kind.write(tx, ws, p.c.subject, p.store.value, { by: b.by, via: b.via });
     const after = effectiveAfter(p.c.subject, p.c.value, lockOf(p.c), ctx.catalog);
     await kind.effect?.(tx, ws, p.c.subject, p.before.value, after, ctx);
     const r = await tx.query("update core.subject_revs set rev = rev + 1, overridden = $3 where workspace_id = $1 and subject_key = $2 returning rev", [ws, p.key, p.c.value !== null]);

@@ -216,7 +216,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, user: 
     `select t.connection, t.tool, t.access, exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool) as granted,
        coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || $2::text || ':' || t.connection), 0) as rev,
        (select sd.tools from core.grant_seeds sd where sd.workspace_id = t.workspace_id and sd.agent_id = $2 and sd.connection = t.connection) as seeded
-     from core.tools t where t.workspace_id = $1
+     from core.tools t where t.workspace_id = $1 and t.grants <> 'none'
        and (t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) or t.connection in (select name from core.connections where workspace_id = $1 and status <> 'disabled') or not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = t.connection))
      order by t.connection, t.tool`,
     [ws, profile.id],
@@ -483,7 +483,7 @@ export async function connectionAccess(tx: Tx, ws: WorkspaceId, connection: stri
   const { rows } = await tx.query(
     `select g.id as agent, t.tool, t.access, coalesce(exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = $2 and x.tool = t.tool), false) as granted,
        coalesce((select r.rev from core.subject_revs r where r.workspace_id = g.workspace_id and r.subject_key = 'grant:' || g.id::text || ':' || $2), 0) as rev
-     from core.agents g left join core.tools t on t.workspace_id = g.workspace_id and t.connection = $2 where g.workspace_id = $1 order by t.tool`,
+     from core.agents g left join core.tools t on t.workspace_id = g.workspace_id and t.connection = $2 and t.grants <> 'none' where g.workspace_id = $1 order by t.tool`,
     [ws, connection],
   );
   const byAgent = new Map<string, { rev: number; tools: { name: string; class: "read" | "write" | "destructive"; granted: boolean }[] }>();

@@ -47,6 +47,8 @@ export function registrySettingsPorts(ws: WorkspaceId, host: () => ModuleHost | 
   return {
     // The registry is one workspace's: another workspace sees no modules, and is never validated against them.
     modules: (w) => (w === ws ? facts() : []),
+    // An off module is known from the shipped catalogue; with no module host yet, only the owner turns one on.
+    ownerTurnsOn: (module) => host()?.catalogue().some((m) => m.name === module && m.ownerGranted) ?? true,
     organisations: (w) => (w === ws ? (host()?.organisations() ?? []) : []),
     shareSecrets: async (set, unset) => host()?.secrets.shareSet(set, unset) ?? { kind: "refused", code: "not_wired", why: "no module host runs in this build" },
     validate: async (w, module, input) => {

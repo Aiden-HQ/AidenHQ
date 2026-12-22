@@ -9,13 +9,17 @@ import { SettingDecl, type Tier } from "./decide.ts";
  */
 const SAFEGUARD_ROLES: readonly string[] = ["review_gate", "publish_facts", "fleet_ops"];
 
+/** Whether a module has tools that run with no review on the owner's own grant (`tools.owner_granted`): only the owner turns it on. */
+export const declaresOwnerGranted = (m: Manifest): boolean => Object.values(m.connections ?? {}).some((c) => c.tools.owner_granted !== undefined);
+
 /** The facts every manifest gives alone: what a loaded module and a bundled one (the settings seed) share. */
-export function manifestFacts(m: Manifest): Pick<ModuleFacts, "requires" | "settings" | "writeTools" | "safeguard"> {
+export function manifestFacts(m: Manifest): Pick<ModuleFacts, "requires" | "settings" | "writeTools" | "safeguard" | "ownerGranted"> {
   return {
     requires: m.requires ?? [],
     settings: m.settings ?? {},
     writeTools: Object.entries(m.connections ?? {}).flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
     safeguard: m.provides?.some((r) => SAFEGUARD_ROLES.includes(r)) === true,
+    ownerGranted: declaresOwnerGranted(m),
   };
 }
 
@@ -27,6 +31,8 @@ export type ModuleFacts = {
   settings: Record<string, SettingDecl>;
   writeTools: string[];
   safeguard: boolean;
+  // Declares `tools.owner_granted`: only the owner turns it on.
+  ownerGranted: boolean;
   // Runs a foreign-runtime service, so turning it on or off is pushed to the updater.
   foreign: boolean;
   // The module's own settings its local or third-party services read (`${settings.<key>}` in their env), so saving one is

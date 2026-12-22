@@ -46,7 +46,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.18.0";
+export const MODULE_API = "3.19.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -342,6 +342,12 @@ const Tools = z.strictObject({
   companions: z.record(ToolName, z.array(ToolName).min(1)).optional(),
   // Read tools that fetch arbitrary addresses (an app's web_view): they count with web.search and web.fetch.
   egress: z.array(ToolName).optional(),
+  // Tools (read or write) an agent uses freely once the owner granted them to it directly, and only in work with the owner's own
+  // authority and no request policy behind it: such a write runs with no review and no hold in every autonomy mode. No manifest,
+  // seed or agent grants one, and turning the module on is the owner's (OWNER_IDENTITY_ONLY).
+  owner_granted: z.array(ToolName).min(1).optional(),
+  // The owner's own page actions: no agent can be granted them.
+  owner_only: z.array(ToolName).min(1).optional(),
 }).transform((t) => ({ ...t, read: [...t.read, ...(t.named ?? []).filter((n) => !t.read.includes(n))] }));
 
 // What a connection lets an outside asker's agent reach: one tool's audience ceiling, credential, release rule and the only shapes the kernel passes.
@@ -495,6 +501,17 @@ const Connection = z
     }
     for (const t of c.tools.egress ?? []) if (!read.includes(t)) fail(["tools", "egress"], `egress tool ${t} must be a read tool`);
     if (c.identity !== undefined && (c.attests !== true || (c.identity.indexOf(".") <= 0 && !read.includes(c.identity)))) fail(["identity"], `identity ${c.identity} must be a read tool of an attesting connection`);
+    for (const list of ["owner_granted", "owner_only"] as const) {
+      for (const t of c.tools[list] ?? []) {
+        if (!read.includes(t) && !write.includes(t) && !destructive.includes(t)) fail(["tools", list], `${list} tool ${t} must be a tool of this connection`);
+        if (c.outside && Object.hasOwn(c.outside, t)) fail(["tools", list], `${list} tool ${t} is never offered to an outside asker: remove outside.${t}`);
+      }
+    }
+    for (const t of c.tools.owner_granted ?? []) {
+      if (c.tools.owner_only?.includes(t)) fail(["tools", "owner_granted"], `tool ${t} is listed under owner_granted and owner_only: keep it in one list`);
+      // A signed send is also reached through a route or a summons' reply, which no grant of its own stands behind.
+      if ((write.includes(t) || destructive.includes(t)) && c.sends[t]?.none === undefined) fail(["tools", "owner_granted"], `owner_granted tool ${t} runs with no review: only a tool that sends nothing (sends.${t}.none) can be one`);
+    }
     for (const [t, cap] of Object.entries(c.outside ?? {})) {
       if (!read.includes(t) && !write.includes(t) && !destructive.includes(t)) {
         fail(["outside", t], `outside.${t} must name a tool of this connection`);
@@ -1402,6 +1419,7 @@ export const OWNER_IDENTITY_ONLY = [
   "connections.<name>.channel",
   "connections.<name>.attests: true",
   "connections.<name>.identity",
+  "connections.<name>.tools.owner_granted",
   "powers: owner_words",
   "services.<name>.share",
   "services.<name>.env: settings.door_url",
@@ -1411,6 +1429,7 @@ const ownerIdentityUses: Record<(typeof OWNER_IDENTITY_ONLY)[number], (m: Manife
   "connections.<name>.channel": onConnection("channel", (c) => c.channel !== undefined),
   "connections.<name>.attests: true": onConnection("attests: true", (c) => c.attests === true),
   "connections.<name>.identity": onConnection("identity", (c) => c.identity !== undefined),
+  "connections.<name>.tools.owner_granted": onConnection("tools.owner_granted", (c) => c.tools.owner_granted !== undefined),
   "powers: owner_words": (m) => (m.powers?.includes("owner_words") ? ["powers: owner_words"] : []),
   "services.<name>.share": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.share ? [`services.${svc}.share`] : [])),
   "services.<name>.env: settings.door_url": (m) =>
@@ -1470,7 +1489,10 @@ export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   return { ok: true, manifest };
 }
 
-export function toolsOf(c: Connection): { tool: string; access: Access; signs: string | null; review: "ai" | "owner" | "none" | string; named: boolean }[] {
+/** Who may give an agent a tool: anyone who may change grants, only the owner directly (`tools.owner_granted`), or no one (`tools.owner_only`). */
+export type GrantRule = "any" | "owner" | "none";
+
+export function toolsOf(c: Connection): { tool: string; access: Access; signs: string | null; review: "ai" | "owner" | "none" | string; named: boolean; grants: GrantRule }[] {
   const named = new Set(c.tools.named ?? []);
   const row = (tool: string, access: Access) => ({
     tool,
@@ -1478,6 +1500,7 @@ export function toolsOf(c: Connection): { tool: string; access: Access; signs: s
     signs: Object.hasOwn(c.sends, tool) ? (c.sends[tool]?.signs ?? null) : null,
     review: access === "destructive" && c.tools.review && Object.hasOwn(c.tools.review, tool) ? (c.tools.review[tool] ?? "ai") : "ai",
     named: named.has(tool),
+    grants: c.tools.owner_only?.includes(tool) ? ("none" as const) : c.tools.owner_granted?.includes(tool) ? ("owner" as const) : ("any" as const),
   });
   return [
     ...c.tools.read.map((t) => row(t, "read")),

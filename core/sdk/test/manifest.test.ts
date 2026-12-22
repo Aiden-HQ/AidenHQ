@@ -226,6 +226,7 @@ describe("manifest", () => {
       "connections.<name>.returns: trusted": ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
       "connections.<name>.channel": ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       "connections.<name>.attests: true": ["attests: true", { connections: { demo: conn({ attests: true }) } }],
+      "connections.<name>.tools.owner_granted": ["connections.demo.tools.owner_granted", { connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], owner_granted: ["list"] } }) } }],
       "connections.<name>.identity": ["connections.demo.identity", { connections: { demo: conn({ attests: true, identity: "list" }) } }],
       "powers: owner_words": ["powers: owner_words", { powers: ["owner_words"] }],
       "services.<name>.share": ["services.web.share", { services: { web: svc({ share: true }) } }],
@@ -571,6 +572,21 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(errorsOf(base({ connections: { demo: conn({ attests: true, identity: "post" }) } })).join()).toContain("identity post must be a read tool of an attesting connection");
     expect(errorsOf(base({ connections: { demo: conn({ identity: "list" }) } })).join()).toContain("identity list must be a read tool of an attesting connection");
   });
+  test("an owner-granted tool is one of its connection's, sends nothing, and is in one grant list only; owner_only is open to every tier", () => {
+    const tools = (over: Record<string, unknown>) => ({ read: ["list"], write: ["post"], destructive: [], ...over });
+    const m = (t: Record<string, unknown>, over: Record<string, unknown> = {}) => base({ connections: { demo: conn({ tools: tools(t), ...over }) } });
+    const silent = { sends: { post: { none: "clicks in the owner's browser" } } };
+    expect(errorsOf(m({ owner_granted: ["list", "post"] }, silent))).toEqual([]);
+    expect(errorsOf(m({ owner_granted: ["post"] })).join()).toContain("only a tool that sends nothing");
+    expect(errorsOf(m({ owner_granted: ["nope"] })).join()).toContain("owner_granted tool nope must be a tool of this connection");
+    expect(errorsOf(m({ owner_granted: ["list"], owner_only: ["list"] })).join()).toContain("keep it in one list");
+    expect(errorsOf(m({ owner_granted: ["list"] }, { outside: { list: capability() } })).join()).toContain("never offered to an outside asker");
+    for (const tier of ["official", "local", "third-party"] as const) {
+      const r = parseManifest(m({ owner_only: ["post"] }), tier);
+      if (!r.ok) throw new Error(r.errors.join());
+      expect(Object.values(r.manifest.connections ?? {}).flatMap(toolsOf).map((t) => [t.tool, t.grants])).toEqual([["list", "any"], ["post", "none"]]);
+    }
+  });
   test("a manifest without the new keys parses as before", () => {
     const r = parseManifest(base(), "third-party");
     expect(r.ok).toBe(true);
@@ -581,8 +597,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.18.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.18.0");
+  test("MODULE_API is 3.19.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.19.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);
@@ -592,7 +608,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(errorsOf(base({ core: "^3.16.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.17.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.18.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.19.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.19.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.20.0" })).join()).toContain("core:");
     expect(errorsOf(base({ sources: { demo: { connection: "demo", summon: { vocative: false } } } }))).toEqual([]);
   });
 });

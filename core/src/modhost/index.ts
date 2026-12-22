@@ -716,11 +716,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const callTool = async (call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown> => {
     const ref = call.ref;
     if (ref) {
-      const v = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
+      const v = await store.tx(async (tx) => authorize(tx, ref, { ...c, nested: true }, await o.limits(tx, ref.ws)));
       if (v.kind === "refused") return v;
       if (v.access !== "read") return { kind: "refused", code: "not_wired", why: "a write from module code inside an attempt is a returned call effect (phase 4), not an inline call" };
       const r = await toolHost.readFor(ref, c, call);
-      const after = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
+      const after = await store.tx(async (tx) => authorize(tx, ref, { ...c, nested: true }, await o.limits(tx, ref.ws)));
       return after.kind === "refused" ? after : r;
     }
     // A source's read of its own connection runs as the module itself (checked by host-api's `ownSourceRead`).

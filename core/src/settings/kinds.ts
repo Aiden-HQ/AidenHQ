@@ -23,6 +23,8 @@ export type SettingsPorts = {
   // The module's own check (`hook:validate`): setting values, or a secret's name and operation, never its value.
   // The fetch a module's declared secret probe goes through (the global one when unset).
   fetch?: typeof fetch;
+  // Whether an off module is one only the owner turns on (it declares `tools.owner_granted`); a loaded one says so in its facts.
+  ownerTurnsOn?(module: string): boolean;
   // How `name` compares with the owner's password, under a guess budget, for the owner's own save only: it reaches every agent's prompt.
   ownerNameGuess?(tx: Tx, ws: WorkspaceId, user: UserId, name: string): Promise<"password" | "other" | "limited">;
   validate?(ws: WorkspaceId, module: string, input: { settings: Record<string, unknown> } | { secret: { name: string; key?: string; op: "set" | "clear" } }): Promise<{ ok: true } | { ok: false; errors: { field: string; message: string }[] }>;
@@ -41,7 +43,8 @@ type SubjectKind = {
   // undefined: no such subject.
   read(tx: Tx, ws: WorkspaceId, s: Subject, ctx: KindCtx): Promise<{ value: unknown } | undefined>;
   // `row` kinds get null for a reset (the row goes); `home` kinds always get the value to store.
-  write(tx: Tx, ws: WorkspaceId, s: Subject, v: unknown): Promise<void>;
+  // `by`: who saves it; none for the loader's seed.
+  write(tx: Tx, ws: WorkspaceId, s: Subject, v: unknown, by?: SaveAct): Promise<void>;
   // The value a reset stores when no manifest seeded one; none means the subject has no reset.
   blank?(s: Subject): { value: unknown } | undefined;
   // After the locks and before any write: rules that need the database (the grant ceiling, tools that exist).
@@ -239,6 +242,23 @@ const agent: SubjectKind = {
 
 const ToolList = z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/)).max(500).transform((l) => [...new Set(l)].sort());
 
+/**
+ * Why a save may not add these tools to an agent: the owner's own page action goes to no agent (`tools.owner_only`), and a tool that
+ * runs with no review is given by the owner directly, never on an agent's change or a card (`tools.owner_granted`). What the
+ * agent already holds stays.
+ */
+export async function notGrantable(tx: Tx, ws: WorkspaceId, s: Extract<Subject, { kind: "grant" }>, after: unknown, by: Actor | undefined): Promise<Refusal | undefined> {
+  const { rows } = await tx.query(
+    `select t.tool, t.grants from core.tools t where t.workspace_id = $1 and t.connection = $2 and t.tool = any($3) and t.grants <> 'any'
+       and not exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $4 and g.connection = t.connection and g.tool = t.tool) order by t.tool`,
+    [ws, s.connection, ToolList.catch([]).parse(after), s.agent],
+  );
+  const of = (grants: string) => rows.filter((r) => r.grants === grants).map((r) => String(r.tool)).join(", ");
+  if (of("none")) return refuse("owner_only", `${s.connection} ${of("none")}: the owner's own page actions, which no agent holds`);
+  if (of("owner") && by?.kind !== "user") return refuse("owner_grants", `${s.connection} ${of("owner")}: only the owner gives an agent this, on the agent's page`);
+  return undefined;
+}
+
 const grant: SubjectKind = {
   stored: "home",
   blank: () => ({ value: [] }),
@@ -251,24 +271,27 @@ const grant: SubjectKind = {
     return { value: rows.map((r) => z.string().parse(r.tool)) };
   },
   // Every tool exists on the connection: the owner's grant decides, whatever the agent's module.
-  async check(tx, ws, s, after) {
+  async check(tx, ws, s, after, ctx) {
     if (s.kind !== "grant") return undefined;
     const tools = ToolList.parse(after);
     if (!tools.length) return undefined;
+    const kept = await notGrantable(tx, ws, s, tools, ctx.save?.by);
+    if (kept) return kept;
     const { rows } = await tx.query("select tool from core.tools where workspace_id = $1 and connection = $2 and tool = any($3)", [ws, s.connection, tools]);
     const known = new Set(rows.map((r) => z.string().parse(r.tool)));
     const unknown = tools.filter((t) => !known.has(t));
     if (unknown.length) return refuse("invalid", `${s.connection} has no tool ${unknown.join(", ")}`);
     return undefined;
   },
-  async write(tx, ws, s, v) {
+  async write(tx, ws, s, v, act) {
     if (s.kind !== "grant") return;
     const tools = ToolList.parse(v);
     const removed = await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and not (tool = any($4)) returning tool", [ws, s.agent, s.connection, tools]);
     for (const r of removed.rows) await revokePolicies(tx, ws, { agent: s.agent, connection: s.connection, tool: String(r.tool) });
     await tx.query(
-      "insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, t from unnest($4::text[]) t on conflict do nothing",
-      [ws, s.agent, s.connection, tools],
+      `insert into core.grants (workspace_id, agent_id, connection, tool, by_owner)
+       select $1, $2, $3, x, $5 and coalesce(t.grants = 'owner', false) from unnest($4::text[]) x left join core.tools t on t.workspace_id = $1 and t.connection = $3 and t.tool = x on conflict do nothing`,
+      [ws, s.agent, s.connection, tools, act?.by.kind === "user"],
     );
   },
 };

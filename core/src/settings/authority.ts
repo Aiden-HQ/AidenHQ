@@ -7,7 +7,7 @@ import type { Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import type { ModuleFacts } from "./catalog.ts";
 import { classifySave, shapeProblem, subjectKey, type ClassifyInput, type Rating, type Subject } from "./decide.ts";
-import { rowTier, type KindCtx, type SettingsPorts } from "./kinds.ts";
+import { notGrantable, rowTier, type KindCtx, type SettingsPorts } from "./kinds.ts";
 import { current, effectiveAfter, lockSubjects, parseChanges, save, type Change, type Saved, type SaveRefusal, type Via } from "./revisions.ts";
 import { isOwner } from "../identity/index.ts";
 
@@ -56,7 +56,12 @@ async function effectiveChange(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: 
     // A module installed but not yet loaded is rated by its row's tier: third-party code is never rated as official.
     const tier = s.kind === "module" ? (modules.find((m) => m.name === s.module)?.tier ?? (await rowTier(tx, ws, s.module))) : undefined;
     const dropsSafeguard = s.kind === "module" && closureOf(s.module, modules, enabled).some((m) => m.safeguard);
-    inputs.push({ subject: s, before: before.value, after, dropsSafeguard, ...(decl ? { decl } : {}), ...(tier ? { tier } : {}), ...(selfAgent ? { selfAgent } : {}) });
+    const loaded = s.kind === "module" ? modules.find((m) => m.name === s.module) : undefined;
+    const ownerGranted = s.kind === "module" && (loaded?.ownerGranted ?? ctx.ports.ownerTurnsOn?.(s.module) ?? false);
+    // Told before anyone reviews the change; the save checks it again (`grant`).
+    const kept = s.kind === "grant" && selfAgent ? await notGrantable(tx, ws, s, after, undefined) : undefined;
+    if (kept) return { ...kept, subject: key };
+    inputs.push({ subject: s, before: before.value, after, dropsSafeguard, ownerGranted, ...(decl ? { decl } : {}), ...(tier ? { tier } : {}), ...(selfAgent ? { selfAgent } : {}) });
     effective.push({ key, before: before.value, after });
   }
   return { inputs, effective };

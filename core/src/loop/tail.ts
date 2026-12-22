@@ -49,7 +49,7 @@ export async function didYouMean(pool: { query: (sql: string, args: unknown[]) =
   const said = tool.slice(0, 80);
   if (held.length) return ` \`${said}\` is on ${held.slice(0, 3).map((t) => `${t.connection} ${t.tool}`).join(" or ")}.`;
   // A grant gap names a connection: an untrusted session sees only the core's tools, never another connection's name (ADR 0022).
-  const gap = untrusted ? [] : z.array(z.object({ connection: z.string(), tool: z.string() })).parse((await pool.query("select t.connection, t.tool from core.tools t where t.workspace_id = $1 and not exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool)", [ws, agent])).rows).filter((t) => same(t) && !isTail(t));
+  const gap = untrusted ? [] : z.array(z.object({ connection: z.string(), tool: z.string() })).parse((await pool.query("select t.connection, t.tool from core.tools t where t.workspace_id = $1 and t.grants = 'any' and not exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool)", [ws, agent])).rows).filter((t) => same(t) && !isTail(t));
   if (gap.length) return ` \`${gap[0]?.tool}\` exists on ${gap.slice(0, 3).map((t) => t.connection).join(" or ")} but your grants do not include it: a grant gap for the Steward, not a tool you can reach.`;
   const near = mine
     .map((t) => { const has = new Set(tokensOf(t.tool)); const n = want.filter((w) => has.has(w)).length; return { t, score: n / (want.length + has.size - n) }; })

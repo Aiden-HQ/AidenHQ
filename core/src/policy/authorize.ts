@@ -17,11 +17,12 @@ type Refused = Extract<Verdict, { kind: "refused" }>;
 export type Authorized = Exclude<Verdict, { kind: "refused" }> & { access: Access; signs: string | null; rule: string; authority: Authority; via?: string; boundReply?: true };
 
 const Route = z.object({ first: z.string(), then: z.string() });
-const Tool = z.object({ access: z.enum(["read", "write", "destructive"]), signs: z.string().nullable(), needs_owner: z.boolean(), review: z.string(), sends: z.object({ refuse: z.string().optional(), route: Route.optional() }).nullable(), drift: z.string().nullable(), visibility: Visibility.nullable(), egress: z.boolean(), outside: ToolOutside.nullable() });
+const Tool = z.object({ access: z.enum(["read", "write", "destructive"]), signs: z.string().nullable(), needs_owner: z.boolean(), review: z.string(), sends: z.object({ refuse: z.string().optional(), route: Route.optional() }).nullable(), drift: z.string().nullable(), visibility: Visibility.nullable(), egress: z.boolean(), outside: ToolOutside.nullable(), grants: z.enum(["any", "owner", "none"]) });
 // The tool as `check` sees it; a tool with no row is unknown, so the strictest.
 const toolInput = (tool: z.infer<typeof Tool> | undefined) => ({
   access: tool?.access ?? "destructive",
   needsOwner: tool?.needs_owner ?? true,
+  ownerGranted: tool?.grants === "owner",
   ...(tool?.sends?.refuse !== undefined ? { refuses: tool.sends.refuse } : {}),
 });
 
@@ -32,13 +33,16 @@ const off: Refused = { kind: "refused", code: "not_granted", why: "the owner dis
 /**
  * What `check` decides a tool call on besides the run, read fresh and share-locked: the owner's off switch on the connection (it holds
  * for every grant on it; the row is locked whatever its status, so a disable that races a claim waits for it or is seen), the agent's
- * grant and the tool's row.
+ * grant and the tool's row. A tool that only the owner grants (`tools.owner_granted`) counts a grant the owner saved directly, never
+ * another; the owner's own page action (`tools.owner_only`) counts none.
  */
 async function toolFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, call: { connection: string; tool: string }): Promise<Refused | { grant: boolean; tool: z.infer<typeof Tool> | undefined }> {
   if ((await tx.query("select status from core.connections where workspace_id = $1 and name = $2 for share", [ws, call.connection])).rows[0]?.status === "disabled") return off;
-  const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, agent, call.connection, call.tool]);
-  const tool = await tx.query("select access, signs, needs_owner, review, sends, drift, visibility, egress, outside from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
-  return { grant: Boolean(grant.rowCount), tool: tool.rows[0] ? Tool.parse(tool.rows[0]) : undefined };
+  const grant = await tx.query("select by_owner from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, agent, call.connection, call.tool]);
+  const row = await tx.query("select access, signs, needs_owner, review, sends, drift, visibility, egress, outside, grants from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
+  const tool = row.rows[0] ? Tool.parse(row.rows[0]) : undefined;
+  const counts = tool === undefined || tool.grants === "any" ? Boolean(grant.rowCount) : tool.grants === "owner" && grant.rows[0]?.by_owner === true;
+  return { grant: counts, tool };
 }
 
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a
@@ -47,8 +51,9 @@ async function toolFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, call: { connec
 // conversation, which every summonable agent makes with no grant of its own). It sees the call's args, so it covers only
 // that conversation and message.
 // `write`: the stored write a claim rechecks (its policy, ask and effect key, never the run's word); `destination` the prepared
-// request's target where the caller has one; `gated` a reply `core.answer` recorded after its gate.
-type BoundCall = { connection: string; tool: string; args?: unknown; via?: string; account?: string; destination?: string | null; gated?: boolean; effect?: string; write?: { policy: string | null; ask: string | null; capabilityVersion: number | null } };
+// request's target where the caller has one; `gated` a reply `core.answer` recorded after its gate. `nested`: a module's code makes
+// the call inside the run's own call of another tool.
+type BoundCall = { connection: string; tool: string; args?: unknown; via?: string; account?: string; destination?: string | null; gated?: boolean; nested?: true; effect?: string; write?: { policy: string | null; ask: string | null; capabilityVersion: number | null } };
 export type Bound = (tx: Tx, ref: AttemptRef, call: BoundCall) => Promise<boolean>;
 export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits: Limits, bound?: Bound): Promise<Authorized | Refused> {
   const r = await held(tx, ref);
@@ -71,6 +76,8 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
   const authority = lowest([ref.authority, r.authority]);
   const policy = await policyFor(tx, { ws: ref.ws, policy: call.write ? call.write.policy : r.policy_id });
   const ask = call.write ? call.write.ask : r.ask_id;
+  // An owner-granted (or owner-only) tool is held by its own grant alone: no route and no summons' reply stands in for it.
+  const ownGrant = facts.grant || (tool?.grants === "any" && Boolean(tool.signs) && bound !== undefined && (await bound(tx, ref, call)));
   const boundReply = (isBound(policy) || ask !== null) && Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call));
   const pc = policyCall(call, { ask, boundReply, capabilityVersion: call.write ? call.write.capabilityVersion : (tool?.outside?.version ?? null), scope: { ownTask: false, agentChild: false } });
   const v = check({
@@ -79,9 +86,10 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
     agent: r.agent_id,
     enabled: r.enabled,
     // A tool with no row is unknown to the install, so nobody holds a grant for it.
-    granted: (routed ? routed.grant : facts.grant || (Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call)))) && tool !== undefined && inScope,
+    granted: (routed && tool?.grants === "any" ? routed.grant : ownGrant) && tool !== undefined && inScope,
     tool: toolInput(tool),
     authority,
+    nested: call.nested === true,
     spend: await spent(tx, limits),
     ...(await requestFacts(tx, ref.ws, policy, pc, tool, call.effect, ref.attempt)),
   });
