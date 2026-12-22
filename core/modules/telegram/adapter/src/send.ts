@@ -4,7 +4,7 @@
 // `unknown` when the outcome is open (no confirmation in 60 s, a dropped client, a TDLib error of its own such as a request aborted at
 // shutdown): never retried blind.
 import type { Outcome } from "@aidenhq/core-sdk/adapter";
-import { renderTelegram } from "./format.js";
+import { renderTelegram } from "@aidenhq/core-sdk/official";
 import type { AgentSends } from "./store.js";
 import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
