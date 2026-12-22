@@ -1,6 +1,7 @@
 import { z } from "zod";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { isBound, type RequestPolicy, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { allowedCapabilities, audienceFacts } from "./audience.ts";
 
 const Lists = z.array(z.object({ tools: z.array(z.string()) }));
 const Gap = z.object({ connection: z.string(), tool: z.string(), drift: z.string() });
@@ -25,7 +26,14 @@ export async function scopeOf(tx: Tx, ws: WorkspaceId, workItem: string): Promis
 }
 
 /** A scoped work item's missing granted tools, with the drift reasons that removed them from its catalog. */
-export async function requiredToolGaps(tx: Tx, ws: WorkspaceId, agent: string, workItem: string): Promise<{ scope: string[] | null; missing: { name: string; why: string }[] }> {
+export async function requiredToolGaps(
+  tx: Tx,
+  ws: WorkspaceId,
+  agent: string,
+  workItem: string,
+  policy: RequestPolicy | null = null,
+  now = new Date(),
+): Promise<{ scope: string[] | null; missing: { name: string; why: string }[] }> {
   const scope = await scopeOf(tx, ws, workItem);
   if (!scope?.length) return { scope, missing: [] };
   const { rows } = await tx.query(
@@ -36,8 +44,13 @@ export async function requiredToolGaps(tx: Tx, ws: WorkspaceId, agent: string, w
      order by t.connection, t.tool`,
     [ws, agent, scope],
   );
+  let allowed: Set<string> | undefined;
+  if (isBound(policy)) {
+    const audience = await audienceFacts(tx, ws, policy, now);
+    allowed = new Set(allowedCapabilities(policy, audience));
+  }
   return {
     scope,
-    missing: z.array(Gap).parse(rows).map((r) => ({ name: `${r.connection}.${r.tool}`, why: r.drift })),
+    missing: z.array(Gap).parse(rows).map((r) => ({ name: `${r.connection}.${r.tool}`, why: r.drift })).filter((r) => allowed === undefined || allowed.has(r.name)),
   };
 }

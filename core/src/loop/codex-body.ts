@@ -155,12 +155,17 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       held.push(`The owner approved the held write ${write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`);
     }
 
-    await contextStep(a, store, d);
-    const ctx = await store.tx((tx) => readContext(tx, a));
     // A run answering someone other than the owner (a bound policy) starts from its outsider context alone: no skills, repos,
     // bundle or token, and a thread of its own policy only.
     const asked = await store.tx((tx) => attemptPolicy(tx, a));
     const bound = isBound(asked.policy) ? asked.policy : null;
+    const required = await store.tx((tx) => requiredToolGaps(tx, a.ws, a.agent, a.item, bound, d.now()));
+    if (required.missing.length) {
+      const missing = required.missing.map((m) => `${m.name} (${m.why})`).join("; ");
+      return { unfinished: { why: `required scoped tools are unavailable: ${missing}`, code: "tools_failing", cause: "failed" as const } };
+    }
+    await contextStep(a, store, d);
+    const ctx = await store.tx((tx) => readContext(tx, a));
     // The provider is read with the pick it resolves on: a launch never sends one provider's model to another.
     const provider = models.provider();
     // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for: only the
@@ -182,11 +187,6 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // An Engineer (one that codes and publishes) gets the repos its task names, the instance repo included; every other run gets
     // the listed ones its task names, unless a recipe scope holds it to a narrower boundary (which covers the credential-free
     // bundle too). `spec.repos` enables only the read-only bundle and a read token.
-    const required = await store.tx((tx) => requiredToolGaps(tx, a.ws, a.agent, a.item));
-    if (required.missing.length) {
-      const missing = required.missing.map((m) => `${m.name} (${m.why})`).join("; ");
-      return { unfinished: { why: `required scoped tools are unavailable: ${missing}`, code: "tools_failing", cause: "failed" as const } };
-    }
     const engineer = ctx.tools.some((t) => grantOnly(t) || fromComputer(t));
     // A recipe scope keeps even an Engineer's run from any bundle or read token.
     const bounded = bound !== null || required.scope !== null;

@@ -640,7 +640,7 @@ export function createToolHost(d: Deps): ToolHost {
     const by = new Map<string, string>();
     const got = (live || c.transport.kind === "worker") && (startupLeft === undefined || startupLeft > 0) ? await listOf(name, r, startupLeft, by) : undefined;
     if (!currentRevision(name, r)) return;
-    if (o.strict && c.transport.kind === "worker" && m.manifest.worker && got === undefined) throw new Error(`${name}'s tool list could not be read`);
+    const strictFailure = o.strict && c.transport.kind === "worker" && Boolean(m.manifest.worker) && got === undefined;
     const listedNow = Array.isArray(got) ? got : undefined;
     const noList = got === "no_list";
     await d.store.tx(async (tx) => {
@@ -733,6 +733,7 @@ export function createToolHost(d: Deps): ToolHost {
       }
       await showDrift(tx, name);
     });
+    if (strictFailure) throw new Error(`${name}'s tool list could not be read`);
   }
 
   // One pass at a time (`stop` waits for the one running). One refresh at a time per connection, so a slow list never lands

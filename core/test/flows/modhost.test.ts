@@ -49,6 +49,7 @@ async function boot() {
     });
   listed("catalog");
   listed("catalog2");
+  listed("catalog3");
   const tp = mkdtempSync(join(tmpdir(), "ahq-tp-"));
   const v = mkdtempSync(join(tmpdir(), "ahq-vault-probe-"));
   writeFileSync(join(v, "agent_token_key"), KEY_FILL, { mode: 0o600 });
@@ -409,6 +410,25 @@ test("fleet_status reports a worker catalog held off as unread until a good refr
   } finally {
     h.host.workers.invoke = realInvoke;
     await h.host.refresh({ live: true, connection: "catalog" }).catch(() => undefined);
+  }
+}, 30_000);
+
+test("a failed strict refresh rejects while keeping the connection's last complete list", async () => {
+  const h = await world();
+  const realInvoke = h.host.workers.invoke;
+  const original = h.host.registry.modules.get("catalog3");
+  if (!original) throw new Error("the catalog3 test module did not load");
+  const before = await h.q("select tool, description, input_schema, drift from core.tools where connection = 'catalog3' order by tool");
+  const revision = { ...original, digest: "catalog3-retry" };
+  h.host.workers.invoke = async (module, op, input, deadlineMs, options) =>
+    op === "hook:tools" && module === "catalog3" ? { error: "timeout" as const, why: "no answer" } : realInvoke(module, op, input, deadlineMs, options);
+
+  try {
+    await expect(h.host.publish(revision)).rejects.toThrow("catalog3's tool list could not be read");
+    expect(await h.q("select tool, description, input_schema, drift from core.tools where connection = 'catalog3' order by tool")).toEqual(before);
+  } finally {
+    h.host.workers.invoke = realInvoke;
+    await h.host.publish(original).catch(() => undefined);
   }
 }, 30_000);
 
