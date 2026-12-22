@@ -114,6 +114,10 @@ export async function audienceFacts(tx: Tx, ws: WorkspaceId, policy: RequestPoli
   return { floor: floorOf(a.members), oneToOne: a.whole && oneToOneWith(a.members, policy.principal) };
 }
 
+/** The capability names a bound policy allows at this audience. */
+export const allowedCapabilities = (policy: RequestPolicy, audience: { floor: Tier; oneToOne: boolean }): string[] =>
+  policy.uses.filter((c) => (c.tier === "anyone" || audience.floor === "team") && (c.release === "conversation" || audience.oneToOne)).map((c) => c.name);
+
 const ReleaseRow = z.object({ id: z.string(), tier: z.enum(["team", "anyone"]), recipients: z.array(z.string()).nullable() });
 const Pointer = z.looseObject({ arg: z.string() });
 const Recipients = z.looseObject({ verify: z.looseObject({ recipient: z.union([Pointer, z.array(Pointer)]).optional() }).optional() });

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { read } from "../events/index.ts";
 import { Principal, type RequestPolicy, type WorkspaceId } from "../kinds/index.ts";
-import { audienceFacts } from "../policy/index.ts";
+import { allowedCapabilities, audienceFacts } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import { cap, fence, stripHidden } from "./fence.ts";
 
@@ -41,7 +41,7 @@ export async function loadOutsiderContext(tx: Tx, ws: WorkspaceId, policy: Reque
 
   // Before retrieval: a capability above the conversation's floor, or a personal projection outside a verified one-to-one, is not offered.
   const audience = await audienceFacts(tx, ws, policy);
-  const caps = policy.uses.filter((c) => (c.tier === "anyone" || audience.floor === "team") && (c.release === "conversation" || audience.oneToOne)).map((c) => c.name);
+  const caps = allowedCapabilities(policy, audience);
 
   // The policy root's own lines up to the ask it answers (or now): its admitted asks, and with `conversation` the other lines its
   // claim holds. Another policy's lines, even in the same conversation, are never here.

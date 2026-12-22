@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { SessionRow } from "../../launcher/protocol.ts";
-import { AttemptId, SandboxId, WorkspaceId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
+import { AttemptId, SandboxId, TOOL_LIST_UNREAD, WorkspaceId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
 import { codeHostFor, localCodeHost, markUntrusted } from "../../src/sandbox/index.ts";
+import { recordPolicy } from "../../src/policy/index.ts";
 import { comment, createTask, itemOwner, resumeInstallLimit, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -1018,4 +1019,87 @@ test("a slow promise check keeps its run's lease: no other worker takes the run 
   await l.settled(made.task);
   expect(l.bodies(agent)).toHaveLength(1);
   expect(await l.q("select a.state, count(s.id)::int as judged from core.attempts a left join core.spend s on s.attempt_id = a.id and s.step like 'judge%' where a.task_id = $1 group by a.state", [made.task])).toEqual([{ state: "done", judged: 1 }]);
+}, 30_000);
+
+test("a scoped run ends failed before launch when a required granted tool is drifted", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "catalog", "intake_items");
+  const reason = `tool intake_items: ${TOOL_LIST_UNREAD}`;
+  await l.q("update core.tools set drift = $3 where workspace_id = $1 and connection = $2 and tool = 'intake_items'", [l.ws, "catalog", reason]);
+  const task = await l.tx((x) => createTask(x, { title: "Decide the item", assignee: { agent }, by: l.owner, authority: "owner", tools: ["catalog.intake_items"] }));
+
+  await l.settled(task);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([
+    { state: "failed", why: `required scoped tools are unavailable: catalog.intake_items (${reason})`, code: "tools_failing" },
+  ]);
+  expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(0);
+  expect(await l.q("select count(*)::int as n from core.contexts c join core.attempts a on a.workspace_id = c.workspace_id and a.work_item = c.work_item where a.task_id = $1", [task])).toEqual([{ n: 0 }]);
+
+  await l.q("update core.tools set drift = null where workspace_id = $1 and connection = 'catalog' and tool = 'intake_items'", [l.ws]);
+  await l.tx((x) => comment(x, task, { body: "Try the scoped work again.", by: l.owner }));
+  const recovered = await box(l, task, 1);
+  const stored = await l.q(
+    "select p.tools from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev join core.attempts a on a.workspace_id = c.workspace_id and a.work_item = c.work_item where a.task_id = $1",
+    [task],
+  );
+  expect(z.array(z.object({ connection: z.string(), tool: z.string() }).loose()).parse(stored[0]?.tools)).toContainEqual(expect.objectContaining({ connection: "catalog", tool: "intake_items" }));
+  await ends(l, recovered, { exit: "done", final: "Done.", harnessSession: "thread-recovered" });
+  await l.settled(task, 2);
+}, 30_000);
+
+test("a scoped run ignores drifted tools outside its scope or without a grant", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "catalog", "allowed");
+  await l.tool(agent, "catalog", "outside");
+  await l.q(
+    "insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced) values ($1, 'catalog', 'nogrant', 'read', '', '{\"type\":\"object\"}'::jsonb, false)",
+    [l.ws],
+  );
+  await l.q(
+    "update core.tools set drift = $2 where workspace_id = $1 and connection = 'catalog' and tool = any(array['outside', 'nogrant'])",
+    [l.ws, `tool other: ${TOOL_LIST_UNREAD}`],
+  );
+  const task = await l.tx((x) =>
+    createTask(x, { title: "Use the allowed tool", assignee: { agent }, by: l.owner, authority: "owner", tools: ["catalog.allowed", "catalog.nogrant"] }),
+  );
+
+  await ends(l, await box(l, task, 1), { exit: "done", final: "Done.", harnessSession: "thread-allowed" });
+  await l.settled(task);
+  expect(await l.q("select state from core.attempts where task_id = $1", [task])).toEqual([{ state: "done" }]);
+}, 30_000);
+
+test("a bound run does not fail on a drifted scoped tool its policy excludes", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "catalog", "blocked");
+  await l.q("update core.tools set drift = $2 where workspace_id = $1 and connection = 'catalog' and tool = 'blocked'", [l.ws, `tool blocked: ${TOOL_LIST_UNREAD}`]);
+  const principal = { subject: { issuer: "slack:T1", id: "U-asker" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null };
+  await l.q("insert into core.offers (workspace_id, agent_id, offer, version, module, when_, to_, brief, gate, context) values ($1, $2, 'help', 1, 'svc', 'addressed', 'anyone', 'Help them.', 'none', 'conversation')", [l.ws, agent]);
+  const policy = await l.tx((x) =>
+    recordPolicy(x.tx, x.ws, {
+      kind: "service",
+      provenance: "claim",
+      principal,
+      agent,
+      offer: { name: "help", version: 1 },
+      uses: [{ name: "catalog.blocked", version: 1, tier: "team", release: "conversation", consequential: false, transitions: [] }],
+      gate: "none",
+      context: "conversation",
+      conversation: "slack|T1|C1|1.0",
+      budget: { sender: "slack:T1:U-asker", conversation: "slack|T1|C1|1.0" },
+    }),
+  );
+  const task = await l.tx((x) =>
+    createTask(x, { title: "Answer through the offer", assignee: { agent }, by: { kind: "system" }, authority: "external", provenance: { policy: policy.id, ask: null }, tools: ["catalog.blocked"] }),
+  );
+
+  const waiting = await until("the bound run to launch", async () => {
+    const row = (await l.q("select id, wait from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent'", [task]))[0];
+    return row ? { id: String(row.id), wait: String(row.wait) } : undefined;
+  });
+  await ends(l, waiting, { exit: "done", final: "Answered.", harnessSession: "thread-bound-policy" });
+  await l.settled(task);
+  expect(await l.q("select state from core.attempts where task_id = $1", [task])).toEqual([{ state: "done" }]);
 }, 30_000);

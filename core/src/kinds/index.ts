@@ -307,6 +307,8 @@ export function toolUnavailable(connection: string, tool: string, schema: unknow
   const v = inputValidator(Object.fromEntries(Object.entries(schema)));
   return "unreadable" in v ? `tool ${tool}: ${v.unreadable}` : undefined;
 }
+export const TOOL_LIST_UNREAD = "its module did not answer its tool list, so it is unavailable until a refresh reads it";
+export const unreadToolDrift = (tool: string) => `tool ${tool}: ${TOOL_LIST_UNREAD}`;
 
 /** The staged-file key (under the asking module) a check's uploaded input is kept under: its sha256, which an `input` spec field names. */
 export const CHECK_INPUT_PREFIX = "check-input:";
