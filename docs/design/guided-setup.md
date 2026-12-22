@@ -38,7 +38,7 @@ no key, file or command they have to understand.
    client, then connect) is Google's setup flow.
 4. **There is no separate end:** Get started is a card on Home (Part 2), with Ask Aiden under it, the Tips and then Needs you.
 5. **Every module that needs user setup has a setup flow,** one generic component opened at `#/connections/setup/<module>`.
-   Get started and hiring show the ones a teammate needs inline, and Modules' Turn on opens
+   Get started and hiring show the ones a teammate needs inline, and Add's Turn on opens
    them after install or enable. Skipped ones stay reachable that way. Background work never pings the owner; his own request gets the one Connect link in that conversation.
 6. **No GitHub needed, apps included.** A new on-server code host (`codehost-local`) lets agents build, review, merge
    and deploy apps with git repos on the server. GitHub becomes an optional add-on for syncing off the server.
@@ -105,7 +105,8 @@ an account with no credit says so, with a retry. A new ChatGPT login is checked 
 ### Part 2: Get started (board, on Home)
 
 **Where.** The card at the top of Home (`core/web/src/GettingStarted.tsx`, `getStarted` in `core/src/board/reads/home.ts`),
-for the owner, while anything is left; there is no onboarding page, gate or step bar. Home renders without a model. What is
+for the owner, while anything is left; there is no onboarding page or gate. The card shows one step at a time ("Step N of 3")
+beside the list of steps. Home renders without a model. What is
 left is **derived** from the instance's own state; only the owner's choices are stored (`core.get_started`: skips and the
 tips; `POST /api/get-started` finishes setup). Three items, each opening the page that does it (Connections,
 Agents), so a thing is set up in one place only; all but the first can be skipped and come back:
@@ -116,13 +117,14 @@ Agents), so a thing is set up in one place only; all but the first can be skippe
 3. **Choose where we reach you.** Telegram, Slack, the phone app or the board only.
 
 Finishing setup runs each routine that declares `after_setup` once ([featureful-start.md](featureful-start.md)). Under the
-card: **Ask Aiden**, then **Tips** (each dismissable, Hide tips, kept per owner), then the team. Once nothing is left the card
+card: **Ask Aiden** once a model is connected, then the roster. Tips (each dismissable, Hide tips, kept per owner) and
+Your day wait until setup is done. Once nothing is left the card
 is one line with Dismiss.
 
 **Through the owner MCP** (the install prompt finishes setup this way), each step is a tool on the same routes: `teammates`
 (the list and the one to start with), `change_settings` (turn its module on, rename it, `channels`), `connect` (its
 setup flows), `set_up_teammate` (its routines resumed, its first look run once), `notify_test`, and `finish_onboarding`.
-Hiring is `ask` with the agent that builds teammates. The hiring page's **Build in Claude** hands the owner's own Claude the
+Hiring is `ask` with the agent that builds teammates. Add's **Build in Claude** hands the owner's own Claude the
 same job ([build-in-claude.md](build-in-claude.md)).
 
 **Steps are module setup flows.** A setup flow is the general way any module asks its user for setup. Only modules that can't
@@ -131,7 +133,7 @@ work without the user's input (a token, a sign-in, a pairing) have one. A module
 kind `paste` (a secret the owner pastes), `choose`, `action` (an owner write the Board files through the executor,
 `core/src/modhost/setup.ts`), `redirect` (a vendor round trip) or `wait` (a pairing or a thing only the owner can do). Each
 step carries short markdown instructions with links. The Board renders every flow with one component and opens it at
-`#/connections/setup/<module>`; Get started and hiring show the ones a teammate needs inline.
+`#/connections/setup/<module>`; Get started and Add show the ones a teammate needs inline.
 - **Completion** comes from the module's real connection status. The board stores only "dismissed".
 - **Pairing.** A `wait` step with `pairs: <attesting connection>` shows a code the owner sends from their own account (with a
   link and QR code where the app supports one); the step ends when the pairing lands. The paired account is the owner's, and
@@ -155,7 +157,7 @@ and the action as the one primary button.
 
 ### Part 3: after Get started
 
-Home is where the owner already is. Later modules and teammates are set up from the hiring page or by asking Aiden.
+Home is where the owner already is. Later modules and teammates are set up from Add or by asking Aiden.
 
 ### Part 4: on-server code host
 
