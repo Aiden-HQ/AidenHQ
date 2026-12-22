@@ -471,23 +471,29 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
 const Hit = z.object({ id: TaskId, identifier: z.string(), title: z.string(), status: z.string(), own: z.boolean(), lex: z.number().nullable(), cos: z.number().nullable() });
 type SearchRow = { id: TaskId; identifier: string; title: string; status: string };
 
-// The query: every typed term ANDed, each term's words as a phrase and the last term's as prefixes (so `kernel/src/jo`
-// and `dispat` match as typed), OR cosine ≥ the threshold over embedded rows. Each side brings its best 50 and the
+/**
+ * The keyword query of what was typed, from the text[] of its terms at `param`: every term ANDed, each term's words as a
+ * phrase and the last term's as prefixes (so `kernel/src/jo` and `dispat` match as typed). Null when no term holds a word.
+ */
+export const typedQuery = (param: string) => `(select string_agg(phrase, ' & ' order by ord)::tsquery from (
+                 select ord, '(' || string_agg(w, ' <-> ' order by tok) filter (where not compound) || ' | ' || string_agg(w, ' <-> ' order by tok) || ')' as phrase
+                 from (select ord, tok, alias in ('asciihword', 'hword', 'numhword') as compound,
+                         quote_literal(lexemes[1]) || case when ord = cardinality(${param}::text[]) then ':*' else '' end as w
+                       from unnest(${param}::text[]) with ordinality as u(term, ord), ts_debug('simple', term) with ordinality as d(alias, description, token, dictionaries, dictionary, lexemes, tok)
+                       where cardinality(lexemes) > 0) l
+                 group by ord) t)`;
+export const termsOf = (q: string) => q.replace(/\\/g, " ").split(/\s+/).filter(Boolean).slice(0, 32);
+
+// The query: the typed keywords (`typedQuery`), OR cosine ≥ the threshold over embedded rows. Each side brings its best 50 and the
 // union is ranked by reciprocal-rank fusion. A task whose identifier is the query ranks first and meaning adds nothing.
 export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: number; offset?: number; vector?: number[] | null; model: string; open?: boolean; filter?: SearchFilter | undefined }): Promise<{ rows: SearchRow[]; semantic: boolean; more: boolean }> {
   const offset = o.offset ?? 0;
-  const terms = q.replace(/\\/g, " ").split(/\s+/).filter(Boolean).slice(0, 32);
+  const terms = termsOf(q);
   const v = o.vector ?? null;
   if (!terms.length) return { rows: [], semantic: v !== null, more: false };
   const { rows } = await tx.query(
     `with q as (
-       select (select string_agg(phrase, ' & ' order by ord)::tsquery from (
-                 select ord, '(' || string_agg(w, ' <-> ' order by tok) filter (where not compound) || ' | ' || string_agg(w, ' <-> ' order by tok) || ')' as phrase
-                 from (select ord, tok, alias in ('asciihword', 'hword', 'numhword') as compound,
-                         quote_literal(lexemes[1]) || case when ord = cardinality($2::text[]) then ':*' else '' end as w
-                       from unnest($2::text[]) with ordinality as u(term, ord), ts_debug('simple', term) with ordinality as d(alias, description, token, dictionaries, dictionary, lexemes, tok)
-                       where cardinality(lexemes) > 0) l
-                 group by ord) t) as tq,
+       select ${typedQuery("$2")} as tq,
               $3::vector as v),
      m as (
        select s.task_id as id, t.number, t.title, t.status, lower('t-' || t.number) = $6 as own,

@@ -7,6 +7,7 @@ import { error, ok, type Handlers, LIST_MAX } from "../core-kit.ts";
 import { LIST_LIMIT_MAX } from "../../tool-rows/index.ts";
 import { CLOSED_TASK, OPEN_TASK, OWNER_AUTHOR_SQL } from "../../kinds/index.ts";
 import { BUCKETS, PRIORITIES, taskBucketSql } from "../../work/index.ts";
+import { searchMessages } from "../../search/index.ts";
 
 // Reading tasks: the team, the task list, one task with its comments and runs, a run's logs and a search. Each read is the
 // call's journaled step, so a replay sees the same answer.
@@ -66,6 +67,14 @@ function markerLine(all: string[]): string {
 }
 // A page of one comment, or of comments read on from a point, that `task_get` returns: a small reply (R:design.small-replies).
 const READ_FULL = 8_000;
+
+// Who wrote a comment, as the core knows it: the agent `self` (named `as`), another agent by key, the owner, or the source it came from.
+const Author = z.object({ kind: z.string(), agent: z.string().optional(), connection: z.string().optional() });
+function who(raw: unknown, authority: unknown, agent: unknown, self: unknown, as: string): string {
+  const author = Author.parse(raw);
+  if (author.kind === "agent") return author.agent === self ? as : `agent ${String(agent ?? "unknown")}`;
+  return authority === "owner" && (author.kind === "user" || author.kind === "connector") ? "the owner" : author.kind === "connector" ? `via ${author.connection ?? "?"}` : author.kind;
+}
 
 export const TASK_READS = {
   team: async ({ ws, name, read }) => {
@@ -175,11 +184,6 @@ export const TASK_READS = {
         [ws, rows[0].id],
       );
       // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
-      const who = (r: Record<string, unknown>) => {
-        const author = z.object({ kind: z.string(), agent: z.string().optional(), connection: z.string().optional() }).parse(r.author);
-        if (author.kind === "agent") return author.agent === rows[0]?.assignee_id ? "the assignee" : `agent ${String(r.agent ?? "unknown")}`;
-        return r.authority === "owner" && (author.kind === "user" || author.kind === "connector") ? "the owner" : author.kind === "connector" ? `via ${author.connection ?? "?"}` : author.kind;
-      };
       return {
         head: `#${rows[0].number} [${rows[0].status}] ${meta} ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${rows[0].owner_decision ? (rows[0].owner_decision_route ? "\nOwner decision: the Steward marked this task so an ask with no `owner` class reaches the owner." : "\nOwner decision: the Steward marked this task, but it is not assigned to the agent the Steward reports to, so an ask here goes back to the Steward.") : ""}${
           // The markers it carries (source:..., idempotency keys): where its item came from, and what task_search finds it by.
@@ -189,7 +193,7 @@ export const TASK_READS = {
           rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)} (set by ${String(rows[0].paused_by)}); revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
         }${runsLine(runs.rows.map((r) => RunRow.parse(r)))}`,
         body: cap(stripHidden(String(rows[0].body)), 6_000),
-        comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r)}:`, body: stripHidden(String(r.body)) })),
+        comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r.author, r.authority, r.agent, rows[0]?.assignee_id, "the assignee")}:`, body: stripHidden(String(r.body)) })),
         // An `after` that is no comment of this task would read as "caught up": it is refused instead.
         cursor: p.after === undefined || (await tx.query("select 1 from core.comments where workspace_id = $1 and task_id = $2 and id = $3", [ws, rows[0].id, p.after])).rowCount === 1,
       };
@@ -239,7 +243,16 @@ export const TASK_READS = {
     if (p.file && !view.files[p.file]) return p.file === "harness" && view.withheld ? error("not_allowed", view.withheld) : error("unknown_file", `run ${p.run} has no ${p.file} log`);
     return ok(runLogText(view, p.file, p.file ? (p.from ?? 0) : 0));
   },
-  task_search: async ({ e, ws, read }, p) => {
+  task_search: async ({ e, a, ws, read }, p) => {
+    if (p.messages === true) {
+      const q = p.query;
+      if (q === undefined || p.marker !== undefined) return error("invalid", "`messages` searches by words: give `query`, and no `marker`");
+      const { hits, more } = await read((tx) => searchMessages(tx, ws, a.agent, q, p.limit ?? 10));
+      if (!hits.length) return ok("No message matches those words.");
+      const zone = zoneOr(e.facts().timezone);
+      const lines = hits.map((h) => `#${h.number}${h.chat ? " (chat)" : ""} "${cap(h.title, 80)}" comment ${h.id}, ${dayIn(zone, h.at)}, ${who(h.author, h.authority, h.agent, a.agent, "you")}: ${h.snippet}`);
+      return ok(`${lines.join("\n")}${more ? "\n\nOlder matches are not shown: add words to narrow the search." : ""}`);
+    }
     if ((p.marker === undefined) === (p.query === undefined)) return error("invalid", p.marker === undefined ? "the call had neither `marker` nor `query`: give one" : "give `marker` or `query`, not both");
     if (p.query !== undefined) {
       const q = p.query;

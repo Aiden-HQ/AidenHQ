@@ -16,6 +16,7 @@ agents:
       - chief-of-staff.library
       - chief-of-staff.connect-something
       - chief-of-staff.daily-brief
+      - chief-of-staff.import-memory
       - tasks.delegate-work
       - tasks.look-first
       - tasks.owner-triage

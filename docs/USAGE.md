@@ -31,6 +31,11 @@ See [design/access.md](design/access.md#exposure-modes).
 - **Chase drafts** (the Open Loops module, from the catalog): when someone owes you something and goes quiet, its agent
   drafts a nudge and asks "Send this chaser?". Say "send" and it becomes a Slack draft in your DMs that you send yourself.
 
+## Bringing over another assistant's memory
+
+Ask Aiden to import what ChatGPT, Claude or another assistant knows about you. He gives you one prompt to paste there; send
+back its answer, and he lists the facts he would keep and saves the ones you confirm.
+
 ## Running the fleet (by asking Aiden)
 
 - "What's stuck?" / "What did the agents spend this week?" / "Status of everything"

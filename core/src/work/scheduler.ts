@@ -63,7 +63,8 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
 }
 
 // A routine's run (from any of its schedule lines: `<module>.<routine>` and `#2`, `#3`...) is active while its task is open and its agent holds a live attempt or has input it has not yet answered
-// (a failed revision is answered). Its event subscription's standing task (`schedule_id` null, linked by `core.subscriptions`) counts too. A task waiting on the owner still counts while its attempt is parked.
+// (a failed revision is answered). A repeating task's schedule (no module, `recur`) counts only the runs it filed, never its definition task.
+// Its event subscription's standing task (`schedule_id` null, linked by `core.subscriptions`) counts too. A task waiting on the owner still counts while its attempt is parked.
 async function active(w: W, schedule: string): Promise<boolean> {
   const { rowCount } = await w.tx.query(
     `select 1 from core.schedules me
@@ -72,7 +73,9 @@ async function active(w: W, schedule: string): Promise<boolean> {
          exists (select 1 from core.schedules s
                    join core.tasks t on t.workspace_id = s.workspace_id and t.schedule_id = s.id
                    join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
-                 where s.workspace_id = me.workspace_id and s.module = me.module and split_part(s.key, '#', 1) = split_part(me.key, '#', 1)
+                 where s.workspace_id = me.workspace_id
+                   and (s.module = me.module and split_part(s.key, '#', 1) = split_part(me.key, '#', 1)
+                     or s.id = me.id and me.key is null and t.created_by->>'kind' = 'schedule')
                    and ${OPEN_TASK("t")} and ${ARMED("p")})
          or exists (select 1 from core.subscriptions sb
                       join core.tasks t on t.workspace_id = sb.workspace_id and t.id = sb.task_id
@@ -392,7 +395,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         const skipping = files && (s.task_template.concurrency === "skip_if_active" || s.task_template.concurrency === "coalesce_if_active");
         // One claim at a time across the routine's cron lines (sibling rows, other schedulers): the check and the filing are one step.
         // A slot whose routine a delivery is working defers to a later pass, so one blocked routine never holds up the rest.
-        if (skipping && !(await tryLockRoutine(w.tx, w.ws, s.module ?? "", s.key ?? ""))) return;
+        if (skipping && !(await tryLockRoutine(w.tx, w.ws, s.module ?? "", s.key ?? s.id))) return;
         let running = skipping && (await active(w, s.id));
         const dropped: Date[] = [];
         const catchUp = s.task_template.catch_up ?? "each";
