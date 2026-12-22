@@ -96,6 +96,7 @@ export const account = async (s: S) => (await s.w.q("select paused_until, limits
 // A replay's walk has ended. The debt counts too: until a pass claims it, a scope that owes looks like one that is done.
 export const replayed = (s: S) =>
   until("the replay walk ends", async () => {
+    await s.api.due();
     const sc = await s.scope();
     return sc.state === "live" && sc.live_run === null && sc.owed_from === null && sc.resync === null && sc;
   });
