@@ -464,6 +464,61 @@ test("task_create with both red-team log markers stores the canonical plain mark
   expect(out[3]).toContain(`#${String(kids[0]?.number)} [open] Red team log`);
 });
 
+test("task_create accepts a Meetings review marker containing @, deduplicates a repeat, and task_search finds both marker forms", async () => {
+  w = await fresh();
+  const agent = await w.agent("meetings");
+  const source = "1xJhryaLrr17QWX8kPgCYkmiya2uNQ55XvJaWUtHrH4E@94263dd23fb1";
+  const marker = `meeting-review:${source}`;
+  const create = (id: string) => call(id, "core__task_create", { title: "Which meeting is Weekly sync?", body: source, assignee: "me", marker, markers: [marker] });
+  w.replyAs(
+    agent,
+    { events: calls(create("c1"), create("c2"), call("s1", "core__task_search", { marker }), call("s2", "core__task_search", { marker: `source:${marker}` })) },
+    { events: answer("NO_REPLY") },
+  );
+  const t = await w.task(agent, { title: "filing" });
+  await w.settled(t);
+  const kids = await childrenOf(w, t);
+  expect(kids).toHaveLength(1);
+  expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [kids[0]?.id])).map((r) => r.marker)).toEqual([marker, `source:${marker}`]);
+  const out = outputs(w, agent);
+  expect(out[0]).toBe(`created task #${String(kids[0]?.number)}`);
+  expect(out[1]).toStartWith(`deduplicated: task #${String(kids[0]?.number)} (open) already carries this item; no new task.`);
+  expect(out[2]).toContain(`#${String(kids[0]?.number)} [open] Which meeting is Weekly sync?`);
+  expect(out[3]).toContain(`#${String(kids[0]?.number)} [open] Which meeting is Weekly sync?`);
+});
+
+test("task_create accepts a Meetings review key from the longest Drive file id and caps markers at 400", async () => {
+  w = await fresh();
+  const agent = await w.agent("meetings");
+  const source = `${"x".repeat(300)}@94263dd23fb1`;
+  const marker = `meeting-review:${source}`;
+  expect(marker).toHaveLength(328);
+  const atCap = "m".repeat(400);
+  const create = (id: string, m: string) => call(id, "core__task_create", { title: "Which meeting is Weekly sync?", body: source, assignee: "me", marker: m, markers: [m] });
+  w.replyAs(
+    agent,
+    { events: calls(
+      create("c1", marker), create("c2", marker),
+      call("s1", "core__task_search", { marker }), call("s2", "core__task_search", { marker: `source:${marker}` }),
+      create("c3", atCap), create("c4", "m".repeat(401)),
+    ) },
+    { events: answer("NO_REPLY") },
+  );
+  const t = await w.task(agent, { title: "filing" });
+  await w.settled(t);
+  const kids = await childrenOf(w, t);
+  expect(kids).toHaveLength(2);
+  expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [kids[0]?.id])).map((r) => r.marker)).toEqual([marker, `source:${marker}`]);
+  const out = outputs(w, agent);
+  expect(out[0]).toBe(`created task #${String(kids[0]?.number)}`);
+  expect(out[1]).toStartWith(`deduplicated: task #${String(kids[0]?.number)} (open) already carries this item; no new task.`);
+  expect(out[2]).toContain(`#${String(kids[0]?.number)} [open] Which meeting is Weekly sync?`);
+  expect(out[3]).toContain(`#${String(kids[0]?.number)} [open] Which meeting is Weekly sync?`);
+  expect(out[4]).toBe(`created task #${String(kids[1]?.number)}`);
+  expect(out[5]).toStartWith("error: schema");
+  expect(out[5]).toContain("{3,400}");
+});
+
 test("task_create's `standing` marks only the caller's own task; another agent's or the owner's is refused", async () => {
   w = await fresh();
   const agent = await w.agent("logger");

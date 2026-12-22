@@ -55,8 +55,10 @@ backing service is not set up is a known condition, not a defect to report each 
 
 ## Asking the owner
 
-A `needs_review` item: `core__task_search` for the marker `meeting-review:<source_id>`; if no open task carries it,
-`core__task_create` assigned to yourself (`{ agent: "meetings" }`) with that marker, titled "Which meeting is <label>?", its body
+A `needs_review` item: `core__task_search` trying `meeting-review:<source_id>`, then legacy
+`source:meeting-review:<source_id>`; take the first open hit. If none exists, `core__task_create` assigned to yourself
+(`{ agent: "meetings" }`) with `marker: "meeting-review:<source_id>"` (atomic dedupe) and
+`markers: ["meeting-review:<source_id>"]` (the canonical plain marker), titled "Which meeting is <label>?", its body
 the item's `source_id` and numbered `candidates` (title and local time each).
 
 On that task: `core__ask` the owner one question whose options are the `candidates` as listed (at most 3: `n`, title and local
@@ -64,7 +66,7 @@ time each), then "not on the calendar (say who it was with and what it was about
 With their answer: `meeting_resolve` with `choice` `pick <n>`, `ignore`, or `unscheduled` with `note` in the owner's own words.
 Then steps 4 and 5 for that source, and close the task.
 
-A document that matches no calendar event or attachment on a complete calendar is published off-calendar under its document title, not an owner decision. Only an `unmatched` document too thin to identify the meeting, or a later revision or duplicate of an already-published note, asks the owner: `core__task_search` its `meeting-review:<source_id>` marker (open first, then `closed: true`); if a task already carries it, do not ask again. Otherwise `core__task_create` assigned to yourself (`{ agent: "meetings" }`) with that marker, then `core__ask` the owner on it:
+A document that matches no calendar event or attachment on a complete calendar is published off-calendar under its document title, not an owner decision. Only an `unmatched` document too thin to identify the meeting, or a later revision or duplicate of an already-published note, asks the owner: `core__task_search` trying `meeting-review:<source_id>`, then legacy `source:meeting-review:<source_id>` (open first, then `closed: true`); if a task already carries either, do not ask again. Otherwise `core__task_create` assigned to yourself (`{ agent: "meetings" }`) with `marker: "meeting-review:<source_id>"` (atomic dedupe) and `markers: ["meeting-review:<source_id>"]` (the canonical plain marker), then `core__ask` the owner on it:
 
 - **Too thin to identify:** offer up to 3 of the `candidates` `meeting_match` listed (if any: `n`, title and local time), then "not on the calendar (say who it was with and what it was about)" and "ignore" (at most 5 options). With their answer: `meeting_resolve` with `choice` `pick <n>`, `ignore`, or `unscheduled` with `note` in the owner's own words, then steps 4 and 5; if they say it needs no note, `source_set_aside` with their reason when the revision is `unmatched`, or `meeting_resolve` `ignore` when it is `needs_review`.
 - **Later revision or duplicate of a published note:** find the published note with `meeting_notes_search` on the document's title or words and offer up to 3 matches ("apply to <title>"), then "set aside as no-note" and "ignore" (at most 5 options). With their answer: `meeting_resolve` with `choice: "apply <meeting_id>"` to update that note, then steps 4 and 5 (its action keys stay); `source_set_aside` with their reason when the revision is `unmatched`, or `meeting_resolve` with `choice: "ignore"` (the owner's answer for `needs_review`). If they say it is a new meeting off the calendar, `meeting_resolve` `unscheduled` with their note, then steps 4 and 5.
