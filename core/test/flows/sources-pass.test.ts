@@ -485,6 +485,45 @@ test("an unread history completion ends the walk without resyncing or resolving 
     expect(fleet.incomplete_sources.items.map((r) => r.scope)).not.toContain("acct/c1");
     expect(fleet.failing_sources.items.map((r) => r.scope)).not.toContain("c1");
   }), 30_000);
+
+test("an unread history completion records its older range so a resync recovers it", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    const live = new Date((await s.scope("c1")).live_since).getTime();
+    // Move the live cursor past the older range, so only a recovery walk can read it back.
+    s.w.clock.offsetMs += 2 * HOUR;
+    await s.nextPass("c1");
+    const olderFrom = new Date(live - 3 * HOUR).toISOString();
+    const newer = { from: new Date(live + HOUR).toISOString(), to: new Date(live + 2 * HOUR).toISOString(), why: "no reader can read the conversation" };
+    const walked = { from: "", to: "" };
+    // The live reach marks the conversation inaccessible from the live cursor; the older recovery walk ends unread and
+    // still reports its walked range, as Slack does once the gap is marked.
+    const reach = (from: FetchFrom, mode: "live" | "history"): FetchResult | undefined => {
+      if (mode === "live") return { page: { items: [], done: true, unread: true, lost: [newer], state: { set: { inaccessible: [new Date(s.now()).toISOString()] } } } };
+      if (!("since" in from)) throw new Error("a history fetch has a time range");
+      walked.from = from.since;
+      walked.to = "until" in from ? from.until : new Date(s.now()).toISOString();
+      return { page: { items: [], done: true, unread: true, lost: [{ from: walked.from, to: walked.to, why: "no reader can read the conversation" }] } };
+    };
+    v.script.push(reach, reach);
+    // Owe an older range: the next pass claims it into a recovery walk after the live reach.
+    await s.api.gap(s.w.ws, "test", "acct", ["c1"], new Date(olderFrom));
+    await s.nextPass("c1");
+    const sc = await s.scope("c1");
+    expect(sc).toMatchObject({ state: "live", history: null, resync: null, owed_from: null, fails: 0, last_error: null });
+    expect(walked).toEqual({ from: olderFrom, to: expect.any(String) });
+    const gaps = (await s.dispositions()).filter((d) => d.outcome === "window_expired");
+    expect(gaps).toHaveLength(2);
+    expect(gaps.every((d) => d.resolved_at === null)).toBe(true);
+    expect(gaps.map((d) => [d.detail.from, d.detail.to])).toEqual(expect.arrayContaining([[newer.from, newer.to], [walked.from, walked.to]]));
+    // Resync starts from the older walked range, not only the newer live gap, and resolves both once it reads them.
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    expect(new Date((await s.scope("c1")).owed_from).toISOString()).toBe(olderFrom);
+    await s.settled("c1");
+    expect((await s.coreEvents("source.resynced")).length).toBe(1);
+    expect((await s.dispositions()).filter((d) => d.outcome === "window_expired").every((d) => d.resolved_at !== null)).toBe(true);
+  }), 30_000);
 test("a resync on an empty live scope starts the history walk", () =>
   run({ historyDays: 7 }, async (s, v) => {
     await s.connect();

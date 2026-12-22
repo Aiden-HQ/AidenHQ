@@ -728,25 +728,30 @@ test("a served conversation no reader can see is one open accessibility gap, and
   expect(items).toBeGreaterThan(0);
 });
 
-test("a served scope's unreadable history walk ends unread and records one gap, and a resumed page does the same", async () => {
+test("a served scope's unreadable history walk ends unread and records its walked range, even with the gap marked", async () => {
   const failing: Env = { ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")) };
   const served = { type: ["im"] };
   const range = { ...from("D1"), until: ISO(NOW) };
+  const why = "no sign-in, bot or agent app of this instance can read the conversation";
   // A served recovery walk with no gap marked yet ends unread and records its walked range once, bounded by `until`.
   const walked = await fetchScope(failing, "D1", range, served);
   if (!("page" in walked)) throw new Error("no page");
-  expect(walked.page).toMatchObject({ items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW), why: expect.stringContaining("can read the conversation") }], state: { set: { inaccessible: [ISO(NOW)] } } });
+  expect(walked.page).toMatchObject({ items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW), why }], state: { set: { inaccessible: [ISO(NOW)] } } });
   expect(walked.page.next).toBeUndefined();
-  // Once the gap is marked, the walk ends plainly unread: no duplicate loss and no timestamp change.
+  // Once the gap is marked, a live walk records nothing new, while a history walk still records its own walked range
+  // without moving the gap's timestamp.
   const marked = { ...served, inaccessible: [ISO(1000)] };
-  expect(await fetchScope(failing, "D1", range, marked)).toEqual({ page: { items: [], done: true, unread: true } });
+  expect(await fetchScope(failing, "D1", from("D1"), marked)).toEqual({ page: { items: [], done: true, unread: true } });
+  expect(await fetchScope(failing, "D1", range, marked)).toEqual({ page: { items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW), why }] } });
   // A resumed history page (a saved pagination cursor) with every permanent reader failing ends unread too.
   const resumed = await fetchScope(failing, "D1", { ...range, page: "p2" }, served);
   if (!("page" in resumed)) throw new Error("no page");
   expect(resumed.page).toMatchObject({ items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW) }], state: { set: { inaccessible: [ISO(NOW)] } } });
-  expect(await fetchScope(failing, "D1", { ...range, page: "p2" }, marked)).toEqual({ page: { items: [], done: true, unread: true } });
-  // A weekly scope's recovery walk ends unread while its accessibility gap is open.
-  expect(await fetchScope(failing, "week:D1", { ...from("week:D1"), until: ISO(NOW) }, { type: ["channel"], inaccessible: [ISO(NOW)] })).toEqual({ page: { items: [], done: true, unread: true } });
+  expect(await fetchScope(failing, "D1", { ...range, page: "p2" }, marked)).toEqual({ page: { items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW), why }] } });
+  // A weekly scope's recovery walk ends unread while its accessibility gap is open, recording its walked range.
+  expect(await fetchScope(failing, "week:D1", { ...from("week:D1"), until: ISO(NOW) }, { type: ["channel"], inaccessible: [ISO(NOW)] })).toEqual({
+    page: { items: [], done: true, unread: true, lost: [{ from: from("week:D1").since, to: ISO(NOW), why }] },
+  });
 });
 
 test("the live walk of a served conversation records one gap, and a resumed live page does the same", async () => {
