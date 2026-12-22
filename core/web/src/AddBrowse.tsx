@@ -276,7 +276,7 @@ function DescribeBar() {
  * connected, then the one action. A connection with a sign-in connects here; any other opens its page on Connections.
  * Only the owner hires; the pane says so rather than offering a button that would be refused.
  */
-export function TeammatePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pane: { mate: string } | { module: string } | null; mates: TeammateRow[]; mods: ModuleRow[]; tiles: ConnectionTile[]; owner: boolean; onClose: () => void; onAdd: (m: ModuleRow) => void }) {
+function TeammatePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pane: { mate: string } | { module: string } | null; mates: TeammateRow[]; mods: ModuleRow[]; tiles: ConnectionTile[]; owner: boolean; onClose: () => void; onAdd: (m: ModuleRow) => void }) {
   const row = pane && "mate" in pane ? mates.find((r) => r.ref === pane.mate) : undefined;
   const mod = pane ? mods.find((m) => m.name === ("mate" in pane ? row?.module : pane.module)) : undefined;
   const title = row ? `${row.name} · ${row.job}` : mod?.title ?? "";
