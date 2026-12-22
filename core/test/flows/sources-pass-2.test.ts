@@ -268,9 +268,10 @@ test("one account's backlog never holds up another's due scope", () =>
     const at = (minutes: number) => new Date(s.now().getTime() + minutes * MIN);
     try {
       await s.w.q("update core.source_scopes set next_at = case when account = 'busy' then $1::timestamptz when account = 'second' then $2::timestamptz when scope = 'c0' then $3::timestamptz else $4::timestamptz end", [at(-30), at(-20), at(0), at(24 * 60)]);
-      await s.api.due();
-      const running = await s.w.q("select account, count(*)::int as n from core.source_scopes where live_run is not null group by 1 order by 1");
-      expect(running).toEqual([{ account: "busy", n: 8 }, { account: "quiet", n: 1 }, { account: "second", n: 8 }]);
+      // A due pass skips a scope whose row is locked (the account's reconcile holds them for a moment): a later one starts it.
+      const running = async () => (await s.api.due(), (await s.w.q("select account, count(*)::int as n from core.source_scopes where live_run is not null group by 1 order by 1")).map((r) => `${r.account} ${r.n}`).join(", "));
+      await until("each account's passes run", async () => (await running()) === "busy 8, quiet 1, second 8" || undefined);
+      expect(await running()).toBe("busy 8, quiet 1, second 8");
     } finally {
       release();
     }
