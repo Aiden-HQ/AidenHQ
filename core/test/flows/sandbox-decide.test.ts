@@ -8,7 +8,7 @@ import { until } from "../until.ts";
 // What the reconciler decides for a box from what the launcher shows of it: its views, its results and the work item's state, on
 // the real reconciler and a launcher stub that answers as scripted. Each case is a box of its own in one shared world.
 
-type View = { gen: number; state: "running" | "exited" | "missing"; exitCode?: number; oom?: boolean; hasResult?: boolean; top?: string[] };
+type View = { gen: number; state: "running" | "exited" | "missing"; exitCode?: number; oom?: boolean; hasResult?: boolean; top?: string[]; memoryMb?: number };
 const stub = {
   views: new Map<string, View>(),
   results: new Map<string, unknown>(),
@@ -48,7 +48,10 @@ async function world() {
       if (u.pathname === "/runs") return Response.json([...stub.views].map(([k, v]) => viewOf(k, v)));
       if (!id) return new Response("{}", { status: 404 });
       if (u.pathname.endsWith("/progress")) return Response.json({ lines: [], next: Number(u.searchParams.get("after") ?? 0) });
-      if (u.pathname.endsWith("/result")) return Response.json({ result: stub.results.get(id) ?? null, checkpoint: null });
+      if (u.pathname.endsWith("/result")) {
+        const v = stub.views.get(id);
+        return Response.json({ result: stub.results.get(id) ?? null, ...(v?.memoryMb !== undefined ? { memoryMb: v.memoryMb } : {}) });
+      }
       if (u.pathname.endsWith("/context")) {
         stub.contexts.push(id);
         await stub.contextGate;
@@ -151,10 +154,20 @@ const observed: { title: string; view: View | null; result?: unknown; ends: obje
   { title: "oom is a failure, not a relaunch", view: { gen: 1, state: "exited", exitCode: 137, oom: true }, ends: { exit: "harness_failed", why: "oom" } },
   { title: "an oom names the processes the runner sampled", view: { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP }, ends: { exit: "harness_failed", why: "oom", top: TOP } },
   {
-    title: "a runner that survived the kill keeps its result, with the sampled processes beside its words",
-    view: { gen: 1, state: "exited", oom: true, hasResult: true, top: ["4242 4242 3145728 node x.js"] },
+    title: "an oom carries the box's memory limit beside the processes",
+    view: { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP, memoryMb: 8192 },
+    ends: { exit: "harness_failed", why: "oom", oom: true, top: TOP, memoryMb: 8192 },
+  },
+  {
+    title: "an oom with no process sample still carries the box's memory limit",
+    view: { gen: 1, state: "exited", exitCode: 137, oom: true, memoryMb: 8192 },
+    ends: { exit: "harness_failed", why: "oom", oom: true, memoryMb: 8192 },
+  },
+  {
+    title: "a runner that survived the kill keeps its result, with the memory limit and sampled processes beside its words",
+    view: { gen: 1, state: "exited", oom: true, hasResult: true, top: ["4242 4242 3145728 node x.js"], memoryMb: 8192 },
     result: { ...done, exit: "harness_failed", why: "the harness failed" },
-    ends: { ...done, exit: "harness_failed", why: expect.stringContaining("the harness failed; oom: the box was killed for memory") },
+    ends: { ...done, exit: "harness_failed", why: expect.stringContaining("oom: the box was killed for memory (8192 MiB limit); its top processes at the last sample (pid, pgid, RSS kB, command): 4242 4242 3145728 node x.js; the harness failed") },
   },
   { title: "a session result ends the session", view: { gen: 1, state: "exited", hasResult: true }, result: done, ends: done },
 ];
@@ -173,18 +186,21 @@ for (const c of observed) {
 test("a memory kill's sampled processes reach the task once a second kill in a row parks it", async () => {
   const b = await startBox();
   await running(b);
-  stub.views.set(b.id, { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP });
+  stub.views.set(b.id, { gen: 1, state: "exited", exitCode: 137, oom: true, memoryMb: 8192 });
   await exited(b);
   // The first kill is the machinery's: the item resumes by itself, in a new box.
   await until("the item is due again", async () => ((await b.l.q("select 1 from core.pending where task_id = $1 and live_run is null and due_at > now()", [b.task])).length ? true : undefined));
+  const firstWhy = await until("the first kill is recorded", async () => (await b.l.q("select why from core.attempts where task_id = $1 order by started_at limit 1", [b.task]))[0]?.why);
+  expect(firstWhy).toBe("the run's computer ran out of memory: oom: the box was killed for memory (8192 MiB limit)");
   await b.l.q("update core.pending set due_at = now() where task_id = $1", [b.task]);
   await b.l.core.pass();
   const next = SandboxId.parse((await until("a second box", async () => (await b.l.q("select id from core.sandboxes where task_id = $1 and id <> $2 and spec->>'mode' = 'agent'", [b.task, b.id]))[0]))?.id);
   const b2 = { ...b, id: next, row: async () => (await b.l.q("select state, gen, relaunches, stop_reason, result, spec from core.sandboxes where id = $1", [next]))[0], putsOf: () => stub.puts.filter((p) => p.id === next) };
   await running(b2);
-  stub.views.set(next, { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP });
+  stub.views.set(next, { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP, memoryMb: 8192 });
   await exited(b2);
   const said = await until("the run's end is said on the task", async () => (await b.l.comments(b.task)).map((c) => c.body).find((t) => t.includes("killed for memory")));
+  expect(said).toContain("(8192 MiB limit)");
   expect(said).toContain(TOP.join(" | "));
 });
 

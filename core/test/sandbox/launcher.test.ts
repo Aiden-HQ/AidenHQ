@@ -204,6 +204,7 @@ test("put is idempotent per generation", async () => {
   const a = `${RUN}a`;
   const first = RunView.parse(await (await put(a, session(a, "sleep=60"))).json());
   expect(first).toMatchObject({ id: a, gen: 1, state: "running" });
+  expect((await resultOf(a)).memoryMb).toBe(256);
   expect(await (await put(a, session(a, "sleep=60"))).json()).toEqual(first);
   expect(names()).toEqual([`aidenhq-sbx-${a}-g1`]);
   expect((await put(a, session(a, "sleep=60", 2))).status).toBe(200);
@@ -226,8 +227,10 @@ test("a container that never started is not running, and the same generation rec
   const id = `${RUN}z`;
   sh("docker", ["create", "--name", `aidenhq-sbx-${id}-g1`, "--label", "aidenhq.sandbox=" + id, "--label", "aidenhq.gen=1", "--label", "aidenhq.kind=session", IMAGE, "true"]);
   expect(await view(id)).toMatchObject({ state: "missing", exitCode: null });
+  expect((await resultOf(id)).memoryMb).toBeUndefined();
   expect(RunView.parse(await (await put(id, session(id, "result"))).json())).toMatchObject({ gen: 1 });
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
+  expect((await resultOf(id)).memoryMb).toBe(256);
   // Docker removes the exited container behind the launcher's back: its generation's result still answers.
   sh("docker", ["rm", "-f", `aidenhq-sbx-${id}-g1`]);
   expect((await resultOf(id)).result).toBeNull();
@@ -757,7 +760,7 @@ test("a canary's job reaches the gate on its own internal network and nothing el
 }, 180_000);
 
 test("the sweep removes a job long past its deadline and keeps a fresh one", async () => {
-  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null });
+  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, state: "exited" as const, exitCode: 0, oom: false, memoryMb: 1024, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null });
   const old = `${RUN}js`, fresh = `${RUN}jf`;
   for (const id of [old, fresh]) mkdirSync(join(state, "runs", id, "in"), { recursive: true });
   await sweepJobs(dockerRuntime({ runtimeClass: "runc", state, startMs: 60_000 }), state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());

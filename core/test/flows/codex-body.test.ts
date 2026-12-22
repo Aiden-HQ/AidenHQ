@@ -384,7 +384,7 @@ test("a box killed for memory after its run closed the task: the task closes wit
   await l.settled(task);
   expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("done");
   expect((await l.comments(task)).map((c) => c.body)).toEqual(["Swept: nothing stale."]);
-  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "the run's computer ran out of memory: oom", code: "lost" }]);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "the run's computer ran out of memory: oom: the box was killed for memory", code: "lost" }]);
 }, 30_000);
 
 test("a box killed for memory before any step resumes once by itself; a second kill in a row parks the item saying it ran out of memory", async () => {

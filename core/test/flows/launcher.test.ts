@@ -34,7 +34,7 @@ describe("the launcher control API", () => {
     async list(sandbox) {
       return started
         .filter((i) => !sandbox || i.labels[LABEL.sandbox] === sandbox)
-        .map((i): Box => ({ name: i.name, cid: i.name, id: i.labels[LABEL.sandbox] ?? "", gen: Number(i.labels[LABEL.gen]), kind: i.labels[LABEL.kind] ?? "", deadline: null, config: null, image: i.image, service: null, state: "running", exitCode: null, oom: false, restarts: 0, startedAt: "2026-12-10T00:00:00Z", finishedAt: null }));
+        .map((i): Box => ({ name: i.name, cid: i.name, id: i.labels[LABEL.sandbox] ?? "", gen: Number(i.labels[LABEL.gen]), kind: i.labels[LABEL.kind] ?? "", deadline: null, config: null, image: i.image, service: null, state: "running", exitCode: null, oom: false, memoryMb: i.resources.memoryMb, restarts: 0, startedAt: "2026-12-10T00:00:00Z", finishedAt: null }));
     },
     async remove() {},
     async stop() {},
@@ -82,6 +82,8 @@ describe("the launcher control API", () => {
     const run = session("rt1", 2);
     const r = await put("rt1", run);
     expect(r.status).toBe(200);
+    const res = await fetch(`${base}/runs/rt1/result?gen=2`, { headers: { authorization: "Bearer k" } });
+    expect(await res.json()).toMatchObject({ result: null, memoryMb: 256 });
     expect(started).toHaveLength(1);
     const got = started[0];
     expect(got?.name).toBe(containerName("rt1", 2));

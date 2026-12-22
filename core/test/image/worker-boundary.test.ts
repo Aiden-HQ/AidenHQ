@@ -40,7 +40,7 @@ const host = dockerHost({
 });
 const ok = async (argv: string[]) => {
   const r = await exec(argv);
-  if (r.code !== 0) throw new Error(`${argv.join(" ")} failed (${r.code}): ${(r.err || r.out).slice(0, 600)}`);
+  if (r.code !== 0) throw new Error(`failed (${r.code}): ${(r.err || r.out).slice(-600)}\n${argv.join(" ").slice(0, 400)}`);
   return r.out;
 };
 const inKernel = (argv: string[]) => ok([...compose, "exec", "-T", "kernel", ...argv]);

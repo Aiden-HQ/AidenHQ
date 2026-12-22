@@ -110,7 +110,7 @@ describe("apps on Kubernetes", () => {
     expect(k.must("services", "app--app-notes-g1").spec.selector).toEqual({ "aidenhq.ai/name": "app--app-notes-g1" });
 
     const [box] = await rt.list("app-notes");
-    expect(box).toMatchObject({ kind: "app", gen: 1, state: "running", service: null });
+    expect(box).toMatchObject({ kind: "app", gen: 1, state: "running", service: null, memoryMb: 512 });
     const s1 = await a.status(box!);
     expect(s1).toMatchObject({ gen: 1, state: "running", healthy: true, address: "app--app-notes-g1:8080" });
 

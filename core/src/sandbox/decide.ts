@@ -10,7 +10,7 @@ type RowState = "launching" | "running" | "stopping" | "exited" | "collected";
 // A result the runner never wrote, built from the row.
 type Synthesized =
   | { exit: "lost"; why: "missing" | "no_result" | "no_computer" | "no_snapshot" | "unobserved" | "claude_signed_out" | "untrusted" | "invalid_spec" }
-  | { exit: "harness_failed"; why: "oom"; oom: true; top?: string[] | undefined }
+  | { exit: "harness_failed"; why: "oom"; oom: true; top?: string[] | undefined; memoryMb?: number | undefined }
   | { exit: "stopped" };
 // `oom`: the launcher saw the box killed for memory, whether or not its runner lived to write a result: the machinery's end.
 export type Completion = SessionResult | (SessionResult & { oom: true }) | Synthesized | CheckResult;
@@ -28,7 +28,7 @@ export type SandboxState = {
 type SandboxEvent =
   // `result` is what the launcher's result route returned for this generation (a session's `result.json`, or a check's
   // completion record).
-  | { kind: "observed"; view: RunView | undefined; result?: Completion | null }
+  | { kind: "observed"; view: RunView | undefined; result?: Completion | null; memoryMb?: number | undefined }
   | { kind: "desired"; run: boolean; why: StopReason }
   // The box must start again (a launch setting that only shapes a new container changed): a relaunch that spends no failure budget.
   | { kind: "replace" }
@@ -73,7 +73,7 @@ export function sandboxStep(s: SandboxState, e: SandboxEvent): Step {
     case "observed":
       // Another generation's view, and whatever result came with it, says nothing about this one; neither does "missing".
       if (e.view && (e.view.gen !== s.gen || e.view.state === "missing")) return observed(s, undefined, null);
-      return observed(s, e.view, e.result ?? null);
+      return observed(s, e.view, e.result ?? null, e.memoryMb);
   }
 }
 
@@ -82,7 +82,7 @@ function stopping(s: SandboxState, why: Exclude<StopReason, null>): Step {
   return { state: { ...s, state: "stopping", stopReason: s.stopReason ?? why }, effects: [{ kind: "stop", gen: s.gen }] };
 }
 
-function observed(s: SandboxState, view: RunView | undefined, result: Completion | null): Step {
+function observed(s: SandboxState, view: RunView | undefined, result: Completion | null, memoryMb?: number): Step {
   const gone = view === undefined || view.state !== "running";
   if (s.state === "stopping") {
     if (!gone) return { state: s, effects: [{ kind: "stop", gen: s.gen }] };
@@ -102,9 +102,10 @@ function observed(s: SandboxState, view: RunView | undefined, result: Completion
     return exit(s, { exit: "lost", why: view === undefined ? "missing" : "no_result" });
   }
   // The runner's result stands even when Docker removed its container (the launcher reads it from the folder).
-  // A runner that survived the kill keeps its own result, with the sampled processes beside its words.
-  if (result && isSessionResult(result)) return exit(s, view?.oom && result.exit === "harness_failed" ? { ...result, oom: true, why: [result.why, whyText({ why: "oom", top: view.topProcesses })].filter(Boolean).join("; ") } : result);
-  if (view?.oom) return exit(s, { exit: "harness_failed", why: "oom", oom: true, ...(view.topProcesses?.length ? { top: view.topProcesses } : {}) });
+  // A runner that survived the kill keeps its own result, with the kill's cap and sampled processes ahead of its words: the
+  // outcome reads only the first line and 300 characters of the reason.
+  if (result && isSessionResult(result)) return exit(s, view?.oom && result.exit === "harness_failed" ? { ...result, oom: true, why: [whyText({ why: "oom", top: view.topProcesses, memoryMb }), result.why].filter(Boolean).join("; ") } : result);
+  if (view?.oom) return exit(s, { exit: "harness_failed", why: "oom", oom: true, ...(view.topProcesses?.length ? { top: view.topProcesses } : {}), ...(memoryMb !== undefined ? { memoryMb } : {}) });
   if (s.relaunches < MAX_RELAUNCHES) {
     const gen = s.gen + 1;
     return {
@@ -115,9 +116,12 @@ function observed(s: SandboxState, view: RunView | undefined, result: Completion
   return exit(s, { exit: "lost", why: view === undefined ? "missing" : "no_result" });
 }
 
-/** A synthesized or recorded result's reason as text: a memory kill names the processes holding the memory when the box's runner sampled them. */
-export const whyText = (r: { why?: string | null | undefined; top?: string[] | undefined }): string | null =>
-  r.why === "oom" && r.top?.length ? `oom: the box was killed for memory; its top processes at the last sample (pid, pgid, RSS kB, command): ${r.top.join(" | ")}` : (r.why ?? null);
+/** A synthesized or recorded result's reason as text: a memory kill names the cap that fired and the processes holding the memory, when known. */
+export const whyText = (r: { why?: string | null | undefined; top?: string[] | undefined; memoryMb?: number | undefined }): string | null => {
+  if (r.why !== "oom") return r.why ?? null;
+  const base = `oom: the box was killed for memory${r.memoryMb === undefined ? "" : ` (${String(r.memoryMb)} MiB limit)`}`;
+  return r.top?.length ? `${base}; its top processes at the last sample (pid, pgid, RSS kB, command): ${r.top.join(" | ")}` : base;
+};
 
 const isSessionResult = (r: Completion): r is SessionResult => "harnessSession" in r;
 
