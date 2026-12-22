@@ -23,7 +23,7 @@ function boardEventOf(kind: string, task?: string | null, chatTasks?: ReadonlySe
   if (is("task", "comment") && task && chatTasks?.has(task)) names.push("chat");
   if (is("attempt", "agent", "module")) names.push("fleet");
   // A second account's sign-in is an account event, not a status change: the page waiting on it wakes on either.
-  if (kind === "connection.status" || kind === "connection.account") names.push("connections", "home");
+  if (kind === "connection.status" || kind === "connection.account" || kind === "connection.signin_failed") names.push("connections", "home");
   // A connection's web hosts ride the board read (`appHosts`), which opens links in the vendor's app.
   if (kind === "connection.hosts") names.push("tasks");
   // A source that fell behind or was repaired changes the Connections page's warehouse sources.
@@ -139,7 +139,7 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
   const frames = (rows: Awaited<ReturnType<typeof batch>>["rows"], chatTasks: ReadonlySet<string>) =>
     rows.flatMap((e) => {
       const names = boardEventOf(e.kind, e.taskId, chatTasks);
-      const conn = e.kind === "connection.status" || e.kind === "connection.account" ? ConnectionIds.safeParse(e.body) : undefined;
+      const conn = e.kind === "connection.status" || e.kind === "connection.account" || e.kind === "connection.signin_failed" ? ConnectionIds.safeParse(e.body) : undefined;
       const data = { ...(e.taskId ? { task: e.taskId } : {}), ...(conn?.success ? { connection: conn.data.connection, module: conn.data.module, ...(conn.data.account ? { account: conn.data.account } : {}) } : {}) };
       return names.map((n, i) => frame(n, data, i === names.length - 1 ? e.position : undefined));
     });
