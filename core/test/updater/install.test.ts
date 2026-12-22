@@ -60,6 +60,7 @@ test("a fresh install runs the steps in order and prints only verified lines", a
   expect(w.out[told + 1]).toBe("  ssh -N -L 3121:localhost:3121 me@203.0.113.7");
   expect(w.out[told + 2]).toContain("http://localhost:3121/setup?token=abc");
   expect(told).toBeLessThan(w.out.indexOf("AIDENHQ_EXPOSURE=local"));
+  expect(w.out.at(-1)).toContain("keep the tunnel open");
   expect(w.out.filter((l) => l.startsWith("AIDENHQ_PROGRESS=")).length).toBe(5);
   // Nothing to save: the master key is never shown or named (a backup opens with the owner's password).
   expect(w.out.some((l) => l.includes("master.key") || /master key/i.test(l))).toBe(false);
@@ -67,6 +68,16 @@ test("a fresh install runs the steps in order and prints only verified lines", a
   // A release runs now: its vault holds auth_secret, and the rerun writes no file of it.
   expect(w.log.filter((l) => l === "seed first-run")).toHaveLength(1);
   expect((await w.store.read())?.phase).toBe("good");
+});
+
+test("the line beside the link says which device opens it: no tunnel for a Mac's VM, any device for a public address", async () => {
+  const mac = world();
+  expect(await install({ ...mac.deps, macVm: true }, FLAGS)).toBe(0);
+  expect(mac.out.at(-1)).toBe("Open the link on this Mac. No SSH tunnel is needed.");
+  expect(mac.out.some((l) => l.includes("ssh -N"))).toBe(false);
+  const pub = world();
+  expect(await install(pub.deps, { ...FLAGS, exposure: "public" })).toBe(0);
+  expect(pub.out.at(-1)).toContain("any computer or phone");
 });
 
 test("a failed public route ends in local, names the hop and exits 0; --one-click exits 1", async () => {

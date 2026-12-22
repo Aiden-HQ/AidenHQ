@@ -349,7 +349,7 @@ describe("Home", () => {
     await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")!.click());
     await settle();
     window.removeEventListener("aidenhq:ask", onAsk);
-    expect(post(sent, "/api/chats")[0]?.body).toMatchObject({ agent: "chief-of-staff", text: "Help me connect my email." });
+    expect(post(sent, "/api/chats")[0]?.body).toMatchObject({ agent: "chief-of-staff", text: "Show me which messages need my reply" });
     expect(opened).toEqual([{ chat: "task-77" }]);
   });
 

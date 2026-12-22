@@ -46,6 +46,15 @@ export function sshTunnel(o: { user: string; sshConnection?: string | undefined;
   const p = session && /^\d{1,5}$/.test(port) && Number(port) <= 65535 && port !== "22" ? ` -p ${port}` : "";
   return `ssh -N${p} -L 3121:localhost:3121 ${o.user}@${dest}`;
 }
+/** The one instruction beside a setup or reset link: which device opens it, for the way this board is reached. `macVm`: the
+ *  install runs in the Mac's Linux VM, whose board port is forwarded to the Mac itself. */
+export function reachLine(e: Exposure, macVm: boolean): string {
+  if (e.mode === "public") return "Open the link on any computer or phone: the board has its own HTTPS address.";
+  if (e.mode === "tailscale") return "Open the link on a computer or phone signed in to your Tailscale network.";
+  if (e.lan) return "Open the link on a computer or phone on the same network as this server.";
+  if (macVm) return "Open the link on this Mac. No SSH tunnel is needed.";
+  return "Open the link on the computer that runs the SSH tunnel, and keep the tunnel open while you use the board.";
+}
 /** tailscale on a tailnet, else public with a public IPv4, else local. */
 export function chooseDefault(f: HostFacts): Exposure["mode"] {
   if (f.tailnet) return "tailscale";
