@@ -11,7 +11,7 @@ import { wire } from "../../src/updater/index.ts";
 const pins = JSON.parse(readFileSync(join(import.meta.dir, "../../src/updater/host-pins.json"), "utf8")) as { keys: Record<string, string>; repos: Record<string, string>; apt: Record<string, string>; releases: Record<string, { distro: string; apt: Record<string, string>; base: Record<string, string> }> };
 
 /** The host's package step as the install runs it: os-release in a temp /etc, a fake exec that answers like a host with the vendors' keys. */
-function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; err: string }; nodejs?: string; installed?: Record<string, string>; candidate?: Record<string, string> } = {}) {
+function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; err: string }; nodejs?: string; installed?: Record<string, string>; candidate?: Record<string, string>; dropped?: string[] } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "setup-updates-"));
   const paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const roots = { etc: join(tmp, "etc"), usr: join(tmp, "usr") };
@@ -33,7 +33,9 @@ function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; e
     if (argv.includes("apt-cache") && argv.includes("policy")) {
       const name = argv[argv.length - 1]!;
       const v = o.candidate?.[name] ?? (pins.releases[codename]!.base[name] as string);
-      return ok(v === "" ? "" : `${name}:\n  Installed: (none)\n  Candidate: ${v}\n`);
+      const pin = pins.releases[codename]!.base[name] as string;
+      const table = [v, ...(o.dropped?.includes(name) ? [] : [pin])].filter((x, i, a) => x !== "" && a.indexOf(x) === i).map((x) => `     ${x} 500\n        500 http://archive ${codename}-updates/main amd64 Packages\n`);
+      return ok(v === "" ? "" : `${name}:\n  Installed: (none)\n  Candidate: ${v}\n  Version table:\n${table.join("")}`);
     }
     if (argv[0] === "dpkg-query") return o.nodejs ? ok(o.nodejs) : { code: 1, out: "", err: "no packages found matching nodejs" };
     if (argv[0] === "curl") return (writeFileSync(argv[argv.length - 1]!, "key"), ok());
@@ -108,18 +110,19 @@ test("a removed base package whose config files remain is reinstalled, not skipp
   expect(h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("ufw=")) ?? "").toContain("ufw=");
 });
 
-test("a base tool that is missing or below its pin is installed at apt's candidate, which may be past the pin", async () => {
-  const h = host({ installed: { gnupg: "2.4.4-2ubuntu17.1", jq: "" }, candidate: { jq: "1.7.1-3ubuntu0.24.04.4" } });
+test("a base tool that is missing or below its pin is installed at the pin while apt offers it, else at apt's newer candidate", async () => {
+  const h = host({ installed: { gnupg: "2.4.4-2ubuntu17.1", jq: "", curl: "" }, candidate: { jq: "1.7.1-3ubuntu0.24.04.4", curl: "8.5.0-2ubuntu10.99" }, dropped: ["jq"] });
   await h.packages();
   const base = h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("gnupg=")) ?? "";
   expect(base).toContain(`gnupg=${pins.releases.noble!.base.gnupg!}`);
   expect(base).toContain("jq=1.7.1-3ubuntu0.24.04.4");
-  expect(base).not.toContain("curl=");
+  // curl's pin is still offered beside a newer candidate: the reviewed version is installed.
+  expect(base).toContain(`curl=${pins.releases.noble!.base.curl!}`);
   expect(base).not.toContain("--allow-downgrades");
 });
 
 test("a base tool whose candidate is below the pin, or that apt can't offer, fails the step by name before any install", async () => {
-  const below = host({ installed: { jq: "" }, candidate: { jq: "1.7.1-3build1" } });
+  const below = host({ installed: { jq: "" }, candidate: { jq: "1.7.1-3build1" }, dropped: ["jq"] });
   await expect(below.packages()).rejects.toThrow(/base package jq 1\.7\.1-3build1 is older than AidenHQ's floor/);
   const none = host({ installed: { jq: "" }, candidate: { jq: "" } });
   await expect(none.packages()).rejects.toThrow(/base package jq is not available/);
