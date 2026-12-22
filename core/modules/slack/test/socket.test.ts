@@ -475,7 +475,7 @@ describe("an agent's own Slack app", () => {
     expect(await call(ada, "post", { channel: "C1ABCDEF", text: "Done." })).toMatchObject({ kind: "ok" });
     expect(api.posts).toHaveLength(posts + 1);
     expect(api.posts[posts]?.auth).toBe(`Bearer ${APPS.ada?.bot_token}`);
-    expect(String(api.posts[posts]?.body.text)).toStartWith("Done.\n\n");
+    expect(String(api.posts[posts]?.body.markdown_text)).toStartWith("Done.\n\n");
     // An agent with no app of its own, however it names the account, sends nothing.
     expect(await call(bo, "post", { channel: "C1ABCDEF", text: "hi", account: "ada" })).toMatchObject({ kind: "refused" });
     // The acknowledgement is the kernel's: an agent never reacts as an app.
@@ -485,7 +485,7 @@ describe("an agent's own Slack app", () => {
     expect(await call(ada, "summon_reply", summoned)).toMatchObject({ kind: "ok" });
     expect(api.posts.at(-1)?.auth).toBe(`Bearer ${APPS.ada?.bot_token}`);
     expect(api.posts.at(-1)?.body).toMatchObject({ channel: "D5ABCDEF" });
-    expect(String(api.posts.at(-1)?.body.text)).toStartWith("Paid on Monday.\n\n");
+    expect(String(api.posts.at(-1)?.body.markdown_text)).toStartWith("Paid on Monday.\n\n");
     expect(await call(bo, "summon_reply", summoned)).toMatchObject({ kind: "refused" });
     // A message outside the conversation it names is refused.
     expect(await call(ada, "summon_reply", { ...summoned, message: "D9ABCDEF:1701000900.000100" })).toMatchObject({ kind: "refused" });

@@ -26,7 +26,7 @@ function vendor(answer: (args: unknown, call: Parameters<Executor["execute"]>[0]
   return { calls, executor, proof };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; signAs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean; person?: boolean; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; signAs?: string; text?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean; person?: boolean; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
   const proof = o.proof;
   const v = vendor(o.execute);
   // A module that can prove its writes later answers "not yet" until it can; one with no way to prove them says so.
@@ -43,7 +43,7 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; signA
   w.bodies.set(agent, async (a: AttemptCtx) => {
     // A run woken by the end of a wait, or to settle a write, only looks; it never sends again.
     if (a.inputs.some((i) => ["wait.ended", "write.unresolved"].includes((i.body as { kind?: string } | null)?.kind ?? ""))) return {};
-    results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" }, ...(o.detach ? { detachDecision: true } : {}) }));
+    results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: o.text ?? "hello there" }, ...(o.detach ? { detachDecision: true } : {}) }));
     await a.step("after-send", async () => void (await w.mark("after-send")));
     return {};
   });
@@ -121,10 +121,10 @@ test("a resumed write is claimed once before its remaining request is sent", asy
 
 for (const [signAs, footer] of [["mrkdwn", "<https://aidenhq.ai|AidenHQ>"], ["plain", "AidenHQ (https://aidenhq.ai)"]] as const) {
   test(`the signature is written in the tool's declared ${signAs} format`, async () => {
-    const { v, task } = await setup({ access: "write", signs: "text", signAs });
+    const { v, task } = await setup({ access: "write", signs: "text", signAs, text: "see [the doc](https://example.com/d)" });
     await done(task);
     const [row] = await writes(task);
-    expect(z.object({ text: z.string() }).parse(row.args).text).toBe(`hello there\n\nSent by mailer from ${footer}`);
+    expect(z.object({ text: z.string() }).parse(row.args).text).toBe(`see ${signAs === "plain" ? "the doc (https://example.com/d)" : "[the doc](https://example.com/d)"}\n\nSent by mailer from ${footer}`);
     expect(row.signed).toEqual({ field: "text", signature: `Sent by mailer from ${footer}` });
     expect(v.calls).toEqual([row.args]);
   });
