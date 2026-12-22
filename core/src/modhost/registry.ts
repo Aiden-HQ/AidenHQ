@@ -651,7 +651,9 @@ export async function readModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   const refused = new Map<string, string>();
   const kernel = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and digest = $2", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)));
   // A module turned off (the settings `module` subject) is not started; its tools are retracted after the start's admission.
-  const off = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and not enabled", [ws])).rows.map((r) => String(r.name)));
+  const rows = (await store.pool.query("select name, enabled from core.modules where workspace_id = $1", [ws])).rows;
+  const off = new Set(rows.flatMap((r) => (r.enabled ? [] : [String(r.name)])));
+  const known = new Set(rows.map((r) => String(r.name)));
   const read = new Map<string, LoadedModule>();
   const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
     refused.set(name, why);
@@ -677,7 +679,11 @@ export async function readModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
       continue;
     }
     if (why) await refuse(name, tier, why, digest);
-    else if (module && !off.has(name)) read.set(name, module);
+    else if (module?.manifest.opt_in && !known.has(name)) {
+      // One that starts off is off from its first start: its row is made now, so it is listed and can be turned on.
+      await store.tx((tx) => upsertModule(tx, ws, name, { tier, version: module.manifest.version, digest, why: null, services: module.manifest.services ?? {}, optIn: true }));
+      off.add(name);
+    } else if (module && !off.has(name)) read.set(name, module);
   }
   return { read, refused, off };
 }

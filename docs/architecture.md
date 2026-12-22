@@ -61,7 +61,11 @@ alone signs what the app is told: a visitor's identity at its door, an agent's a
 [app doors](design/app-doors.md), [app identity](design/app-identity.md)).
 
 **Board and owner MCP** ([ADR 0007](adr/0007-board-only-console.md), [ADR 0021](adr/0021-board-on-the-kernel.md)). The kernel
-serves the Board API, the web (`core/web/`), module pages, the vendor sign-in callbacks and `/mcp` on one listener. The Board
+serves the Board API, the web (`core/web/`), module pages, the vendor sign-in callbacks and `/mcp` on one listener. The same
+listener relays the owner's WebSockets (`/api/sockets/<module>/<service>/<socket>`) to endpoints an official module's service
+declares (`services.<name>.sockets`): owner session and the Board's own Origin, the service's credential on the private side
+and nothing of the browser's forwarded, capped with backpressure both ways, closed on sign-out, expiry or the module going
+off (`src/board/sockets.ts`, `src/http/relay.ts`). The Board
 is the only console: Home, Tasks, Agents, Connections and Settings, live over one SSE stream. Approvals and decisions are
 rows the Board reads and writes. The owner's own Claude or Codex manages the instance through `/mcp` with the same typed
 actions as the Board (OAuth bearer only; [Build in Claude](design/build-in-claude.md)).

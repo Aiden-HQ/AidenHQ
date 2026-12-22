@@ -122,6 +122,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
             name: m.name,
             title: loaded?.manifest.title ?? shipped?.title ?? m.name,
             description: loaded?.manifest.description ?? shipped?.description ?? "",
+            turnOnNote: loaded ? loaded.manifest.turn_on_note : shipped?.turnOnNote,
             feature: loaded ? Object.keys(loaded.manifest.pages ?? {}).length > 0 : (shipped?.feature ?? false),
             tier: m.tier,
             on: m.enabled,

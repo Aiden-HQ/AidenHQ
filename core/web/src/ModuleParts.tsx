@@ -44,16 +44,33 @@ export function useModuleSwitch(reload: () => unknown) {
   const live = useLiveSave(reload);
   const [ask, setAsk] = useState<ModuleRow | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [starting, setStarting] = useState<{ module: ModuleRow; run: () => unknown } | null>(null);
   const flip = async (m: ModuleRow, on: boolean) => {
     setBusy(m.name);
     // The route keeps the module's pinned source with the value; `base` is the revision the page showed.
     await live.save([{ subject: { kind: "module", module: m.name }, value: { on, ...(m.source ? { source: m.source } : {}) }, base: m.rev }]);
     setBusy(null);
   };
+  /** Every way of turning a module on: `run` happens at once, or after the owner has read its `turn_on_note`. */
+  const turnOn = (m: ModuleRow, run: () => unknown) => (m.turnOnNote ? setStarting({ module: m, run }) : void run());
   const switchFor = (m: ModuleRow) => (
-    <Switch on={m.on} label={`${m.title}: ${m.on ? "on" : "off"}`} danger disabled={busy === m.name} onChange={(v) => (v ? void flip(m, true) : setAsk(m))} />
+    <Switch on={m.on} label={`${m.title}: ${m.on ? "on" : "off"}`} danger disabled={busy === m.name} onChange={(v) => (v ? turnOn(m, () => flip(m, true)) : setAsk(m))} />
   );
   const dialog = (
+    <>
+    <Dialog
+      open={starting !== null}
+      onClose={() => setStarting(null)}
+      title={`Turn on ${starting?.module.title ?? ""}?`}
+      actions={
+        <>
+          <Button variant="quiet" onClick={() => setStarting(null)}>Cancel</Button>
+          <Button variant="primary" onClick={() => (void starting?.run(), setStarting(null))}>Turn on</Button>
+        </>
+      }
+    >
+      <p>{starting?.module.turnOnNote}</p>
+    </Dialog>
     <Dialog
       open={ask !== null}
       onClose={() => setAsk(null)}
@@ -68,6 +85,7 @@ export function useModuleSwitch(reload: () => unknown) {
       <p>Its agents, routines and connections stop. Their tasks and the add-on's data are kept, and turning it back on resumes. You can undo this for 30 seconds.</p>
       {ask && ask.neededBy.length > 0 && <p><b>Also stops {ask.neededBy.join(", ")}:</b> {ask.neededBy.length > 1 ? "they need" : "it needs"} {ask.title}.</p>}
     </Dialog>
+    </>
   );
-  return { live, switchFor, dialog };
+  return { live, switchFor, turnOn, dialog };
 }

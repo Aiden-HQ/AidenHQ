@@ -1,4 +1,4 @@
-import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerNotice, WorkerRequest, type Bound, type Outside } from "@aidenhq/core-sdk";
+import { CallId, CORE_OPS, encode, ERR, HostCall, lineReader, MAX_LINE, nativePage, opParts, parseJson, Response, toolsOf, WorkerNotice, WorkerRequest, type Bound, type Outside } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -398,7 +398,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     // Every page the manifest declares is served by the module's `page` op, asked as the frame asks it: a page that is missing,
     // throws or answers another view is a board frame that 502s.
     for (const [id, page] of Object.entries(m?.manifest.pages ?? {})) {
-      if (id === NATIVE_APPS_PAGE && m?.manifest.powers?.includes("apps_host")) continue;
+      if (m && nativePage(id, m.manifest) === "own") continue;
       const res = await ask(`page:${id}`, {});
       if ("late" in res) return `its worker did not answer within ${limit / 1000} s`;
       if ("error" in res) return res.error.code === ERR.none ? `the manifest declares the page ${id}, but the module serves no page:${id}` : `page:${id} failed: ${res.error.message}`;

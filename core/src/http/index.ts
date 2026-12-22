@@ -1,7 +1,9 @@
 import { join, normalize, resolve, sep } from "node:path";
 import type { z } from "zod";
 import { serverTiming } from "./timings.ts";
+import { RELAY_LIMITS, relaySockets, type Relay, type RelayData, type RelayLimits } from "./relay.ts";
 import { log } from "../kinds/index.ts";
+
 
 /** A request's JSON body as its schema reads it; undefined when it isn't JSON or doesn't match. */
 export async function readJson<S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | undefined> {
@@ -26,6 +28,8 @@ export type HttpOptions = {
   headers?: Record<string, string>;
   // Added to the web build's page (index.html) for the request that asked: what depends on the host the browser used.
   pageHeaders?: (req: Request) => Record<string, string>;
+  // The relayed sockets' bounds, where a test needs smaller ones.
+  relayLimits?: Partial<RelayLimits>;
 };
 export type Handler = (req: Request, params: Record<string, string>) => Response | Promise<Response>;
 export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -35,6 +39,8 @@ export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 type RouteOpts = { maxBody?: number; stream?: boolean; seconds?: number; json?: boolean };
 export type Http = {
   route(method: Method, pattern: string, h: Handler, o?: RouteOpts): void;
+  // A WebSocket upgrade at `pattern`: `open` decides, answering the refusal or what to relay the socket to.
+  socket(pattern: string, open: SocketOpen): void;
   readonly port: number;
   // The listener's origin, e.g. `http://127.0.0.1:3121`.
   readonly url: string;
@@ -46,6 +52,7 @@ const MAX_BODY = 64 * 1024;
 const SERVER_MAX = 34 * 1024 * 1024;
 const NOT_STATIC = /^\/(?:api|v1|mcp|oauth2|\.well-known|c)\//;
 type Route = { method: string; parts: string[]; h: Handler; maxBody: number; stream: boolean; seconds?: number; json: boolean };
+type SocketOpen = (req: Request, params: Record<string, string>) => Promise<Response | Relay>;
 
 // `/c/:connection/auth/start`: a `:name` segment matches one non-empty path segment; a last `*` matches the rest of the path
 // (one or more segments, kept encoded as sent) as `params["*"]`.
@@ -125,6 +132,7 @@ function stamp(res: Response, value: string): Response {
 
 export function startHttp(o: HttpOptions): Http {
   const routes: Route[] = [];
+  const sockets: { parts: string[]; open: SocketOpen }[] = [];
   const root = o.webDir ? resolve(o.webDir) : undefined;
   const asset = async (req: Request, path: string): Promise<Response | undefined> => {
     if (!root || (req.method !== "GET" && req.method !== "HEAD")) return undefined;
@@ -147,10 +155,21 @@ export function startHttp(o: HttpOptions): Http {
   const notFound = () => Response.json({ code: "not_found", why: "no such route" }, { status: 404, headers: { ...(o.headers ?? {}), "cache-control": "no-store" } });
   const hostname = o.hostname ?? "127.0.0.1";
   // The answer and the route template it matched (a label from the route tables, never from the path).
-  const answer = async (req: Request, srv: { timeout(req: Request, seconds: number): void }): Promise<{ res: Response; label: string }> => {
+  // No response: the request became a socket.
+  const answer = async (req: Request, srv: Bun.Server<RelayData>): Promise<{ res: Response | undefined; label: string }> => {
     const path = new URL(req.url).pathname;
     if (o.held?.() && !ALWAYS_UP.has(path)) return { res: heldAnswer(req), label: "other" };
     try {
+      if (req.method === "GET" && req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        for (const s of sockets) {
+          const params = match(s.parts, path);
+          if (!params) continue;
+          const label = `SOCKET ${s.parts.join("/")}`;
+          const to = await s.open(req, params);
+          if (to instanceof Response) return { res: to, label };
+          return { res: srv.upgrade(req, { data: { relay: to } }) ? undefined : new Response("not a WebSocket request", { status: 400 }), label };
+        }
+      }
       for (const r of routes) {
         if (r.method !== req.method) continue;
         let params;
@@ -186,11 +205,12 @@ export function startHttp(o: HttpOptions): Http {
     hostname,
     maxRequestBodySize: SERVER_MAX,
     ...(o.idleTimeout === undefined ? {} : { idleTimeout: o.idleTimeout }),
+    websocket: relaySockets({ ...RELAY_LIMITS, ...o.relayLimits }),
     async fetch(req, srv) {
       const started = performance.now();
       const { res, label } = await answer(req, srv);
       const ms = performance.now() - started;
-      return stamp(res, serverTiming(ms, label));
+      return res && stamp(res, serverTiming(ms, label));
     },
   });
   const port = server.port ?? o.port;
@@ -201,6 +221,11 @@ export function startHttp(o: HttpOptions): Http {
       const maxBody = opts.maxBody ?? MAX_BODY;
       if (maxBody > SERVER_MAX) throw new Error(`http: ${pattern} asks for ${maxBody} bytes, over the listener's ${SERVER_MAX}`);
       routes.push({ method, parts, h, maxBody, stream: opts.stream === true, json: opts.json === true, ...(opts.seconds === undefined ? {} : { seconds: opts.seconds }) });
+    },
+    socket(pattern, open) {
+      const parts = pattern.split("/");
+      if (sockets.some((s) => s.parts.join("/") === pattern)) throw new Error(`http: the socket ${pattern} is already registered`);
+      sockets.push({ parts, open });
     },
     port,
     url: server.url.origin,

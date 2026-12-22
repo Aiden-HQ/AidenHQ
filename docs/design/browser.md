@@ -41,3 +41,11 @@ A step goes to the service once, under its write's effect key. No answer, or an 
 A step's arguments, typed text included, are kept in the write record and the run's record like any tool's: the agent wrote them, and
 the owner can read them there. They are in no log line, event or message of the module. Passwords and codes are the owner's to type,
 on the page, where the kernel records nothing.
+
+## The owner's page
+
+The Board draws it (`docs/design/board-ui.md`); the module's `pages` entry names only its tools. The live screen is noVNC over the
+kernel's relay (`/api/sockets/browser/browser/screen?viewer=...`, `src/board/sockets.ts`): the owner's session and the Board's own
+Origin, a socket the enabled module declares, the service credential added on the private side, closed on sign-out, expiry or the
+module going off. The service passes input only from the viewer that holds control. The page's viewer id lasts as long as its tab, so a
+reload keeps control. It does not list the tasks waiting their turn: the module's state does not carry them.

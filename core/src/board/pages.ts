@@ -3,7 +3,7 @@
 // it declares, through the route below; a settings change it proposes is inert until the owner's Save.
 import { readFileSync } from "node:fs";
 import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
-import { NATIVE_APPS_PAGE, PAGE_ID } from "@aidenhq/core-sdk";
+import { isNativePageId, nativePage, PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { isMap, type Refusal, refuse, type WorkspaceId, log } from "../kinds/index.ts";
 import type { SecretsPort } from "./ports.ts";
@@ -39,9 +39,9 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
   // In name order, so of two modules declaring one page id the same one keeps it on every read.
   for (const m of [...loaded.values()].sort((a, b) => a.name.localeCompare(b.name))) {
     for (const [id, { view, settings, secret_maps, static: fixed, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
-      // The Board draws `apps` itself on the apps host's tools: no other module serves that id.
-      if (id === NATIVE_APPS_PAGE && !m.manifest.powers?.includes("apps_host")) {
-        log("error", "board", `module ${m.name}'s page ${id} is left out: the Apps page is the apps platform's`);
+      // The Board draws some pages itself: no other module serves their ids.
+      if (nativePage(id, m.manifest) === "taken") {
+        log("error", "board", `module ${m.name}'s page ${id} is left out: the Board draws that page for another module`);
         continue;
       }
       if (out.some((p) => p.id === id)) {
@@ -254,8 +254,8 @@ const Envelope = z.object({
 export function mcpPagesPort(routes: AnyRoute[], pages: PagesPort, origin: () => string): McpPagesPort {
   const caller = ownerCaller(routes);
   return {
-    // The Board draws `apps` itself (its tools are the owner MCP's `apps`): the platform serves no MCP view for it.
-    pages: (ws) => pages.pages(ws).filter((p) => p.id !== NATIVE_APPS_PAGE).map((p) => ({ id: p.id, module: p.module, title: p.title, view: p.view, tools: p.tools })),
+    // A page the Board draws itself has no view for the owner MCP to show.
+    pages: (ws) => pages.pages(ws).filter((p) => !isNativePageId(p.id)).map((p) => ({ id: p.id, module: p.module, title: p.title, view: p.view, tools: p.tools })),
     async html(ws, user, id) {
       const frame = routes.find((r) => r.method === "GET" && r.path === "/api/pages/:id/frame");
       if (!frame || !isRaw(frame)) throw new Error("the page frame route is missing");
