@@ -4,9 +4,9 @@
 // calls and clears the debt only on the call that answers no `next_page`); this file owns only where each chat's read has got to, in `page`.
 //
 // A chat is proven when the read reaches `since` (a message at or before it), its first message (the service message that created it), or the
-// server answers that nothing is older, asked twice. A chat that cannot be reached comes back as `lost` for the whole range, with the reason, and
-// is retired from the walk. A flood wait or a failed read parks that one chat; the others go on, and a call with only parked chats left answers
-// `yield_ms` and the same walk, never `done`.
+// server answers that nothing is older, asked twice. A chat that cannot be reached (not found or inaccessible) is skipped and retired from the
+// walk, never reported as a lost range. A flood wait or a failed read parks that one chat; the others go on, and a call with only parked chats
+// left answers `yield_ms` and the same walk, never `done`.
 import { z } from "zod";
 import type { Ingest, Write } from "./ingest.js";
 import { loadChatList, TdError, type TdClient } from "./td.js";
@@ -36,23 +36,41 @@ type Walk = z.infer<typeof Walk>;
 export type HistoryArgs = { since: string; until: string; page?: string; plan?: true; chats?: string[] };
 export type HistoryPage = { chats?: { id: string; type: string; muted: boolean }[]; updates: Update[]; next_page?: string; yield_ms?: number; lost?: { from: string; to: string; why: string }[] };
 
+/** A TDLib answer that means this chat cannot be reached: gone or inaccessible. */
+const unreachable = (err: unknown): boolean => err instanceof TdError && (err.code === 400 || err.code === 403 || err.code === 404);
+
+const LISTS = [{ _: "chatListMain" }, { _: "chatListArchive" }];
+
+// TDLib loads a chat list once per client; remember it so a resumed walk's every page does not call loadChats again.
+const listsLoaded = new WeakSet<TdClient>();
+
+async function ensureChatLists(td: TdClient): Promise<void> {
+  if (listsLoaded.has(td)) return;
+  for (const list of LISTS) await loadChatList(td, list);
+  listsLoaded.add(td);
+}
+
 /** The chats to read: every member chat of the account (main list and archive) that is not secret or excluded and has a message at or after `since`, newest activity first. */
 async function plan(td: TdClient, since: number, excluded: { has(id: number): boolean }): Promise<number[]> {
   const found = new Map<number, number>();
-  for (const list of [{ _: "chatListMain" }, { _: "chatListArchive" }]) {
+  for (const list of LISTS) {
     await loadChatList(td, list);
     for (const id of (await td.invoke<Td.chats>({ _: "getChats", chat_list: list, limit: 100_000 })).chat_ids) {
-      const c = await td.invoke<Td.chat>({ _: "getChat", chat_id: id });
+      let c: Td.chat;
+      try {
+        c = await td.invoke<Td.chat>({ _: "getChat", chat_id: id });
+      } catch (err) {
+        if (unreachable(err)) continue;
+        throw err;
+      }
       const at = c.last_message?.date ?? 0;
       if (excluded.has(id) || c.type._ === "chatTypeSecret" || at < since) continue;
       found.set(id, at);
     }
   }
+  listsLoaded.add(td);
   return [...found].sort((a, b) => b[1] - a[1]).map(([id]) => id);
 }
-
-/** A chat that no longer answers: its range is lost, with TDLib's reason. */
-const unreachable = (err: unknown): string | undefined => (err instanceof TdError && (err.code === 400 || err.code === 403 || err.code === 404) ? err.message.slice(0, 200) : undefined);
 
 export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: { has(id: number): boolean }; args: HistoryArgs; now?: () => number }): Promise<HistoryPage> {
   const { td, ingest, args } = o;
@@ -66,12 +84,14 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
   // `chats` is the plan call's answer as the storage policy kept it, in the plan's order: listing every chat again would cost the walk a
   // second enumeration before its first page. An excluded chat named there is still skipped.
   const todo = async () => (args.chats === undefined ? plan(td, since, o.excluded) : args.chats.map(Number).filter((id) => Number.isSafeInteger(id) && !o.excluded.has(id)));
+  // TDLib answers getChat only for chats it has loaded, and a fresh process starts with none: a resumed walk, or a `chats` list planned
+  // before a restart, must load the lists first or accessible chats would answer 400 and be retired as unreachable.
+  if (args.page !== undefined || args.chats !== undefined) await ensureChatLists(td);
   const w: Walk = args.page === undefined ? { todo: await todo(), parked: [], pend: [] } : Walk.parse(JSON.parse(args.page));
   ingest.apply(w.pend);
   w.pend = [];
   const writes: Write[] = [];
   const updates: Update[] = [];
-  const lost: NonNullable<HistoryPage["lost"]> = [];
   const park = (c: z.infer<typeof Cur>, err: unknown) => {
     const fails = c.fails + 1;
     w.parked.push({ ...c, fails, at: now() + backoffMs(fails, err instanceof TdError ? err.retryAfterS : undefined) });
@@ -119,18 +139,12 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
       const reached = page.some((m) => m.date <= since || SERVICE_CREATED.has(m.content._));
       w.cur = reached ? undefined : { id: c.id, from: lo, empty: 0, fails: 0 };
     } catch (err) {
-      const why = unreachable(err);
-      if (why !== undefined) {
-        lost.push({ from: args.since, to: args.until, why: `chat ${c.id}: ${why}` });
-        w.cur = undefined;
-      } else {
-        park(c, err);
-        w.cur = undefined;
-      }
+      if (!unreachable(err)) park(c, err);
+      w.cur = undefined;
     }
   }
   const more = w.cur !== undefined || w.todo.length > 0 || w.parked.length > 0;
-  const base: HistoryPage = { updates, ...(lost.length ? { lost } : {}) };
+  const base: HistoryPage = { updates };
   // A last page that learned something is not the last answer: the writes are applied once the kernel has committed it and asks again, and that call is empty.
   if (!more && writes.length === 0) return base;
   const wait = w.cur === undefined && w.todo.length === 0 && w.parked.length > 0 ? Math.max(0, Math.min(...w.parked.map((p) => p.at)) - now()) : undefined;
