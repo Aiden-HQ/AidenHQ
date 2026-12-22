@@ -27,7 +27,8 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   `pin_module`; the owner's own `propose_module`), and every pin moves the one way: to the instance main's commit for the module,
   the write binding the whole change from the running pin for the reviewer (`pinChange`, `src/sandbox/propose.ts`), never only
   its own diff; when the running pin's commit is gone from the instance repository, the review is from the empty tree with a
-  note saying so, while the write still checks staleness against the real pin. A running local module whose files on main
+  note saying so, while the write still checks staleness against the real pin, and a change past one review call is read
+  whole in bounded parts, never a prefix. A running local module whose files on main
   moved past its running pin (a commit made straight to main, an agent's `propose_module`, which never pins) is the fleet's
   incident until `code.pin_module` pins it, reviewed (`checkPinDrift`,
   the minute pass). An event delivery is database work only, in 5 s; a module makes its calls and other host calls from its

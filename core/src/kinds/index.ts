@@ -38,6 +38,12 @@ export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
 // The coding tools' connection, served by the core itself (its sandbox), not a module.
 export const CODE = "code";
 
+// The reviewer reads a write's arguments whole in one call up to its own budget; a pin's whole change (a module reviewed
+// from the empty tree when its running pin is gone) is read in bounded parts instead: each part's serialized arguments
+// fit REVIEW_PART_MAX characters, and a pinning write never needs more than REVIEW_PARTS_MAX parts.
+export const REVIEW_PART_MAX = 190_000;
+export const REVIEW_PARTS_MAX = 24;
+
 /** The core's first migration: the files of a stop release squashed into one (ADR 0042); the squash script renames it each time.
  * The store's runner and the updater's schema read both name it. */
 export const BASELINE_MIGRATION = "0001_baseline.sql";

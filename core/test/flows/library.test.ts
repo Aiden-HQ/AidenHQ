@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -906,4 +907,59 @@ test("a local module removed from main while its running-pin commit is gone stil
   expect(tasks).toHaveLength(1);
   expect(tasks[0]).toMatchObject({ title: "The local module kit is gone from the instance's main but still runs" });
   expect(String(tasks[0]?.body ?? "")).toContain("no longer has modules/kit/");
+}, 120_000);
+
+test("a pin of a local module whose whole snapshot is larger than one review call binds the full change and its digest, and still pins", async () => {
+  const missing = "deadbeef".repeat(5);
+  const big = `---\nname: big\ndescription: A long skill.\n---\n${`${"x".repeat(60)}\n`.repeat(4_500)}`;
+  const { h, inst, base: a, commit } = await pinWorld({
+    "modules/kit/manifest.yaml": KIT_ROUTINE("Old description").replace("skills: [kit.tidy]", "skills: [kit.tidy, kit.big]"),
+    "modules/kit/agents/a/AGENTS.md": "# A\n\nKeep notes.\n",
+    "modules/kit/skills/tidy/SKILL.md": KIT_TIDY,
+    "modules/kit/skills/big/SKILL.md": big,
+  });
+  await pinAt(h, inst, "kit", a);
+  const b = await commit({ "modules/kit/skills/tidy/SKILL.md": KIT_TIDY.replace("Keep notes short.", "Keep notes short. Date every entry.") }, "B");
+  await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", missing]);
+
+  const steward = await h.tx((t) => createAgent(t, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
+  await h.tx((t) => grant(t, steward, "code", "pin_module"));
+  const pinned = await toolCall(h, steward, "pin_module", { name: "kit" });
+  expect(pinned).toMatchObject({ kind: "ok", result: { module: "kit", commit: b } });
+  const [write] = await h.q("select args from core.writes where workspace_id = $1 and connection = 'code' and tool = 'pin_module' order by created_at desc, id desc limit 1", [h.ws]);
+  const change = String(write?.args?.change ?? "");
+  expect(change.length).toBeGreaterThan(150_000);
+  expect(write?.args?.change_digest).toBe(createHash("sha256").update(change).digest("hex"));
+  expect(await moduleRow(h, "kit")).toMatchObject({ state: "loaded", enabled: true, source: { sha: b } });
+
+  // A library change on the same gone pin binds the whole snapshot (files and change) and pins at the landed commit too.
+  await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", missing]);
+  const writer = AgentId.parse((await h.q("select id from core.agents where workspace_id = $1 and key = 'a'", [h.ws]))[0]?.id);
+  await h.tx((t) => grant(t, writer, "code", "library_change"));
+  const landed = await toolCall(h, writer, "library_change", { changes: [{ kind: "routine_def", key: "improve_note", routine: { title: "Improve notes", description: "d", schedules: [{ schedule: "0 9 * * 1" }] } }], why: "test" });
+  expect(landed.kind).toBe("ok");
+  const landedCommit = landed.kind === "ok" && typeof landed.result === "object" && landed.result !== null && "commit" in landed.result ? String(landed.result.commit) : "";
+  expect(landedCommit).toMatch(/^[0-9a-f]{40}$/);
+  const [lw] = await h.q("select args from core.writes where workspace_id = $1 and connection = 'code' and tool = 'library_change' order by created_at desc, id desc limit 1", [h.ws]);
+  const lchange = String(lw?.args?.change ?? "");
+  expect(lchange.length).toBeGreaterThan(150_000);
+  expect(lw?.args?.change_digest).toBe(createHash("sha256").update(lchange).digest("hex"));
+  expect(await moduleRow(h, "kit")).toMatchObject({ state: "loaded", enabled: true, source: { sha: landedCommit } });
+}, 120_000);
+
+test("a pin whose whole change is past the review budget is refused instead of reviewed by a prefix", async () => {
+  const missing = "deadbeef".repeat(5);
+  const huge = `${"y".repeat(80)}\n`.repeat(26_000);
+  const { h, base: a } = await pinWorld({
+    "modules/kit/manifest.yaml": KIT_MANIFEST(["one"], ["kit.tidy"]),
+    "modules/kit/skills/tidy/SKILL.md": KIT_TIDY,
+    "modules/kit/skills/huge/SKILL.md": huge,
+  });
+  await h.q("insert into core.modules (workspace_id, name, tier, digest, state, why, source) values ($1, 'kit', 'local', $2, 'refused', 'test', $3::jsonb)", [h.ws, "sha256:" + "0".repeat(64), JSON.stringify({ repo: "local/instance", path: "modules/kit", sha: missing, digest: "sha256:" + "0".repeat(64) })]);
+  const steward = await h.tx((t) => createAgent(t, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
+  await h.tx((t) => grant(t, steward, "code", "pin_module"));
+  const refused = await toolCall(h, steward, "pin_module", { name: "kit" });
+  expect(refused).toMatchObject({ kind: "refused", code: "too_large_to_review" });
+  expect(await h.q("select 1 from core.writes where workspace_id = $1 and tool = 'pin_module'", [h.ws])).toHaveLength(0);
+  expect(a).toMatch(/^[0-9a-f]{40}$/);
 }, 120_000);

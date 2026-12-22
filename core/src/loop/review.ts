@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Actor, STANDING, type AttemptRef, type Authority, type Input, isMap, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, STANDING, type AttemptRef, type Authority, type Input, isMap, REVIEW_PART_MAX, REVIEW_PARTS_MAX, type WorkspaceId } from "../kinds/index.ts";
 import { ModelError, type Models, type TurnRequest } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
@@ -25,6 +26,84 @@ const LINE_MAX = 2_000;
 const ORIGIN_OUTSIDE = "origin: outside (someone other than the owner caused this work; the write is seen beyond the workspace)";
 // A string that is an encoded file (base64 and the like): long, with no spaces in it.
 const encoded = (v: unknown): boolean => (typeof v === "string" ? v.length >= 1_000 && /^[A-Za-z0-9+/=_-]+$/.test(v.replace(/\s+/g, "")) && !/\s/.test(v.slice(0, 1_000)) : typeof v === "object" && v !== null && Object.values(v).some(encoded));
+const isStringMap = (v: unknown): v is Record<string, string> => isMap(v) && Object.values(v).every((x) => typeof x === "string");
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const payloadOf = (args: unknown, rendered: unknown | undefined) => JSON.stringify({ args, ...(rendered === undefined ? {} : { rendered }) }, null, 1);
+
+type ReviewPart = { payload: string; index: number; count: number };
+
+// A pin write binds its whole change (`change`) and, for apply and library_change, the module's files (`files`): a module whose
+// running pin is gone is reviewed whole from the empty tree, and the agent cannot split that change into smaller writes. Such a
+// write is read in bounded parts instead, each part a valid payload carrying slices of the change and files beside the write's
+// other arguments, so every character is reviewed and no part is skipped. `change_digest` (set by the kernel's prepare and
+// bound in the write's digest) opts a write in; a write that does not carry it still goes back to the agent.
+function pinParts(write: { args: unknown; rendered?: unknown }, partMax: number, partsMax: number): ReviewPart[] | undefined {
+  const args = write.args;
+  if (!isMap(args) || typeof args.change !== "string" || args.change.length === 0) return undefined;
+  if (typeof args.change_digest !== "string" || args.change_digest !== sha256(args.change)) return undefined;
+  const files = args.files === undefined ? {} : isStringMap(args.files) ? args.files : undefined;
+  if (files === undefined) return undefined;
+  const meta: Record<string, unknown> = { ...args };
+  delete meta.change;
+  delete meta.files;
+  type Piece = { kind: "change" } | { kind: "file"; path: string };
+  type Slice = { piece: Piece; text: string };
+  const units: { piece: Piece; text: string }[] = [
+    { piece: { kind: "change" }, text: args.change },
+    ...Object.keys(files).sort().map((path) => ({ piece: { kind: "file" as const, path }, text: files[path] ?? "" })),
+  ];
+  const partPayload = (slices: Slice[]): string => {
+    const part: Record<string, unknown> = { ...meta };
+    const change = slices.filter((s) => s.piece.kind === "change").map((s) => s.text).join("");
+    if (change) part.change = change;
+    const partFiles: Record<string, string> = {};
+    for (const s of slices) if (s.piece.kind === "file") partFiles[s.piece.path] = (partFiles[s.piece.path] ?? "") + s.text;
+    if (Object.keys(partFiles).length) part.files = partFiles;
+    return payloadOf(part, write.rendered);
+  };
+  if (partPayload([]).length >= partMax) return undefined;
+  const parts: Slice[][] = [[]];
+  for (const unit of units) {
+    let rest = unit.text;
+    if (rest.length === 0) {
+      parts[parts.length - 1]?.push({ piece: unit.piece, text: "" });
+      continue;
+    }
+    while (rest.length > 0) {
+      let slices = parts[parts.length - 1]!;
+      if (partMax - partPayload(slices).length < 64) {
+        if (parts.length >= partsMax) return undefined;
+        parts.push([]);
+        slices = parts[parts.length - 1]!;
+      }
+      let lo = 1;
+      let hi = Math.min(rest.length, partMax);
+      let best = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (partPayload([...slices, { piece: unit.piece, text: rest.slice(0, mid) }]).length <= partMax) {
+          best = mid;
+          lo = mid + 1;
+        } else hi = mid - 1;
+      }
+      if (best === 0) return undefined;
+      let take = best;
+      if (take < rest.length) {
+        const nl = rest.lastIndexOf("\n", take - 1);
+        if (nl >= 0 && nl + 1 > take / 2) take = nl + 1;
+      }
+      slices.push({ piece: unit.piece, text: rest.slice(0, take) });
+      rest = rest.slice(take);
+      if (rest.length > 0) {
+        if (parts.length >= partsMax) return undefined;
+        parts.push([]);
+      }
+    }
+  }
+  const payloads = parts.map((slices) => partPayload(slices));
+  if (payloads.some((p) => p.length > partMax)) return undefined;
+  return payloads.map((payload, i) => ({ payload, index: i + 1, count: payloads.length }));
+}
 // A verdict is one short JSON object.
 const VERDICT_TOKENS = 2_000;
 
@@ -117,15 +196,17 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
         )
       ).rows[0],
     );
-    const payload = JSON.stringify({ args: write.args, ...(write.rendered === undefined ? {} : { rendered: write.rendered }) }, null, 1);
+    const payload = payloadOf(write.args, write.rendered);
     // What it publishes must be read whole: an encoded file (a long run with no spaces) is content the reviewer can't judge.
     if (write.policy !== null && encoded(write.args)) return { decision: "escalate", reason: "unreviewable: the write carries encoded content the reviewer can't read, and someone other than the owner caused it" };
-    if (payload.length > WRITE_MAX) return { decision: "reject", reason: `too_large: the write is ${payload.length} characters, too large to review whole: split it into smaller writes` };
+    // A pin's whole change cannot be split by the agent: it is read across bounded parts, all of them, never a prefix.
+    const parts = payload.length <= WRITE_MAX ? [{ payload, index: 1, count: 1 }] : pinParts(write, REVIEW_PART_MAX, REVIEW_PARTS_MAX);
+    if (!parts) return { decision: "reject", reason: `too_large: the write is ${payload.length} characters, too large to review whole: split it into smaller writes` };
     const action = `${write.connection}.${write.tool}${write.account ? ` on account ${write.account}` : ""}`;
     const listed = await listedFact(d.store, ref.ws, write);
     // Under a request policy (someone other than the owner caused the work), only a clean verdict lets the write out.
     const outside = write.policy !== null;
-    const facts = [...(listed ? [listed] : []), ...(outside ? [ORIGIN_OUTSIDE] : [])];
+    const baseFacts = [...(listed ? [listed] : []), ...(outside ? [ORIGIN_OUTSIDE] : [])];
     // The run's own input is reviewed whole, since an injection it followed may sit anywhere in it; earlier comments
     // fill what room is left, newest first.
     const inputs = r.inputs.map(inputLine);
@@ -134,36 +215,58 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     const chain = [...newest(await thread(d.store, ref.ws, t.id, write.id), INPUTS_MAX - inputSize), ...inputs];
     const task = taskText(t);
     const parent = t.ptitle !== null ? taskText({ title: t.ptitle, body: t.pbody ?? "" }) : undefined;
-    const { text, quotable } = evidenceOf({ action, authority: r.authority, ...(facts.length ? { facts } : {}), payload, task, ...(parent !== undefined ? { parent } : {}), chain });
     const pick = d.models.resolve("role:checker");
-    const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: d.prompts.reviewer.text, input: [{ role: "user", content: text }], tools: [], affinity: ref.agent, maxOutput: VERDICT_TOKENS };
     const taskSince = t.standing ? d.dayStart(d.now()) : undefined;
-    const step = (k: number) => `review:${write.effectKey}:${k}`;
-    const stored = async (k: number) =>
-      (await d.store.tx((tx) => tx.query("select 1 from core.model_outputs where workspace_id = $1 and work_item = $2 and step = $3", [ref.ws, t.item, step(k)]))).rowCount === 1;
-    // A rerun resumes at the last try that settled, so a verdict already bought is the one that counts.
-    let k = (await stored(TRIES)) ? TRIES : 1;
-    let failure = "";
-    for (; k <= TRIES; k++) {
-      // Priced only when a new call is needed: a stored verdict replays whatever the catalog says now.
-      const estimate = (await stored(k)) ? { usd: 0, maxOutput: VERDICT_TOKENS } : undefined;
-      // Only the provider's failure is the reviewer's own; policy, billing and storage failures end the step as usual.
-      const turn = await billedTurn(d, ref, step(k), req, { taskSince, ...(estimate ? { estimate } : {}) });
-      if (turn instanceof ModelError) {
-        // A provider failure that stays is not made again here: the call's own owner already retried what could be.
-        failure = turn.message.slice(0, 300);
+    let escalated: { decision: "escalate"; reason: string } | undefined;
+    let failed: string | undefined;
+    let last = "";
+    for (const part of parts) {
+      const facts = [
+        ...baseFacts,
+        ...(parts.length > 1 ? [`review: the write's arguments are shown in ${parts.length} parts because its whole change is larger than one review call; this is part ${part.index} of ${parts.length}, and the whole write must pass`] : []),
+      ];
+      const { text, quotable } = evidenceOf({ action, authority: r.authority, ...(facts.length ? { facts } : {}), payload: part.payload, task, ...(parent !== undefined ? { parent } : {}), chain });
+      const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: d.prompts.reviewer.text, input: [{ role: "user", content: text }], tools: [], affinity: ref.agent, maxOutput: VERDICT_TOKENS };
+      const step = (k: number) => (parts.length > 1 ? `review:${write.effectKey}:${part.index}:${k}` : `review:${write.effectKey}:${k}`);
+      const stored = async (k: number) =>
+        (await d.store.tx((tx) => tx.query("select 1 from core.model_outputs where workspace_id = $1 and work_item = $2 and step = $3", [ref.ws, t.item, step(k)]))).rowCount === 1;
+      // A rerun resumes at the last try that settled, so a verdict already bought is the one that counts.
+      let k = (await stored(TRIES)) ? TRIES : 1;
+      let failure = "";
+      let decided: { decision: "approve" | "escalate" | "reject"; reason: string } | undefined;
+      for (; k <= TRIES; k++) {
+        // Priced only when a new call is needed: a stored verdict replays whatever the catalog says now.
+        const estimate = (await stored(k)) ? { usd: 0, maxOutput: VERDICT_TOKENS } : undefined;
+        // Only the provider's failure is the reviewer's own; policy, billing and storage failures end the step as usual.
+        const turn = await billedTurn(d, ref, step(k), req, { taskSince, ...(estimate ? { estimate } : {}) });
+        if (turn instanceof ModelError) {
+          // A provider failure that stays is not made again here: the call's own owner already retried what could be.
+          failure = turn.message.slice(0, 300);
+          break;
+        }
+        const v = turn.kind === "final" ? verdictOf(turn.text) : undefined;
+        if (!v) {
+          failure = "the reviewer's answer was not a verdict";
+          continue;
+        }
+        decided = settle(v, quotable, { failClosed: outside });
         break;
       }
-      const v = turn.kind === "final" ? verdictOf(turn.text) : undefined;
-      if (!v) {
-        failure = "the reviewer's answer was not a verdict";
+      if (!decided) {
+        // Under a request policy an escalation is refused in code (`review_refused`), never a card.
+        if (outside) return { decision: "escalate", reason: `reviewer_failed: refused (this write must pass a clean review): ${failure}` };
+        failed = failure;
         continue;
       }
-      const { decision, reason } = settle(v, quotable, { failClosed: outside });
-      return { decision, reason };
+      if (decided.decision === "reject") return decided;
+      if (decided.decision === "escalate") {
+        escalated ??= { decision: "escalate", reason: decided.reason };
+        continue;
+      }
+      last = decided.reason;
     }
-    // Under a request policy an escalation is refused in code (`review_refused`), never a card.
-    if (outside) return { decision: "escalate", reason: `reviewer_failed: refused (this write must pass a clean review): ${failure}` };
-    return { decision: "approve", reason: `reviewer_failed: approved (fail open): ${failure}` };
+    if (escalated) return escalated;
+    if (failed !== undefined) return { decision: "approve", reason: `reviewer_failed: approved (fail open): ${failed}` };
+    return { decision: "approve", reason: parts.length > 1 ? `${last} (all ${parts.length} parts)` : last };
   };
 }
