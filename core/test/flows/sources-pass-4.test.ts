@@ -6,7 +6,7 @@ import { sourcesRetention } from "../../src/sources/index.ts";
 import { pruneKeys } from "../../src/events/index.ts";
 import { until } from "../until.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
-import { MIN, HOUR, DAY, type S, run, account } from "../fixtures/sources-pass.ts";
+import { MIN, HOUR, DAY, type S, run, account, replayed } from "../fixtures/sources-pass.ts";
 test("retention keeps 14 days of the ingest log and each scope's newest row, pass and retirement", () =>
   run({}, async (s) => {
     const ago = (d: number) => new Date(s.now().getTime() - d * DAY);
@@ -266,10 +266,7 @@ test("source_replay owes from any instant; a second replay merges into the same 
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", old)).toMatchObject({ from: old });
     expect(new Date((await s.scope()).owed_from).toISOString()).toBe(old);
     await s.api.due();
-    await until("the replay walk ends", async () => {
-      const row = await s.scope();
-      return row.state === "live" && row.live_run === null && row.resync === null && row.owed_from === null && row;
-    });
+    await replayed(s);
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ code: "bad_args" });
   }), 30_000);
 
@@ -284,10 +281,7 @@ test("source_replay announces a row a vendor lists beyond the replay's end", () 
     v.script.push(() => undefined, () => ({ page: { items: [{ at, table: "message", row: { channel_id: "c1", ts: "late", text: "late", sent_at: at, deleted: false } }], done: true } }));
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
     await s.api.due();
-    await until("the replay walk ends", async () => {
-      const row = await s.scope();
-      return row.state === "live" && row.live_run === null && row.resync === null && row;
-    });
+    await replayed(s);
     expect(await s.events()).toEqual(["acct/message:c1/late"]);
   }), 30_000);
 
@@ -308,10 +302,7 @@ test("source_replay repairs a live row whose update the live feed missed", () =>
 
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", new Date(live - DAY).toISOString())).toMatchObject({ from: expect.any(String) });
     await s.api.due();
-    await until("the replay walk ends", async () => {
-      const sc = await s.scope();
-      return sc.state === "live" && sc.live_run === null && sc.resync === null && sc;
-    });
+    await replayed(s);
     const [row] = await s.w.q("select text, baseline from src_test.message where ts = 'm1'");
     expect(row).toEqual({ text: "after", baseline: false });
     // The edit the live feed missed is news once the recovery walk reads it.

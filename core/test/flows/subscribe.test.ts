@@ -15,7 +15,7 @@ import { assign, close, createTask, dropParked, enqueue, conversationChat, parkS
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { matches, parseManifest } from "@aidenhq/core-sdk";
 import { world, type Delivered } from "../fixture.ts";
-import { until } from "../until.ts";
+import { routed, until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, message, post, testDecl, type Message } from "../fixtures/source-world.ts";
 import { channelChat } from "../chat-fixture.ts";
@@ -133,6 +133,16 @@ const drained = async (s: S, ...subs: string[]) => {
     }
     if (!caught) throw new Error("the subscription never caught up");
   }
+};
+
+// Messages the subscription reads as one batch: held until the router has passed them all, since the router may stop between any two.
+const sendBatch = async (s: S, sub: string, ...ms: Message[]) => {
+  await s.w.q("update core.subscriptions set state = 'behind' where id = $1", [sub]);
+  // A delivery that listed the subscription before the hold ends first.
+  await s.w.core.pass();
+  await s.send(...ms);
+  await routed(s.w);
+  await s.w.q("update core.subscriptions set state = 'active' where id = $1", [sub]);
 };
 
 // Work effects: what a handler's returned effects do to tasks, and to whom a task's events are delivered.
@@ -654,13 +664,13 @@ test("a batch that fails only as a whole is worked through one event at a time, 
       return [];
     };
     // Its events between rows of another connection, which the subscription never selects.
-    await s.send(...Array.from({ length: 8 }, (_, i) => [{ id: `e${i}` }, { id: `x${i}`, connection: "other" }]).flat());
+    await sendBatch(s, sub, ...Array.from({ length: 8 }, (_, i) => [{ id: `e${i}` }, { id: `x${i}`, connection: "other" }]).flat());
     for (let i = 0; i < 40 && BigInt((await s.subRow(sub)).position) < (await s.head()); i++) await s.w.core.pass();
     expect(seen).toEqual(Array.from({ length: 8 }, (_, i) => `e${i}`));
     expect(failures).toBe(1);
     expect(await s.poison()).toHaveLength(0);
     // Once past the failed rows, batches are whole again.
-    await s.send({ id: "f1" }, { id: "f2" });
+    await sendBatch(s, sub, { id: "f1" }, { id: "f2" });
     await s.w.core.pass();
     expect(failures).toBe(2);
   }));
@@ -744,8 +754,10 @@ test("a first timeout overrun that retries in budget opens no incident; a second
   run(async (s) => {
     const sub = await s.sub();
     let broke = 0;
+    // Each of these overruns once, on whichever delivery carries it.
+    const slow = new Set(["t1", "t4", "t6"]);
     s.ref.handle = async (events) => {
-      if (events.length > 1) {
+      if (ids(events).some((id) => slow.delete(id))) {
         broke++;
         throw new HandlerBreach("timeout: no answer before the call's deadline", "timeout");
       }
@@ -792,9 +804,11 @@ test("an unconfirmed timeout while an incident is open keeps it open for ten qui
     const now = Date.now();
     s.w.clock.frozenAt = now;
     let broken = true;
+    // Overruns once, on whichever delivery carries it: the router may hand t1 and t2 over together or apart.
+    const slow = new Set(["t1"]);
     s.ref.handle = async (events) => {
       if (broken) throw new Error("down");
-      if (events.length > 1) throw new HandlerBreach("timeout: no answer before the call's deadline", "timeout");
+      if (ids(events).some((id) => slow.delete(id))) throw new HandlerBreach("timeout: no answer before the call's deadline", "timeout");
       return [];
     };
     await s.send({ id: "p1" });
