@@ -6,6 +6,8 @@
 // No model is asked for here: Home's "Connect a model" is the one place one is connected. A key in the request (a tab left open on
 // the older page) is still checked and stored.
 //   GET  /v1/firstrun/state?token=                                   the first unfinished step, for a reload
+// The board can answer before the installer has stored its first link: until a link or an owner exists, state answers
+// `setup_starting`, and the page asks again.
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { Identity } from "../identity/index.ts";
@@ -73,6 +75,7 @@ type FirstRunDeps = {
 };
 
 const USED = refuse("setup_link_used", "this setup link was already used or has expired: ask for a new one");
+const STARTING = refuse("setup_starting", "AidenHQ is still starting");
 const WRONG = refuse("invalid_credentials", "the email, password or code is wrong");
 
 export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
@@ -104,13 +107,19 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
   // Each step answers a used, expired or unknown link 410, a wrong password or code 401, and another request on the same link 409.
   const LINK = { setup_link_used: 410, invalid_credentials: 401, busy: 409 };
 
-  const state = on("GET /v1/firstrun/state", ({ input }) =>
-  withToken(input.token, async (tx, t) => {
+  // A fresh install between the board coming up and the installer storing its link: no owner, and no link ever stored.
+  const starting = () =>
+    d.store.tx(async (tx) => !(await owner(tx)) && !(await tx.query("select 1 from core.setup_tokens where workspace_id = $1 limit 1", [d.ws])).rows.length);
+
+  const state = on("GET /v1/firstrun/state", async ({ input }) => {
+  const r = await withToken(input.token, async (tx, t) => {
     const o = await owner(tx);
     if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
     // The first unfinished step: no account yet, an account without a confirmed authenticator, or one that only needs `finish`.
-    return { step: t.pending_user === null ? "account" : o?.enrolled ? "finish" : "totp", email: t.email, name: t.name };
-  }));
+    return { step: t.pending_user === null ? "account" as const : o?.enrolled ? "finish" as const : "totp" as const, email: t.email, name: t.name };
+  });
+  return r === USED && (await starting()) ? STARTING : r;
+  });
 
   const account = on("POST /v1/firstrun/account", async ({ input: b }) => {
     const r = await withToken(b.token, async (tx, t, h) => {

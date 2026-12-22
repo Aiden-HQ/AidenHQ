@@ -1456,7 +1456,7 @@ export const ROUTES = {
   "POST /api/connections/setup/:module/skip": { auth: "session", input: SetupSkip, output: Ok, boardOnly: true },
 
   // First run
-  "GET /v1/firstrun/state": { auth: "none", input: FirstRunQuery, output: FirstRunState, door: "password", statuses: { busy: 409, "*": 410 } },
+  "GET /v1/firstrun/state": { auth: "none", input: FirstRunQuery, output: FirstRunState, door: "password", statuses: { busy: 409, setup_starting: 503, "*": 410 } },
   "POST /v1/firstrun/account": { auth: "none", input: FirstRunAccount, output: FirstRunAccountMade, door: "password", statuses: { ...SETUP_LINK_STATUSES, email_bound: 403 } },
   "POST /v1/firstrun/totp": { auth: "none", input: FirstRunTotp, output: FirstRunTotpAnswer, door: "password", statuses: SETUP_LINK_STATUSES },
   // OpenRouter's own key check (10 s) and the provider's test call (90 s) before the setup token closes.
