@@ -166,7 +166,7 @@ type Row = { name: string; reason: string; app: string; href: string };
 const rowOf = (line: string): Row | undefined => {
   const [, name, reason, app, href] = ROW.exec(line) ?? [];
   if (!name || reason === undefined || !app || !href || !URL.canParse(href) || !HOSTS[app]?.includes(new URL(href).hostname)) return undefined;
-  return { name, reason, app, href };
+  return { name, reason: reason.charAt(0).toUpperCase() + reason.slice(1), app, href };
 };
 const initials = (name: string) => {
   const words = name.split(/\s+/).filter(Boolean);

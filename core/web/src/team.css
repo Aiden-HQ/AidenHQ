@@ -41,5 +41,3 @@
 .first-chat .ws-composer, .first-chat .composer { background: none; }
 @media (min-width: 641px) { .first-chat .conv-scroll { flex: 0 1 auto; } }
 @media (max-width: 640px) { .first-chat .mate-chat { height: calc(100dvh - 215px); } .first-chat .msg-time, .first-chat .msg.owner:not(.pending) .msg-meta { display: none; } }
-/* A first chat is short: drawn at its real height, so the end stays in view. */
-.first-chat .conv-inner > .conv-item { content-visibility: visible; }

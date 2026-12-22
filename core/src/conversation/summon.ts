@@ -5,7 +5,7 @@ import { Actor, AgentId, TaskId, WorkspaceId, errText, log, refuse, type Princip
 import { admitClaim, admitLine, askKeyOf, freshAsk, isOutsiderMessage, policyFor, recordAsk, type AdmitDecision, type ClaimRef } from "../policy/index.ts";
 import type { LoadedSource, SourceCalls, Summon } from "../sources/index.ts";
 import { workspaces, type Store, type Tx, lockSummon } from "../store/index.ts";
-import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, leadAgent, originalsOf, signinFailed, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
+import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, leadAgent, originalsOf, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { matchSummons, ownerAddressed, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import { backoff } from "@aidenhq/core-sdk";
@@ -252,7 +252,7 @@ const isAside = (i: AsideContext): boolean =>
 // A release copy may take a `released` route, and a saved sign-in or link change may clear an account's backoff.
 const releaseCopy = (e: Pick<Logged, "source">): boolean => e.source.startsWith(RELEASE);
 const connectionChanged = (e: Pick<Logged, "kind" | "source" | "actor">): boolean =>
-  (e.kind === "connection.account" || e.kind === "connection.status" || e.kind === "connection.signin_failed") && e.source === "connections" && e.actor.kind === "system";
+  (e.kind === "connection.account" || e.kind === "connection.status") && e.source === "connections" && e.actor.kind === "system";
 
 // Whether routeOne does nothing with this event: no route row, no disposition, no side effect. The router's bulk skip
 // reads the same classifier, so the fast path cannot drift from what routing does.
@@ -304,11 +304,6 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   }
   // An adapter link is a status change (the Board records it as the pairing finishes or ends), a saved sign-in an account event.
   if (connectionChanged(e)) {
-    if (e.kind === "connection.signin_failed") {
-      const f = z.object({ connection: z.string(), account: z.string().optional(), why: z.string() }).safeParse(e.body);
-      if (f.success) await signinFailed(tx, ws, f.data);
-      return;
-    }
     const c = z.object({ connection: z.string(), account: z.string().optional(), signedIn: z.boolean().optional() }).safeParse(e.body);
     // Only a saved sign-in (not a removal) names the account whose backoff it clears.
     if (c.success) await d.accountsChanged?.(tx, ws, c.data.connection, e.position, c.data.signedIn === false ? undefined : c.data.account);

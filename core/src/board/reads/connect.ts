@@ -28,7 +28,7 @@ export async function connectRead(tx: Tx, ws: WorkspaceId, task: TaskId, signins
   if (!ended?.endedAt) return view;
   view.connected = { connection: ended.connection, label: ended.label, at: ended.endedAt.toISOString() };
   if (!view.mail) return view;
-  // The read handed on once connected, and its retries: the newest one that was not replaced speaks.
+  // The read handed on once connected, and its retries: the newest one speaks.
   const reads = await tx.query(
     `select t.status, t.closed_at, coalesce(${FAILED("p")}, false) as failed
      from core.tasks t left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
@@ -40,10 +40,12 @@ export async function connectRead(tx: Tx, ws: WorkspaceId, task: TaskId, signins
   const Read = z.object({ status: z.string(), closed_at: z.date().nullable(), failed: z.boolean() });
   const list = reads.rows.map((r) => Read.parse(r));
   const broken = (r: z.infer<typeof Read>) => r.status === "cancelled" || r.failed;
-  const read = list.find((r) => !broken(r)) ?? list.at(-1);
-  if (!read) return view;
-  if (broken(read)) return { ...view, read: "failed" };
-  if (read.status !== "done" || !read.closed_at) return { ...view, read: "reading" };
+  const latest = list.at(-1);
+  if (!latest) return view;
+  if (broken(latest)) return { ...view, read: "failed" };
+  if (latest.status !== "done") return { ...view, read: "reading" };
+  const read = list.find((r) => !broken(r) && r.status === "done" && r.closed_at);
+  if (!read?.closed_at) return view;
   // The answer to the read is the chat agent's next reply: the daily brief is said once, under it.
   const answer = (await tx.query("select id from core.comments where workspace_id = $1 and task_id = $2 and author->>'kind' = 'agent' and kind = 'comment' and at >= $3 order by at, id limit 1", [ws, task, read.closed_at])).rows[0];
   if (!answer) return view;

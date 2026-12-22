@@ -298,7 +298,9 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
             // Any move up is the reader leaving the end, even within 80px of it.
             const up = el.scrollTop < lastTop.current;
             lastTop.current = el.scrollTop;
-            const end = !up && el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            // At the very bottom is the end whichever way it moved: content that shrinks moves the view up too.
+            const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const end = below < 1 || (!up && below < 80);
             stick.current = end;
             setAtEnd(end);
           }}

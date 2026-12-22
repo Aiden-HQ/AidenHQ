@@ -480,3 +480,6 @@ export type ConnectOffer = { connection: string; module: string; label: string; 
 /** Whether a connection holds a usable sign-in for what was asked: `no_access` is signed in without the access. */
 export type Holding = "held" | "no_access" | "none";
 export type ConnectSignins = { offers(): ConnectOffer[]; holds(connection: string, o?: { account?: string; scopes?: readonly string[] }): Promise<Holding> };
+
+/** An account's name on a connection, as Connections lists it: not an email address. */
+export const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;

@@ -278,6 +278,7 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
           <ClientFileDrop redirect={redirect} save={saveFile} />
           <details className="setup-typed">
             <summary>Type the client ID and secret instead</summary>
+            <p className="muted">Paste the client ID here. The secret is the next step.</p>
             {typed}
           </details>
         </>
@@ -479,6 +480,17 @@ export function Steps({ text }: { text: string }) {
       if (link?.href.startsWith("https://")) link.className = "btn setup-link-btn";
     }
     focusStep();
+    // A block of values (the scopes) is copied whole, one per line.
+    for (const code of root.querySelectorAll<HTMLElement>("pre > code")) {
+      if (code.parentElement!.querySelector("button")) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "setup-copy setup-copy-all";
+      b.textContent = "Copy all";
+      const value = (code.textContent ?? "").trim();
+      b.onclick = () => copy(code, value, b);
+      code.after(b);
+    }
     for (const code of root.querySelectorAll<HTMLElement>(":not(pre) > code")) {
       if (code.parentElement?.classList.contains("setup-chip")) continue;
       // A placeholder isn't a value: Copy would put the word itself on the clipboard, and the person would paste `@handle`.

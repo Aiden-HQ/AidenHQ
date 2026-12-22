@@ -87,3 +87,7 @@
 .setup-typed > summary { cursor: pointer; font-weight: 600; }
 .setup-typed > :not(summary) { margin-top: 12px; }
 .setup-done-fold { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.setup-steps pre { margin: 8px 0; }
+.setup-copy.setup-copy-all { margin: 8px 0 0; padding: 4px 12px; font-size: var(--text-sm); }
+.setup-steps pre code { display: block; white-space: pre; overflow-x: auto; overflow-wrap: normal; border: 0; background: none; padding: 0 0 4px; }
+.setup-steps pre .setup-copy-all { font-family: var(--font); }

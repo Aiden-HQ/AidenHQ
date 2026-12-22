@@ -2,15 +2,16 @@ import type { Connection } from "@aidenhq/core-sdk";
 import type { PairStarted, PairStatus } from "@aidenhq/core-sdk/adapter";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { append } from "../events/index.ts";
+import { signinFailed } from "../work/index.ts";
 import { z } from "zod";
 import { readJson, type Handler, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
-import { errText, type ConnectOffer, type Holding, type Refusal, refuse, type WorkspaceId, log } from "../kinds/index.ts";
+import { ACCOUNT, errText, type ConnectOffer, type Holding, type Refusal, refuse, type WorkspaceId, log } from "../kinds/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { ADDED_CALLBACK } from "./added.ts";
-import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
+import { connectionDir, type CredentialStore } from "./credentials.ts";
 import { pointerGet } from "./plan-check.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
@@ -603,7 +604,13 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const r = await redeem(path, query, expected);
       // Said as a fact once the state named its connection: a chat waiting on this sign-in shows why it did not finish.
       const connection = "kind" in r ? r.connection : undefined;
-      if ("kind" in r && connection) await d.store.tx((tx) => append(tx, d.ws, { source: "connections", sourceId: `${connection}:signin_failed:${randomUUID()}`, kind: "connection.signin_failed", actor: { kind: "system" }, body: { connection, account: r.account, why: r.why.slice(0, 400) } }));
+      if ("kind" in r && connection)
+        await d.store.tx(async (tx) => {
+          const why = r.why.slice(0, 400);
+          // The event first: it takes the log's head, which every other writer of a wait row holds before its row.
+          await append(tx, d.ws, { source: "connections", sourceId: `${connection}:signin_failed:${randomUUID()}`, kind: "connection.signin_failed", actor: { kind: "system" }, body: { connection, account: r.account, why } });
+          await signinFailed(tx, d.ws, { connection, account: r.account, why });
+        });
       return r;
     },
 

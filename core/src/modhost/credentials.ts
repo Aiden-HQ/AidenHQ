@@ -14,7 +14,7 @@ import { hasSettingRef, signsIn, type ConnectionAuth } from "./connection.ts";
 import type { Registry } from "./registry.ts";
 import type { Reason } from "../kinds/telemetry.ts";
 import { reportHealth, reportStatus, StatusRow, type Health } from "./status.ts";
-import { errText, log } from "../kinds/index.ts";
+import { ACCOUNT, errText, log } from "../kinds/index.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
 // in place); which accounts exist, and the one default, are `core.connection_accounts` rows. Only the kernel reads them.
@@ -64,7 +64,6 @@ export type CredentialStore = Credentials & {
 };
 
 type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth" | "borrowers">;
-export const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 // A token due within this window is refreshed before use.
 const REFRESH_AHEAD_MS = 60_000;
 
