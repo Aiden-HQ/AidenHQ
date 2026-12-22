@@ -135,6 +135,17 @@ const drained = async (s: S, ...subs: string[]) => {
   }
 };
 
+// Messages the subscription reads as one batch: held until the router has passed them all, since a router pass may end between any two.
+const sendBatch = async (s: S, sub: string, ...ms: Message[]) => {
+  await s.w.q("update core.subscriptions set state = 'behind' where id = $1", [sub]);
+  await s.send(...ms);
+  await until("the router reaches the log's head", async () => {
+    await s.w.core.pass();
+    return (await s.w.q("select 1 from core.subscriptions r join events.heads h on h.workspace_id = r.workspace_id where r.owner_kind = 'router' and r.position >= h.position")).length === 1;
+  });
+  await s.w.q("update core.subscriptions set state = 'active' where id = $1", [sub]);
+};
+
 // Work effects: what a handler's returned effects do to tasks, and to whom a task's events are delivered.
 
 test("a create_task under a filing key with dedupe_closed files one task per key, ever", () =>
@@ -654,13 +665,13 @@ test("a batch that fails only as a whole is worked through one event at a time, 
       return [];
     };
     // Its events between rows of another connection, which the subscription never selects.
-    await s.send(...Array.from({ length: 8 }, (_, i) => [{ id: `e${i}` }, { id: `x${i}`, connection: "other" }]).flat());
+    await sendBatch(s, sub, ...Array.from({ length: 8 }, (_, i) => [{ id: `e${i}` }, { id: `x${i}`, connection: "other" }]).flat());
     for (let i = 0; i < 40 && BigInt((await s.subRow(sub)).position) < (await s.head()); i++) await s.w.core.pass();
     expect(seen).toEqual(Array.from({ length: 8 }, (_, i) => `e${i}`));
     expect(failures).toBe(1);
     expect(await s.poison()).toHaveLength(0);
     // Once past the failed rows, batches are whole again.
-    await s.send({ id: "f1" }, { id: "f2" });
+    await sendBatch(s, sub, { id: "f1" }, { id: "f2" });
     await s.w.core.pass();
     expect(failures).toBe(2);
   }));
@@ -744,8 +755,10 @@ test("a first timeout overrun that retries in budget opens no incident; a second
   run(async (s) => {
     const sub = await s.sub();
     let broke = 0;
+    // Each of these overruns once, on whichever delivery carries it.
+    const slow = new Set(["t1", "t4", "t6"]);
     s.ref.handle = async (events) => {
-      if (events.length > 1) {
+      if (ids(events).some((id) => slow.delete(id))) {
         broke++;
         throw new HandlerBreach("timeout: no answer before the call's deadline", "timeout");
       }
@@ -792,9 +805,11 @@ test("an unconfirmed timeout while an incident is open keeps it open for ten qui
     const now = Date.now();
     s.w.clock.frozenAt = now;
     let broken = true;
+    // Overruns once, on whichever delivery carries it: the router may hand t1 and t2 over together or apart.
+    const slow = new Set(["t1"]);
     s.ref.handle = async (events) => {
       if (broken) throw new Error("down");
-      if (events.length > 1) throw new HandlerBreach("timeout: no answer before the call's deadline", "timeout");
+      if (ids(events).some((id) => slow.delete(id))) throw new HandlerBreach("timeout: no answer before the call's deadline", "timeout");
       return [];
     };
     await s.send({ id: "p1" });
