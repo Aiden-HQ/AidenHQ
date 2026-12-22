@@ -25,18 +25,26 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
 
 ## Health tick, reconcile pass, rollback and alerts
 
+- The module's `on_previews` work pass (`src/worker.ts`) runs its sub-passes inside the kernel's 30 s work deadline: each stops
+  at the SDK's reserve with the deadline checked between items, catches a pass cut as more work, and returns an
+  `apps-platform.due` emit for the rest. A due body `{}` runs reconcile and previews; `{ health: true }` and `{ people: true }`
+  continue those sub-passes from their durable state (the health app cursor, the staged people scan). Build reconciliation
+  looks up tasks outside every transaction, re-checks each deleted task and puts its builds back if it was reopened, and
+  records removed builds as durable `app.changed` changes independently of the preview commit.
 - The apps platform's health tick (`core/modules/apps-platform/src/health.ts`, tick `health`, once a minute): the kernel's `apps.health` reads
   every app's launcher status for no agent; an app past its grace and not mid-deploy that is down or not answering opens one incident (one open
   per app, migration `0005_incidents.sql`; the outage joins an open one) through the module's own `app_incident` write, which wakes the app-incident routine; a
   healthy look or a healthy deploy closes it. A launcher that cannot answer at all (Docker down) is the platform's fault: the app reads unknown, no incident
-  opens and an open one is left as it is.
+  opens and an open one is left as it is. The look processes a bounded slice of apps from its durable cursor (`health_cursor`),
+  continuing the rest on the next pass instead of restarting from the top.
   The same tick carries three more passes:
   - The reconcile pass (`src/reconcile.ts`). A code host's `push` event leaves an ask for each app built from that repo and branch
     (`apps.auto_deploying`: `auto_deploy`, default on unless stateful). The events come from the local code host when a change merges, and from the
     github module, which reads every auto-deploying app's branch on a scope of its own (`codehost.deploy_branches`, no setting needed) besides the
     change feed's default branches. A stateless app never deployed asks for its first deploy (whatever its `auto_deploy`). The tick files each ask as the module's own `app_deploy`
     through `apps.file` (the kernel files it in the background, once per key, so no subscriber pass waits on a build); the deploy takes the branch's
-    head as it is then. A started deploy of the ask settles it; each that failed before getting running counts against the ask and is filed again at the next tick, and after 3 (the cap per commit) the ask is raised once as `build_failed` and not tried again; a new commit is a new ask. A branch reset to a commit that ever got running deploys nothing and ends the ask a
+    head as it is then. The reconcile pass claims only the asks it files within the pass's remaining room; asks it does not reach stay
+    unclaimed for the `apps-platform.due` continuation. A started deploy of the ask settles it; each that failed before getting running counts against the ask and is filed again at the next tick, and after 3 (the cap per commit) the ask is raised once as `build_failed` and not tried again; a new commit is a new ask. A branch reset to a commit that ever got running deploys nothing and ends the ask a
     newer head made. An auto ask a newer push replaced, or whose app stopped auto-deploying, never goes live.
   - A stateful app's deploy by an agent is `app_deploy_stateful` (destructive: the AI reviewer reads the change since the running commit, a migration
     labelled; `hook:args` in `stateful.ts` pins the commit and the diff through `apps.change`); `app_deploy` and `app_rollback` refuse a stateful app for an
@@ -68,13 +76,21 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
   `/v1/gate/app-request/{new,one,mine}`, `src/apps/app-requests.ts`: one child task per viewer under the app's durable task; an ask's, action's or access request's optional `key` makes a resend the same request ([access.md](access.md#in-app-requests-and-roles)), so the starter's `ask()`/`act()` resend on a 5xx or a dropped connection; the owner's own request is the chief of staff's `app_request_from_owner` tool),
   people roles (`core.app_roles`), `app_run_request` (`AppPort.run`, the launcher's `/runs/<id>/exec`), build records and the people
   tables (`src/people.ts`: the hourly `people` tick proposes a link where every source's open `users` table gives the same email,
-  the people tick's rules; `person_identity_decide` settles one). The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
+  the people tick's rules; `person_identity_decide` settles one). The scan stages its source user and link pages with a durable
+  cursor, plans the exact-email groups in bounded batches, and writes proposals in batches before cleaning up, so a pass cut
+  by the deadline resumes where the next `apps-platform.due` left it; a staged source whose `users` read fails is logged and
+  skipped so the scan finishes instead of retrying that source every hour. The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
 
 ## Pull request previews
 
 - Pull request previews (setting `app_previews`): the apps platform's subscriber (`core/modules/apps-platform/src/previews.ts`) keeps the
   open PRs from the change feed's events and, on each event and its minute tick, asks the kernel to run the newest 3 same-repository PRs
   into each eligible app's deploy branch (a shared app whose `own_repo`/`repo` is in an agents org and in `github_repos`) and to remove the rest. The kernel
+  reads and updates its note rows in short transactions, makes its `apps.preview_put`/`apps.preview_remove` host calls outside
+  them, and commits the preview state with the delivery's effects, stopping before the deadline and continuing through
+  `apps-platform.due` when previews remain. A durable preview cursor skips repeating `preview_put` for earlier entries in a
+  continued sweep while still updating their notes, and retries an entry whose put was deadline-cut once before settling it
+  so a stuck prefix cannot starve later previews. The kernel
   (`src/apps/app-previews.ts`, table `core.app_previews`) builds and runs each in the background as `<app>-pr-<n>`, never a
   `core.apps` row (so `retireApps` and the deploy path never see one): the parent's spec with its own empty login and schema reading the
   parent's sources (`apps.previewDb`), placeholder secrets, no calls or API, never stateful. The gate routes `pr-<n>.<host>` with the

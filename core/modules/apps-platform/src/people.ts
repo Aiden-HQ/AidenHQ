@@ -1,5 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z } from "@aidenhq/core-sdk";
+import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
+import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
 import { Refused, parse, who } from "./util.ts";
 
 // People across sources: `person` (one row per human) and `person_identity` (a source's user
@@ -8,101 +9,266 @@ import { Refused, parse, who } from "./util.ts";
 // unlinked, and names, above all model-extracted ones, never link anyone. A proposal is never overwritten; deciding one is the
 // librarian's (the grant of `person_identity_decide` is the role) and records who and why.
 
-type SourceUser = { source: string; user_id: string; email: string | null; display_name: string | null; is_bot: boolean | null };
-type Linked = { source: string; source_user_id: string; person_id: number };
-type Proposal = { email: string; display_name: string | null; person_id: number | null; members: { source: string; user_id: string; display_name: string | null }[] };
-
 const SKIP = /^(no-?reply|notifications?|bot|mailer-daemon)@|@users\.noreply\.github\.com$/;
-
-/**
- * Links to propose: per email, the users not yet linked. They join the person an already-linked user of that email has;
- * with none, a new person, but only when the email spans two or more sources. An email whose users are linked to
- * different people is left alone (the librarian's lint flags it).
- */
-function proposals(users: SourceUser[], linked: Linked[]): Proposal[] {
-  const personOf = new Map(linked.map((l) => [`${l.source}/${l.source_user_id}`, l.person_id]));
-  const byEmail = new Map<string, SourceUser[]>();
-  for (const u of users) {
-    const email = u.email?.trim().toLowerCase();
-    if (!email || u.is_bot || SKIP.test(email)) continue;
-    byEmail.set(email, [...(byEmail.get(email) ?? []), u]);
-  }
-  const out: Proposal[] = [];
-  for (const [email, us] of byEmail) {
-    const people = new Set(us.map((u) => personOf.get(`${u.source}/${u.user_id}`)).filter((p) => p != null));
-    if (people.size > 1) continue;
-    const person_id = people.size ? ([...people][0] ?? null) : null;
-    if (person_id == null && new Set(us.map((u) => u.source)).size < 2) continue;
-    const members = us.filter((u) => !personOf.has(`${u.source}/${u.user_id}`)).map((u) => ({ source: u.source, user_id: u.user_id, display_name: u.display_name }));
-    if (members.length) out.push({ email, display_name: us.find((u) => u.display_name)?.display_name ?? null, person_id, members });
-  }
-  return out;
-}
-
 const SOURCE = /^src_([a-z][a-z0-9_]{0,39})$/;
 const PAGE = 1000;
+const PLAN_BATCH = 1000;
 const UserRow = z.object({ user_id: z.string(), r: z.record(z.string(), z.unknown()) });
+const Rows = z.object({ rows: z.array(z.record(z.string(), z.unknown())) });
+const State = z.object({
+  phase: z.enum(["users", "linked", "plan", "write"]),
+  source: z.string(),
+  after_user: z.string(),
+  linked_source: z.string(),
+  linked_user: z.string(),
+  after_email: z.string(),
+});
+type State = z.infer<typeof State>;
 
-/** Every source's users with an email, read as the agents' reader: the sources whose `users` table is open to readers. */
-async function sourceUsers(ctx: HostApi): Promise<SourceUser[]> {
-  const read = async (sql: string, params: unknown[] = []) => Rows.parse(await ctx.host("warehouse.read", { sql, params })).rows;
-  // A users table readers can see, with the identity columns as text (another shape is not a people table).
-  const schemas = (await read("select table_schema as s from information_schema.columns where table_name = 'users' and column_name in ('user_id', 'email') and data_type = 'text' group by table_schema having count(*) = 2 order by 1"))
-    .flatMap((r) => {
-      const m = SOURCE.exec(String(r.s))?.[1];
-      return m ? [m] : [];
-    });
-  const users: SourceUser[] = [];
-  for (const source of schemas) {
-    // A page at a time (the reader returns at most 1,001 rows), after the last user id; one row per user id.
-    let after = "";
-    for (;;) {
-      const page = (await read(`select distinct on (user_id) user_id, to_jsonb(u) - 'tsv' as r from src_${source}.users u where email is not null and user_id > $1 order by user_id limit ${PAGE}`, [after])).map((x) => UserRow.parse(x));
+const PLAN_SQL = `with range as (
+    select distinct email from people_scan_users where email > $1 order by email limit $2
+  ), grouped as (
+    select u.seq, u.email, u.source, u.user_id, u.display_name, l.person_id as linked_person
+    from people_scan_users u
+    left join people_scan_linked l on l.source = u.source and l.source_user_id = u.user_id
+    where u.email in (select email from range)
+  ), per_email as (
+    select email,
+           count(distinct source)::int as sources,
+           array_remove(array_agg(distinct linked_person), null) as people,
+           (array_agg(display_name order by seq) filter (where display_name is not null and display_name <> ''))[1] as display_name,
+           jsonb_agg(jsonb_build_object('source', source, 'user_id', user_id, 'display_name', display_name) order by seq) filter (where linked_person is null) as members
+    from grouped
+    group by email
+  ), inserted as (
+    insert into people_scan_proposals (email, display_name, person_id, members)
+    select email, display_name, case when cardinality(people) = 1 then people[1] else null end, members
+    from per_email
+    where cardinality(people) <= 1 and (cardinality(people) = 1 or sources >= 2) and members is not null
+    on conflict (email) do nothing
+    returning email
+  )
+  select (select count(*)::int from range) as n, (select max(email) from range) as last`;
+
+const WRITE_SQL = `with g as (select * from jsonb_to_recordset($1::jsonb) as x(email text, display_name text, person_id bigint, members jsonb)),
+  ins as (
+    insert into person (email, display_name) select email, display_name from g where person_id is null
+    on conflict (email) do update set updated_at = now() returning person_id, email
+  ),
+  p as (select g.email, coalesce(g.person_id, ins.person_id) as person_id, g.members from g left join ins using (email))
+  insert into person_identity (source, source_user_id, person_id, confidence, status, evidence, display_name, email)
+  select m.source, m.user_id, p.person_id, 1.0, 'proposed', 'exact email match: ' || p.email, m.display_name, p.email
+  from p, jsonb_to_recordset(p.members) as m(source text, user_id text, display_name text)
+  on conflict (source, source_user_id) do nothing`;
+
+const read = (ctx: HostApi, what: string, sql: string, params: unknown[] = []) => passRead(ctx, what, () => ctx.db.query(sql, params));
+const unreadableSource = (err: unknown): boolean => /relation "(?:[^"]*\.)?users" does not exist|permission denied|insufficient privilege/i.test(err instanceof Error ? err.message : String(err));
+
+/** One bounded pass of the people proposal scan: pages a scan cursor, stages its pages, then plans and writes proposals in batches. */
+export async function proposeIdentities(ctx: HostApi, by?: number): Promise<{ proposed: number; more: boolean }> {
+  if (!inPass(ctx, by)) return { proposed: 0, more: true };
+  let state: State;
+  try {
+    const row = (await read(ctx, "reading the people scan's cursor", "select phase, source, after_user, linked_source, linked_user, after_email from people_scan where id")).rows[0];
+    if (row) {
+      state = State.parse(row);
+    } else {
+      const schemas = Rows.parse(
+        await passRead(ctx, "reading the open users tables", () =>
+          ctx.host("warehouse.read", {
+            sql: "select table_schema as s from information_schema.columns where table_name = 'users' and column_name in ('user_id', 'email') and data_type = 'text' group by table_schema having count(*) = 2 order by 1",
+            params: [],
+          }),
+        ),
+      ).rows;
+      const sources = schemas.flatMap((r) => {
+        const m = SOURCE.exec(String(r.s))?.[1];
+        return m ? [m] : [];
+      });
+      const first: State = { phase: "users", source: sources[0] ?? "", after_user: "", linked_source: "", linked_user: "", after_email: "" };
+      await passTx(ctx, "starting the people scan", async (q) => {
+        await q("select pg_advisory_xact_lock(hashtext('apps-platform:people'))");
+        await q("delete from people_scan_proposals");
+        await q("delete from people_scan_linked");
+        await q("delete from people_scan_users");
+        await q("delete from people_scan_sources");
+        await q("delete from people_scan");
+        for (const [i, source] of sources.entries()) await q("insert into people_scan_sources (ordinal, source) values ($1, $2)", [i + 1, source]);
+        if (sources.length) {
+          await q("insert into people_scan (id, phase, source, after_user) values (true, 'users', $1, '')", [sources[0]]);
+        }
+      });
+      if (!sources.length) return { proposed: 0, more: false };
+      state = first;
+    }
+  } catch (err) {
+    if (isPassCut(err)) return { proposed: 0, more: true };
+    throw err;
+  }
+
+  let proposed = 0;
+  const save = async (next: State) => {
+    await passTx(ctx, "recording the people scan's cursor", (q) =>
+      q("update people_scan set phase = $1, source = $2, after_user = $3, linked_source = $4, linked_user = $5, after_email = $6, at = now() where id", [next.phase, next.source, next.after_user, next.linked_source, next.linked_user, next.after_email]),
+    );
+    state = next;
+  };
+
+  while (inPass(ctx, by)) {
+    if (state.phase === "users") {
+      const src = (await read(ctx, "reading the people scan's source", "select ordinal, source from people_scan_sources where source = $1", [state.source])).rows[0];
+      if (!src) {
+        await save({ ...state, phase: "linked", source: "", after_user: "", linked_source: "", linked_user: "" });
+        continue;
+      }
+      const ordinal = Number(src.ordinal);
+      let raw: unknown;
+      try {
+        raw = await passRead(ctx, `reading ${state.source}'s users`, () =>
+          ctx.host("warehouse.read", { sql: `select distinct on (user_id) user_id, to_jsonb(u) - 'tsv' as r from src_${state.source}.users u where email is not null and user_id > $1 order by user_id limit ${PAGE}`, params: [state.after_user] }),
+        );
+      } catch (err) {
+        if (isPassCut(err)) return { proposed, more: true };
+        if (!unreadableSource(err)) throw err;
+        console.error(`apps: people scan skipped ${state.source}: ${String(err).slice(0, 300)}`);
+        const current = state;
+        try {
+          state = await passTx(
+            ctx,
+            `skipping ${current.source}'s users`,
+            async (q) => {
+              const following = (await q("select source from people_scan_sources where ordinal > $1 order by ordinal limit 1", [ordinal])).rows[0];
+              const next: State = following
+                ? { ...current, source: String(following.source), after_user: "", after_email: "" }
+                : { ...current, phase: "linked", source: "", after_user: "", linked_source: "", linked_user: "", after_email: "" };
+              await q("update people_scan set phase = $1, source = $2, after_user = $3, linked_source = $4, linked_user = $5, after_email = $6, at = now() where id", [next.phase, next.source, next.after_user, next.linked_source, next.linked_user, next.after_email]);
+              return next;
+            },
+            { reserve: WRITE_RESERVE_MS },
+          );
+        } catch (err2) {
+          if (isPassCut(err2)) return { proposed, more: true };
+          throw err2;
+        }
+        continue;
+      }
+      let page: z.infer<typeof UserRow>[];
+      page = Rows.parse(raw).rows.map((x) => UserRow.parse(x));
+      const staged: { source: string; user_id: string; email: string; display_name: string | null }[] = [];
       for (const { user_id, r } of page) {
         const name = typeof r.display_name === "string" && r.display_name ? r.display_name : typeof r.handle === "string" ? r.handle : null;
-        users.push({ source, user_id, email: typeof r.email === "string" ? r.email : null, display_name: name, is_bot: r.is_bot === true });
+        const email = typeof r.email === "string" ? r.email.trim().toLowerCase() : "";
+        if (!email || r.is_bot === true || SKIP.test(email)) continue;
+        staged.push({ source: state.source, user_id, email, display_name: name });
       }
-      if (page.length < PAGE) break;
-      after = page.at(-1)?.user_id ?? after;
+      const last = page.at(-1)?.user_id ?? state.after_user;
+      let next: State;
+      if (page.length < PAGE) {
+        const following = (await read(ctx, "reading the people scan's next source", "select source from people_scan_sources where ordinal > $1 order by ordinal limit 1", [ordinal])).rows[0];
+        next = following ? { ...state, source: String(following.source), after_user: "", after_email: "" } : { ...state, phase: "linked", source: "", after_user: "", linked_source: "", linked_user: "", after_email: "" };
+      } else {
+        next = { ...state, after_user: last };
+      }
+      try {
+        await passTx(ctx, `staging ${state.source}'s users`, async (q) => {
+          await q("select pg_advisory_xact_lock(hashtext('apps-platform:people'))");
+          if (staged.length)
+            await q(
+              `insert into people_scan_users (source, user_id, email, display_name)
+               select source, user_id, email, display_name from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as u(source, user_id, email, display_name)
+               on conflict (source, user_id) do nothing`,
+              [staged.map((u) => u.source), staged.map((u) => u.user_id), staged.map((u) => u.email), staged.map((u) => u.display_name)],
+            );
+          await q("update people_scan set phase = $1, source = $2, after_user = $3, linked_source = $4, linked_user = $5, after_email = $6, at = now() where id", [next.phase, next.source, next.after_user, next.linked_source, next.linked_user, next.after_email]);
+        }, { reserve: WRITE_RESERVE_MS });
+      } catch (err) {
+        if (isPassCut(err)) return { proposed, more: true };
+        throw err;
+      }
+      state = next;
+      continue;
     }
+    if (state.phase === "linked") {
+      let page: { source: string; source_user_id: string; person_id: number }[];
+      try {
+        page = (await passRead(ctx, "reading the people links", () => ctx.db.query("select source, source_user_id, person_id from person_identity where (source, source_user_id) > ($1, $2) order by source, source_user_id limit 5000", [state.linked_source, state.linked_user]))).rows.map((l) => ({
+          source: String(l.source),
+          source_user_id: String(l.source_user_id),
+          person_id: Number(l.person_id),
+        }));
+      } catch (err) {
+        if (isPassCut(err)) return { proposed, more: true };
+        throw err;
+      }
+      const last = page.at(-1);
+      const done = page.length < 5000 || !last;
+      const next: State = done ? { ...state, phase: "plan", linked_source: "", linked_user: "", after_email: "" } : { ...state, linked_source: last.source, linked_user: last.source_user_id };
+      try {
+        await passTx(ctx, "staging the people links", async (q) => {
+          await q("select pg_advisory_xact_lock(hashtext('apps-platform:people'))");
+          if (page.length)
+            await q(
+              `insert into people_scan_linked (source, source_user_id, person_id)
+               select source, source_user_id, person_id from unnest($1::text[], $2::text[], $3::bigint[]) as l(source, source_user_id, person_id)
+               on conflict (source, source_user_id) do nothing`,
+              [page.map((l) => l.source), page.map((l) => l.source_user_id), page.map((l) => l.person_id)],
+            );
+          await q("update people_scan set phase = $1, source = $2, after_user = $3, linked_source = $4, linked_user = $5, after_email = $6, at = now() where id", [next.phase, next.source, next.after_user, next.linked_source, next.linked_user, next.after_email]);
+        }, { reserve: WRITE_RESERVE_MS });
+      } catch (err) {
+        if (isPassCut(err)) return { proposed, more: true };
+        throw err;
+      }
+      state = next;
+      continue;
+    }
+    if (state.phase === "plan") {
+      let planned: { n: number; last: string | null };
+      try {
+        planned = await passTx(ctx, "planning the people proposals", async (q) => {
+          await q("select pg_advisory_xact_lock(hashtext('apps-platform:people'))");
+          const res = (await q(PLAN_SQL, [state.after_email, PLAN_BATCH])).rows[0];
+          return { n: Number(res?.n ?? 0), last: res?.last === null || res?.last === undefined ? null : String(res.last) };
+        });
+      } catch (err) {
+        if (isPassCut(err)) return { proposed, more: true };
+        throw err;
+      }
+      if (planned.n < PLAN_BATCH) await save({ ...state, phase: "write", after_email: "" });
+      else await save({ ...state, after_email: planned.last ?? state.after_email });
+      continue;
+    }
+    let step: { done: boolean; n: number };
+    try {
+      step = await passTx(ctx, "writing the people proposals", async (q) => {
+        await q("select pg_advisory_xact_lock(hashtext('apps-platform:people'))");
+        const batch = (await q("select email, display_name, person_id, members from people_scan_proposals order by email limit 100")).rows;
+        if (!batch.length) {
+          await q("delete from people_scan where id");
+          await q("delete from people_scan_proposals");
+          await q("delete from people_scan_linked");
+          await q("delete from people_scan_users");
+          await q("delete from people_scan_sources");
+          return { done: true, n: 0 };
+        }
+        const todo = batch.map((r) => ({
+          email: String(r.email),
+          display_name: r.display_name === null ? null : String(r.display_name),
+          person_id: r.person_id === null ? null : Number(r.person_id),
+          members: r.members,
+        }));
+        const written = await q(WRITE_SQL, [JSON.stringify(todo)]);
+        await q("delete from people_scan_proposals where email = any($1::text[])", [batch.map((r) => String(r.email))]);
+        return { done: false, n: written.rowCount };
+      });
+    } catch (err) {
+      if (isPassCut(err)) return { proposed, more: true };
+      throw err;
+    }
+    proposed += step.n;
+    if (step.done) return { proposed, more: false };
   }
-  return users;
-}
-
-/** Every link already made (any status), a page at a time: a module query returns at most 10,000 rows. */
-async function linkedAll(ctx: HostApi): Promise<Linked[]> {
-  const out: Linked[] = [];
-  let after: [string, string] = ["", ""];
-  for (;;) {
-    const page = (await ctx.db.query("select source, source_user_id, person_id from person_identity where (source, source_user_id) > ($1, $2) order by source, source_user_id limit 5000", after)).rows.map((l) => ({ source: String(l.source), source_user_id: String(l.source_user_id), person_id: Number(l.person_id) }));
-    out.push(...page);
-    const last = page.at(-1);
-    if (page.length < 5000 || !last) return out;
-    after = [last.source, last.source_user_id];
-  }
-}
-
-/** One pass: reads every source's users and writes the new proposals. Returns how many links it proposed. */
-export async function proposeIdentities(ctx: HostApi): Promise<number> {
-  const todo = proposals(await sourceUsers(ctx), await linkedAll(ctx));
-  // New people by email (ON CONFLICT: a person left without identities is reused), then their links; existing links untouched.
-  // A statement per 100 groups, so a first pass over a large directory stays a few calls.
-  let n = 0;
-  for (let i = 0; i < todo.length; i += 100)
-    n += (await ctx.db.query(
-      `with g as (select * from jsonb_to_recordset($1::jsonb) as x(email text, display_name text, person_id bigint, members jsonb)),
-       ins as (
-         insert into person (email, display_name) select email, display_name from g where person_id is null
-         on conflict (email) do update set updated_at = now() returning person_id, email
-       ),
-       p as (select g.email, coalesce(g.person_id, ins.person_id) as person_id, g.members from g left join ins using (email))
-       insert into person_identity (source, source_user_id, person_id, confidence, status, evidence, display_name, email)
-       select m.source, m.user_id, p.person_id, 1.0, 'proposed', 'exact email match: ' || p.email, m.display_name, p.email
-       from p, jsonb_to_recordset(p.members) as m(source text, user_id text, display_name text)
-       on conflict (source, source_user_id) do nothing`,
-      [JSON.stringify(todo.slice(i, i + 100))],
-    )).rowCount;
-  return n;
+  return { proposed, more: true };
 }
 
 const Args = z.strictObject({
@@ -112,7 +278,6 @@ const Args = z.strictObject({
   reason: z.string().min(5).max(500),
 });
 const same = (x: unknown) => String(x ?? "").trim().toLowerCase();
-const Rows = z.object({ rows: z.array(z.record(z.string(), z.unknown())) });
 
 /** Confirms or rejects one proposed link (and only a proposed one), recording who decided and why. */
 export async function decideIdentity(input: unknown, ctx: HostApi): Promise<unknown> {

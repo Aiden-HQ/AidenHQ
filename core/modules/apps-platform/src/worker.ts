@@ -1,18 +1,18 @@
 // The worker entry: the module's tools (main.ts) plus its cutover import op and its subscribers, which live apart so the tools
 // file stays the tools' alone.
-import { defineModule, z, type HostApi } from "@aidenhq/core-sdk";
+import { defineModule, isPassCut, PASS_RESERVE_MS, z, type HostApi } from "@aidenhq/core-sdk";
 import { onCore } from "./builds.ts";
 import { healthTick } from "./health.ts";
+import { inPass } from "./pass.ts";
 import { proposeIdentities } from "./people.ts";
-import { onGithub, onPreviews } from "./previews.ts";
-import { DUE } from "./util.ts";
+import { onGithub, onPreviews, type Effect } from "./previews.ts";
+import { DUE, due } from "./util.ts";
 import { onPush, reconcileTick } from "./reconcile.ts";
 import tools from "./main.ts";
 
 // `subscriber:apps-platform.<handler>`: pull request previews (previews.ts).
 const Tick = z.object({ position: z.string(), kind: z.string(), body: z.object({ name: z.string() }).loose() });
-// The module's one work subscription: a `previews` tick or `apps-platform.due` runs the preview pass, a `health` tick or `apps-platform.due`
-// the reconcile pass, a `health` tick the periodic health look, a `people` tick the hourly identity proposal pass (people.ts).
+const DueBody = z.object({ health: z.literal(true).optional(), people: z.literal(true).optional() }).loose().catch({});
 const Events = z.object({ events: z.array(z.unknown()) }).catch({ events: [] });
 const isPush = (e: unknown) => z.object({ kind: z.literal("push") }).safeParse(e).success;
 const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unknown>> = {
@@ -30,21 +30,109 @@ const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unkn
   // A cancelled task's unfinished build records go.
   on_core: onCore,
   on_previews: async (input, ctx) => {
-    const ticks = (name: string) =>
-      Events.parse(input).events.flatMap((e) => {
-        const t = Tick.safeParse(e);
-        return t.success && t.data.body.name === name ? [t.data] : [];
-      });
-    const last = ticks("health").at(-1);
-    const asked = Events.parse(input).events.some((e) => z.object({ kind: z.literal(DUE) }).safeParse(e).success);
-    // The reconcile pass, once per delivery: the minute's health tick or a due ask files the deploys owed (in the background).
-    if (last || asked) await reconcileTick(ctx);
-    // The health look goes next, on its own: a slow preview or people pass never delays an outage look.
-    const health = last ? await healthTick(ctx, last.position) : [];
-    const owed = await onPreviews(input, ctx);
-    // A pass that fails (a source's users unreadable) is retried on the next tick without holding up the others.
-    if (ticks("people").length) await proposeIdentities(ctx).catch((err: unknown) => console.error(`apps-platform: people proposal pass failed: ${String(err).slice(0, 300)}`));
-    return [...health, ...owed];
+    const raw = Events.parse(input).events;
+    const ticks = raw.flatMap((e) => {
+      const t = Tick.safeParse(e);
+      return t.success ? [t.data] : [];
+    });
+    const healthTickEvent = ticks.findLast((t) => t.body.name === "health");
+    const peopleTick = ticks.some((t) => t.body.name === "people");
+    const dues = raw.flatMap((e) => {
+      const d = z.object({ position: z.string(), kind: z.literal(DUE), body: z.unknown() }).safeParse(e);
+      return d.success ? [{ position: d.data.position, body: DueBody.parse(d.data.body) }] : [];
+    });
+    const dueHealth = dues.findLast((d) => d.body.health === true);
+    const duePeople = dues.some((d) => d.body.people === true);
+    const healthAnchor = healthTickEvent?.position ?? dueHealth?.position;
+    const by = ctx.call.deadline() - PASS_RESERVE_MS;
+
+    const order: ("reconcile" | "health" | "previews" | "people")[] = [];
+    if (dueHealth) order.push("health");
+    if (duePeople) order.push("people");
+    if (healthTickEvent || dues.length) order.push("reconcile");
+    if (healthTickEvent && !order.includes("health")) order.push("health");
+    order.push("previews");
+    if (peopleTick && !order.includes("people")) order.push("people");
+
+    const effects: Effect[] = [];
+    let reconcileMore = false;
+    let healthMore = false;
+    let previewsMore = false;
+    let peopleMore = false;
+    const hitDeadline = (sub: string) => console.error(`apps-platform: on_previews ${sub} hit its deadline`);
+    for (const step of order) {
+      if (step === "previews") {
+        try {
+          const result = await onPreviews(input, ctx, by);
+          effects.push(...result.effects);
+          if (result.more) {
+            previewsMore = true;
+            if (!inPass(ctx, by)) hitDeadline("previews");
+          }
+        } catch (err) {
+          if (isPassCut(err)) {
+            previewsMore = true;
+            hitDeadline("previews");
+          } else throw err;
+        }
+        continue;
+      }
+      if (!inPass(ctx, by)) {
+        hitDeadline(step);
+        if (step === "reconcile") reconcileMore = true;
+        else if (step === "health") healthMore = true;
+        else peopleMore = true;
+        continue;
+      }
+      if (step === "reconcile") {
+        try {
+          if (await reconcileTick(ctx)) {
+            reconcileMore = true;
+            if (!inPass(ctx, by)) hitDeadline("reconcile");
+          }
+        } catch (err) {
+          if (isPassCut(err)) {
+            reconcileMore = true;
+            hitDeadline("reconcile");
+          } else throw err;
+        }
+      } else if (step === "health") {
+        if (!healthAnchor) continue;
+        try {
+          const result = await healthTick(ctx, healthAnchor, Date.now(), by);
+          effects.push(...result.effects);
+          if (result.more) {
+            healthMore = true;
+            if (!inPass(ctx, by)) hitDeadline("health");
+          }
+        } catch (err) {
+          if (isPassCut(err)) {
+            healthMore = true;
+            hitDeadline("health");
+          } else throw err;
+        }
+      } else {
+        try {
+          const result = await proposeIdentities(ctx, by);
+          if (result.more) {
+            peopleMore = true;
+            if (!inPass(ctx, by)) hitDeadline("people");
+          }
+        } catch (err) {
+          if (isPassCut(err)) {
+            peopleMore = true;
+            hitDeadline("people");
+          } else console.error(`apps-platform: people proposal pass failed: ${String(err).slice(0, 300)}`);
+        }
+      }
+    }
+
+    if (reconcileMore || healthMore || previewsMore || peopleMore) {
+      const lastPosition = z.object({ position: z.string() }).safeParse(raw.at(-1)).data?.position;
+      const anchor = dues.at(-1)?.position ?? ticks.at(-1)?.position ?? lastPosition;
+      if (anchor) effects.push(due(anchor, { ...(healthMore ? { health: true as const } : {}), ...(peopleMore ? { people: true as const } : {}) }));
+    }
+    return effects;
   },
 };
 
