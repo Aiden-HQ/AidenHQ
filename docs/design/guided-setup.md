@@ -123,6 +123,13 @@ step carries short markdown instructions with links. The Board renders every flo
   link and QR code where the app supports one); the step ends when the pairing lands. The paired account is the owner's, and
   the paired chat decides approvals.
 
+- **A downloaded client file.** A paste step naming `client_file` also takes the vendor's JSON file of a Web application
+  client: read in the browser (never uploaded), checked for the board's redirect address, then saved through the two paste
+  steps. Typing the values stays.
+- **A chat that asks for a connection.** `connect_request` (core tool, owner chats) puts a Connect card under Aiden's reply
+  and arms a fact wait ([work.md](work.md#waits-on-a-fact)) on the sign-in it needs; the sign-in landing wakes that chat
+  once. With no sign-in app yet the card opens the guided setup, which returns to the chat.
+
 **A plain sign-in is not a flow.** A connection connects with one Connect from wherever it is listed (Connections;
 its module's page; its banner): the vendor's sign-in opens in a new tab. Where the vendor takes the board's own https address
 the tab returns to the board and the dialog turns Connected by itself. Where it can't, the tab ends on a loopback address that
