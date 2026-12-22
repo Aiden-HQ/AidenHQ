@@ -261,7 +261,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (custom format) into `legacy-archive/warehouse/` the same way. A legacy `src_*` table with no table of its name in the new core that a
   module declares in `legacy_import.warehouse` is left by the warehouse copy and handed to that module's import as rows; one of a source a
   module serves that it does not declare is counted lost, and a declared table missing from its module's own source while that source
-  holds other tables stops the import. A legacy install with no warehouse container and no warehouse volume (its warehouse app declared,
+  holds other tables stops the import. A `src_*` table the new core re-keyed on a column legacy never recorded (a key column with no
+  default: Drive's `src_docs.doc` gained `account`) is not carried, nor are its change-log rows: it is listed with its row count, and its
+  source, left empty, reads its history again. A legacy install with no warehouse container and no warehouse volume (its warehouse app declared,
   never deployed) cuts over too: `checked` records none (a volume left without its container is refused), the importer is passed `--no-warehouse` instead of a URL, both warehouse steps count zero rows with
   one `warehouse` report row, and a warehouse that appears or goes after `checked` rolls the cutover back. On an install already moved, `aidenhq import --module <m>` runs that import again from a copy of
   legacy's warehouse (a module whose import reads warehouse tables alone; `reimportModuleWarehouse`). Every import step, and every
