@@ -1,5 +1,6 @@
 // Agents › Decisions (#/agents/decisions): every write an agent asked for, who decided it and how it ended. What waits for the
 // owner is on Home (Needs you), never here. Each row opens its explanation.
+import { NEEDS_YOU } from "../../sdk/src/state-names";
 import { useState } from "react";
 import { type DecisionRow } from "./kernel-ops";
 import { useQuery } from "./cache";
@@ -26,7 +27,7 @@ const inFilter = (r: DecisionRow, f: Filter) => f === "all" || (f === "reviewing
 
 function outcome(r: DecisionRow): { tone: StatusTone; text: string } {
   if (reviewing(r)) return { tone: "working", text: "Being reviewed" };
-  if (waitsOnOwner(r)) return { tone: "needs", text: "Waiting for you" };
+  if (waitsOnOwner(r)) return { tone: "needs", text: NEEDS_YOU };
   // A stale reject only cleared a stale or duplicate card: nobody turned the request down.
   if (r.decision?.stale) return { tone: "idle", text: "Cleared" };
   if (r.state === "refused" || r.decision?.state === "rejected") return { tone: "idle", text: "Rejected" };
