@@ -50,8 +50,9 @@ line here. Docs say how the product works now: no history notes; history goes to
 Everything runs offline. Node 24 runs the product; tests run on Bun 1.4.5 (every
 test file in its own process). Get Bun with `. ops/lib/bun.sh && ensureBun` (it fetches the pinned, checksummed binary once and
 puts it on that shell's PATH). Install each package once with `bun install --frozen-lockfile --ignore-scripts`.
-Before pushing, run `node scripts/ci-local.ts`: it runs what CI would run for your diff (`--list` shows the selection; in a
-ship fix checkout only what the fix touches). Tests are flow-first, in tiers ([R:code.seam-tests], [R:code.test-tiers]).
+Before pushing, run `node scripts/ci-local.ts`: it runs what CI would run for your diff (`--list` shows the selection; in an
+agent box or a ship fix checkout the core flows narrow to the changed tests and the touched modules' own, shared roots
+included, while CI runs the full set; `FULL=1` runs everything). Tests are flow-first, in tiers ([R:code.seam-tests], [R:code.test-tiers]).
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts && bun run hooks && bun run lint  # pre-commit hook, repo-wide rules, dead exports, rule ids, boundaries
