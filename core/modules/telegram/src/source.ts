@@ -30,6 +30,24 @@ export const decl: SourceDecl = {
   tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: FEEDS }],
   views: [
     {
+      // The shared chat shape `apps.waiting_replies` reads (docs/design/sources.md).
+      name: "chat_messages",
+      select: `SELECT m.chat_id AS conversation, m.message_id AS id, NULLIF(m.thread_root_id, m.message_id) AS thread,
+    COALESCE(c.title, u.display_name, 'Telegram chat') AS name, CASE WHEN c.type = 'dm' THEN 'direct' ELSE 'group' END AS kind,
+    m.sent_at, COALESCE(m.outgoing, false) AS from_owner, COALESCE(u.display_name, u.handle, c.title) AS sender,
+    COALESCE(NULLIF(m.text, ''), '[' || COALESCE(m.media_kind, 'message') || ']') AS text,
+    CASE WHEN c.type <> 'dm' AND m.chat_id LIKE '-100%' THEN 'https://t.me/c/' || substr(m.chat_id, 5) || '/' || (m.message_id::bigint / 1048576)::text
+      ELSE 'https://web.telegram.org/a/#' || m.chat_id END AS url,
+    COALESCE(m.mentions_me OR m.replies_to_me, false) AS to_owner,
+    EXISTS (SELECT 1 FROM src_telegram.reaction r WHERE r.workspace_id = m.workspace_id AND r.chat_id = m.chat_id AND r.message_id = m.message_id AND r.reactions @> '[{"mine": true}]') AS owner_reacted,
+    (COALESCE(c.muted, false) OR COALESCE(c.archived, false) OR COALESCE(u.is_bot, false) OR COALESCE(m.sender_id = '777000', false)) AS ignore
+  FROM src_telegram.message m
+  LEFT JOIN src_telegram.chat c ON c.workspace_id = m.workspace_id AND c.chat_id = m.chat_id
+  LEFT JOIN src_telegram.users u ON u.workspace_id = m.workspace_id AND u.user_id = m.sender_id
+  WHERE NOT COALESCE(m.deleted, false)`,
+      comment: "Telegram messages in the shared chat shape: conversation, thread, who sent it, whether it is the owner's or names them.",
+    },
+    {
       name: "messages",
       select: `SELECT m.chat_id, c.title AS chat_title, c.type AS chat_type, m.message_id, m.sender_id, m.outgoing, m.sent_at, m.text, m.text_truncated,
     m.reply_to_message_id, m.thread_root_id, m.topic_id, m.mentions_me, m.replies_to_me, m.media_kind, m.media, m.edited_at, m.deleted,

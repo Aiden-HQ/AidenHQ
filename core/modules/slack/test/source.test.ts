@@ -105,6 +105,8 @@ async function walk(env: Env, scope: string, o: { start?: string } = {}): Promis
   }
 }
 
+// A channel walk also restates who the owner is (table `owner`), beside the messages most tests are about.
+const read = (items: Item[]) => items.filter((i) => i.table !== "owner");
 const rowsOf = (items: Item[], table: string) => items.filter((i) => i.table === table).map((i) => i.row ?? {});
 const news = (items: Item[]) => items.filter((i) => Date.parse(i.at) >= LIVE_SINCE.getTime());
 const keyOf = (r: Obj, cols: string[]) => cols.map((c) => String(r[c])).join("/");
@@ -180,7 +182,7 @@ test("a block-only user message is stored with its block text and raises an even
   };
   const r = await fetchScope(env, "C9", { since: ISO(NOW - 3_600_000) }, { type: ["public"] });
   if (!("page" in r)) throw new Error("no page");
-  expect(r.page.items).toHaveLength(1);
+  expect(read(r.page.items)).toHaveLength(1);
   expect(r.page.items[0]?.row).toMatchObject({ text: "please check <@UOWNER> for blockers", text_truncated: false, subtype: null, bot_id: null });
   expect(r.page.items[0]?.events?.[0]).toMatchObject({ text: "please check <@UOWNER> for blockers", addressing: { mentions_owner: true, mentions_others: false } });
 });
@@ -473,6 +475,7 @@ async function setup() {
 
 // The relations a user's queries and the board's views read, written by hand: every column, its type, tables and views alike.
 const RELATIONS: Record<string, string> = {
+  chat_messages: "conversation text, id text, thread text, name text, kind text, sent_at timestamp with time zone, from_owner boolean, sender text, text text, url text, to_owner boolean, owner_reacted boolean, ignore boolean",
   changes: "seq bigint, entity text, entity_id text, team_id text, channel_id text, field text, old_value text, new_value text, url text, observed_at timestamp with time zone, baseline boolean",
   channel: "team_id text, channel_id text, name text, channel_type text, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint",
   message:
@@ -480,6 +483,7 @@ const RELATIONS: Record<string, string> = {
   messages:
     "team_id text, channel_id text, channel_name text, channel_type text, ts text, thread_ts text, user_id text, bot_id text, subtype text, text text, text_truncated boolean, deleted boolean, edited_at timestamp with time zone, source_ts timestamp with time zone, permalink text, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint, tsv tsvector",
   threads: "team_id text, channel_id text, channel_name text, channel_type text, thread_ts text, first_ts text, last_ts text, reply_count bigint, participants ARRAY, last_text text, last_at timestamp with time zone, baseline boolean, ingested_at timestamp with time zone, seq bigint, permalink text",
+  owner: "team_id text, user_id text, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint",
   users: "team_id text, user_id text, handle text, display_name text, email text, is_bot boolean, tz text, tz_offset integer, title text, deleted boolean, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint",
 };
 
@@ -830,7 +834,7 @@ test("a conversation of an agent's own app stays out of the warehouse, whichever
   };
   const r = await fetchScope(env, "D5", from("D5"), { type: ["im"] });
   if (!("page" in r)) throw new Error("no page");
-  expect(r.page.items).toHaveLength(1);
+  expect(read(r.page.items)).toHaveLength(1);
   expect(r.page.items[0]).not.toHaveProperty("table");
   expect(r.page.items[0]?.events?.[0]).toMatchObject({ to_agent: "ada", entry: "slack:app:A2APP", from_owner: true });
 });
@@ -890,16 +894,16 @@ test("a reply in a thread the owner answered in is needed whoever wrote it and w
   };
   const r = await fetchScope(env, "C9", from("C9"), { type: ["public"] });
   if (!("page" in r)) throw new Error("no page");
-  const tags = new Map(r.page.items.map((i) => [String(i.row?.ts), i.requiredBy?.join()]));
+  const tags = new Map(read(r.page.items).map((i) => [String(i.row?.ts), i.requiredBy?.join()]));
   expect([...tags]).toEqual([["1701000300.000100", "intake"], ["1701000350.000100", "intake"], ["1701000400.000100", "intake"]]);
   // The same thread without the owner in it is chatter.
   const quiet = await fetchScope({ ...env, async api(m, p) { return m === "conversations.history" ? { ok: true, messages: [{ ...root, reply_users: ["UY"] }] } : { ok: true, messages: [{ ...root, reply_users: ["UY"] }, { ts: "1701000400.000100", user: "UY", text: "thanks, done", thread_ts: root.ts }] }; } }, "C9", from("C9"), { type: ["public"] });
   if (!("page" in quiet)) throw new Error("no page");
-  expect(quiet.page.items.map((i) => i.requiredBy?.join() ?? "")).toEqual(["", ""]);
+  expect(read(quiet.page.items).map((i) => i.requiredBy?.join() ?? "")).toEqual(["", ""]);
   // The same chatter is kept when the kernel holds an open ask in that thread (a reply the live feed missed, recovered by a poll).
   const asked = await fetchScope({ ...env, openAsk: async () => true, async api(m, p) { return m === "conversations.history" ? { ok: true, messages: [{ ...root, reply_users: ["UY"] }] } : { ok: true, messages: [{ ...root, reply_users: ["UY"] }, { ts: "1701000400.000100", user: "UY", text: "thanks, done", thread_ts: root.ts }] }; } }, "C9", from("C9"), { type: ["public"] });
   if (!("page" in asked)) throw new Error("no page");
-  expect(asked.page.items.map((i) => i.requiredBy?.join() ?? "")).toEqual(["", "intake"]);
+  expect(read(asked.page.items).map((i) => i.requiredBy?.join() ?? "")).toEqual(["", "intake"]);
 });
 
 test("a live reply in a thread the warehouse knows the owner is in is needed; another is chatter", async () => {

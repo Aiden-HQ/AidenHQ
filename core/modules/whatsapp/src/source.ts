@@ -30,6 +30,25 @@ export const decl: SourceDecl = {
   tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: FEEDS }],
   views: [
     {
+      // The shared chat shape `apps.waiting_replies` reads (docs/design/sources.md). A reaction is the owner's when it is
+      // not the other person's in a DM, or its reactor sent an outgoing message of the chat.
+      name: "chat_messages",
+      select: `SELECT m.chat_jid AS conversation, m.message_id AS id, NULLIF(m.thread_root_id, m.message_id) AS thread,
+    COALESCE(c.name, u.display_name, u.handle, 'WhatsApp chat') AS name, CASE WHEN c.type = 'dm' THEN 'direct' ELSE 'group' END AS kind,
+    m.sent_at, COALESCE(m.outgoing, false) AS from_owner, COALESCE(u.display_name, u.handle, c.name) AS sender,
+    COALESCE(NULLIF(m.text, ''), '[' || COALESCE(m.media_kind, 'message') || ']') AS text,
+    CASE WHEN c.type = 'dm' AND m.chat_jid LIKE '%@s.whatsapp.net' THEN 'https://wa.me/' || split_part(m.chat_jid, '@', 1) END AS url,
+    COALESCE(m.mentions_me OR m.replies_to_me, false) AS to_owner,
+    EXISTS (SELECT 1 FROM src_whatsapp.reaction r WHERE r.workspace_id = m.workspace_id AND r.chat_jid = m.chat_jid AND r.message_id = m.message_id AND r.emoji <> ''
+      AND ((c.type = 'dm' AND r.reactor <> m.sender_jid) OR r.reactor IN (SELECT x.sender_jid FROM src_whatsapp.message x WHERE x.workspace_id = m.workspace_id AND x.chat_jid = m.chat_jid AND x.outgoing))) AS owner_reacted,
+    (COALESCE(c.muted, false) OR COALESCE(c.archived, false)) AS ignore
+  FROM src_whatsapp.message m
+  LEFT JOIN src_whatsapp.chat c ON c.workspace_id = m.workspace_id AND c.chat_jid = m.chat_jid
+  LEFT JOIN src_whatsapp.users u ON u.workspace_id = m.workspace_id AND u.user_id = m.sender_jid
+  WHERE NOT COALESCE(m.deleted, false)`,
+      comment: "WhatsApp messages in the shared chat shape: conversation, thread, who sent it, whether it is the owner's or names them.",
+    },
+    {
       name: "messages",
       select: `SELECT m.chat_jid, c.name AS chat_name, c.type AS chat_type, m.message_id, m.sender_jid, m.outgoing, m.sent_at, m.text, m.text_truncated,
     m.reply_to_message_id, m.thread_root_id, m.mentions_me, m.replies_to_me, m.media_kind, m.edited_at, m.deleted,
