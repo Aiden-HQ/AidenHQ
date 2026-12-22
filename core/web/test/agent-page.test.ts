@@ -296,7 +296,7 @@ describe("agent page", () => {
     await act(async () => button(el, "Select all in Delete").click());
     expect(ticked(el)).toEqual(["Get PR", "Delete branch"]);
     await act(async () => button(el, "Discard").click());
-    expect(ticked(el)).toEqual(["Get pr"]);
+    expect(ticked(el)).toEqual(["Get PR"]);
     expect(posts(sent, "/api/settings")).toHaveLength(0);
     await act(async () => button(el, "Reset to default").click());
     await settle();
