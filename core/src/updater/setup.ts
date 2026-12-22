@@ -166,8 +166,8 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       noRestarts();
       await aptUpdate(o.run, (line) => o.log(line));
       // The base tools are the distro's own packages, whose pockets move past any pin and drop superseded versions from the index,
-      // so the pin is a floor: a package at or above it is left alone, and a missing or older one is installed at the pin while apt
-      // still offers it, else at apt's candidate, which must itself reach the floor.
+      // so the pin is a floor: a package at or above it is left alone, and a missing or older one is installed at apt's candidate,
+      // which must itself reach the floor.
       if (x.base !== false && rel.base) {
         const adopt: string[] = [];
         const keep: string[] = [];
@@ -181,12 +181,6 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
           }
           const policy = await ok(["env", "LC_ALL=C", "apt-cache", "policy", name], `reading ${name}'s candidate`);
           const candidate = /^\s*Candidate:\s*(\S+)/m.exec(policy.out)?.[1] ?? "(none)";
-          // The reviewed version while apt still offers it; the archive's newer one only once the pin has left the index.
-          const offered = policy.out.split("\n").some((l) => l.replace(/^\s*(\*\*\*)?\s*/, "").split(/\s+/)[0] === floor);
-          if (offered) {
-            adopt.push(`${name}=${floor}`);
-            continue;
-          }
           if (candidate === "(none)") throw new Error(`base package ${name} is not available from this host's apt sources (AidenHQ needs ${floor} or newer)`);
           if (!(await ge(candidate, floor))) throw new Error(`base package ${name} ${candidate} is older than AidenHQ's floor ${floor}: the host's apt sources are behind (run apt-get update, check the -updates and -security pockets)`);
           adopt.push(`${name}=${candidate}`);
