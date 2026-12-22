@@ -123,15 +123,15 @@ export function writeCard(w: CardInput): WriteCard {
     fields.splice(last < 0 ? fields.length : last + 1, 0, { label: layout === "message" ? "From" : "Account", value: account });
     if (HIDDEN_CHARS.test(account)) complete = false;
   }
-  // Who the prepared request reaches beyond the arguments: a booking's guest the tool worked out itself.
-  const added = addressesIn(planned(w.rendered)).filter((a) => a !== account?.toLowerCase() && !addressesIn(args).includes(a));
+  // The guests the prepared event invites beyond the arguments: a booking tool that works out its guest itself.
+  const asked = new Set(guestsOf(args));
+  const added = planned(w.rendered).flatMap((r) => (isMap(r) ? guestsOf(r.body) : [])).filter((g) => !asked.has(g) && g !== account?.toLowerCase());
   if (added.length) {
-    const row = layout === "event" ? "Guests" : "Also goes to";
     const shown = show("attendees", added);
     if (!shown.whole) complete = false;
-    const guests = fields.find((f) => f.label === row);
+    const guests = fields.find((f) => f.label === NAMES.attendees);
     if (guests) guests.value += `\n${shown.value}`;
-    else fields.push({ label: row, value: shown.value });
+    else fields.push({ label: NAMES.attendees!, value: shown.value });
   }
   let body: string | null = null;
   let more = 0;
@@ -164,8 +164,14 @@ function planned(rendered: unknown): unknown[] {
   return requests.filter((r) => !isMap(r) || r.method !== "GET");
 }
 
-const ADDRESS = /[\w.+%-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,8}/g;
-const addressesIn = (v: unknown): string[] => [...new Set((JSON.stringify(v) ?? "").toLowerCase().match(ADDRESS) ?? [])];
+/** An event's guests as addresses: plain ones, Google's `email` or Microsoft's `emailAddress.address`. */
+function guestsOf(event: unknown): string[] {
+  const list = isMap(event) && Array.isArray(event.attendees) ? event.attendees : [];
+  return list.flatMap((g: unknown) => {
+    const to = isMap(g) ? (isMap(g.emailAddress) ? g.emailAddress.address : g.email) : g;
+    return typeof to === "string" ? [to.toLowerCase()] : [];
+  });
+}
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
