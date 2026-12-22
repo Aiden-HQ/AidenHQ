@@ -79,9 +79,10 @@ export type SendGate = (tx: Tx, ws: WorkspaceId, write: WriteRecord) => Promise<
 // `unknown` means the vendor may or may not have acted: it is recorded and its whole plan is never replayed.
 // `resume`: a transaction that rechecks the write's current authorization and claims its approved remaining suffix, answering why not.
 export type ResumeCheck = (tx: Tx) => Promise<string | undefined>;
+// `retryable` on a failed execute: the caller got an actionable retry path, so no requester notice is sent.
 export type Executor = {
   execute(w: { ws: WorkspaceId; writeId: WriteId; connection: string; tool: string; account?: string; args: unknown; rendered?: unknown; effectKey: string }, resume?: ResumeCheck): Promise<
-    { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string; unreached?: true } | { outcome: "unknown"; why: string; sent?: number[]; notAppliedFrom?: number }
+    { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string; unreached?: true; retryable?: true } | { outcome: "unknown"; why: string; sent?: number[]; notAppliedFrom?: number }
   >;
   // A proved delivery may carry the vendor's recorded result (a module write's receipt), so a write recovered after a
   // restart answers with it. The workspace goes with it, so an executor serving several workspaces proves only its own.

@@ -343,12 +343,12 @@ export function createWrites(d: WriteDeps) {
     await d.asks.settleAskOfWrite(tx, ws, { id: w.id, state: await moveRow(tx, ws, w, e, actor, outcome, body) });
   };
   const tellsRequester = (w: Pick<WriteRow, "task_id" | "rules">) => w.task_id !== null && w.rules?.destination === undefined;
-  // A write the vendor ended failed: its transition and the requester's one notice commit together. A conversation reply
-  // reports through its own reply path, and a routed send's first leg the vendor proved unreachable goes on to its second
-  // leg, so only a final leg with no fallback tells the requester.
-  const failed = async (tx: Tx, ws: WorkspaceId, w: WriteRow, from: WriteState, e: WriteEvent, actor: Actor, outcome: unknown, unreached: boolean): Promise<void> => {
+  // A write ended failed: its transition and the requester's one notice commit together unless the failure is retryable by
+  // the caller. A conversation reply reports through its own reply path, and a routed send's first leg the vendor proved
+  // unreachable goes on to its second leg, so only a final leg with no fallback tells the requester.
+  const failed = async (tx: Tx, ws: WorkspaceId, w: WriteRow, from: WriteState, e: WriteEvent, actor: Actor, outcome: unknown, unreached: boolean, retryable = false): Promise<void> => {
     if (w.task_id) await lockTask(tx, ws, w.task_id);
-    const notify = tellsRequester(w) && !(unreached && w.rules?.pin !== undefined && w.rules.pin !== "none");
+    const notify = tellsRequester(w) && !retryable && !(unreached && w.rules?.pin !== undefined && w.rules.pin !== "none");
     if (notify) await lockNumbering(tx, ws);
     await move(tx, ws, { id: w.id, state: from, task_id: w.task_id }, e, actor, outcome);
     if (unreached) await tx.query("update core.writes set unreached = true where workspace_id = $1 and id = $2", [ws, w.id]);
@@ -610,7 +610,7 @@ export function createWrites(d: WriteDeps) {
       return store.tx(async (tx) => {
         const sending = { ...w, state: "sending" as const };
         if (out.outcome === "delivered") await move(tx, ws, sending, { kind: "sent", ok: true }, actor, out.result ?? null);
-        else if (out.outcome === "failed") await failed(tx, ws, w, "sending", { kind: "sent", ok: false }, actor, out.error, out.unreached === true);
+        else if (out.outcome === "failed") await failed(tx, ws, w, "sending", { kind: "sent", ok: false }, actor, out.error, out.unreached === true, out.retryable === true);
         else await move(tx, ws, sending, { kind: "lost", status: "unknown" }, actor, { why: out.why, ...(out.sent ? { sent: out.sent } : {}), ...(out.notAppliedFrom !== undefined ? { notAppliedFrom: out.notAppliedFrom } : {}) });
         return result(await loadWrite(tx, ws, id));
       });

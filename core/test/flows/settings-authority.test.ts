@@ -350,6 +350,170 @@ test("a change that loses a race during review fails with the revision and value
   expect(said).toContain("send base 1");
 });
 
+test("a retryable execute-time stale base stays with the agent, and a later failure in the same attempt still alerts the owner once", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const results: unknown[] = [];
+  const saves: unknown[] = [];
+  const alertsSeen: number[] = [];
+  const notified: unknown[] = [];
+  x.bodies.set(agent, async (ctx) => {
+    const save = async (key: string, value: unknown, base = 0) => {
+      const saved = await x.s.save(x.ws, { changes: [set(key, value, base)], by: { kind: "agent", agent, attempt: ctx.attempt }, authority: "external", via: "agent" });
+      saves.push(saved);
+    };
+    const alerts = async () => (await x.q("select 1 from events.log where workspace_id = $1 and kind = 'notice.owner' and body->>'kind' = 'alert'", [x.ws])).length;
+    const notifiedNow = async () => (await x.q("select write_failure_notified from core.attempts where task_id = $1", [ctx.task]))[0]?.write_failure_notified;
+    // A save that moves only the base makes the save itself lose the race, with the retry instruction.
+    box.onReview = async () => void (await save("summon", "on"));
+    results.push(await ctx.tool("first", { connection: "core", tool: "change_authority", args: { changes: [set("summon", "off", 0)] } }));
+    alertsSeen.push(await alerts());
+    notified.push(await notifiedNow());
+    // A save that moves the value makes the execute-time effective change differ, still with the retry instruction.
+    box.onReview = async () => void (await save("timezone", "Europe/London"));
+    results.push(await ctx.tool("second", { connection: "core", tool: "change_authority", args: { changes: [set("timezone", "Europe/Paris", 0)] } }));
+    alertsSeen.push(await alerts());
+    notified.push(await notifiedNow());
+    // One moved subject already holds its wanted value, so the mixed batch is not retryable and claims the attempt's one notice.
+    box.onReview = async () => {
+      await save("summon", "off", 1);
+      await save("timezone", "Europe/Rome", 1);
+    };
+    results.push(await ctx.tool("third", { connection: "core", tool: "change_authority", args: { changes: [set("summon", "off", 1), set("timezone", "Europe/Paris", 1)] } }));
+    alertsSeen.push(await alerts());
+    notified.push(await notifiedNow());
+    return {};
+  });
+  const task = await x.task(agent);
+  await x.settled(task);
+  expect(await x.attempts(task)).toHaveLength(1);
+  expect(saves[0]).toMatchObject({ rev: { "setting:summon": 1 } });
+  expect(saves[1]).toMatchObject({ rev: { "setting:timezone": 1 } });
+  expect(saves[2]).toMatchObject({ rev: { "setting:summon": 2 } });
+  expect(saves[3]).toMatchObject({ rev: { "setting:timezone": 2 } });
+  expect(results[0]).toMatchObject({ kind: "failed" });
+  expect(JSON.stringify(results[0])).toContain("stale_base: setting:summon is at revision 1 now, not 0");
+  expect(JSON.stringify(results[0])).toContain("send base 1");
+  expect(results[1]).toMatchObject({ kind: "failed" });
+  expect(JSON.stringify(results[1])).toContain("stale_base: setting:timezone is at revision 1 now, not 0");
+  expect(JSON.stringify(results[1])).toContain("send base 1");
+  expect(results[2]).toMatchObject({ kind: "failed" });
+  expect(JSON.stringify(results[2])).toContain("setting:summon is at revision 2 now, not 1");
+  expect(JSON.stringify(results[2])).toContain("setting:timezone is at revision 2 now, not 1");
+  expect(JSON.stringify(results[2])).toContain("already holds the value you asked for: nothing to change");
+  expect(alertsSeen).toEqual([0, 0, 1]);
+  expect(notified).toEqual([false, false, true]);
+  const alerts = await x.q("select body from events.log where workspace_id = $1 and task_id = $2 and kind = 'notice.owner' and body->>'kind' = 'alert'", [x.ws, task]);
+  expect(alerts).toHaveLength(1);
+  expect(JSON.stringify(alerts[0]?.body)).toContain("already holds the value you asked for: nothing to change");
+  const writes = await x.q("select state from core.writes where task_id = $1", [task]);
+  expect(writes).toHaveLength(3);
+  expect(writes.every((row) => row.state === "failed")).toBe(true);
+});
+
+test("a save-race stale batch checks every moved subject before suppressing the requester notice", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const results: unknown[] = [];
+  x.bodies.set(agent, async (ctx) => {
+    box.onReview = async () =>
+      void (await x.q("update core.subject_revs set rev = rev + 1 where workspace_id = $1 and subject_key = any($2)", [x.ws, ["setting:timezone", "setting:summon"]]));
+    results.push(await ctx.tool("change", { connection: "core", tool: "change_authority", args: { changes: [set("timezone", "Europe/Paris", 0), set("summon", "on", 0)] } }));
+    return {};
+  });
+  const task = await x.task(agent);
+  await x.settled(task);
+  const said = JSON.stringify(results[0]);
+  expect(said).toContain("stale_base: setting:timezone is at revision 1 now, not 0");
+  expect(said).toContain("setting:summon is at revision 1 now, not 0");
+  expect(said).toContain("send base 1");
+  expect(said).toContain("already holds the value you asked for: nothing to change");
+  expect(await x.q("select 1 from events.log where workspace_id = $1 and task_id = $2 and kind = 'notice.owner' and body->>'kind' = 'alert'", [x.ws, task])).toHaveLength(1);
+  expect((await x.q("select write_failure_notified from core.attempts where task_id = $1", [task]))[0]?.write_failure_notified).toBe(true);
+});
+
+test("an execute-time stale reset whose default already holds still alerts the owner", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const results: unknown[] = [];
+  x.bodies.set(agent, async (ctx) => {
+    box.onReview = async () => void (await x.s.save(x.ws, { changes: [set("summon", null, 0)], by: { kind: "agent", agent, attempt: ctx.attempt }, authority: "external", via: "agent" }));
+    results.push(await ctx.tool("change", { connection: "core", tool: "change_authority", args: { changes: [set("summon", null, 0)] } }));
+    return {};
+  });
+  const task = await x.task(agent);
+  await x.settled(task);
+  const said = JSON.stringify(results[0]);
+  expect(said).toContain("stale_base: setting:summon is at revision 1 now, not 0");
+  expect(said).toContain("already holds the value you asked for: nothing to change");
+  const alerts = await x.q("select body from events.log where workspace_id = $1 and task_id = $2 and kind = 'notice.owner' and body->>'kind' = 'alert'", [x.ws, task]);
+  expect(alerts).toHaveLength(1);
+  expect(JSON.stringify(alerts[0]?.body)).toContain("already holds the value you asked for: nothing to change");
+});
+
+test("an execute-time stale reset of an explicitly saved home blank still retries", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const subject = { kind: "agent" as const, agent, field: "max_parallel" as const };
+  const results: unknown[] = [];
+  x.bodies.set(agent, async (ctx) => {
+    box.onReview = async () => void (await x.s.save(x.ws, { changes: [{ subject, value: 1, base: 0 }], by: { kind: "agent", agent, attempt: ctx.attempt }, authority: "external", via: "agent" }));
+    results.push(await ctx.tool("change", { connection: "core", tool: "change_authority", args: { changes: [{ subject, value: null, base: 0 }] } }));
+    return {};
+  });
+  const task = await x.task(agent);
+  await x.settled(task);
+  const said = JSON.stringify(results[0]);
+  expect(said).toContain(`stale_base: agent:${agent}:max_parallel is at revision 1 now, not 0`);
+  expect(said).toContain("send base 1");
+  expect(await x.q("select 1 from events.log where workspace_id = $1 and task_id = $2 and kind = 'notice.owner' and body->>'kind' = 'alert'", [x.ws, task])).toEqual([]);
+});
+
+test("an execute-time stale batch compares parsed values, so equivalent grant and repository requests already hold", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const target = await x.agent("bob");
+  await x.tool("chat", "read");
+  await x.tool("chat", "send");
+  const pattern = "^[\\w.-]+/[\\w.-]+$";
+  await x.addModule(moduleFacts("repos", { settings: { repos_plain: { title: "Repos", default: "", pattern, repo: true } } }), true);
+  const grant = { kind: "grant" as const, agent: target, connection: "chat" };
+  const repo = { kind: "setting" as const, key: "repos_plain" };
+  const results: unknown[] = [];
+  x.bodies.set(agent, async (ctx) => {
+    box.onReview = async () =>
+      void (await x.s.save(x.ws, {
+        changes: [
+          { subject: grant, value: ["read", "send"], base: 0 },
+          { subject: repo, value: "acme/api", base: 0 },
+        ],
+        by: { kind: "agent", agent, attempt: ctx.attempt },
+        authority: "external",
+        via: "agent",
+      }));
+    results.push(await ctx.tool("change", {
+      connection: "core",
+      tool: "change_authority",
+      args: {
+        changes: [
+          { subject: grant, value: ["send", "read"], base: 0 },
+          { subject: repo, value: "https://github.com/acme/api", base: 0 },
+        ],
+      },
+    }));
+    return {};
+  });
+  const task = await x.task(agent);
+  await x.settled(task);
+  const said = JSON.stringify(results[0]);
+  expect(said).toContain(`stale_base: grant:${target}:chat is at revision 1 now, not 0`);
+  expect(said).toContain("setting:repos_plain is at revision 1 now, not 0");
+  expect(said).toContain("already holds the value you asked for: nothing to change");
+  expect(said).not.toContain("send base");
+  expect(await x.q("select 1 from events.log where workspace_id = $1 and task_id = $2 and kind = 'notice.owner' and body->>'kind' = 'alert'", [x.ws, task])).toHaveLength(1);
+  expect((await x.q("select write_failure_notified from core.attempts where task_id = $1", [task]))[0]?.write_failure_notified).toBe(true);
+});
+
 test("a changed rating refuses at execute", async () => {
   const { x, box } = await open();
   const agent = await agentWith(x);
