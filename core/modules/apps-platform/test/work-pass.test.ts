@@ -22,6 +22,8 @@ type Cursor = { after: string };
 type Scan = { phase: string; source: string; after_user: string; linked_source: string; linked_user: string; after_email: string };
 type StagedUser = { source: string; user_id: string; email: string; display_name: string | null };
 type Proposal = { email: string; display_name: string | null; person_id: number | null; members: { source: string; user_id: string; display_name: string | null }[] };
+type BuildRow = { key: string; task: string; app: string; stage: string };
+type TaskRow = { task: string; number: number; status: string };
 type World = {
   auto: AutoRow[];
   notes: NoteRow[];
@@ -39,6 +41,11 @@ type World = {
   fileCalls: { tool: string; args: Record<string, unknown>; key: string }[];
   previewPuts: number[];
   reconcileCursor: string | null;
+  previewCursor: string | null;
+  buildCursor: string | null;
+  builds: BuildRow[];
+  buildChanges: { id: number; build_key: string; app: string }[];
+  nextBuildChangeId: number;
   pendingSweep: boolean;
   warehouseCalls: { sql: string; params: unknown[] }[];
   incidentReads: string[];
@@ -55,10 +62,14 @@ type Opts = {
   healthLooks?: { name: string; grace_sec: number; liveness: boolean; held?: boolean }[];
   userSources?: { source: string; users: { user_id: string; email: string; display_name?: string; handle?: string; is_bot?: boolean }[] }[];
   links?: { source: string; source_user_id: string; person_id: number }[];
+  failSources?: string[];
+  builds?: BuildRow[];
+  tasks?: TaskRow[];
   onPreviewPut?: (a: { app: string; pr: number; sha: string }) => void;
   onFile?: (f: { tool: string; args: Record<string, unknown>; key: string }) => void;
   onCursor?: (after: string) => void;
   onScan?: (scan: Scan) => void;
+  onTasksFind?: (a: { task?: string | undefined; number?: number | undefined }) => unknown;
 };
 
 function world(o: Opts = {}): World {
@@ -77,6 +88,11 @@ function world(o: Opts = {}): World {
     fileCalls: [],
     previewPuts: [],
     reconcileCursor: null,
+    previewCursor: null,
+    buildCursor: null,
+    builds: o.builds ?? [],
+    buildChanges: [],
+    nextBuildChangeId: 1,
     pendingSweep: false,
     warehouseCalls: [],
     incidentReads: [],
@@ -111,6 +127,15 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
     if (s.startsWith("delete from preview_owed")) return empty();
     if (s.startsWith("select repo from prs_known")) return { rows: (o.known ?? []).map((repo) => ({ repo })), rowCount: o.known?.length ?? 0 };
     if (s.startsWith("select name, app, pr, repo, said, comment from previews")) return { rows: w.notes.map((n) => ({ ...n })), rowCount: w.notes.length };
+    if (s.startsWith("select after from preview_cursor where id")) return w.previewCursor === null ? empty() : { rows: [{ after: w.previewCursor }], rowCount: 1 };
+    if (s.startsWith("insert into preview_cursor")) {
+      w.previewCursor = String(params[0]);
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("delete from preview_cursor where id")) {
+      w.previewCursor = null;
+      return { rows: [], rowCount: 1 };
+    }
     if (s.startsWith("select number, head from prs where repo = $1")) {
       const rows = o.prs?.[String(params[0])] ?? [];
       return { rows: rows.map((r) => ({ ...r })), rowCount: rows.length };
@@ -159,8 +184,52 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
       w.pendingSweep = false;
       return { rows: [], rowCount: 1 };
     }
-    if (s.startsWith("select key, body->>'task'")) return empty();
-    if (s.startsWith("select after from builds_cursor") || s.startsWith("delete from builds_cursor") || s.startsWith("insert into builds_cursor")) return empty();
+    if (s.startsWith("select key, body->>'task' as task, body->>'name' as name from builds")) {
+      const after = String(params[0] ?? "");
+      const rows = w.builds
+        .filter((b) => b.stage !== "live" && b.task.trim() > after)
+        .sort((a, b) => a.task.localeCompare(b.task) || a.key.localeCompare(b.key))
+        .map((b) => ({ key: b.key, task: b.task, name: b.app }));
+      return { rows, rowCount: rows.length };
+    }
+    if (s.startsWith("delete from builds where key = any($1::text[]) and stage <> 'live'")) {
+      const [keys, id, num] = [strings(params[0]), String(params[1]), String(params[2])];
+      const removed: { key: string; name: string }[] = [];
+      w.builds = w.builds.filter((b) => {
+        const task = b.task.trim();
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(task);
+        const digits = /([0-9]+)$/.exec(task)?.[1]?.replace(/^0+(?=\d)/, "");
+        const matches = task.toLowerCase() === id.toLowerCase() || (!isUuid && digits === num);
+        const hit = b.stage !== "live" && keys.includes(b.key) && matches;
+        if (hit) removed.push({ key: b.key, name: b.app });
+        return !hit;
+      });
+      return { rows: removed, rowCount: removed.length };
+    }
+    if (s.startsWith("insert into build_changes (build_key, app) select")) {
+      const [keys, apps] = [strings(params[0]), strings(params[1])];
+      for (let i = 0; i < apps.length; i++) w.buildChanges.push({ id: w.nextBuildChangeId++, build_key: keys[i] ?? "", app: apps[i] ?? "" });
+      return { rows: [], rowCount: apps.length };
+    }
+    if (s.startsWith("select id, app from build_changes order by build_key, id limit 100")) {
+      const rows = [...w.buildChanges].sort((a, b) => a.build_key.localeCompare(b.build_key) || a.id - b.id).slice(0, 100).map((r) => ({ id: r.id, app: r.app }));
+      return { rows, rowCount: rows.length };
+    }
+    if (s.startsWith("delete from build_changes where id = any($1::bigint[])")) {
+      const ids = new Set(numbers(params[0]));
+      const before = w.buildChanges.length;
+      w.buildChanges = w.buildChanges.filter((r) => !ids.has(r.id));
+      return { rows: [], rowCount: before - w.buildChanges.length };
+    }
+    if (s.startsWith("select after from builds_cursor where id")) return w.buildCursor === null ? empty() : { rows: [{ after: w.buildCursor }], rowCount: 1 };
+    if (s.startsWith("insert into builds_cursor")) {
+      w.buildCursor = String(params[0]);
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("delete from builds_cursor where id")) {
+      w.buildCursor = null;
+      return { rows: [], rowCount: 1 };
+    }
     if (s.startsWith("select after from reconcile_cursor")) return w.reconcileCursor === null ? empty() : { rows: [{ after: w.reconcileCursor }], rowCount: 1 };
     if (s.startsWith("insert into reconcile_cursor")) {
       w.reconcileCursor = String(params[0]);
@@ -374,12 +443,19 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
     if (fn === "apps.health") return o.healthLooks ?? [];
     if (fn === "incident.open") return { open: [] };
     if (fn === "incident.raise" || fn === "incident.resolve") return { state: "closed" };
+    if (fn === "tasks.find") {
+      const a = z.object({ task: z.string().optional(), number: z.number().optional() }).parse(raw);
+      if (o.onTasksFind) return await o.onTasksFind(a);
+      const tasks = (o.tasks ?? []).filter((t) => (a.task !== undefined ? t.task.toLowerCase() === a.task.toLowerCase() : t.number === a.number));
+      return { tasks };
+    }
     if (fn === "warehouse.read") {
       const a = z.object({ sql: z.string(), params: z.array(z.unknown()) }).parse(raw);
       w.warehouseCalls.push(a);
       if (a.sql.includes("information_schema.columns")) return { rows: (o.userSources ?? []).map((x) => ({ s: `src_${x.source}` })) };
       const source = /from src_([a-z][a-z0-9_]{0,39})\.users/.exec(a.sql)?.[1];
       if (!source) throw new Error(`fake warehouse query not handled: ${a.sql}`);
+      if (o.failSources?.includes(source)) throw new Error(`relation "src_${source}.users" does not exist`);
       const users = (o.userSources ?? []).find((x) => x.source === source)?.users ?? [];
       const rows = users
         .filter((u) => u.user_id > String(a.params[0] ?? ""))
@@ -552,6 +628,104 @@ test("the people scan resumes from its durable source cursor and writes proposal
   expect(w.scan).toBeUndefined();
   expect(w.warehouseCalls.filter((c) => c.sql.includes("from src_slack.users")).length).toBe(1);
   expect(w.warehouseCalls.filter((c) => c.sql.includes("from src_github.users")).length).toBe(1);
+  expect([...w.links.values()].sort()).toEqual([1, 1]);
+  expect(w.hostCallsInTx).toEqual([]);
+});
+
+test("a cut build task lookup leaves preview notes and build progress durable independently", async () => {
+  setSystemTime(new Date(BASE));
+  let deadline = BASE + 8000;
+  let cut = false;
+  const o: Opts = {
+    previewApps: [{ app: "dash", repo: "Example-Org/dash", branch: "main", host: "dash.example.com" }],
+    prs: { "example-org/dash": [{ number: 1, head: SHA1 }] },
+    builds: [
+      { key: "dash", task: "T-1", app: "dash", stage: "build" },
+      { key: "other", task: "T-2", app: "other", stage: "build" },
+    ],
+    tasks: [
+      { task: "00000000-0000-0000-0000-000000000001", number: 1, status: "cancelled" },
+      { task: "00000000-0000-0000-0000-000000000002", number: 2, status: "cancelled" },
+    ],
+    onTasksFind: (a) => {
+      if (a.number === 1 && !cut) {
+        cut = true;
+        return new Promise(() => {});
+      }
+      const found = (o.tasks ?? []).find((t) => t.number === a.number);
+      return { tasks: found ? [found] : [] };
+    },
+    onPreviewPut: () => {
+      deadline = Date.now() + 5005;
+    },
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  const first = await runPass(ctx, [{ position: "tick-b1", kind: "apps-platform.tick", body: { name: "previews" } }]);
+  expect(w.previewPuts).toEqual([1]);
+  expect(w.notes.some((n) => n.name === "dash-pr-1")).toBe(true);
+  expect(w.receipts.get("tick-b1")?.more).toBe(true);
+  expect(w.buildCursor).toBe("T-1");
+  expect(w.hostCallsInTx).toEqual([]);
+
+  deadline = Date.now() + 30_000;
+  const second = await runPass(ctx, [{ position: "due-b1", kind: DUE, body: {} }]);
+  expect(w.builds.map((b) => b.key)).toEqual(["dash"]);
+  expect(w.buildCursor).toBeNull();
+  expect(second.filter((e) => e.kind === "emit" && e.event === "app.changed").map((e) => z.object({ app: z.string() }).parse(e.body).app)).toEqual(["other"]);
+  expect(w.hostCallsInTx).toEqual([]);
+});
+
+test("preview progress advances past a failing preview_put across continuations", async () => {
+  setSystemTime(new Date(BASE));
+  let deadline = BASE + 8000;
+  let moved = false;
+  const o: Opts = {
+    previewApps: [{ app: "dash", repo: "Example-Org/dash", branch: "main", host: "dash.example.com" }],
+    prs: { "example-org/dash": [{ number: 1, head: SHA1 }, { number: 2, head: SHA2 }] },
+    onPreviewPut: (a) => {
+      if (a.pr === 1 && !moved) {
+        moved = true;
+        setSystemTime(new Date(BASE + 3500));
+        throw new Error("preview name too long");
+      }
+    },
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  const first = await runPass(ctx, [{ position: "tick-p1", kind: "apps-platform.tick", body: { name: "previews" } }]);
+  expect(w.previewPuts).toEqual([1]);
+  expect(w.previewCursor).toBe("dash-pr-1");
+  expect(w.receipts.get("tick-p1")?.more).toBe(true);
+  expect(w.notes.some((n) => n.name === "dash-pr-2")).toBe(false);
+
+  deadline = Date.now() + 30_000;
+  const second = await runPass(ctx, [{ position: "due-p1", kind: DUE, body: {} }]);
+  expect(second.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
+  expect(w.previewPuts).toEqual([1, 2]);
+  expect(w.previewCursor).toBeNull();
+  expect(w.notes.map((n) => n.name).sort()).toEqual(["dash-pr-1", "dash-pr-2"]);
+});
+
+test("the people scan skips a staged source whose users read fails and finishes", async () => {
+  setSystemTime(new Date(BASE));
+  const deadline = BASE + 30_000;
+  const o: Opts = {
+    userSources: [
+      { source: "slack", users: [{ user_id: "U1", email: "ada@x.test" }] },
+      { source: "github", users: [{ user_id: "g1", email: "ada@x.test" }] },
+      { source: "linear", users: [{ user_id: "l1", email: "ada@x.test" }] },
+    ],
+    failSources: ["slack"],
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  const result = await runPass(ctx, [{ position: "pt-fail", kind: "apps-platform.tick", body: { name: "people" } }]);
+  expect(result.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
+  expect(w.scan).toBeUndefined();
+  expect(w.warehouseCalls.some((c) => c.sql.includes("from src_slack.users"))).toBe(true);
+  expect(w.warehouseCalls.some((c) => c.sql.includes("from src_github.users"))).toBe(true);
+  expect(w.warehouseCalls.some((c) => c.sql.includes("from src_linear.users"))).toBe(true);
   expect([...w.links.values()].sort()).toEqual([1, 1]);
   expect(w.hostCallsInTx).toEqual([]);
 });

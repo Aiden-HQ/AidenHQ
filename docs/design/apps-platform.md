@@ -28,7 +28,9 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
 - The module's `on_previews` work pass (`src/worker.ts`) runs its sub-passes inside the kernel's 30 s work deadline: each stops
   at the SDK's reserve with the deadline checked between items, catches a pass cut as more work, and returns an
   `apps-platform.due` emit for the rest. A due body `{}` runs reconcile and previews; `{ health: true }` and `{ people: true }`
-  continue those sub-passes from their durable state (the health app cursor, the staged people scan).
+  continue those sub-passes from their durable state (the health app cursor, the staged people scan). Build reconciliation
+  looks up tasks outside every transaction and records removed builds as durable `app.changed` changes independently of the
+  preview commit.
 - The apps platform's health tick (`core/modules/apps-platform/src/health.ts`, tick `health`, once a minute): the kernel's `apps.health` reads
   every app's launcher status for no agent; an app past its grace and not mid-deploy that is down or not answering opens one incident (one open
   per app, migration `0005_incidents.sql`; the outage joins an open one) through the module's own `app_incident` write, which wakes the app-incident routine; a
@@ -76,7 +78,8 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
   tables (`src/people.ts`: the hourly `people` tick proposes a link where every source's open `users` table gives the same email,
   the people tick's rules; `person_identity_decide` settles one). The scan stages its source user and link pages with a durable
   cursor, plans the exact-email groups in bounded batches, and writes proposals in batches before cleaning up, so a pass cut
-  by the deadline resumes where the next `apps-platform.due` left it. The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
+  by the deadline resumes where the next `apps-platform.due` left it; a staged source whose `users` read fails is logged and
+  skipped so the scan finishes instead of retrying that source every hour. The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
 
 ## Pull request previews
 
@@ -85,7 +88,8 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
   into each eligible app's deploy branch (a shared app whose `own_repo`/`repo` is in an agents org and in `github_repos`) and to remove the rest. The kernel
   reads and updates its note rows in short transactions, makes its `apps.preview_put`/`apps.preview_remove` host calls outside
   them, and commits the preview state with the delivery's effects, stopping before the deadline and continuing through
-  `apps-platform.due` when previews remain. The kernel
+  `apps-platform.due` when previews remain. A durable preview cursor skips repeating `preview_put` for earlier entries in a
+  continued sweep while still updating their notes. The kernel
   (`src/apps/app-previews.ts`, table `core.app_previews`) builds and runs each in the background as `<app>-pr-<n>`, never a
   `core.apps` row (so `retireApps` and the deploy path never see one): the parent's spec with its own empty login and schema reading the
   parent's sources (`apps.previewDb`), placeholder secrets, no calls or API, never stateful. The gate routes `pr-<n>.<host>` with the

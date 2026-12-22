@@ -213,11 +213,12 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
     throw err;
   }
 
-  let snap: { known: Set<string>; notes: Map<string, Record<string, unknown>>; want: Map<string, { app: string; pr: number; sha: string; repo: string }> };
+  let snap: { known: Set<string>; notes: Map<string, Record<string, unknown>>; want: Map<string, { app: string; pr: number; sha: string; repo: string }>; previewCursor: string };
   try {
     snap = await passTx(ctx, "reading preview state", async (q) => {
       const known = new Set((await q("select repo from prs_known")).rows.map((r) => String(r.repo)));
       const notes = new Map((await q("select name, app, pr, repo, said, comment from previews")).rows.map((r) => [String(r.name), r]));
+      const previewCursor = String((await q("select after from preview_cursor where id")).rows[0]?.after ?? "");
       const want = new Map<string, { app: string; pr: number; sha: string; repo: string }>();
       if (plan.apps.length) {
         const { rows } = await q(
@@ -232,7 +233,7 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
         );
         for (const r of rows) want.set(name(String(r.app), Number(r.number)), { app: String(r.app), pr: Number(r.number), sha: String(r.head), repo: String(r.repo) });
       }
-      return { known, notes, want };
+      return { known, notes, want, previewCursor };
     });
   } catch (err) {
     if (isPassCut(err)) return null;
@@ -285,23 +286,29 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
     ops.push({ sql: "update previews set said = $2, repo = $3 where name = $1", params: [n, `${GONE}${sha}`, repo] });
   }
 
-  for (const [n, w] of snap.want) {
+  let wantCursor = snap.previewCursor;
+  let wantMore = false;
+  for (const [n, w] of [...snap.want.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const skipPut = n <= wantCursor;
     if (!inPass(ctx, by)) {
       passMore = true;
+      wantMore = true;
       break;
     }
+    if (!skipPut) wantCursor = n;
     const note = snap.notes.get(n);
     // A PR back while its removal note waits: its note is said afresh.
     if (!note || String(note.repo ?? "") !== w.repo || (typeof note.said === "string" && note.said.startsWith(GONE))) {
       ops.push({ sql: `insert into previews (name, app, pr, repo) values ($1, $2, $3, $4) on conflict (name) do update set repo = excluded.repo, said = case when previews.said like '${GONE}%' then null else previews.said end`, params: [n, w.app, w.pr, w.repo] });
     }
     const current = live.find((x) => x.name === n && x.sha === w.sha);
-    if (!current || current.state === "unknown" || current.state === "removing") {
+    if (!skipPut && (!current || current.state === "unknown" || current.state === "removing")) {
       try {
         await passRead(ctx, `starting preview ${n}`, () => ctx.host("apps.preview_put", { app: w.app, pr: w.pr, sha: w.sha }));
       } catch (err) {
         if (isPassCut(err)) {
           passMore = true;
+          wantMore = true;
           break;
         }
         // One PR the kernel won't preview (its name too long) never holds up the others.
@@ -317,6 +324,8 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
     ops.push({ sql: "update previews set said = $2 where name = $1", params: [n, key] });
   }
 
+  const buildMore = await reconcileBuilds(ctx, by);
+
   try {
     return await passTx(ctx, "saving the preview pass", async (q) => {
       await q("select pg_advisory_xact_lock(hashtext('apps-platform:previews'))");
@@ -329,10 +338,14 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
         if (!c) continue;
         sent.push(c.kind === "call" ? { ...c, position, of: [String(r.position)] } : { ...c, position });
       }
-      const cleaned = await reconcileBuilds(q, ctx, position, by);
+      const changed = (await q("select id, app from build_changes order by build_key, id limit 100")).rows;
+      if (changed.length) await q("delete from build_changes where id = any($1::bigint[])", [changed.map((r) => Number(r.id))]);
+      const changedEffects: Effect[] = changed.map((r) => ({ position, kind: "emit" as const, event: "app.changed", body: { app: String(r.app) } }));
+      if (wantMore) await q("insert into preview_cursor (id, after) values (true, $1) on conflict (id) do update set after = excluded.after", [wantCursor]);
+      else await q("delete from preview_cursor where id");
       for (const op of ops) await q(op.sql, op.params);
-      const effects: Effect[] = [...sent, ...cleaned.effects, ...noteEffects];
-      const more = passMore || cleaned.more || pendingMore;
+      const effects: Effect[] = [...sent, ...changedEffects, ...noteEffects];
+      const more = passMore || buildMore || pendingMore || changed.length === 100;
       for (const e of fresh) await q("insert into preview_deliveries (position, effects, more) values ($1, $2, $3)", [e.position, JSON.stringify(effects.filter((x) => x.position === e.position)), e.position === position ? more : false]);
       return { effects, more };
     }, { reserve: WRITE_RESERVE_MS });

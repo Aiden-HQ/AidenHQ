@@ -121,17 +121,35 @@ export async function proposeIdentities(ctx: HostApi, by?: number): Promise<{ pr
         continue;
       }
       const ordinal = Number(src.ordinal);
-      let page: z.infer<typeof UserRow>[];
+      let raw: unknown;
       try {
-        page = Rows.parse(
-          await passRead(ctx, `reading ${state.source}'s users`, () =>
-            ctx.host("warehouse.read", { sql: `select distinct on (user_id) user_id, to_jsonb(u) - 'tsv' as r from src_${state.source}.users u where email is not null and user_id > $1 order by user_id limit ${PAGE}`, params: [state.after_user] }),
-          ),
-        ).rows.map((x) => UserRow.parse(x));
+        raw = await passRead(ctx, `reading ${state.source}'s users`, () =>
+          ctx.host("warehouse.read", { sql: `select distinct on (user_id) user_id, to_jsonb(u) - 'tsv' as r from src_${state.source}.users u where email is not null and user_id > $1 order by user_id limit ${PAGE}`, params: [state.after_user] }),
+        );
       } catch (err) {
         if (isPassCut(err)) return { proposed, more: true };
-        throw err;
+        console.error(`apps: people scan skipped ${state.source}: ${String(err).slice(0, 300)}`);
+        const current = state;
+        try {
+          state = await passTx(
+            ctx,
+            `skipping ${current.source}'s users`,
+            async (q) => {
+              const following = (await q("select source from people_scan_sources where ordinal > $1 order by ordinal limit 1", [ordinal])).rows[0];
+              const next: State = following ? { ...current, source: String(following.source), after_user: "" } : { ...current, phase: "linked", source: "", after_user: "", linked_source: "", linked_user: "" };
+              await q("update people_scan set phase = $1, source = $2, after_user = $3, linked_source = $4, linked_user = $5, after_email = $6, at = now() where id", [next.phase, next.source, next.after_user, next.linked_source, next.linked_user, next.after_email]);
+              return next;
+            },
+            { reserve: WRITE_RESERVE_MS },
+          );
+        } catch (err2) {
+          if (isPassCut(err2)) return { proposed, more: true };
+          throw err2;
+        }
+        continue;
       }
+      let page: z.infer<typeof UserRow>[];
+      page = Rows.parse(raw).rows.map((x) => UserRow.parse(x));
       const staged: { source: string; user_id: string; email: string; display_name: string | null }[] = [];
       for (const { user_id, r } of page) {
         const name = typeof r.display_name === "string" && r.display_name ? r.display_name : typeof r.handle === "string" ? r.handle : null;

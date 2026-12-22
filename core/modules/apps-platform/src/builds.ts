@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z, isMap } from "@aidenhq/core-sdk";
-import { inPass } from "./pass.ts";
+import { isPassCut, passRead, z, isMap } from "@aidenhq/core-sdk";
+import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
 import { Refused, due, parse, who, type DueEffect } from "./util.ts";
 
 // The build record: one row per app (or new teammate) being built or changed, the Studio's single source of stages. The App
@@ -179,16 +179,29 @@ const PASS_BUILDS = 100;
  * The work pass (the minute previews tick, `apps-platform.due`, and therefore every cancellation): removes unfinished builds
  * whose task is currently cancelled, including records left from before this subscription existed, and emits `app.changed`
  * for each. Live records stay as history, and a task reopened before the pass runs keeps its build. Bounded per pass; another
- * due ask follows when more work remains.
+ * due ask follows when more work remains. Host task lookups stay outside every transaction, and each deletion records its
+ * `app.changed` in the same transaction so the preview pass can carry it durably.
  */
-export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, position: string, by?: number): Promise<{ effects: z.infer<typeof Changed>[]; more: boolean }> {
-  const after = String((await q("select after from builds_cursor where id")).rows[0]?.after ?? "");
-  const { rows } = await q(
-    `select key, body->>'task' as task, body->>'name' as name from builds
-     where stage <> 'live' and btrim(coalesce(body->>'task', '')) > $1
-     order by btrim(coalesce(body->>'task', '')), key`,
-    [after],
-  );
+export async function reconcileBuilds(ctx: HostApi, by?: number): Promise<boolean> {
+  if (!inPass(ctx, by)) return true;
+  let after = "";
+  let rows: Record<string, unknown>[];
+  try {
+    after = String((await passRead(ctx, "reading the build sweep's cursor", () => ctx.db.query("select after from builds_cursor where id"))).rows[0]?.after ?? "");
+    rows = (
+      await passRead(ctx, "reading builds to reconcile", () =>
+        ctx.db.query(
+          `select key, body->>'task' as task, body->>'name' as name from builds
+           where stage <> 'live' and btrim(coalesce(body->>'task', '')) > $1
+           order by btrim(coalesce(body->>'task', '')), key`,
+          [after],
+        ),
+      )
+    ).rows;
+  } catch (err) {
+    if (isPassCut(err)) return true;
+    throw err;
+  }
   const groups = new Map<string, { key: string; app: string }[]>();
   for (const r of rows) {
     const task = typeof r.task === "string" ? r.task.trim() : "";
@@ -197,11 +210,11 @@ export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, p
     list.push({ key: String(r.key), app: String(r.name ?? "") });
     groups.set(task, list);
   }
-  const gone: { key: string; app: string }[] = [];
+  let gone = 0;
   let more = false;
   let cursor = after;
   for (const [task, builds] of groups) {
-    if (gone.length >= PASS_BUILDS) {
+    if (gone >= PASS_BUILDS) {
       more = true;
       break;
     }
@@ -209,33 +222,64 @@ export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, p
       more = true;
       break;
     }
-    const state = await taskState(ctx, task);
-    if (state?.status !== "cancelled") {
+    let state: TaskState | undefined;
+    try {
+      state = await passRead(ctx, `checking ${task}'s build`, () => taskState(ctx, task));
+    } catch (err) {
+      if (isPassCut(err)) {
+        more = true;
+        cursor = task;
+        break;
+      }
+      console.error(`apps: checking ${task}'s build failed`, err);
       cursor = task;
       continue;
     }
-    // The scan above is a snapshot: lock the task and re-read its state, then lock each build and let the delete re-check it.
-    for (const lock of [`task:uuid:${state.id.toLowerCase()}`, `task:num:${state.number}`].sort()) await q("select pg_advisory_xact_lock(hashtext($1))", [lock]);
-    const now = await taskState(ctx, task);
-    if (now?.status !== "cancelled") {
+    if (!state || state.status !== "cancelled") {
       cursor = task;
       continue;
     }
-    const batch = builds.slice(0, PASS_BUILDS - gone.length);
-    if (batch.length < builds.length) more = true;
-    else cursor = task;
-    for (const b of batch) await q("select pg_advisory_xact_lock(hashtext($1))", [`build:${b.key}`]);
-    const { rows: removed } = await q(
-      `delete from builds where key = any($1::text[]) and stage <> 'live' and ${matches("$2", "$3")} returning key, body->>'name' as name`,
-      [batch.map((b) => b.key), now.id, String(now.number)],
-    );
-    for (const r of removed) gone.push({ key: String(r.key), app: String(r.name ?? "") });
-    if (more) break;
+    // The task lookup above is outside this transaction: lock the task and builds, delete only the matching records, and
+    // record their app.changed effects in the same transaction.
+    const batch = builds.slice(0, PASS_BUILDS - gone);
+    const truncated = batch.length < builds.length;
+    let removed: { key: string; app: string }[];
+    try {
+      removed = await passTx(ctx, `removing ${task}'s cancelled builds`, async (q) => {
+        for (const lock of [`task:uuid:${state.id.toLowerCase()}`, `task:num:${state.number}`].sort()) await q("select pg_advisory_xact_lock(hashtext($1))", [lock]);
+        for (const b of batch) await q("select pg_advisory_xact_lock(hashtext($1))", [`build:${b.key}`]);
+        const { rows: deletedRows } = await q(
+          `delete from builds where key = any($1::text[]) and stage <> 'live' and ${matches("$2", "$3")} returning key, body->>'name' as name`,
+          [batch.map((b) => b.key), state.id, String(state.number)],
+        );
+        const deleted = deletedRows.map((r) => ({ key: String(r.key), app: String(r.name ?? "") }));
+        if (deleted.length)
+          await q("insert into build_changes (build_key, app) select * from unnest($1::text[], $2::text[])", [deleted.map((b) => b.key), deleted.map((b) => b.app)]);
+        return deleted;
+      });
+    } catch (err) {
+      if (isPassCut(err)) {
+        more = true;
+        break;
+      }
+      throw err;
+    }
+    gone += removed.length;
+    if (truncated) {
+      more = true;
+      break;
+    }
+    cursor = task;
   }
-  if (more) await q("insert into builds_cursor (id, after) values (true, $1) on conflict (id) do update set after = excluded.after", [cursor]);
-  else await q("delete from builds_cursor where id");
-  const out: z.infer<typeof Changed>[] = gone
-    .sort((a, b) => a.key.localeCompare(b.key))
-    .map((r) => ({ position, kind: "emit" as const, event: "app.changed" as const, body: { app: r.app } }));
-  return { effects: out, more };
+  try {
+    if (more)
+      await passTx(ctx, "recording the build sweep's cursor", (q) => q("insert into builds_cursor (id, after) values (true, $1) on conflict (id) do update set after = excluded.after", [cursor]), {
+        reserve: WRITE_RESERVE_MS,
+      });
+    else await passTx(ctx, "finishing the build sweep", (q) => q("delete from builds_cursor where id"), { reserve: WRITE_RESERVE_MS });
+  } catch (err) {
+    if (isPassCut(err)) return true;
+    throw err;
+  }
+  return more;
 }
