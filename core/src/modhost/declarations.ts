@@ -406,25 +406,24 @@ export async function settleContributions({ tx, ws, admitted }: Load, o: { offer
 const isScoped = (m: LoadedModule): boolean => m.manifest.recipe !== undefined || Object.values(m.manifest.routines ?? {}).some((r) => r.uses !== undefined);
 
 /**
- * The routine rows a publish, a settle or a retraction of `modules` may write, locked before anything in its transaction takes the
- * event head: their schedules, then the tasks those filed (in id order), then their subscriptions. A slot, a run's end, a delivery
- * and an unarmed check each hold one of these rows while they wait for the head, so taking one after it would deadlock with them.
+ * The schedules a publish, a settle or a retraction of `modules` may write and the tasks they filed, locked (tasks in id order)
+ * before anything in its transaction takes the event head. A slot, a run's end, a comment and an unarmed check each hold one of
+ * these rows while they wait for the head, so taking one after it would deadlock with them.
  * `scopes`: the modules whose recipes and scoped routines are refreshed too (`refreshRecipes`).
  */
 export async function lockRoutines(tx: Tx, ws: WorkspaceId, modules: string[], scopes: ReadonlyMap<string, LoadedModule> = new Map()): Promise<void> {
   const names = [...new Set([...modules, ...[...scopes.values()].filter(isScoped).map((m) => m.name)])];
-  await tx.query("select 1 from core.schedules where workspace_id = $1 and module = any($2::text[]) order by id for no key update", [ws, names]);
+  const { rows } = await tx.query("select id from core.schedules where workspace_id = $1 and module = any($2::text[]) order by id for no key update", [ws, names]);
+  // What `stampStandingModule` marks (a closed standing task too), `narrowOpen` narrows and a re-registration edits or adopts.
   await tx.query(
     `select 1 from core.tasks t
-      where t.workspace_id = $1 and t.created_by->>'kind' = 'schedule' and (${OPEN_TASK("t")} or t.created_by->>'standing' = 'true')
-        and (t.created_by->>'module' = any($2::text[])
-          or t.created_by->>'schedule' in (select s.id::text from core.schedules s where s.workspace_id = $1 and s.module = any($2::text[]))
-          or t.id in (select b.task_id from core.subscriptions b join core.schedules s on s.workspace_id = b.workspace_id and s.id = b.schedule_id
-                       where b.workspace_id = $1 and s.module = any($2::text[]) and b.task_id is not null))
+      where t.workspace_id = $1 and t.created_by->>'kind' = 'schedule'
+        and ((t.created_by->>'schedule' = any($3::text[]) and (${OPEN_TASK("t")} or t.created_by->>'standing' = 'true'))
+          or (${OPEN_TASK("t")} and (t.created_by->>'module' = any($2::text[])
+            or t.id in (select b.task_id from core.subscriptions b where b.workspace_id = $1 and b.schedule_id::text = any($3::text[])))))
       order by t.id for no key update of t`,
-    [ws, names],
+    [ws, names, rows.map((r) => Row.parse(r).id)],
   );
-  await tx.query("select 1 from core.subscriptions where workspace_id = $1 and owner_kind = 'agent' and split_part(routine, '.', 1) = any($2::text[]) order by id for update", [ws, names]);
 }
 
 // Every other recipe's (and scoped routine's) tools resolve again against today's tools and grants, so a tool reclassified
