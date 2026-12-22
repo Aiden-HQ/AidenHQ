@@ -47,7 +47,7 @@ export type Signin = {
   cancel(connection: string): Promise<{ ok: true } | Refusal>;
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
   // A refusal after the state was found names its `connection`, so the tab can return to that connection's Connect with the reason.
-  callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | (Refusal & { connection?: string; returnTo?: string })>;
+  callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | (Refusal & { connection?: string; account?: string; returnTo?: string })>;
   // `outage`: the vendor's token endpoint is down; the grant is fine, so no reconnect is asked for. `selfOnly` writes this
   // row alone (a problem recheck proves nothing about borrowers); `timeoutMs` bounds the probe and cuts it off at the deadline.
   check(connection: string, o?: { selfOnly?: true; timeoutMs?: number }): Promise<SigninCheck>;
@@ -324,7 +324,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const spend = (tx?: Tx) => (tx ?? d.store.pool).query("delete from core.signin_states where workspace_id = $1 and state_hash = $2", [d.ws, sha256(state)]);
     if (row && (!row.live || row.callback_path !== path)) await spend();
     if (!row) return refuse("expired", "this sign-in link expired or was already used; start again from the board");
-    const lost = (code: string, why: string) => ({ ...refuse(code, why), connection: row.connection, ...(row.return_to ? { returnTo: row.return_to } : {}) });
+    const lost = (code: string, why: string) => ({ ...refuse(code, why), connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) });
     if (!row.live || row.callback_path !== path) return lost("expired", "this sign-in link expired or was already used; start again from the board");
     const vendorError = query.get("error");
     if (vendorError || !query.get("code")) await spend();
@@ -603,7 +603,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const r = await redeem(path, query, expected);
       // Said as a fact once the state named its connection: a chat waiting on this sign-in shows why it did not finish.
       const connection = "kind" in r ? r.connection : undefined;
-      if ("kind" in r && connection) await d.store.tx((tx) => append(tx, d.ws, { source: "connections", sourceId: `${connection}:signin_failed:${randomUUID()}`, kind: "connection.signin_failed", actor: { kind: "system" }, body: { connection, why: r.why.slice(0, 400) } }));
+      if ("kind" in r && connection) await d.store.tx((tx) => append(tx, d.ws, { source: "connections", sourceId: `${connection}:signin_failed:${randomUUID()}`, kind: "connection.signin_failed", actor: { kind: "system" }, body: { connection, account: r.account, why: r.why.slice(0, 400) } }));
       return r;
     },
 
@@ -617,7 +617,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
 
     async holds(connection, o = {}) {
       if (o.account !== undefined) {
-        if (!(await d.creds.accounts(connection)).some((a) => a.account === o.account)) return "none";
+        if (!(await d.creds.accounts(connection)).some((a) => a.account === o.account) || (await d.creds.unbound(connection, o.account))) return "none";
       } else {
         const { rows } = await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected'", [d.ws, connection]);
         if (!rows.length) return "none";

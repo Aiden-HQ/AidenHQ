@@ -144,6 +144,8 @@ const reachId = (account: string, message: string, address: string) => `${accoun
 const EVENT_TEXT = 2000;
 
 /** The event for mail to or cc an agent's address (`to_agent`, `entry`); nothing for a draft, an echo or automated mail. */
+/** A thread's own address in the mailbox `account` (its email address), whichever account the browser is on. */
+export const gmailLink = (thread: string, account: string) => `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${encodeURIComponent(thread)}`;
 export function reachEvent(m: GmailMessage, account: string, a: Address, link: (thread: string, account: string) => string) {
   const labels = m.labelIds ?? [];
   if (labels.includes("DRAFT") || agentSend(m)) return undefined;

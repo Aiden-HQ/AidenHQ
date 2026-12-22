@@ -32,8 +32,10 @@ export async function connectRead(tx: Tx, ws: WorkspaceId, task: TaskId, signins
   const reads = await tx.query(
     `select t.status, t.closed_at, coalesce(${FAILED("p")}, false) as failed
      from core.tasks t left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
-     where t.workspace_id = $1 and t.parent_id = $2 and t.created_at >= $3 order by t.created_at, t.number`,
-    [ws, task, ended.endedAt],
+     where t.workspace_id = $1 and t.parent_id = $2 and t.created_at >= $3
+       and exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = t.assignee_agent_id and g.connection = $4)
+     order by t.created_at, t.number`,
+    [ws, task, ended.endedAt, ended.connection],
   );
   const Read = z.object({ status: z.string(), closed_at: z.date().nullable(), failed: z.boolean() });
   const list = reads.rows.map((r) => Read.parse(r));

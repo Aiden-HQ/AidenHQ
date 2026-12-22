@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { TaskId, type ConnectSignins } from "../kinds/index.ts";
-import { lockConnectWait, type Tx } from "../store/index.ts";
+import { lockHead } from "../events/index.ts";
+import type { Tx } from "../store/index.ts";
 import { armFactWait, endFactWaits } from "./fact-waits.ts";
 import type { W } from "./tasks.ts";
 
@@ -23,8 +24,9 @@ const scopesOf = (signins: ConnectSignins, o: { connection: string; access?: str
 
 /** Arms the chat's wait on any of `asks`. One already held is recorded as connected and returned: nothing is waited for. */
 export async function askConnect(w: W, signins: ConnectSignins, task: TaskId, asks: readonly ConnectAsk[], o: { item?: string } = {}): Promise<ConnectAsk | undefined> {
-  // Asking and the sign-in's own news take turns: a sign-in saved while a request is armed is seen by one of them.
-  await lockConnectWait(w.tx, w.ws);
+  // Asking and the sign-in's own news take turns: a sign-in is saved with an event, so holding the event head until this
+  // commits, either the read below sees it or the router sees these rows. Task then head, the order a filing takes them.
+  await lockHead(w.tx, w.ws);
   await w.tx.query("delete from core.fact_waits where workspace_id = $1 and task_id = $2 and source = $3", [w.ws, task, SOURCE]);
   let held: ConnectAsk | undefined;
   for (const a of asks) {
@@ -41,7 +43,6 @@ export async function askConnect(w: W, signins: ConnectSignins, task: TaskId, as
 
 /** A sign-in or a status changed on `connection`: ends each open wait it now satisfies, waking that chat once. */
 export async function connectionChanged(w: W, signins: ConnectSignins, connection: string): Promise<void> {
-  await lockConnectWait(w.tx, w.ws);
   const open = await w.tx.query("select distinct key, label from core.fact_waits where workspace_id = $1 and source = $2 and ended_at is null and split_part(key, '|', 1) = $3", [w.ws, SOURCE, connection]);
   for (const r of open.rows) {
     const row = z.object({ key: z.string(), label: z.string() }).parse(r);
@@ -54,9 +55,9 @@ export async function connectionChanged(w: W, signins: ConnectSignins, connectio
   }
 }
 
-/** A sign-in a person came back from failed: each open wait on that connection keeps why, for its chat to show. */
-export async function signinFailed(tx: Tx, ws: W["ws"], connection: string, why: string): Promise<void> {
-  await tx.query("update core.fact_waits set outcome = $4 where workspace_id = $1 and source = $2 and ended_at is null and split_part(key, '|', 1) = $3", [ws, SOURCE, connection, why]);
+/** A sign-in a person came back from failed: each open wait it could have ended keeps why, for its chat to show. */
+export async function signinFailed(tx: Tx, ws: W["ws"], o: { connection: string; account?: string | undefined; why: string }): Promise<void> {
+  await tx.query("update core.fact_waits set outcome = $5 where workspace_id = $1 and source = $2 and ended_at is null and split_part(key, '|', 1) = $3 and split_part(key, '|', 3) in ('', $4)", [ws, SOURCE, o.connection, o.account ?? "", o.why]);
 }
 
 /** The chat's connect request as it stands, or nothing when it never made one. */

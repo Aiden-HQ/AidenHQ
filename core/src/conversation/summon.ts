@@ -305,8 +305,8 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // An adapter link is a status change (the Board records it as the pairing finishes or ends), a saved sign-in an account event.
   if (connectionChanged(e)) {
     if (e.kind === "connection.signin_failed") {
-      const f = z.object({ connection: z.string(), why: z.string() }).safeParse(e.body);
-      if (f.success) await signinFailed(tx, ws, f.data.connection, f.data.why);
+      const f = z.object({ connection: z.string(), account: z.string().optional(), why: z.string() }).safeParse(e.body);
+      if (f.success) await signinFailed(tx, ws, f.data);
       return;
     }
     const c = z.object({ connection: z.string(), account: z.string().optional(), signedIn: z.boolean().optional() }).safeParse(e.body);

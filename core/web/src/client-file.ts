@@ -1,8 +1,9 @@
 // The JSON file a vendor's console downloads for an OAuth client (Google's `client_secret_*.json`), read in the browser: only
 // its client id and secret are sent, each to its own setup step. The file itself goes nowhere.
 
-export type ClientFile = { id: string; secret: string } | { wrong: string };
+type ClientFile = { id: string; secret: string } | { wrong: string };
 
+// as: a parsed boundary: each value is checked before use.
 const record = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : undefined);
 
 /** `redirect`: the address this board's sign-in returns to, which a Web application client must list. */
