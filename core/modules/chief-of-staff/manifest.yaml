@@ -82,6 +82,7 @@ agents:
         - app_view
         - web_view
         - warehouse_query
+        - waiting_replies
         - source_new
         - source_export
         - source_ack

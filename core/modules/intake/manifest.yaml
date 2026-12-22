@@ -66,7 +66,7 @@ agents:
     max_parallel: 3
     connections:
       # No web: it reads untrusted email and Slack, so no outbound fetch (owner, 2026-11-11).
-      apps?: [app_view, source_new, source_export, source_ack, warehouse_query]
+      apps?: [app_view, source_new, source_export, source_ack, warehouse_query, waiting_replies]
       primer?: [primer_get_digest]
       slack?: read
       slack_live?: [slack_owner]
@@ -94,7 +94,7 @@ routines:
     uses:
       intake: [intake_items, intake_rules, intake_decisions_recent, intake_decide, intake_rule_add, intake_rule_undo]
       core: [task_get, task_comment, task_close, task_schedule, task_search, task_list, task_files, task_file_read, team, ask, report, run_log, remind_at, memory_note, memory_forget, memory_read, skill_read, advisor_ask, fanout_map, owner_profile]
-      apps?: [app_view, source_new, source_export, source_ack, warehouse_query]
+      apps?: [app_view, source_new, source_export, source_ack, warehouse_query, waiting_replies]
       slack?: read
       slack_live?: [slack_owner]
       telegram_account?: read
