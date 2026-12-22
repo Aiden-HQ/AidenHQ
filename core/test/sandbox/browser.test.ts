@@ -143,10 +143,12 @@ test("the agent reads and acts on a real page, and a repeated command id never r
 
 test("a viewer speaking an older RFB version is cut off before it can slip input past the filter", async () => {
   const ws = new WebSocket(`${base.replace("http", "ws")}/screen?viewer=old-viewer`, { headers: auth } as never);
-  let closed = false;
-  ws.onclose = () => void (closed = true);
+  let code: number | undefined;
+  ws.onclose = (e) => void (code = e.code);
+  // Sent in answer to the screen's own greeting, so the screen was there to refuse nothing itself.
   ws.onmessage = () => ws.send(new TextEncoder().encode("RFB 003.003\n"));
-  await until("the old viewer to be cut off", async () => closed);
+  await until("the old viewer to be cut off", async () => code !== undefined);
+  expect(code).toBe(1002);
 }, 60_000);
 
 test("only the controller's clicks reach the page, and a reconnect replaces the older socket", async () => {
