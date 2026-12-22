@@ -27,7 +27,8 @@ const REACTION: Table = { name: "reaction", key: ["chat_jid", "message_id", "rea
 
 export const decl: SourceDecl = {
   name: "whatsapp",
-  tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: FEEDS }],
+  // Reactions are kept wherever messages are: an owner's reaction answers one.
+  tables: [MESSAGE, CHAT, { ...REACTION, requiredBy: ["@feeds:message"] }, { ...USERS, requiredBy: FEEDS }],
   views: [
     {
       // The shared chat shape `apps.waiting_replies` reads (docs/design/sources.md).

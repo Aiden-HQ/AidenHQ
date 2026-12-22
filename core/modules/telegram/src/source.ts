@@ -27,12 +27,13 @@ const REACTION: Table = { name: "reaction", key: ["chat_id", "message_id"], cols
 
 export const decl: SourceDecl = {
   name: "telegram",
-  tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: FEEDS }],
+  // Reactions are kept wherever messages are: an owner's reaction answers one.
+  tables: [MESSAGE, CHAT, { ...REACTION, requiredBy: ["@feeds:message"] }, { ...USERS, requiredBy: FEEDS }],
   views: [
     {
-      // The shared chat shape `apps.waiting_replies` reads (docs/design/sources.md). A forum topic is its own conversation.
+      // The shared chat shape `apps.waiting_replies` reads (docs/design/sources.md). A forum topic is its own conversation, and the one thread in it.
       name: "chat_messages",
-      select: `SELECT m.chat_id || COALESCE('/' || m.topic_id, '') AS conversation, m.message_id AS id, NULLIF(m.thread_root_id, m.message_id) AS thread,
+      select: `SELECT m.chat_id || COALESCE('/' || m.topic_id, '') AS conversation, m.message_id AS id, COALESCE(m.topic_id, NULLIF(m.thread_root_id, m.message_id)) AS thread,
     COALESCE(c.title, u.display_name, 'Telegram chat') AS name, CASE WHEN c.type = 'dm' THEN 'direct' ELSE 'group' END AS kind,
     m.sent_at, COALESCE(m.outgoing, false) AS from_owner, COALESCE(u.display_name, u.handle, c.title) AS sender,
     COALESCE(NULLIF(m.text, ''), '[' || COALESCE(m.media_kind, 'message') || ']') AS text,

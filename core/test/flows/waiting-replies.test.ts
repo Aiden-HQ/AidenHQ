@@ -108,6 +108,8 @@ test("across two sources, only what is unanswered and addressed to the owner is 
   await telegramChat(w, "-10077", "group", "Forum");
   await telegramMessage(w, "-10077", "7340032", 14, "@owner budget?", { mentions: true, topic: "1" });
   await telegramMessage(w, "-10077", "8388608", 13, "on the other topic", { outgoing: true, topic: "2" });
+  // Unaddressed, in the topic the owner wrote in: theirs to see.
+  await telegramMessage(w, "-10077", "9437184", 12.5, "any update?", { topic: "2" });
 
   const got = await w.ask();
   expect(got.checked).toEqual(["slack", "telegram"]);
@@ -120,6 +122,7 @@ test("across two sources, only what is unanswered and addressed to the owner is 
     ["telegram", "Founders", "mention", 1],
     ["telegram", "Forum", "mention", 1],
     ["slack", "#random", "thread", 1],
+    ["telegram", "Forum", "thread", 1],
   ]);
   const lee = got.waiting[2]!;
   expect(lee.excerpt).toEqual(["Lee: are you free Friday?", "Lee: or Monday"]);
