@@ -46,6 +46,9 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   vendor lists none of its names.
   Module API 3.15 adds `sources.<name>.coverage` (`settings: [<setting key>, ...]`): the module settings that say what bulk
   warehouse coverage the source copies, named by a resync refusal and the Connections page when none is set.
+  Module API 3.16 adds an optional `owner_action: { connection, action: reconnect|reinstall }` to a degraded `module.health`
+  report: the kernel stores it on the open health incident and exposes it beside the module's `degraded_modules` row for the
+  owner-call gate.
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

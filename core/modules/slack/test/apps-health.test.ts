@@ -6,10 +6,11 @@ import { resetHealth } from "../src/health.ts";
 beforeEach(resetHealth);
 
 // An agent's own Slack app that worked and keeps failing to prove reaches the fleet's settler as the module's own degraded health.
-const world = (lost: { value: string[]; connected?: string[] }) => {
+const world = (lost: { value: string[]; connected?: string[]; details?: Record<string, string> }) => {
   const told: unknown[] = [];
+  const row = (agent: string, state: string) => ({ agent, state, ...(lost.details?.[agent] ? { detail: lost.details[agent] } : {}) });
   const ctx = {
-    db: { query: async () => ({ rows: [...lost.value.map((agent) => ({ agent, state: "disconnected" })), ...(lost.connected ?? []).map((agent) => ({ agent, state: "connected" }))] }) },
+    db: { query: async () => ({ rows: [...lost.value.map((agent) => row(agent, "disconnected")), ...(lost.connected ?? []).map((agent) => row(agent, "connected"))] }) },
     host: async (fn: string, args: unknown) => (fn === "module.health" ? void told.push(args) : undefined),
   } as unknown as HostApi;
   return { ctx, told };
@@ -75,17 +76,33 @@ test("ending the listen clears the row with a bare ok, and a later listen that s
 test("an app whose socket never opens is reported even though it left no problem row", async () => {
   // A problem row is the card's explanation, never the condition of being lost: the apps table alone says which were proven and
   // are not connected now. `bo` fails to open its socket, so it has no problem row; `ada` has one.
-  const told: unknown[] = [];
-  const ctx = {
-    db: {
-      query: async (sql: string) => ({ rows: (sql.includes("agent_app_problems") ? ["ada"] : ["ada", "bo"]).map((agent) => ({ agent, state: "disconnected" })) }),
-    },
-    host: async (fn: string, args: unknown) => (fn === "module.health" ? void told.push(args) : undefined),
-  } as unknown as HostApi;
+  const { ctx, told } = world({ value: ["ada", "bo"], details: { ada: "slack: apps.connections.open: internal_error" } });
   const h = new AppsHealth();
   await h.report(ctx, 0);
   await h.report(ctx, 11 * MIN);
   expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("bo") });
+  expect(told.at(-1)).not.toHaveProperty("owner_action");
+});
+
+test("a stuck app carries its recorded problem and only an owner-fixable problem names an action", async () => {
+  for (const [problem, action] of [
+    ["Slack didn't accept the bot token (invalid_auth)", "reconnect"],
+    ["can't tell whether the two tokens are one app: update and reinstall your Slack app (Update my app on the Slack setup page adds the bot scope users:read)", "reinstall"],
+  ] as const) {
+    resetHealth();
+    const { ctx, told } = world({ value: ["ada"], details: { ada: problem } });
+    const h = new AppsHealth();
+    await h.report(ctx, 0);
+    await h.report(ctx, 11 * MIN);
+    expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining(problem), owner_action: { connection: "slack_app", action } });
+  }
+  resetHealth();
+  const { ctx, told } = world({ value: ["ada"], details: { ada: "slack: apps.connections.open: internal_error" } });
+  const h = new AppsHealth();
+  await h.report(ctx, 0);
+  await h.report(ctx, 11 * MIN);
+  expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("internal_error") });
+  expect(told.at(-1)).not.toHaveProperty("owner_action");
 });
 
 test("an app the owner removed is no reconnection: a bare ok clears the row, and the incident stays", async () => {

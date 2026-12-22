@@ -4,6 +4,7 @@ import { sourceFleetLists } from "../sources/index.ts";
 import { list, setBySql, type List, type Tx } from "../store/index.ts";
 import { NEVER_RUNS } from "../schedule/index.ts";
 import { detectorLists, HOUR, TITLE, type DetectorLists } from "./fleet-detector.ts";
+import { OwnerAction } from "./owner-call.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
 import { AGENT_ENDED, CODE_AGENT_DEFAULT, OPEN_TASK, OWED, PARKED, TaskId } from "../kinds/index.ts";
@@ -38,14 +39,22 @@ const Missed = Routine.extend({ next_at: z.date() });
 // A routine that is not paused yet files nothing: its agent is disabled, or a connection it needs is not connected (`why`).
 const Held = Routine.extend({ why: z.string() });
 const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
-// A module that reports its own work failing while it stays up (`module.health`): its words, fenced by the tool.
-const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.date() });
+// A module that reports its own work failing while it stays up (`module.health`): its words, fenced by the tool, and any
+// owner-only action its open health incident carries.
+const Degraded = z.object({
+  module: z.string(),
+  detail: z.string(),
+  since: z.date(),
+  connection: z.string().nullable(),
+  owner_action: OwnerAction.nullable().catch(null),
+});
 
 // An enabled module's connection to a vendor's own MCP server that no agent holds a tool of: connected (or not) but nobody can use it.
 const Ungranted = z.object({ connection: z.string(), module: z.string(), status: z.string() });
 
 // An optional extra (the module works without it, so the owner was never asked to connect it) that worked and stopped while an
-// agent holds a tool of it: the fleet's to repair. `since`: when it last worked. `problem` is the connection's own words (fenced by the tool).
+// agent holds a tool of it: the fleet's to repair, unless its owner-supplied secret-map entry must be re-saved. `since`: when
+// it last worked. `problem` is the connection's own words (fenced by the tool).
 const Lost = z.object({ connection: z.string(), module: z.string(), status: z.string(), since: z.date(), problem: z.string().nullable(), agents: z.array(z.string()) });
 
 type FleetStatus = {
@@ -230,7 +239,27 @@ export async function fleetStatus(
       [ws],
     ),
     ...(await sourceFleetLists(tx, ws, now)),
-    degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
+    degraded_modules: await list(
+      tx,
+      Degraded,
+      `select h.module, left(h.detail, 300) as detail, h.since,
+              inc.result->'facts'->>'connection' as connection,
+              inc.result->'facts'->>'owner_action' as owner_action
+         from core.module_health h
+         join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled
+         left join lateral (
+           select fx.result
+             from core.task_markers tm
+             join core.tasks t on t.workspace_id = tm.workspace_id and t.id = tm.task_id and ${OPEN_TASK("t")}
+             join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
+            where tm.workspace_id = h.workspace_id and tm.marker = 'incident:' || h.module || '|health'
+              and fx.result->>'producer' = h.module and fx.result->>'cause' = 'health'
+            order by t.created_at desc limit 1
+         ) inc on true
+        where h.workspace_id = $1
+        order by h.since`,
+      [ws],
+    ),
     ungranted_connections: await list(
       tx,
       Ungranted,
