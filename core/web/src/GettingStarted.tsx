@@ -138,7 +138,7 @@ function Body({ id, gs }: { id: StepId; gs: GetStarted }) {
   const on = gs.reach.transports[0];
   return (
     <>
-      <p className="gs-text">Your morning brief and anything that needs you arrive where you choose. Tapping one opens the decision. Everything also shows on this board.</p>
+      <p className="gs-text">Your morning brief and anything that needs you arrive where you choose: tap one to open the decision. Everything also shows on this board.</p>
       {gs.reach.set && <p className="gs-text">{on ? `Reaching you on ${channelName(on)}.` : "Board only: nothing is pushed."}</p>}
       <div className="gs-actions"><LinkButton variant="primary" href="#/settings/notifications">Choose where</LinkButton></div>
     </>

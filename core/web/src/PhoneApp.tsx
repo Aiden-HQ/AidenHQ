@@ -5,7 +5,7 @@ import { hereId, platformOf, preparePush, pushSupported, removeDevice, standalon
 import { agoLabel, errText } from "./util";
 import { Button, FieldRow, Input, StatusDot } from "./ui";
 
-const INSTALL = {
+export const INSTALL = {
   ios: "Open this page in Safari, tap Share, then Add to Home Screen. Open AidenHQ from the Home Screen to turn on notifications.",
   android: "In Chrome, open the menu and tap Install app (or Add to Home screen).",
   desktop: "In Chrome or Edge, click the install icon in the address bar. Safari: File, Add to Dock.",
@@ -66,13 +66,13 @@ export function PhoneApp({ owner }: { owner: boolean }) {
     <div className="st-card-wrap">
       <header className="st-group-head">
         <h2>Phone app</h2>
-        <span className="st-group-hint">Install AidenHQ, get notified when something needs you, and approve requests from your phone.</span>
+        <span className="st-group-hint">Install AidenHQ, get notified when something needs you, and tap a notification to open the decision.</span>
       </header>
       <div className="st-card">
         <FieldRow title="Install" help={INSTALL[platform]}>
           {app && <StatusDot tone="ok">Installed</StatusDot>}
         </FieldRow>
-        <FieldRow title="Notifications" help={state || "Approvals arrive with Approve and Reject buttons where your phone shows them."}>
+        <FieldRow title="Notifications" help={state || "Tap a notification to open the decision. Some phones also show Approve and Reject on it."}>
           {!state && (onHere ? <StatusDot tone="ok">On for this device</StatusDot> : <Button variant="primary" disabled={!prepared || busy} onClick={turnOn}>Turn on notifications</Button>)}
         </FieldRow>
         {devices?.map((d) => (

@@ -36,11 +36,11 @@ describe("agent page", () => {
   it("lists a board need its task list does not carry, and links a card to its own page", async () => {
     const now = new Date().toISOString();
     const decision = { id: "w-1", decision: { id: "d-1", state: "pending", digest: "sha", expiresAt: now, stale: false }, task: null, agent: null, connection: "slack", tool: "post_message", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: now };
-    const needs = { total: 1, rows: [{ kind: "approval", id: "d-1", since: now, task: { id: "t-chat", identifier: "WOR-7", title: "Chat with Iris" }, agent: { key: "iris", name: "Iris" }, decision }] };
+    const needs = { total: 1, rows: [{ kind: "approval", title: "Post message?", why: "waiting for your approval", id: "d-1", since: now, task: { id: "t-chat", identifier: "WOR-7", title: "Chat with Iris" }, agent: { key: "iris", name: "Iris" }, decision }] };
     stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ needs }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
     expect(el.textContent).toContain("Needs you");
-    expect(el.textContent).toContain("Approve post message on slack?");
+    expect(el.textContent).toContain("Post message?");
     // #/approvals/ reads the card's write, not its decision id.
     expect(el.querySelector<HTMLAnchorElement>("a[href='#/approvals/w-1']")).not.toBeNull();
     // The chat task is not also listed as a task of its own.

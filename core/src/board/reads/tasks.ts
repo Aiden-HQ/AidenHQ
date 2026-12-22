@@ -1,3 +1,4 @@
+import { lastFailure } from "./failure.ts";
 import { z } from "zod";
 import { askForm, type UserId, type WorkspaceId, CLOSED_TASK, FAILED, OPEN_TASK } from "../../kinds/index.ts";
 import { isEnvelope, openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
@@ -370,7 +371,9 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
      where c.workspace_id = $1 and c.task_id = $2 order by c.at, c.id`,
     [i.ws, id],
   );
-  const files = await tx.query("select id, name, mime, octet_length(bytes) as size from core.attachments where workspace_id = $1 and task_id = $2 order by name", [i.ws, id]);
+  const files = await tx.query("select id, name, mime, octet_length(bytes) as size, attempt_id from core.attachments where workspace_id = $1 and task_id = $2 order by name", [i.ws, id]);
+  // A file a run attached belongs to that run's last reply.
+  const replyOf = new Map(comments.rows.map((x) => CommentRow.parse(x)).filter((m) => m.kind === "comment" && m.author.kind === "agent" && m.author.attempt).map((m) => [m.author.attempt!, m.id]));
   const parent = r.parent_id ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.parent_id]) : undefined;
   const kids = await tx.query("select id, number, title, status from core.tasks where workspace_id = $1 and parent_id = $2 order by number", [i.ws, id]);
   const merged = r.merged_into ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.merged_into]) : undefined;
@@ -401,6 +404,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     bucket: taskBucket(r, c.today),
     lane,
     failed: r.failed,
+    failure: attempts.rows[0]?.state === "failed" ? await lastFailure(tx, i.ws, id) : null,
     comments: comments.rows.map((x) => {
       const m = CommentRow.parse(x);
       const k = m.author.kind;
@@ -410,7 +414,10 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
       const author = { kind, name, ...(k === "agent" && m.agent_key ? { key: m.agent_key } : {}) };
       return { id: m.id, body: m.body, kind: m.kind, author, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, ...(k === "agent" && m.author.attempt && ran.get(m.author.attempt) ? { ran: ran.get(m.author.attempt)! } : {}), createdAt: iso(m.at) };
     }),
-    files: files.rows.map((f) => z.object({ id: z.string(), name: z.string(), mime: z.string(), size: Num }).transform((x) => ({ id: x.id, name: x.name, type: x.mime, size: x.size })).parse(f)),
+    files: files.rows.map((f) => z.object({ id: z.string(), name: z.string(), mime: z.string(), size: Num, attempt_id: z.string().nullable() }).transform((x) => {
+      const reply = x.attempt_id ? replyOf.get(x.attempt_id) : undefined;
+      return { id: x.id, name: x.name, type: x.mime, size: x.size, ...(reply ? { reply } : {}) };
+    }).parse(f)),
     parentRef: parent?.rows[0] ? taskRefOf(parent.rows[0]) : null,
     children: kids.rows.map((k) => ({ ...taskRefOf(k), status: z.enum(["open", "waiting_owner", "done", "cancelled"]).parse(k.status) })),
     waiting: w ? { kind: w.kind, wait: w.wait, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}), ...(w.kind === "reply" ? { questions: askForm(z.string().nullable().parse((await tx.query("select c.body from core.effects e join core.work_items wi on wi.workspace_id = e.workspace_id and wi.id = e.work_item join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id where e.workspace_id = $1 and e.kind = 'ask' and (wi.task_id = $2 or ($3::text like 'handoff:%' and e.effect_key = substr($3::text, 9) || ':question')) order by e.at desc limit 1", [i.ws, id, w.wait])).rows[0]?.body ?? null) ?? "").questions } : {}) } : null,
