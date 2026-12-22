@@ -79,6 +79,7 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, onStale, failure
     if (signedIn && looked.current !== def.revision) {
       // A change made elsewhere starts over from the saved definition.
       if (looked.current) {
+        setPurpose("");
         setDocs(def.guide ?? "");
         setReviewAll(def.reviewAll);
       }
