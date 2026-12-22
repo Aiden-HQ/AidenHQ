@@ -200,7 +200,7 @@ test("a box's gh without the App it needs says what the owner does, and the owne
   expect((await ask("acme/other")).text).toContain("it is not installed on acme/other");
   expect((await ask("acme/narrow")).text).toContain("has not accepted the permissions");
   // Outside the owner's listing, or out of the install's reach: each refusal names its own fix, and no need is raised.
-  expect((await ask("evil/repo")).text).toContain("the owner adds it in the GitHub module's settings");
+  expect((await ask("evil/repo")).text).toContain("the owner adds it in the GitHub add-on's settings");
   expect((await ask("acme/hidden")).text).toContain("signs in to GitHub on the board");
   // An App GitHub refuses fails even the reach check: it is still the App's own need, not "GitHub is down".
   expect(await ask("acme/keyless")).toEqual({ status: 502, text: expect.stringContaining("the owner removes it and creates it again") });
@@ -254,13 +254,13 @@ test("a box's token ask for a repository outside the list is a line on the githu
     Number((await w.db.store.pool.query("select count(*)::int as n from events.log where source = 'connections' and source_id like $1", [`need:github:${key}:%`])).rows[0]?.n ?? 0);
   const refused = await ask("other/lib");
   expect(refused.status).toBe(403);
-  expect(refused.text).toContain("other/lib is not one of the repositories agents work on: the owner adds it in the GitHub module's settings");
-  expect(await lines()).toEqual([{ key: "repos:other/lib", value: "other/lib is not one of the repositories agents work on: add it in the GitHub module's settings", hint: "#/agents/modules/github" }]);
+  expect(refused.text).toContain("other/lib is not one of the repositories agents work on: the owner adds it in the GitHub add-on's settings");
+  expect(await lines()).toEqual([{ key: "repos:other/lib", value: "other/lib is not one of the repositories agents work on: add it in the GitHub add-on's settings", hint: "#/agents/modules/github" }]);
   expect(await needNotices("repos:other/lib")).toBe(1);
   // A public repository is an upstream lookup, not a work repository to add: the same refusal, no line and no owner notice.
   const publicRefused = await ask("public/upstream");
   expect(publicRefused.status).toBe(403);
-  expect(publicRefused.text).toContain("public/upstream is not one of the repositories agents work on: the owner adds it in the GitHub module's settings");
+  expect(publicRefused.text).toContain("public/upstream is not one of the repositories agents work on: the owner adds it in the GitHub add-on's settings");
   expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
   expect(await needNotices("repos:public/upstream")).toBe(0);
   // The owner adds a repository while its public check is in flight: the stale refusal stands, but no need is recorded.

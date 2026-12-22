@@ -524,7 +524,7 @@ export function createToolHost(d: Deps): ToolHost {
       // still names the agent that made it), never as the App. Any request on it counts (an issue with its project's GraphQL steps).
       const listed = only || !o.c.app ? undefined : requests.map((q) => targetOf(o.c, q, d.mints)).find((t) => t !== undefined && ownerListed(d.ownerRepos?.() ?? [], t));
       if (listed) {
-        if (c.account === undefined) return refuse("owner_signin_needed", `${listed} is listed in the GitHub module's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}), so this write goes as the owner's own GitHub sign-in, and ${c.connection} is not signed in: the owner connects it, or takes the repo off that list. Nothing was filed`);
+        if (c.account === undefined) return refuse("owner_signin_needed", `${listed} is listed in the GitHub add-on's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}), so this write goes as the owner's own GitHub sign-in, and ${c.connection} is not signed in: the owner connects it, or takes the repo off that list. Nothing was filed`);
         return { rendered: { requests, ...report }, unsigned: true };
       }
       if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
