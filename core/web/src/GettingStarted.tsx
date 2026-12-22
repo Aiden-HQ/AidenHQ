@@ -165,13 +165,14 @@ export function ModelPauseCard({ model }: { model: GetStarted["model"] }) {
 export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => Promise<unknown> }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState<StepId | undefined>(undefined);
+  // The step the owner picked, held only while it stays as it was: once it is done or skipped, the next one shows.
+  const [open, setOpen] = useState<{ id: StepId; was: string } | undefined>(undefined);
   // A step taken back from the summary opens the card again (setup stays finished on the kernel's side).
   const [reopened, setReopened] = useState(false);
   const [dismissed, setDismissed] = useState(readDismissed);
   const steps = gs.steps;
   // The first step left is on screen until the owner picks another.
-  const shown = steps.find((s) => s.id === open) ?? steps.find((s) => s.state === "todo") ?? steps[0];
+  const shown = steps.find((s) => s.id === open?.id && s.state === open.was) ?? steps.find((s) => s.state === "todo") ?? steps[0];
   // Skip, or take the skip back: the model step can't be skipped (nothing runs without one).
   const skip = async (step: "teammate" | "reach", skipped: boolean) => {
     setBusy(true);
@@ -195,7 +196,7 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
           <span>{summary(gs)}</span>
           {skipped.length > 0 && (
             <span className="gs-done-skipped">
-              {skipped.map((x) => <Button key={x.id} variant="quiet" size="sm" disabled={busy} onClick={() => void (x.state === "skipped" && x.id !== "model" ? skip(x.id, false) : Promise.resolve()).then(() => (setOpen(x.id), setReopened(true)))}>Set up: {titleOf(x.id)}</Button>)}
+              {skipped.map((x) => <Button key={x.id} variant="quiet" size="sm" disabled={busy} onClick={() => void (x.state === "skipped" && x.id !== "model" ? skip(x.id, false) : Promise.resolve()).then(() => (setOpen({ id: x.id, was: x.state === "skipped" ? "todo" : x.state }), setReopened(true)))}>Set up: {titleOf(x.id)}</Button>)}
             </span>
           )}
         </div>
@@ -242,7 +243,7 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
         <ol className="gs-items">
           {steps.map((s, i) => (
             <li key={s.id} className={`gs-item ${s.state}`}>
-              <button type="button" className="gs-item-btn" aria-current={s === shown ? "step" : undefined} onClick={() => setOpen(s.id)}>
+              <button type="button" className="gs-item-btn" aria-current={s === shown ? "step" : undefined} onClick={() => setOpen({ id: s.id, was: s.state })}>
                 <span className="gs-mark" aria-hidden>{s.state === "done" ? <Check /> : i + 1}</span>
                 <span className="gs-title">{titleOf(s.id)}</span>
                 <span className="gs-state">{s.state === "done" ? "Done" : s.state === "skipped" ? "Skipped" : ""}</span>

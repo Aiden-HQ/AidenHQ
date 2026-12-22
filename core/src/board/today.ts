@@ -55,7 +55,7 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
     // A calendar that was never connected is not an error to show: there is no card until it has worked once.
     if (c?.status !== "connected" && !c?.connected_at) return undefined;
     const accounts = (await store.pool.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2 order by account", [ws, decl.data.connection])).rows.map((r) => `${String(r.account)}${r.is_default === true ? "*" : ""}`);
-    return { ...decl.data, lost: c?.status !== "connected", print: `${owner.name}@${owner.digest}|${String(c?.status)}|${String(c?.account)}|${String(c?.connected_at)}|${accounts.join(",")}` };
+    return { ...decl.data, lost: c?.status === "needs_connect", print: `${owner.name}@${owner.digest}|${String(c?.status)}|${String(c?.account)}|${String(c?.connected_at)}|${accounts.join(",")}` };
   };
   /** What the card shows from a slot at `at`: events only for the day they were read for. */
   const view = (slot: Slot, at: Date) => {
