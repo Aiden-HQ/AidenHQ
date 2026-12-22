@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   lockAgentsRead, lockAppRole, lockAppSchema, lockFiling, lockAppsReconcile, lockAppRoute, lockAppThread, lockAutonomy, lockBlockers, lockChat, lockDeclarations, lockHostRevisions, lockIncident, lockKeyWraps, lockMemory, lockNotice, lockNotifyBrake,
-  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockSetupLink, lockSigninPage, lockSpendPage, lockSpendKey, lockOutsideAdmit, lockOutsideSpend, lockBoundStart, lockSummon, lockTeam, lockVolume, tryLockRoutine, tryLockVolume,
+  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockSetupLink, lockSigninPage, lockSpendPage, lockSpendKey, lockOutsideAdmit, lockConnectWait, lockOutsideSpend, lockBoundStart, lockSummon, lockTeam, lockVolume, tryLockRoutine, tryLockVolume,
 } from "../../src/store/index.ts";
 import { AgentId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { withDb } from "../harness.ts";
@@ -50,6 +50,7 @@ const cases: [string, (tx: Q) => Promise<unknown>, string, unknown[]][] = [
   ["lockSetupLink", (tx) => lockSetupLink(tx, W), "hashtextextended($1, 0)", [`setup-link:${W}`]],
   ["lockAppSchema", (tx) => lockAppSchema(tx, "app_dash"), "hashtext($1)", ["app_dash"]],
   ["lockFiling", (tx) => lockFiling(tx, `no-computers:${W}`), "hashtext($1)", [`no-computers:${W}`]],
+  ["lockConnectWait", (tx) => lockConnectWait(tx, W), "hashtextextended('connect:' || $1, 0)", [W]],
   ["lockVolume", (tx) => lockVolume(tx, "vol-a"), "hashtextextended($1, 0)", ["vol-a"]],
   ["lockCredentials", (tx) => lockCredentials(tx, W, "gmail", "me@x.test"), "hashtextextended($1, 0)", [`core.credentials:${W}:gmail/me@x.test`]],
   ["lockProof", (tx) => lockProof(tx, W, "proof:r1:"), "hashtextextended($1, 0)", [`${W}:proof:r1:`]],

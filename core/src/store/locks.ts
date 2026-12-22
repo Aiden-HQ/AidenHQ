@@ -39,6 +39,8 @@ export const lockDeclarations = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext('
 export const lockPart = (tx: Q, parent: TaskId, agent: AgentId) => xact(tx, "hashtext('core.part:' || $1 || ':' || $2)", [parent, agent]);
 /** One agent's chat on one conversation. */
 export const lockChat = (tx: Q, ws: WorkspaceId, agent: AgentId, conversation: string) => xactExt(tx, "'core.chat:' || $1 || ':' || $2 || ':' || $3", [ws, agent, conversation]);
+/** A chat's connect request being armed, or a sign-in's news ending one: one at a time, taken before the task locks the end takes. */
+export const lockConnectWait = (tx: Q, ws: WorkspaceId) => xactExt(tx, "'connect:' || $1", [ws]);
 /** The workspace's task blockers (adding one checks for a cycle). */
 export const lockBlockers = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext('core.task_blockers:' || $1)", [ws]);
 /** One team's routing. */

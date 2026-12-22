@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TaskId, type ConnectSignins } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import { lockConnectWait, type Tx } from "../store/index.ts";
 import { armFactWait, endFactWaits } from "./fact-waits.ts";
 import type { W } from "./tasks.ts";
 
@@ -21,12 +21,10 @@ const parts = (key: string): { connection: string; access?: string; account?: st
 };
 const scopesOf = (signins: ConnectSignins, o: { connection: string; access?: string }) => (o.access ? signins.offers().find((x) => x.connection === o.connection)?.access?.[o.access]?.scopes : undefined);
 
-// Asking and the sign-in's own news take turns: a sign-in saved while a request is being armed is seen by one of them.
-const turn = (w: W) => w.tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`connect:${w.ws}`]);
-
 /** Arms the chat's wait on any of `asks`. One already held is recorded as connected and returned: nothing is waited for. */
 export async function askConnect(w: W, signins: ConnectSignins, task: TaskId, asks: readonly ConnectAsk[], o: { item?: string } = {}): Promise<ConnectAsk | undefined> {
-  await turn(w);
+  // Asking and the sign-in's own news take turns: a sign-in saved while a request is armed is seen by one of them.
+  await lockConnectWait(w.tx, w.ws);
   await w.tx.query("delete from core.fact_waits where workspace_id = $1 and task_id = $2 and source = $3", [w.ws, task, SOURCE]);
   let held: ConnectAsk | undefined;
   for (const a of asks) {
@@ -43,7 +41,7 @@ export async function askConnect(w: W, signins: ConnectSignins, task: TaskId, as
 
 /** A sign-in or a status changed on `connection`: ends each open wait it now satisfies, waking that chat once. */
 export async function connectionChanged(w: W, signins: ConnectSignins, connection: string): Promise<void> {
-  await turn(w);
+  await lockConnectWait(w.tx, w.ws);
   const open = await w.tx.query("select distinct key, label from core.fact_waits where workspace_id = $1 and source = $2 and ended_at is null and split_part(key, '|', 1) = $3", [w.ws, SOURCE, connection]);
   for (const r of open.rows) {
     const row = z.object({ key: z.string(), label: z.string() }).parse(r);
