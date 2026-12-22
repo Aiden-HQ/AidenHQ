@@ -460,20 +460,16 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
       return out;
     });
     if (!got) {
-      // A page after the first can't be taken over by another reader (its cursor is the first reader's).
-      if (!first) throw new SlackError("conversations.history", "channel_not_found");
       // An earlier pass or push (or a stored message) proves the conversation was served; one never served was never readable.
       const served = state.served !== undefined || strings(state.type).length > 0 || strings(state.polled).length > 0 || state["live.newest"] !== undefined || state["history.newest"] !== undefined;
       if (!served && (await env.read("stored_message", [team.team, channel])).length === 0) return { unreadable: true as const };
-      // A served conversation no reader can see now is one open accessibility gap, not a new loss on every pass: the live
-      // reach records it and later reaches read nothing until a reader can, each keeping the cursor where it was.
-      // A history walk that finishes unread completes the resync, and the kernel then ends it rather than retrying: the range
-      // it asked for would stay unread after access returns. So it fails while no reader can serve it, whether or not the
-      // gap is marked yet (a live read in the same pass may have succeeded before access was revoked).
-      if (from.until !== undefined) throw new SlackError("conversations.history", "channel_not_found");
+      // A served conversation no reader can see now is one open accessibility gap: record the walked range once and read
+      // nothing until a reader can, keeping the cursor where it was. A history walk ends unread, so the kernel ends it
+      // without claiming the range was resynced and keeps the gap open for Resync.
       if (state.inaccessible !== undefined) return { unreadable: true as const };
+      const to = from.until === undefined ? now : Date.parse(from.until);
       return {
-        lost: { from: iso(since), to: iso(now), why: "no sign-in, bot or agent app of this instance can read the conversation" },
+        lost: { from: iso(since), to: iso(to), why: "no sign-in, bot or agent app of this instance can read the conversation" },
         state: { set: { inaccessible: [iso(now)] } },
       };
     }
@@ -888,9 +884,9 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     const channel = week ? scope.slice("week:".length) : scope;
     if (!channel) throw new Error(`slack has no scope ${scope}`);
     // The weekly sweep proves deletions against the last week's live read: a recovery walk of its range has nothing to add,
-    // unless it is reading an accessibility gap that is still open, which must not finish and resolve it.
+    // unless it is reading an accessibility gap that is still open, which must end unread rather than resolve it.
     if (week && from.until !== undefined) {
-      if (state.inaccessible !== undefined) throw new SlackError("conversations.history", "channel_not_found");
+      if (state.inaccessible !== undefined) return { page: { items: [], done: true, unread: true as const } };
       return { page: { items: [], done: true } };
     }
     const p = await channelPage(env, me, channel, from, state, week);

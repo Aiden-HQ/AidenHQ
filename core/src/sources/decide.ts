@@ -323,7 +323,8 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
         const covered = e.done && !e.unread && e.seqFrom ? maxDate(s.coveredTo, e.seqFrom) : s.coveredTo;
         next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), coveredTo: covered, seqFrom: e.done ? null : (e.seqFrom ?? s.seqFrom) };
       } else if (e.done) {
-        if (s.resync) {
+        // A walk that read nothing cannot claim the range was resynced; it ends the walk and leaves any open gap for Resync.
+        if (s.resync && !e.unread) {
           const except = [...(s.resync.lost ?? []), ...lost];
           effects.push({ kind: "event", event: "source.resynced", body: { from: s.resync.from, to: s.resync.to } }, { kind: "resolve_window", from: s.resync.from, to: s.resync.to, except });
           effects.push({ kind: "disposition", d: { outcome: "resynced", why: `resynced ${s.resync.from} to ${s.resync.to}`, detail: { from: s.resync.from, to: s.resync.to } } });
