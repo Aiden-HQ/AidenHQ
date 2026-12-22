@@ -15,13 +15,14 @@ import { BOX_NET, HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisio
 import { composeServices } from "./health.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
-import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
+import { ISOLATED_NETWORK, PLACED_RESOLV, foreignImages, isModuleServices, isolatedServices, neededImages, placedResolv, placeModuleServices, volumeOwners, type Isolated } from "./module-services.ts";
 import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
 import { AppsStopped, type Host, type Probes, type ServerSteps, type Stopped } from "./run.ts";
 import { writeWhole } from "./durable.ts";
+import { Refused } from "./manifest.ts";
 import { launcherRules } from "./launcher-firewall.ts";
 import { KEEP, checkGeneration, dumpDigest, generationIn, newGeneration, publish, readRecord, sha256File, sweep } from "./dumps.ts";
 export { writeWhole };
@@ -221,7 +222,7 @@ const PACKAGES_RETRY_MS = 60 * 60_000;
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
 /** A server's Host: every step, its own server-only steps both flat and as `server`, and what only this host's callers use. */
-type DockerHost = Host & ServerSteps & { server: ServerSteps; probes: Probes; packagesPending(): boolean; capBuildCache(tight?: boolean): Promise<void>; restoreRoles(o?: { generation?: string }): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] };
+type DockerHost = Host & ServerSteps & { server: ServerSteps; probes: Probes; packagesPending(): boolean; capBuildCache(tight?: boolean): Promise<void>; restoreRoles(o?: { generation?: string }): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; superviseIsolated(): Promise<void>; /** Before `service` is recreated: an isolated one only with its network rule in place. */ beforeRestart(service: string): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] };
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
 export function dockerHost(o: DockerHostOpts): DockerHost {
@@ -343,9 +344,33 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
 
   // The computers network and its firewall rule (core/launcher/computer-net.sh, carried inside this binary): before every `up`, at every
   // install and upgrade, and when the updater service starts, so a reboot or a Docker restart gets the rule back. Idempotent.
-  async function networkUp(): Promise<{ ci: boolean }> {
+  const computerNet = () => {
     const script = o.computerNet ?? join(paths.opt, "computer-net.sh");
     if (!o.computerNet) writeWhole(script, computerNetScript, { mode: 0o755 });
+    return script;
+  };
+
+  // An isolated service's network and host rule, put in place (or confirmed) before it may run; why not, when they cannot be.
+  async function isolate(s: Isolated): Promise<string | null> {
+    if (!(await hasRunsc())) return "gVisor (runsc) is not installed on this server";
+    const r = await run(["bash", computerNet()], { env: { NET: s.network, BRIDGE: s.bridge, SUBNET: s.subnet, GATEWAY: s.gateway, GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: s.table, PEER: s.address } });
+    return r.code === 0 ? null : `its network rule could not be put in place (${(r.err || r.out).trim().slice(0, 300)})`;
+  }
+
+  // The isolated services that cannot run here, each one told: the file is rendered without them.
+  async function blockedServices(services: Isolated[]): Promise<string[]> {
+    const blocked: string[] = [];
+    for (const s of services) {
+      const why = await isolate(s);
+      if (why === null) continue;
+      blocked.push(s.name);
+      await o.disabled?.(s.module, s.service, why);
+    }
+    return blocked;
+  }
+
+  async function networkUp(): Promise<{ ci: boolean }> {
+    const script = computerNet();
     await ok(["bash", script], "the computers network", { env: { NET: BOX_NET.network, BRIDGE: BOX_NET.bridge, GATEWAY: BOX_NET.gateway, GATEWAY_PORT: String(BOX_NET.boxPort) } });
     // The CI runners' network (a migrated host's is adopted): nothing on the host open to it, no app
     // rules. Its own failure stops only the runners: the marker the launcher starts a runner by is written only once the rule is in
@@ -388,7 +413,9 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     // own, whoever that is, and the folder is bind-mounted into that one container) before compose could make them root's.
     const runsc = modules.length ? (seen ?? (await hasRunsc())) : false;
     const placed = placeModuleServices(modules, { paths, runsc, log: null });
-    if (placed.resolv) {
+    const isolated = isolatedServices(release, enabled, env);
+    const blocked = await blockedServices(isolated);
+    if (placed.resolv || isolated.length > blocked.length) {
       mkdirSync(dirname(placedResolv(paths)), { recursive: true });
       chmodSync(dirname(placedResolv(paths)), 0o700);
       writeWhole(placedResolv(paths), PLACED_RESOLV);
@@ -422,7 +449,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
     const dataBytes = dataFsBytes();
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), appsKey: existsSync(join(paths.secrets, "identity", "apps.pem")), ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), appsKey: existsSync(join(paths.secrets, "identity", "apps.pem")), blocked, ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     // Only a release becomes the rollback's manifest: an unreadable file is replaced, never carried.
     const was = existsSync(current) ? readFileSync(current, "utf8") : null;
@@ -697,7 +724,9 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     const s = await o.state();
     const modules = s.moduleServices ?? [];
     const placed = modules.length ? placeModuleServices(modules, { paths, runsc: await hasRunsc(), log: null }) : undefined;
-    const want = placed?.networks ?? [];
+    // And each isolated service's, which exists only once its rule was loaded.
+    const isolated = await run(["docker", "network", "ls", "--filter", `name=${ISOLATED_NETWORK}`, "--format", "{{.Name}}"]);
+    const want = [...(placed?.networks ?? []), ...(isolated.code === 0 ? isolated.out.split("\n").map((l) => l.trim()).filter((n) => n.startsWith(ISOLATED_NETWORK)) : [])];
     const id = (await run([...compose, "ps", "-q", "kernel"])).out.trim().split("\n")[0];
     for (const net of want) {
       if (!id) break;
@@ -714,6 +743,12 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
       if (id) await run(["docker", "network", "disconnect", net, id]);
       await run(["docker", "network", "rm", net]);
     }
+  }
+
+  /** A service that may not run here: its containers are removed, found by the project's and service's labels. */
+  async function removeContainers(name: string): Promise<void> {
+    const ids = (await ok(["docker", "ps", "-aq", "--filter", `label=com.docker.compose.project=${project}`, "--filter", `label=com.docker.compose.service=${name}`], `finding ${name}`)).out.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (ids.length) await ok(["docker", "rm", "-f", ...ids], `removing ${name}, which this host cannot sandbox or isolate`);
   }
 
   /**
@@ -736,12 +771,50 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     // since compose no longer knows a service the file omits (never the rest of the project).
     for (const d of placed.disabled) {
       const name = serviceName(d.module, d.service);
-      const ids = (await ok(["docker", "ps", "-aq", "--filter", `label=com.docker.compose.project=${project}`, "--filter", `label=com.docker.compose.service=${name}`], `finding ${d.module}/${d.service}`)).out.split("\n").map((l) => l.trim()).filter(Boolean);
-      if (ids.length) await ok(["docker", "rm", "-f", ...ids], `removing ${d.module}/${d.service}, which this host cannot sandbox`);
+      await removeContainers(name);
     }
     const names = Object.keys(placed.services);
     if (names.length) await ok([...compose, "up", "-d", ...names], "placing the module services");
     renderedRunsc = runsc;
+  }
+
+  /** The release the compose file on disk was written for; null before the first one. */
+  const renderedRelease = (): CoreManifest | null => {
+    const file = join(paths.opt, "manifest.json");
+    return existsSync(file) ? CoreManifest.parse(JSON.parse(readFileSync(file, "utf8"))) : null;
+  };
+
+  /**
+   * The isolated services, which Docker never starts (restart "no"): each has its network rule confirmed, and one that is not
+   * running (a boot, a crash, a rule that failed before) is started. One whose rule cannot be confirmed is stopped and told.
+   */
+  async function superviseIsolated(): Promise<void> {
+    const s = await o.state();
+    const running = renderedRelease();
+    if (!running) return;
+    for (const x of isolatedServices(running, s.foreignEnabled ?? [], s.foreignEnv ?? {})) {
+      const why = await isolate(x);
+      if (why !== null) {
+        // By its labels: the file may no longer name it, and compose would not know it.
+        await removeContainers(x.name);
+        await o.disabled?.(x.module, x.service, why);
+        continue;
+      }
+      const up = await run([...compose, "ps", "-q", "--status", "running", x.name]);
+      if (up.code === 0 && up.out.trim()) continue;
+      // Left out of the file while it could not be isolated: rendered again with it.
+      if (!(await services()).includes(x.name)) await render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
+      await ok([...compose, "up", "-d", "--no-deps", x.name], `starting ${x.name}`);
+    }
+  }
+
+  async function beforeRestart(service: string): Promise<void> {
+    const s = await o.state();
+    const running = renderedRelease();
+    if (!running) return;
+    const x = isolatedServices(running, s.foreignEnabled ?? [], s.foreignEnv ?? {}).find((i) => i.name === service);
+    const why = x ? await isolate(x) : null;
+    if (why !== null) throw new Refused(`${service} is not restarted: ${why}`);
   }
 
   // The install's one workspace row, read inside the postgres container.
@@ -1111,10 +1184,19 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     async rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]) {
       const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
       const s = await o.state();
-      await render(running, e, foreignEnabled ?? s.foreignEnabled ?? [], s.launcher, s.front, foreignEnv ?? s.foreignEnv ?? {}, moduleServices ?? s.moduleServices ?? []);
+      const enabled = foreignEnabled ?? s.foreignEnabled ?? [];
+      await render(running, e, enabled, s.launcher, s.front, foreignEnv ?? s.foreignEnv ?? {}, moduleServices ?? s.moduleServices ?? []);
+      // A module switched on between updates: its images are pulled here (with retries), not by the `up` that follows.
+      const mine = new Set(foreignImages(Object.fromEntries(Object.entries(running.foreign).filter(([n]) => enabled.includes(n)))));
+      await host.pull(Object.entries(running.images).filter(([k]) => mine.has(k)).map(([, v]) => v));
     },
     joinModuleNetworks,
     reconcilePlacement,
+    superviseIsolated,
+    beforeRestart,
+    async images(release) {
+      return neededImages(release, (await o.state()).foreignEnabled ?? []);
+    },
 
     // Both read the board's route, not a process in the kernel's container (a `compose exec` costs about a second a read).
     async prepared(timeoutMs) {

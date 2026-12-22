@@ -2,6 +2,7 @@
 // waited, the ask, every action of its kind, what it is about, and the task's details, with "Open task" at the foot.
 // Text another party wrote (a question, a failure's reason, a task's words) is shown as text, never followed as instructions.
 import { useState } from "react";
+import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
 import { maybeTaskQuery } from "./queries";
 import { TaskFacts } from "./TaskDetail";
@@ -22,6 +23,7 @@ export type Acts = {
   decided: (r: NeedRow, as: "approve" | "reject") => void;
   later: (r: NeedRow, date: string) => Promise<void>;
   done: (r: NeedRow) => Promise<void>;
+  reply: (r: NeedRow & { kind: "open" }, text: string) => Promise<void>;
   dismiss: (r: NeedRow) => Promise<void>;
   retry: (r: NeedRow) => Promise<void>;
   resolve: (r: NeedRow & { kind: "delivery" }, outcome: "delivered" | "failed") => Promise<void>;
@@ -75,12 +77,13 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   const [openFull, setOpenFull] = useState(0);
   const [card, setCard] = useState<WriteCard | null>(null);
   const task = useTask(row.task?.id ?? "");
+  const mate = useQuery(QUERIES.roster).data?.roster.find((a) => a.key === row.agent?.key)?.teammate;
   const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
   const age = agoLabel(row.since);
   const asked = row.kind === "answer" ? `Asked ${age}` : row.kind === "approval" ? `Filed ${age}` : row.kind === "failed" ? `Failed ${age}` : `Waiting ${age}`;
   const head = (
     <>
-      {row.agent ? <TeammateChip agent={{ key: row.agent.key, name: row.agent.name }} size={32} href={`#/agents/t/${row.agent.key}`} job={false} /> : <span className="ui-mate"><Monogram name={row.task?.title ?? "Task"} size={32} /><span className="ui-mate-text"><b>Waiting for you</b></span></span>}
+      {row.agent ? <TeammateChip agent={{ key: row.agent.key, name: row.agent.name, teammate: mate ?? null }} size={32} href={`#/agents/t/${row.agent.key}`} job={false} /> : <span className="ui-mate"><Monogram name={row.task?.title ?? "Task"} size={32} /><span className="ui-mate-text"><b>Waiting for you</b></span></span>}
       <span className="home-drawer-age">{asked}</span>
     </>
   );
@@ -96,7 +99,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
     </>
   ) : row.kind === "open" ? (
     <>
-      <Button variant="primary" disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
+      <Button variant={row.agent ? "default" : "primary"} disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
       {later}
       <Button variant="quiet" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>
     </>
@@ -149,6 +152,17 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
       ? drawer(<AnswerSheet key={key} options={row.options} onAnswer={send} extra={<>{later}{open}</>}>{question}{about}</AnswerSheet>, null, heading)
       : drawer(<>{question}<AnswerForm key={key} questions={row.questions} askedAbove onAnswer={send} />{about}</>, <>{later}{open}</>, heading);
   }
+  // What a teammate is waiting on is answered here. A reply owed to someone else is sent where they wrote: the box would
+  // only comment on the owner's own task.
+  if (row.kind === "open" && row.agent && !receipt)
+    return drawer(
+      <>
+        <AnswerForm key={`${row.id}:${row.since}`} questions={[{ question: "Your reply", options: [] }]} askedAbove onAnswer={(t) => (setBusy(true), acts.reply(row, t).finally(() => setBusy(false)))} />
+        <TaskText task={task} />
+        {facts}
+      </>,
+      <>{actions}{open}</>,
+    );
   return (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={open}>
       <DetailBody title={row.title} actions={actions} facts={facts}>
@@ -160,6 +174,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
         )}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
         {row.kind === "delivery" && <ExplainPanel write={row.write} />}
+        {row.kind === "open" && !row.agent && <p className="home-muted">Reply where they wrote to you, then mark it done.</p>}
         <TaskText task={task} />
       </DetailBody>
     </RowDrawer>

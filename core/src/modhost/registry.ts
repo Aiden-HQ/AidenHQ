@@ -16,7 +16,7 @@ import { resolveConnections, transportStatus, type ResolvedConnection } from "./
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
-import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
+import { loadDeclarations, lockRoutines, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { HANGING_PROBLEM, reportModuleStatus, reportStatus } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
@@ -330,7 +330,8 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
   if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
   const claimed = contested(m, await ownersOf(tx, ws, [m], o.admitted), { running: o.admitted, pass: o.all, rivals: (o.rivals ?? o.all).values() });
   if (claimed) return { refused: claimed };
-  await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
+  await lockRoutines(tx, ws, [m.name], o.admitted);
+  await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {}, optIn: m.manifest.opt_in === true });
   if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
   // Every row this revision may report on is locked before the first status event takes the event head.
   const held = await tx.query(`select name, module from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
@@ -444,12 +445,13 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
   await retractGrants(tx, ws, connection, rows.filter((t) => t.grants === "owner").map((t) => t.tool), { byOwner: "stay" });
 }
 
-async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; version: string | null; digest: string; why: string | null; services: Record<string, unknown> }) {
+async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; version: string | null; digest: string; why: string | null; services: Record<string, unknown>; optIn?: boolean }) {
+  // `enabled` is set only when the row is made: from then on it is the owner's.
   await tx.query(
-    `insert into core.modules (workspace_id, name, tier, version, digest, state, why, services) values ($1, $2, $3, $4, $5, $6, $7, $8)
+    `insert into core.modules (workspace_id, name, tier, version, digest, state, why, services, enabled) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      on conflict (workspace_id, name) do update set tier = excluded.tier, version = excluded.version, digest = excluded.digest, state = excluded.state, why = excluded.why,
        services = excluded.services, loaded_at = now()`,
-    [ws, name, r.tier, r.version, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.services)],
+    [ws, name, r.tier, r.version, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.services), r.optIn !== true],
   );
 }
 
@@ -459,6 +461,7 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 // apps read as unavailable (app_list names them), while only the module leaving or a revision dropping an app disables it.
 export async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
+    await lockRoutines(tx, ws, [name]);
     await upsertModule(tx, ws, name, { tier, version: null, digest, why, services: {} });
     await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
@@ -611,6 +614,7 @@ export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs,
 export async function settleDeclarations(store: Store, ws: WorkspaceId, modules: Map<string, LoadedModule>, seed: DeclOpts["seed"], o?: { offers: boolean }): Promise<void> {
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
+    await lockRoutines(tx, ws, [], modules);
     const settled = { tx, ws, all: modules, admitted: modules, settled: true };
     await seedGrants(settled, seed);
     await settleContributions(settled, o);
@@ -626,11 +630,14 @@ export async function settleServices(store: Store, ws: WorkspaceId): Promise<voi
   });
 }
 
-/** A module turned off keeps nothing that reaches it: no tools, schedules, prompts or agents. */
-export async function retractModule(tx: Tx, ws: WorkspaceId, name: string): Promise<void> {
-  await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
-  await retractDeclarations(tx, ws, name);
-  await dropParked(tx, ws, name);
+/** Modules turned off keep nothing that reaches them: no tools, schedules, prompts or agents. All their routines are locked together, in the one order a publish takes them. */
+export async function retractModules(tx: Tx, ws: WorkspaceId, names: string[]): Promise<void> {
+  await lockRoutines(tx, ws, names);
+  for (const name of names) {
+    await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
+    await retractDeclarations(tx, ws, name);
+    await dropParked(tx, ws, name);
+  }
 }
 
 /**

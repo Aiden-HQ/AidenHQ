@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { NEEDS_YOU } from "../../sdk/src/state-names";
 import { Marked, marked } from "marked";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { Output } from "./kernel";
@@ -109,7 +110,7 @@ function renderMarkdown(md: string, prefix: string, plainHtml: boolean): string 
 // ------------------------------------------------------------ task references show their status
 
 type Ref = { status: "open" | "waiting_owner" | "done" | "cancelled"; title: string };
-const STATUS_WORD: Record<Ref["status"], string> = { open: "Open", waiting_owner: "Waiting for you", done: "Done", cancelled: "Stopped" };
+const STATUS_WORD: Record<Ref["status"], string> = { open: "Open", waiting_owner: NEEDS_YOU, done: "Done", cancelled: "Stopped" };
 const refs = new Map<string, { at: number; ref: Ref | null }>();
 
 /** Status and title for task identifiers, from a short client cache or one /api/refs call. */

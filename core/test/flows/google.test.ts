@@ -70,6 +70,7 @@ test("a search with no account runs in every account with its own credential; on
   g.vendor.state.answer = (r) => {
     if (r.headers.authorization !== "Bearer token-work") return { status: 401, body: { error: "expired" } };
     if (path(r).endsWith("/messages")) return { status: 200, body: { messages: [{ id: "m1", threadId: "t-0001" }] } };
+    if (path(r).endsWith("/profile")) return { status: 200, body: { emailAddress: "work@corp.com", historyId: "1" } };
     return { status: 200, body: { id: "m1", threadId: "t-0001", snippet: "lunch?", payload: { headers: [{ name: "Subject", value: "Lunch" }] } } };
   };
   const r = await g.call("gmail_search", { query: "in:inbox" });

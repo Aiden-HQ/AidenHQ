@@ -9,7 +9,7 @@ export type Update =
   | { kind: "owner_message"; chat: string; message_id: string; at: string; text: string; reply_to_message_id: string | null }
   | { kind: "edit"; chat: Chat; message_id: string; text: string | null; at: string; /** edit time and a hash of the text */ revision: string; /** An edit older than the one the message holds: announced, never written over the newer text. */ stale?: true }
   | { kind: "revoke"; chat: Chat; message_id: string; /** Where the message was first stored, before its chat's LID was paired with a phone number. */ lids: string[] }
-  | { kind: "reaction"; chat: Chat; message_id: string; reactor: string; emoji: string }
+  | { kind: "reaction"; chat: Chat; message_id: string; reactor: string; emoji: string; from_me: boolean }
   | { kind: "chat"; chat: Chat }
   /** What the session could not prove is owed: the source tells core, which owes the range from `from` (the last moment the link was alive) or its own coverage point. */
   | { kind: "gap"; from: string | null }

@@ -1,8 +1,8 @@
 // First run: the page `/setup?token=` opens. Your account, then your authenticator, one primary action each; finishing opens
 // Aiden's chat. It asks for no model (Home's "Connect a model" and the chat do). It talks only to /v1/firstrun/*, which the
 // one-time token protects; a reload resumes at the first unfinished step (the password is asked again, since it is never kept
-// past this page).
-import { useEffect, useState, type FormEvent } from "react";
+// past this page). A link opened while the installer is still storing it waits and continues by itself.
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Input as RouteInput, Output } from "./kernel";
 import { QrCode } from "./qr";
 import { Banner, Button, Field, Input, LinkButton, Stepper } from "./ui";
@@ -14,6 +14,8 @@ const NEW_LINK = "curl -fsSL https://get.aidenhq.ai | sh -s -- --link";
 
 const STEPS = ["Your account", "Your authenticator", "Say hello"];
 type Step = 0 | 1;
+/** How often a page that is early asks again. */
+const AGAIN_MS = 3_000;
 type Answer = { ok: boolean; status: number; body: Record<string, unknown> };
 
 // First run reads its own statuses (a wrong password is 401 here, not a signed-out session), so it posts outside `api`, by the
@@ -54,7 +56,7 @@ function SetupKey({ uri }: { uri: string }) {
 }
 
 export function FirstRun({ token }: { token: string }) {
-  const [step, setStep] = useState<Step | "loading" | "gone" | "unreachable">("loading");
+  const [step, setStep] = useState<Step | "loading" | "starting" | "gone" | "unreachable">("loading");
   // Bumped by Retry: the state is read again for a link that was never wrong.
   const [attempt, setAttempt] = useState(0);
   const [email, setEmail] = useState("");
@@ -68,12 +70,21 @@ export function FirstRun({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  // The server answered "still starting": the read repeats until it says anything else.
+  const waiting = useRef(false);
+
   useEffect(() => {
+    let again: ReturnType<typeof setTimeout> | undefined;
+    let left = false;
+    // The next read is set only once this one has answered, so two never overlap.
+    const later = () => void (left || (again = setTimeout(() => setAttempt((n) => n + 1), AGAIN_MS)));
+    // A failed read while waiting is asked again like any other: the server is still starting.
+    const failed = () => (waiting.current ? later() : setStep("unreachable"));
     // Another tab submitting a step answers 409 for a moment: the state is asked again, up to a few times.
     const ask = (tries: number): Promise<void> =>
       fetch(`/v1/firstrun/state?token=${encodeURIComponent(token)}`)
         .then(async (r) => {
-          const body: Partial<Output<"GET /v1/firstrun/state">> = await r.json().catch(() => ({}));
+          const body: Partial<Output<"GET /v1/firstrun/state">> & { code?: string } = await r.json().catch(() => ({}));
           return { ok: r.ok, status: r.status, body };
         })
         .then(async ({ ok, status, body }) => {
@@ -81,9 +92,19 @@ export function FirstRun({ token }: { token: string }) {
             await new Promise((r) => setTimeout(r, 1_000));
             return ask(tries - 1);
           }
+          // A read this effect has left behind says nothing about the page now.
+          if (left) return;
           // The kernel answers a used, expired or unknown link 410: anything else is a failed read, and the link may be fine.
           if (status === 410) return setStep("gone");
-          if (!ok) return setStep("unreachable");
+          if (body.code === "setup_starting") {
+            waiting.current = true;
+            setStep("starting");
+            return later();
+          }
+          // A refusal (403: this install signs in another way) does not pass with time: stop waiting.
+          if (status === 403) waiting.current = false;
+          if (!ok) return failed();
+          waiting.current = false;
           if (body.email) {
             setEmail(body.email);
             setBound(true);
@@ -93,7 +114,11 @@ export function FirstRun({ token }: { token: string }) {
           setEnrolled(body.step === "finish");
           setStep(body.step === "account" ? 0 : 1);
         });
-    void ask(5).catch(() => setStep("unreachable"));
+    void ask(5).catch(() => left || failed());
+    return () => {
+      left = true;
+      clearTimeout(again);
+    };
   }, [token, attempt]);
 
   const run = (f: () => Promise<void>) => async (e: FormEvent) => {
@@ -136,6 +161,14 @@ export function FirstRun({ token }: { token: string }) {
   });
 
   if (step === "loading") return <main className="auth-screen" aria-busy="true" />;
+  if (step === "starting")
+    return (
+      <main className="auth-screen">
+        <img src="/icon.png" alt="" />
+        <h1>Set up AidenHQ</h1>
+        <p className="muted" role="status">AidenHQ is still starting. This page continues by itself.</p>
+      </main>
+    );
   if (step === "unreachable")
     return (
       <main className="auth-screen">

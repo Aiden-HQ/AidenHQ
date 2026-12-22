@@ -98,7 +98,10 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       // `library=false` never reads a marketplace: no hints, no listings.
       const lean = ctx.input.library === "false";
       const { rows } = await d.store.pool.query("select name, tier, state, why, enabled, source from core.modules where workspace_id = $1 and digest <> $2 order by name", [ctx.ws, KERNEL_DIGEST]);
-      const mods = rows.map((r) => Row.parse(r));
+      // A module the release does not offer yet is listed only once someone has switched it on, so it can be switched off.
+      const unlisted = new Set(d.modules.catalogue().filter((m) => m.unlisted).map((m) => m.name));
+      const all = rows.map((r) => Row.parse(r));
+      const mods = all.filter((m) => m.enabled || m.tier !== "official" || !unlisted.has(m.name));
       const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
       const reg = d.modules.registry(ctx.ws);
       const mkts = lean ? [] : await marketplaces(ctx.ws);
@@ -109,14 +112,17 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       const modules = await Promise.all(
         mods.map(async (m) => {
           const loaded = reg?.modules.get(m.name);
+          // An off module isn't loaded: what the product ships names it and says whether it has a page.
+          const shipped = loaded ? undefined : d.modules.catalogue().find((f) => f.name === m.name);
           const src = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }).safeParse(m.source);
           const market = src.success && Array.isArray(mkts) ? mkts.find((k) => k.name === src.data.marketplace) : undefined;
           // Where its marketplace lists it now, at the marketplace's own pin (an index read from the warm cache).
           const listed = market && src.success ? await within(listedAt(d.fetch, market, m.name), giveUpAt - Date.now()) : undefined;
           return ModuleRow.parse({
             name: m.name,
-            title: loaded?.manifest.title ?? m.name,
-            description: loaded?.manifest.description ?? "",
+            title: loaded?.manifest.title ?? shipped?.title ?? m.name,
+            description: loaded?.manifest.description ?? shipped?.description ?? "",
+            feature: loaded ? Object.keys(loaded.manifest.pages ?? {}).length > 0 : (shipped?.feature ?? false),
             tier: m.tier,
             on: m.enabled,
             running: loaded !== undefined,
@@ -133,7 +139,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       );
       if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
       if (lean) return { modules, library: [], problems: [] };
-      const { listings, problems } = await browse(d.fetch, mkts, new Set(mods.map((m) => m.name)));
+      const { listings, problems } = await browse(d.fetch, mkts, new Set(all.map((m) => m.name)));
       return { modules, library: listings, problems };
     }),
     // Official modules only (the catalogue the product ships, not a marketplace): the off ones whose needs are all connected now.

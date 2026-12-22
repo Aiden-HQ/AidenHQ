@@ -34,10 +34,11 @@ type RenderCtx = {
 
 export type Rendered = { deployments: Obj[]; services: Obj[]; secrets: Obj[]; disabled: { service: string; reason: string }[] };
 
-class HostMount extends Error {}
+/** A service this host does not schedule: what it needs from its node is not there. */
+class Unplaceable extends Error {}
 
 /** The compose fields the Kubernetes rendering reads, as compose.ts writes them. */
-type View = { image?: string; entrypoint?: string[]; command?: string[]; environment?: Record<string, string>; env_file?: string[]; user?: string; volumes?: string[]; tmpfs?: string[]; shm_size?: string; read_only?: boolean; cap_drop?: string[]; security_opt?: string[]; group_add?: string[]; mem_limit?: string; cpus?: number; stop_grace_period?: string; healthcheck?: { test?: string[]; interval?: string; timeout?: string; retries?: number }; networks?: string[] | Record<string, { aliases?: string[] }> };
+type View = { image?: string; entrypoint?: string[]; command?: string[]; environment?: Record<string, string>; env_file?: string[]; user?: string; volumes?: string[]; tmpfs?: string[]; shm_size?: string; read_only?: boolean; cap_drop?: string[]; security_opt?: string[]; group_add?: string[]; mem_limit?: string; cpus?: number; stop_grace_period?: string; healthcheck?: { test?: string[]; interval?: string; timeout?: string; retries?: number }; networks?: string[] | Record<string, { aliases?: string[] }>; labels?: Record<string, string> };
 // as: the plan's own output (compose.ts planCompose), never outside input
 const view = (svc: Service): View => svc as View;
 
@@ -57,9 +58,13 @@ const probe = (hc: View["healthcheck"]) => {
 };
 const secretKey = (file: string) => file.replace(/[^A-Za-z0-9._-]/g, "_");
 
-/** One service's pod template, its files Secret (or null), and the mounts it needs. Throws HostMount for a node path. */
+/** One service's pod template, its files Secret (or null), and the mounts it needs. Throws Unplaceable for a node path, or an
+ * isolated service without a sandbox runtime. */
 function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<string, unknown>; files: Obj | null } {
   const svc = view(raw);
+  // An isolated one (module-services.ts) runs only under the sandbox runtime; the chart's policy for its role is its network rule.
+  const isolated = svc.labels?.["aidenhq.isolated"] === "true";
+  if (isolated && !ctx.placement.runtimeClass) throw new Unplaceable(`${name} runs only under a sandbox runtime (the chart's placement.runtimeClass), which this host has none of`);
   const mounts: Record<string, unknown>[] = [];
   const volumes = new Map<string, Record<string, unknown>>();
   const files: Record<string, string> = {};
@@ -87,7 +92,7 @@ function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<s
       volumes.set("pg", { name: "pg", persistentVolumeClaim: { claimName: PG_CLAIM } });
       mounts.push({ name: "pg", mountPath: dst });
     } else if (src.startsWith("/")) {
-      if (src !== DATA_ROOT && !src.startsWith(`${DATA_ROOT}/`)) throw new HostMount(`${name} mounts the node's ${src}: a node path is not mounted on this host (Platform's Alloy collects host metrics)`);
+      if (src !== DATA_ROOT && !src.startsWith(`${DATA_ROOT}/`)) throw new Unplaceable(`${name} mounts the node's ${src}: a node path is not mounted on this host (Platform's Alloy collects host metrics)`);
       volumes.set("data", { name: "data", persistentVolumeClaim: { claimName: DATA_CLAIM } });
       mounts.push({ name: "data", mountPath: dst, subPath: subPathOf(src), readOnly });
     } else {
@@ -147,15 +152,17 @@ function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<s
       ...(svc.read_only ? { readOnlyRootFilesystem: true } : {}),
       ...(noNewPrivs ? { allowPrivilegeEscalation: false } : {}),
       ...(dropAll ? { capabilities: { drop: ["ALL"] } } : {}),
+      // gVisor releases since 20261130 apply a pod's seccomp profile inside the sandbox, refusing a program's own sandbox.
+      ...(isolated ? { seccompProfile: { type: "Unconfined" } } : {}),
     },
   };
   const nets = svc.networks;
-  const moduleNet = new Set<string>(HOSTED_RESERVED).has(name) ? undefined : (Array.isArray(nets) ? nets : Object.keys(nets ?? {})).find((n) => n !== "internal");
+  const moduleNet = isolated || new Set<string>(HOSTED_RESERVED).has(name) ? undefined : (Array.isArray(nets) ? nets : Object.keys(nets ?? {})).find((n) => n !== "internal");
   const filesHash = Object.keys(files).length ? createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 16) : undefined;
   const template = {
     // No generation label on the pod: an apply that changes nothing of a service never restarts it.
     // A module service's network (its module's own): the chart lets the services of one module reach each other by it.
-    metadata: { labels: { ...Object.fromEntries(Object.entries(owned(name, "release", 0)).filter(([k]) => k !== GEN_LABEL)), ...(moduleNet ? { [NET_LABEL]: moduleNet } : {}) }, ...(filesHash ? { annotations: { "aidenhq.ai/files": filesHash } } : {}) },
+    metadata: { labels: { ...Object.fromEntries(Object.entries(owned(name, "release", 0)).filter(([k]) => k !== GEN_LABEL)), ...(moduleNet ? { [NET_LABEL]: moduleNet } : {}), ...(isolated ? { "aidenhq.ai/role": "isolated" } : {}) }, ...(filesHash ? { annotations: { "aidenhq.ai/files": filesHash } } : {}) },
     spec: placed(
       {
         ...(svc.group_add ? { securityContext: { supplementalGroups: svc.group_add.map(Number) } } : {}),
@@ -194,7 +201,7 @@ export function renderServices(doc: ComposeDoc, ctx: RenderCtx): Rendered {
     try {
       pod = podOf(name, svc, ctx);
     } catch (e) {
-      if (!(e instanceof HostMount)) throw e;
+      if (!(e instanceof Unplaceable)) throw e;
       out.disabled.push({ service: name, reason: e.message });
       continue;
     }

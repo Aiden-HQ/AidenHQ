@@ -202,13 +202,13 @@ async function adoptStandingTask(
   if (o.busy) {
     const wanted = parse((await tx.query(select, params)).rows).filter(matches).map((r) => r.id);
     if (!wanted.length) return undefined;
-    candidates = parse((await tx.query(`${select} for update of t skip locked`, params)).rows);
+    candidates = parse((await tx.query(`${select} for no key update of t skip locked`, params)).rows);
     const locked = new Set(candidates.map((r) => r.id));
     // Another matching candidate may have appeared since the unlocked read; two are no guess, so defer to a later pass.
     const after = parse((await tx.query(select, params)).rows).filter(matches);
     if (wanted.some((id) => !locked.has(id)) || after.some((r) => !locked.has(r.id))) throw new RoutineBusy("the routine's standing task is locked");
   } else {
-    candidates = parse((await tx.query(`${select} for update of t`, params)).rows);
+    candidates = parse((await tx.query(`${select} for no key update of t`, params)).rows);
   }
   const found = candidates.filter(matches);
   const mine = found.filter((r) => r.mine);

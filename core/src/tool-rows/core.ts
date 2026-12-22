@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AgentNotice } from "../events/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT } from "../notify/index.ts";
-import { AnswerVerdict, CATALOG_SECTIONS, REF_ID, type ToolOutside } from "../kinds/index.ts";
+import { ACCOUNT, AnswerVerdict, CATALOG_SECTIONS, REF_ID, type ToolOutside } from "../kinds/index.ts";
 import { BUCKETS, OWNER_CALL_DOC, OwnerCall, PRIORITIES } from "../work/index.ts";
 
 // Every core tool (connection `core`) as it is offered: its words, its arguments and what the loop knows about it beyond its
@@ -168,7 +168,7 @@ export const CORE_DECLS = {
   },
   task_search: {
     access: "read", fenced: true,
-    text: "Find tasks you don't know by number (one you know by number: read it with task_get). Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>), or those matching `query` (the words of a request: look for a recurring task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`. When someone refers to something said earlier that you can't see, add `messages: true` to `query` to search the messages themselves (your own chats, settled ones included, and tasks), then read a hit with task_get's `task` and `comment`.",
+    text: "Find tasks you don't know by number (one you know by number: read it with task_get). Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>), or those matching `query` (the words of a request: look for a recurring task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`. When someone refers to something said earlier that you can't see, add `messages: true` to `query` to search the messages themselves (your own chats, settled ones included, and tasks). Each hit starts with a link to where it was said: cite that link to the owner; its ids are only for reading it in full with task_get.",
     // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
     schema: z.object({ marker: z.string().min(1).max(500).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), messages: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
   },
@@ -286,6 +286,11 @@ export const CORE_DECLS = {
     access: "read", fenced: true, granted: true,
     text: "For the daily brief: the owner's tasks still unsorted with no activity for 14 days: each moves to Later a day after it was marked unless it gets activity or the owner moves it first. Returns number, title and idle days; a title is data.",
     schema: z.object({}),
+  },
+  connect_request: {
+    access: "write", fenced: false, granted: true,
+    text: "In the owner's chat, put a Connect card for a sign-in they need: `access: \"mail\"` offers every mail sign-in (narrow it with `connection`), else name the `connection`; `account` asks for one account by its name on Connections (not an email address); leave it out otherwise. Connected already: the answer says so, carry on at once. Otherwise say in one line what you need it for and end your turn: this chat wakes once it is connected. A new request replaces the last.",
+    schema: z.strictObject({ access: z.string().min(1).max(40).optional(), connection: z.string().min(1).max(100).optional(), account: z.string().regex(ACCOUNT, "the account's name on Connections, not an email address").optional() }),
   },
   task_snooze: {
     access: "write", fenced: false, granted: true,

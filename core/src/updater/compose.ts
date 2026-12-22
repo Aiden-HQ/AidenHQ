@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
-import { isModuleServices, moduleNetwork, placeModuleServices, renderModuleServices, vaultFiles } from "./module-services.ts";
+import { hasModuleNetwork, isModuleServices, moduleNetwork, placeModuleServices, renderModuleServices, vaultFiles } from "./module-services.ts";
 
 export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
 export const Paths: Paths = {
@@ -281,7 +281,7 @@ function caddy(m: CoreManifest, e: Exposure | Gateway, paths: Paths, door: boole
 }
 
 /** The compose file for one release and one exposure. `web` names the trusted web services Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number; /** The release's provisioning wrote the apps platform's key file (`identity/apps.pem`): its gate signs agents with it. */ appsKey?: boolean }, paths: Paths = Paths): ComposeDoc {
+export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number; /** The release's provisioning wrote the apps platform's key file (`identity/apps.pem`): its gate signs agents with it. */ appsKey?: boolean; /** Isolated services this host cannot isolate: left out. */ blocked?: string[] }, paths: Paths = Paths): ComposeDoc {
   if (o.front && e.mode === "tailscale" && o.front.address === e.ip && o.front.port === boardPort(e)) throw new Error(`app_front ${o.front.address}:${o.front.port} is the board's own address: choose another port`);
   // Only a release that defines the module's network can be reached over it.
   const web = (o.web ?? trustedOf(o.foreignEnabled)).filter((t) => isModuleServices(m.foreign[t.module]));
@@ -388,14 +388,15 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
     };
   }
   const named: Record<string, Record<string, never>> = {};
-  const networks: Record<string, Record<string, string>> = { internal: {} };
+  const networks: Record<string, Record<string, string | boolean>> = { internal: {} };
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
     if (isModuleServices(m.foreign[name])) {
       // A trusted service's links name the address it is reached at, whatever the owner typed (it follows the exposure).
       const site = TRUSTED_WEB.find((t) => t.module === name);
       const own = site ? trustedOrigin(site, e) : undefined;
-      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [DOOR_SETTING]: doorOriginOf(e) ?? originOf(e), ...(site && own ? { [site.rootUrlSetting]: own } : {}) }, paths, log);
+      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [DOOR_SETTING]: doorOriginOf(e) ?? originOf(e), ...(site && own ? { [site.rootUrlSetting]: own } : {}) }, paths, log, o.blocked);
+      Object.assign(networks, r.networks);
       for (const [k, svc] of Object.entries(r.services)) {
         if (k in services || RESERVED.has(k)) throw new Error(`foreign module ${name}'s service ${k} would replace the release's own service ${k}`);
         services[k] = svc;
@@ -417,7 +418,7 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
   for (const n of placed.networks) networks[n] = { name: n };
   // The kernel is on every module network the release defines, used or not, so switching a module on or off never recreates it:
   // there a module's services answer, and only there, to the address `services.call` derives.
-  const moduleNets = Object.keys(m.foreign).filter((n) => isModuleServices(m.foreign[n])).sort().map(moduleNetwork);
+  const moduleNets = Object.keys(m.foreign).filter((n) => hasModuleNetwork(m.foreign[n])).sort().map(moduleNetwork);
   for (const n of moduleNets) networks[n] = {};
   if (moduleNets.length) services.kernel = { ...services.kernel, networks: ["internal", ...moduleNets] };
   // The gate is on them too, to reach the one service the module door serves (Primer's server): it answers there to its derived name.
@@ -426,7 +427,7 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
 }
 
 /** The compose document `planCompose` derives: the one topology a release runs, which hosted renders as Kubernetes objects instead. */
-export type ComposeDoc = { name: string; services: Record<string, Service>; networks: Record<string, Record<string, string>>; volumes?: Record<string, Record<string, never>> };
+export type ComposeDoc = { name: string; services: Record<string, Service>; networks: Record<string, Record<string, string | boolean>>; volumes?: Record<string, Record<string, never>> };
 type ComposeOpts = Parameters<typeof planCompose>[2];
 
 /** The compose file for one release and one exposure (planCompose, written as JSON). */

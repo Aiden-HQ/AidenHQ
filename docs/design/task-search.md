@@ -75,8 +75,8 @@ An agent finds something said earlier by its words, past what its context and `t
 - Scope: the calling agent's own chats (settled ones too), and every task that is no chat, except one serving a conversation
   with someone other than the owner (a `service` or `represent` policy) that another agent holds. Another agent's chats are
   never searched.
-- The newest matches first, 10 unless `limit` says (at most 25): task number, comment id, date, who wrote it and a short
-  snippet. `task_get` with `task` and `comment` opens the message.
+- The newest matches first, 10 unless `limit` says (at most 25): a ready link to the chat or task that holds the message (what
+  a reply to the owner cites), date, who wrote it, a short snippet, and the `task_get` `task` and `comment` that open it.
 
 ## Summaries (optional)
 

@@ -138,6 +138,10 @@ test("only the owner's own save grants one: no manifest, no stray row, no agent'
   const stray = await h.agent("stray");
   await h.q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, 'desk', unnest($3::text[])", [h.ws, stray, [...LIVE, "restart"]]);
   expect((await run(stray, [...LIVE, "restart"])).codes).toEqual(Array(4).fill("not_granted"));
+  // The owner's own save of the same tools makes those rows count.
+  await h.q("delete from core.grants where agent_id = $1 and tool = 'restart'", [stray]);
+  expect(await save({ kind: "grant", agent: stray, connection: "desk" }, LIVE)).toHaveProperty("revision");
+  expect((await run(stray, LIVE)).codes).toEqual(["ok", "ok", "ok"]);
 
   // An agent's change is refused before anyone reviews it; the owner's page action goes to nobody, the owner's own save included.
   const asker = await h.agent("asker");

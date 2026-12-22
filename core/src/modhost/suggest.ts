@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 
 /** What a suggestion reads from a manifest. */
-export type Facts = { requires: string[]; agents: { key: string; name: string; teammate: unknown }[]; name: string; title: string; description: string; needs: string[]; connections: string[]; /** Some routine of it is not shipped paused: turning it on starts something. */ runs: boolean; /** It declares `tools.owner_granted`: only the owner turns it on. */ ownerGranted: boolean };
+export type Facts = { requires: string[]; agents: { key: string; name: string; teammate: unknown }[]; name: string; title: string; description: string; needs: string[]; connections: string[]; /** Some routine of it is not shipped paused: turning it on starts something. */ runs: boolean; /** It declares a page. */ feature: boolean; /** Not offered yet. */ unlisted: boolean; /** It declares `tools.owner_granted`: only the owner turns it on. */ ownerGranted: boolean };
 /** One suggested module: what it does, and the connected modules that make it fit. */
 export type Suggestion = { name: string; title: string; description: string; because: string[] };
 
@@ -33,7 +33,9 @@ export function catalogue(dir: string): Facts[] {
         needs: m.recipe?.needs ?? [],
         connections: Object.keys(m.connections ?? {}),
         ownerGranted: declaresOwnerGranted(m),
+        feature: Object.keys(m.pages ?? {}).length > 0,
         runs: Object.values(m.routines ?? {}).some((x) => x.status !== "paused"),
+        unlisted: m.unlisted === true,
       });
     } catch {
       // ignore: a folder with no readable manifest is the loader's to report; here it is simply not offered

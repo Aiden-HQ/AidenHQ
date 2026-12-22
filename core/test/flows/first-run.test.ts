@@ -78,6 +78,23 @@ async function setup(o: { after?: Deps["after"]; now?: () => Date; verifyKey?: D
   return { db, http, ws, identity, core, vault, puts, call, link, owners, account, totp, finish, run, close: () => x.close() };
 }
 
+test("a link opened before it is stored says the server is starting; a used one still says used", async () => {
+  w = await setup();
+  const early = "e".repeat(43);
+  const asked = await w.call("GET", "/v1/firstrun/state", { token: early });
+  expect([asked.status, asked.body.code]).toEqual([503, "setup_starting"]);
+  await issueSetupLink(w.core.store, w.ws, { hash: hashToken(early) });
+  expect((await w.call("GET", "/v1/firstrun/state", { token: early })).status).toBe(200);
+  const account = await w.account(early);
+  expect(account.status).toBe(200);
+  const t = await w.totp(early);
+  expect((await w.finish(early, await code(String(t.body.uri)))).status).toBe(200);
+  for (const token of [early, "u".repeat(43)]) {
+    const r = await w.call("GET", "/v1/firstrun/state", { token });
+    expect([r.status, r.body.code]).toEqual([410, "setup_link_used"]);
+  }
+});
+
 test("a valid token, through the three steps, makes exactly one owner and a session", async () => {
   w = await setup();
   const token = await w.link();

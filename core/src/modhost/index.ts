@@ -26,13 +26,13 @@ import { claimPass } from "./claims.ts";
 import type { Manifest, Tier } from "@aidenhq/core-sdk";
 import { effectiveAccess, type Access } from "./access.ts";
 import { consentOf, type Consent } from "./consent.ts";
-import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readCandidate, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type Bundles, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readCandidate, readModules, readNamed, refuseModule, publishModule, registryOf, retractModules, seedKernelModule, settleDeclarations, settleServices, type Bundles, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import type { Listed } from "./tool-list.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
-import { defaultServiceUrl, ownServiceUrl, serviceFns } from "./services.ts";
+import { defaultServiceUrl, ownServiceUrl, serviceCredentials, serviceFns, type ServiceCredential } from "./services.ts";
 import { serialQueue } from "./serial.ts";
 import { answerFns } from "./answers.ts";
 import { findFns } from "./finds.ts";
@@ -195,6 +195,8 @@ export type ModuleHost = {
   organisations(): OrgEntry[];
   // The official catalogue's manifests (the folder the product ships), read once: what the Library's suggestions choose from.
   catalogue(): Facts[];
+  // The bearer of a module's service declared with `credential` (services.ts): for the kernel's own requests to it only.
+  serviceCredential: ServiceCredential;
   // The account an adapter connection is linked as, which its sources follow: `[account]` while linked, `[]` once unlinked, undefined
   // when the connection is not an adapter's or its state is unknown (a failing health read changes nothing).
   pairedAccounts(connection: string): Promise<string[] | undefined>;
@@ -483,7 +485,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // worker. Leaving the registry last, so a failed step is redone on a retry.
   const unpublish = (m: LoadedModule) => {
     const run = publishing.then(async () => {
-      await store.tx((tx) => retractModule(tx, o.ws, m.name));
+      await store.tx((tx) => retractModules(tx, o.ws, [m.name]));
       const rest = new Map([...registry.modules].filter(([n]) => n !== m.name));
       await settleDeclarations(store, o.ws, rest, decl.seed);
       await dropCode([m]);
@@ -797,7 +799,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     callTool,
   })) fns.set(k, f);
   for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) fns.set(k, f);
-  for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl, vault: o.vault })) fns.set(k, f);
+  const serviceCredential = serviceCredentials({ vault: o.vault, declared: (module, service) => registry.modules.get(module)?.manifest.services?.[service]?.credential === true });
+  for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl, vault: o.vault, credential: serviceCredential })) fns.set(k, f);
   for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(accountIdentityFns({ store, ws: o.ws }))) fns.set(k, f);
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
@@ -855,7 +858,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     if (started.errors.length) throw started.errors[0];
     // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
     await store.tx(async (tx) => {
-      for (const name of loadRead.off) await retractModule(tx, o.ws, name);
+      await retractModules(tx, o.ws, [...loadRead.off]);
     });
     // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
     for (const row of (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled and digest <> $2", [o.ws, KERNEL_DIGEST])).rows) {
@@ -1020,6 +1023,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     added,
     organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
     catalogue: () => (shipped ??= catalogue(o.dirs.official)),
+    serviceCredential,
     async pairedAccounts(connection) {
       if (registry.connection(connection)?.transport !== "adapter") return undefined;
       const { rows } = await store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [o.ws, connection]);

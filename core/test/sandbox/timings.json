@@ -2,6 +2,7 @@
   "version": 1,
   "files": {
     "test/sandbox/app-build.test.ts": 25675,
+    "test/sandbox/browser.test.ts": 120000,
     "test/sandbox/check.test.ts": 39064,
     "test/sandbox/gate.test.ts": 47113,
     "test/sandbox/job.test.ts": 42,

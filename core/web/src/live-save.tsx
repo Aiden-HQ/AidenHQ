@@ -18,7 +18,7 @@ const saveProblem = (e: unknown) =>
   e instanceof HttpStatusError && e.code === "stale_base" ? "Changed elsewhere. The latest value is shown." : errText(e);
 
 /**
- * `save` files the changes and resolves true when they landed (`onChange` then refetches the page); `receipt` is the
+ * `save` files the changes and resolves their revision when they landed, else false (`onChange` then refetches the page); `receipt` is the
  * revision Undo restores until it lapses; `error` is the last refusal.
  */
 export function useLiveSave(onChange: () => unknown) {
@@ -50,7 +50,7 @@ export function useLiveSave(onChange: () => unknown) {
       try {
         const r = await settingsApi.save(changes, page);
         adopt(r.revision);
-        return true;
+        return r.revision;
       } catch (e) {
         fail(e);
         return false;

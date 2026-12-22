@@ -4,7 +4,7 @@ import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import { within } from "../../proc/index.ts";
 import { LIMIT, type Tx } from "../../store/index.ts";
-import { agentReview, fleetStatus, isAgentReviewCursor, unarmedTaskIds, type AttemptCtx, claimOnce, codeAgentIn, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { agentReview, askConnect, fleetStatus, isAgentReviewCursor, unarmedTaskIds, type AttemptCtx, claimOnce, codeAgentIn, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
 import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools
@@ -245,6 +245,19 @@ export const FLEET_HANDLERS = {
   },
   // The stamps and the slice commit with the step's answer in one transaction, so a replay returns the same slice; the linked
   // items are read after it (live, off the transaction) under one deadline: a source that cannot answer leaves them unstated.
+  connect_request: async ({ e, a, name }, p) => {
+    const signins = e.connects;
+    if (!e.chat || !signins) return error("not_in_chat", "a Connect card is shown only in the owner's chat: name Connections on the board instead");
+    if (!p.access && !p.connection) return error("bad_args", 'say what is needed: `access` (such as "mail") or `connection`');
+    const offers = signins.offers().filter((o) => (!p.connection || o.connection === p.connection) && (!p.access || o.access?.[p.access]));
+    if (!offers.length) return error("no_signin", `no sign-in here serves ${p.connection ?? p.access}: tell the owner to add it on Connections`);
+    const asks = offers.map((o) => ({ connection: o.connection, label: (p.access ? o.access?.[p.access]?.label : undefined) ?? o.label, ...(p.access ? { access: p.access } : {}), ...(p.account ? { account: p.account } : {}) }));
+    const got = z.object({ held: z.object({ connection: z.string(), label: z.string() }).optional() }).parse(await a.act(name, async (w) => ({ held: await askConnect(w, signins, a.task, asks, { item: a.item }) })));
+    return ok(got.held
+      ? `${got.held.label} (${got.held.connection}) is already connected: carry on now.`
+      : `A Connect card for ${asks.map((x) => x.label).join(" or ")} is shown under your reply. Say in one line why you need it, then end your turn: you are woken once it is connected. Outside the board chat, tell the owner to open the board's chat.`);
+  },
+
   owner_tasks_recheck: async ({ e, a, name, store, ws }) => {
     const slice = RecheckSlice.parse(
       await a.act(name, async (w) => {

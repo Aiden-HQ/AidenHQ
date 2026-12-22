@@ -144,12 +144,13 @@ const READS = "only reads";
 // not the vendor's removal of the tool. The list says what the sign-in sees, not why, so the connection's problem text words
 // the fix as a try (reconnect with write access) and names the other cause.
 const HIDDEN = "is not offered to this sign-in";
-/** A declared read tool's family: its primary name and alternates, or itself alone. */
-function familyOf(c: Connection, tool: string): { primary: string; names: string[] } {
+/** A declared read tool's families: every capability whose primary and alternates name it, or itself alone. */
+function familiesOf(c: Connection, tool: string): { primary: string; names: string[] }[] {
   const alternates = c.tools.alternates ?? {};
-  if (Object.hasOwn(alternates, tool)) return { primary: tool, names: [tool, ...(alternates[tool] ?? [])] };
-  for (const [primary, names] of Object.entries(alternates)) if (names.includes(tool)) return { primary, names: [primary, ...names] };
-  return { primary: tool, names: [tool] };
+  const out: { primary: string; names: string[] }[] = [];
+  if (Object.hasOwn(alternates, tool)) out.push({ primary: tool, names: [tool, ...(alternates[tool] ?? [])] });
+  for (const [primary, names] of Object.entries(alternates)) if (primary !== tool && names.includes(tool)) out.push({ primary, names: [primary, ...names] });
+  return out.length ? out : [{ primary: tool, names: [tool] }];
 }
 function drift(c: Connection, t: { tool: string; access: string; signs: string | null }, up: Listed | undefined, before: Listed | undefined, held: string | null, hidden: boolean): string | undefined {
   const sticky = t.access === "read" && c.read_hint === "trust" && (before?.annotations?.readOnlyHint === true || Boolean(held?.includes(READS)));
@@ -524,7 +525,7 @@ export function createToolHost(d: Deps): ToolHost {
       // still names the agent that made it), never as the App. Any request on it counts (an issue with its project's GraphQL steps).
       const listed = only || !o.c.app ? undefined : requests.map((q) => targetOf(o.c, q, d.mints)).find((t) => t !== undefined && ownerListed(d.ownerRepos?.() ?? [], t));
       if (listed) {
-        if (c.account === undefined) return refuse("owner_signin_needed", `${listed} is listed in the GitHub module's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}), so this write goes as the owner's own GitHub sign-in, and ${c.connection} is not signed in: the owner connects it, or takes the repo off that list. Nothing was filed`);
+        if (c.account === undefined) return refuse("owner_signin_needed", `${listed} is listed in the GitHub add-on's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}), so this write goes as the owner's own GitHub sign-in, and ${c.connection} is not signed in: the owner connects it, or takes the repo off that list. Nothing was filed`);
         return { rendered: { requests, ...report }, unsigned: true };
       }
       if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
@@ -671,12 +672,15 @@ export function createToolHost(d: Deps): ToolHost {
           // A code connection declares its own tools, so only a vendor's list can drift under the manifest.
           let why: string | undefined;
           if (vendor) {
-            const family = familyOf(c, t.tool);
-            const present = family.names.some((n) => listed.some((l) => l.name === n));
-            if (!up && family.names.length > 1 && present) why = undefined;
-            else if (!up && family.names.length > 1) {
-              // The vendor lists none of a family's names: every member carries the primary's one "gone upstream" reason,
+            const families = familiesOf(c, t.tool);
+            // A tool shared by several capabilities is not gone while any of its families is offered.
+            const present = families.some((family) => family.names.some((n) => listed.some((l) => l.name === n)));
+            const shared = families.some((family) => family.names.length > 1);
+            if (!up && shared && present) why = undefined;
+            else if (!up && shared) {
+              // The vendor lists none of this tool's families: every member carries the primary's one "gone upstream" reason,
               // so none is offered and the connection warning names the capability once.
+              const family = families[0] ?? { primary: t.tool, names: [t.tool] };
               const primary = declared.find((x) => x.tool === family.primary) ?? t;
               if (!familyDrift.has(family.primary)) {
                 familyDrift.set(family.primary, drift(c, primary, listed.find((l) => l.name === primary.tool), before.find((l) => l.name === primary.tool), held.get(primary.tool) ?? null, hidden));

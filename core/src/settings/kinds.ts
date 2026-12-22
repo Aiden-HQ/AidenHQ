@@ -290,7 +290,8 @@ const grant: SubjectKind = {
     for (const r of removed.rows) await revokePolicies(tx, ws, { agent: s.agent, connection: s.connection, tool: String(r.tool) });
     await tx.query(
       `insert into core.grants (workspace_id, agent_id, connection, tool, by_owner)
-       select $1, $2, $3, x, $5 and coalesce(t.grants = 'owner', false) from unnest($4::text[]) x left join core.tools t on t.workspace_id = $1 and t.connection = $3 and t.tool = x on conflict do nothing`,
+       select $1, $2, $3, x, $5 and coalesce(t.grants = 'owner', false) from unnest($4::text[]) x left join core.tools t on t.workspace_id = $1 and t.connection = $3 and t.tool = x
+       on conflict (workspace_id, agent_id, connection, tool) do update set by_owner = true where excluded.by_owner and not core.grants.by_owner`,
       [ws, s.agent, s.connection, tools, act?.by.kind === "user"],
     );
   },

@@ -52,8 +52,18 @@ a.tl-task:hover { text-decoration: underline; }
 @keyframes tl-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* Settings and Handbook tabs: one field per row, text boxes full width, the receipt under the header. */
-.agp-saved { min-height: 1.25rem; }
-.agp-settings, .agp-hb { display: grid; gap: 22px; max-width: 760px; }
+.agp-hb { display: grid; gap: 22px; max-width: 760px; }
+.agp-settings { display: grid; gap: 22px; grid-template-columns: minmax(0, 1fr); align-items: start; max-width: 1280px; }
+@media (min-width: 1100px) { .agp-settings { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); } }
+.agp-col { display: grid; gap: 22px; min-width: 0; align-content: start; }
+.agp-jobs { display: grid; gap: 6px; margin-top: 14px; }
+.access .li-text { min-width: 0; }
+.access-drawer .drawer-scroll { display: grid; gap: 16px; align-content: start; }
+.access-group { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; justify-items: start; }
+.access-group legend { font-weight: 650; font-size: var(--text-md); padding: 0; margin-bottom: 6px; }
+.access-group ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; justify-self: stretch; }
+.access-group li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .agp-field { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .agp-field .ui-input { max-width: 22rem; }
 .agp-field .ui-select { width: auto; min-width: 7rem; }
@@ -63,14 +73,11 @@ a.tl-task:hover { text-decoration: underline; }
 .agp-described .ui-input { max-width: none; width: 100%; }
 .agp-described-note { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); color: var(--muted); font-size: var(--text-sm); }
 .agp-text { width: 100%; font-family: var(--mono); font-size: var(--text-sm); resize: vertical; }
-.agp-hb-actions, .agp-grant-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-2); }
-.agp-grant-bulk { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-2); }
-.agp-routines, .agp-tools { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+.agp-hb-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-2); }
+.agp-routines { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
 .agp-routines li { display: flex; align-items: center; gap: var(--sp-3); }
-.agp-routines li > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.agp-routines li > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .agp-routine-when { color: var(--muted); font-size: var(--text-sm); }
-.agp-tools li { display: flex; align-items: center; gap: var(--sp-2); }
-.agp-grants { display: grid; gap: var(--sp-2); }
 .agp-memory { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
 .agp-memory li { display: grid; gap: 2px; }
 .agp-memory-src { color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
@@ -78,3 +85,11 @@ a.tl-task:hover { text-decoration: underline; }
 .agp-described .agp-text { font-family: inherit; font-size: var(--text-md); }
 .agp-routines li { flex-wrap: wrap; }
 .agp-routine-time { flex-basis: 100%; }
+/* One compact header on a phone: the menu stays beside the name, and nothing empty sits between it and the tabs. */
+.agp-saved:not(:has(*)) { display: none; }
+@media (max-width: 700px) {
+  .page.wide.agp:not(.first-chat) { gap: 12px; }
+  .agp:not(.first-chat) .ui-crumb { display: none; }
+  .agp:not(.first-chat) .ui-head-row { flex-wrap: nowrap; align-items: flex-start; gap: 12px; }
+  .agp:not(.first-chat) .ui-head-actions { width: auto; }
+}

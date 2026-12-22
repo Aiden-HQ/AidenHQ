@@ -26,6 +26,14 @@
       "type": "string",
       "minLength": 1
     },
+    "opt_in": {
+      "type": "boolean",
+      "const": true
+    },
+    "unlisted": {
+      "type": "boolean",
+      "const": true
+    },
     "requires": {
       "type": "array",
       "items": {
@@ -2129,6 +2137,40 @@
           },
           "phone": {
             "type": "boolean"
+          },
+          "access": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                "scopes": {
+                  "maxItems": 12,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "before": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "label"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -2198,6 +2240,10 @@
                     "secret": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "client_file": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9_-]*$"
                     },
                     "if_unsaved": {
                       "type": "boolean",
@@ -2758,6 +2804,10 @@
                 "type": "string",
                 "minLength": 1
               },
+              "does": {
+                "type": "string",
+                "maxLength": 200
+              },
               "sample": {
                 "type": "string"
               },
@@ -2952,6 +3002,9 @@
             "type": "boolean"
           },
           "trial": {
+            "type": "boolean"
+          },
+          "maintenance": {
             "type": "boolean"
           },
           "model": {
@@ -3694,6 +3747,10 @@
             "type": "boolean",
             "const": true
           },
+          "credential": {
+            "type": "boolean",
+            "const": true
+          },
           "limits": {
             "type": "object",
             "properties": {
@@ -3720,7 +3777,6 @@
           }
         },
         "required": [
-          "image",
           "port",
           "limits"
         ],
@@ -4540,5 +4596,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.20.0)"
+  "title": "AidenHQ module manifest (module API 3.23.0)"
 }

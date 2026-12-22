@@ -22,6 +22,7 @@ export function fakeBridge() {
     down: false,
   };
   let stop: (() => void) | undefined;
+  const credential = "a-credential-made-per-install";
 
   async function command(raw: unknown): Promise<Reply> {
     const req = CommandRequest.parse(raw);
@@ -76,6 +77,7 @@ export function fakeBridge() {
     hostname: "127.0.0.1",
     async fetch(req) {
       if (f.down) return new Response("down", { status: 503 });
+      if (req.headers.get("authorization") !== `Bearer ${credential}`) return new Response("no credential", { status: 401 });
       const path = new URL(req.url).pathname;
       if (path === "/state") return Response.json({ contract: 1, instanceId: b.instanceId, browser, profile: "ok", generation: b.generation, mode: b.mode, controllerId: b.controllerId, page: { url, title: "A page" } } satisfies z.output<typeof State>);
       const body: unknown = await req.json();
@@ -89,6 +91,7 @@ export function fakeBridge() {
   });
   return Object.assign(f, {
     url: server.url.href,
+    credential,
     ran,
     mode: () => b.mode,
     controller: () => b.controllerId,

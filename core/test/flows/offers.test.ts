@@ -237,6 +237,8 @@ test("zero offers mark nothing; the first start with offers opens them with one 
 
   const root = dirOf();
   module(root, "demo", { offers: offer("scheduling", { uses: "democ.slots: anyone, democ.book: team" }) });
+  // An install already set up is told once.
+  await w.q("update core.workspaces set onboarded_at = now()");
   await loadOnce(w, { official: root });
     expect(await w.q("select 1 from core.settings where key = 'services_introduced'")).toHaveLength(1);
   expect(await w.q("select 1 from core.settings where key = 'agent_offers'")).toEqual([]);
@@ -263,6 +265,16 @@ test("zero offers mark nothing; the first start with offers opens them with one 
   expect((await w.tx((x) => resolveOffers(x.tx, x.ws, agent.id))).map((o) => o.name)).toEqual(["notes", "scheduling"]);
   await loadOnce(w, { official: root });
   expect(await notices(w)).toHaveLength(2);
+}, 60_000);
+
+test("a new install opens its first offers without announcing them", async () => {
+  const root = dirOf();
+  module(root, "demo", { offers: offer("scheduling", { uses: "democ.slots: anyone, democ.book: team" }) });
+  w = await hostWorld({ dirs: { official: dirOf() } });
+  await w.q("update core.workspaces set onboarded_at = null");
+  await loadOnce(w, { official: root });
+  expect(await w.q("select 1 from core.settings where key = 'services_introduced'")).toHaveLength(1);
+  expect(await notices(w)).toEqual([]);
 }, 60_000);
 
 test("a module that widens an audience leaves the owner's narrower cell where it was", async () => {
@@ -316,6 +328,10 @@ test("a module refused in the boot's final pass is never announced as an offer",
   module(root, "other", { offers: offer("notes", { brief: "notes", uses: "otherc.slots: anyone" }, "otherc"), agent: "second" });
   w = await hostWorld({ dirs: { official: root, local } });
   expect(w.host.registry.refused.get("alpha")).toContain("agent alpha-bot is granted vendor, which no loaded module declares");
+  // Boot again as an install already set up, which is the one told about services.
+  await w.q("delete from core.settings where key = 'services_introduced'");
+  await w.q("update core.workspaces set onboarded_at = now()");
+  await loadOnce(w, { official: root, local });
   const lines = await notices(w);
   expect(lines).toHaveLength(1);
   expect(JSON.stringify(lines[0]?.body)).toContain("other helper");

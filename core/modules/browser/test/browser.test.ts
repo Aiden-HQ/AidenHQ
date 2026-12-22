@@ -11,8 +11,6 @@ import { until } from "../../../test/until.ts";
 import { fakeBridge } from "./bridge.ts";
 
 setDefaultTimeout(60_000);
-// The service as a release pins it: only its address matters here, and `serviceUrl` answers the fake's.
-const SERVICE = `services:\n  browser:\n    image: ghcr.io/acme/browser@sha256:${"0".repeat(64)}\n    port: 8080\n    limits: { memory: 2g, cpus: 2 }\n`;
 const AGENT_TOOLS = ["browser_click", "browser_finish", "browser_hand_to_owner", "browser_open", "browser_press", "browser_scroll", "browser_select", "browser_snapshot", "browser_type"];
 const VIEWER = "viewer-one-1234";
 const OTHER = "viewer-two-1234";
@@ -20,7 +18,9 @@ const OTHER = "viewer-two-1234";
 let h: HostWorld;
 const bridge = fakeBridge();
 beforeAll(async () => {
-  h = await moduleWorld({ module: "browser", edit: { "manifest.yaml": (t) => (/^services:/m.test(t) ? t : t + SERVICE) }, serviceUrl: () => bridge.url, review: async () => ({ decision: "reject", reason: "a browser step is never reviewed" }), attempts: 1 });
+  h = await moduleWorld({ module: "browser", serviceUrl: () => bridge.url, review: async () => ({ decision: "reject", reason: "a browser step is never reviewed" }), attempts: 1 });
+  // What the updater makes when the module is switched on: the kernel sends it to the service, the module never sees it.
+  h.vault.put("browser_browser_token", bridge.credential);
   // The strictest autonomy: every step here runs on the owner's grant alone.
   await saveSetting(h, "autonomy", "off");
 }, 90_000);

@@ -71,6 +71,8 @@ export function describeCron(cron: string, fmt: ClockFormat = "12h"): string {
     return cron;
   }
   if (!/^\d+$/.test(m)) return cron;
+  const stepped = /^(\d+)-(\d+)\/(\d+)$/.exec(h);
+  if (stepped && dom === "*") return `every ${stepped[3]}h, ${clock(Number(stepped[1]), Number(m))} to ${clock(Number(stepped[2]), Number(m))}${tail}`;
   if ((every = /^\*\/(\d+)$/.exec(h)) && dom === "*") return `${every[1] === "1" ? "hourly" : `every ${every[1]}h`}${tail}`;
   if (h === "*" && dom === "*") return `hourly${tail}`;
   const hours = h.split(",").map(num);

@@ -24,7 +24,7 @@ const MAP_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
 type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer<typeof SecretMaps>["maps"][number]["fields"] };
 /** One declared page, from its module's validated manifest; `connection` is one of that module's own connections. */
-export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[]; static?: boolean };
+export type PageDecl = { /** The connections that must be connected for the page to count as set up. */ needs: string[]; id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[]; static?: boolean };
 
 /**
  * The pages the given modules declare (the manifest schema already holds each entry to its shape and its module's own
@@ -32,8 +32,12 @@ export type PageDecl = { id: string; title: string; icon: string; order: number;
  */
 export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "manifest">>): PageDecl[] {
   const out: PageDecl[] = [];
+  const loaded = new Map([...modules].map((m) => [m.name, m]));
+  // Its own and its required modules' connections, but for the optional ones.
+  const needsOf = (m: Pick<LoadedModule, "manifest">, name: string) =>
+    [name, ...(m.manifest.requires ?? [])].flatMap((n) => Object.entries(loaded.get(n)?.manifest.connections ?? {}).flatMap(([c, decl]) => (decl.optional ? [] : [c])));
   // In name order, so of two modules declaring one page id the same one keeps it on every read.
-  for (const m of [...modules].sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const m of [...loaded.values()].sort((a, b) => a.name.localeCompare(b.name))) {
     for (const [id, { view, settings, secret_maps, static: fixed, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
       // The Board draws `apps` itself on the apps host's tools: no other module serves that id.
       if (id === NATIVE_APPS_PAGE && !m.manifest.powers?.includes("apps_host")) {
@@ -44,7 +48,7 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
         log("error", "board", `module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
         continue;
       }
-      out.push({ id, module: m.name, view: view ?? `ui://${m.name}/page`, ...rest, ...(settings ? { settings } : {}), ...(secret_maps ? { secret_maps } : {}), ...(fixed ? { static: true } : {}) });
+      out.push({ id, module: m.name, needs: needsOf(m, m.name), view: view ?? `ui://${m.name}/page`, ...rest, ...(settings ? { settings } : {}), ...(secret_maps ? { secret_maps } : {}), ...(fixed ? { static: true } : {}) });
     }
   }
   return out.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
@@ -229,7 +233,9 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
   });
 
   const list = on("GET /api/pages", async (ctx) => {
-    return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module })) };
+    const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 and status = 'connected'", [ctx.ws]);
+    const connected = new Set(rows.map((r) => z.object({ name: z.string() }).parse(r).name));
+    return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module, ready: p.needs.every((n) => connected.has(n)) })) };
   });
 
   return [list, frame, tool, listMaps, putMap];

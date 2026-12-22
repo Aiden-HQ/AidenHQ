@@ -5,6 +5,10 @@ import type { Expected } from "./source-suite.ts";
 // Written from that scenario by hand, never from the declaration. `views` are not tables: they hold no rows of their own.
 export const slack: Expected = {
   rows: {
+    // No bot of ours is in a DM on this tape.
+    bot_dm: { n: 0, has: [] },
+    // Who the owner is in the workspace: the sign-in's own user.
+    owner: { n: 1, has: [{team_id: "T1", user_id: "UOWNER"}] },
     users: { n: 3, has: [
       {team_id: "T1", user_id: "UOWNER", handle: "owner", display_name: "olive", email: "olive@acme.test", is_bot: false, tz: "Asia/Dubai", tz_offset: 14400, title: "CTO", deleted: false},
       {team_id: "T1", user_id: "U2", handle: "uma", display_name: "Uma Two", email: null, is_bot: false, tz: null, tz_offset: null, title: null, deleted: false},

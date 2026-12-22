@@ -28,10 +28,12 @@ export const TIER: Record<Tier, {
   ownerNotices: boolean;
   // It may speak with the owner's authority: a connection's `attests`, `identity`, `channel`, `returns: trusted`, `owner_words`.
   mayAttest: boolean;
+  // The product's release ships it: the release may pin its service images, make its credentials and decide how it starts.
+  shipped: boolean;
 }> = {
-  official: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: true },
-  local: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: false },
-  "third-party": { ownWorker: true, buildInSandbox: true, plannedCredentialedCalls: true, ownerNotices: false, mayAttest: false },
+  official: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: true, shipped: true },
+  local: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: false, shipped: false },
+  "third-party": { ownWorker: true, buildInSandbox: true, plannedCredentialedCalls: true, ownerNotices: false, mayAttest: false, shipped: false },
 };
 export type Access = "read" | "write" | "destructive";
 
@@ -46,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.20.0";
+export const MODULE_API = "3.23.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -476,7 +478,11 @@ const Connection = z
       if (new Set(alts).size !== alts.length) fail(["tools", "alternates", primary], `alternate family ${primary} repeats an alternate: keep each name once`);
       for (const t of alts) where.set(t, [...(where.get(t) ?? []), `alternates.${primary}`]);
     }
-    for (const [t, accesses] of where) if (accesses.length > 1) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
+    for (const [t, accesses] of where) {
+      // One alternate name may serve several read families (a vendor's generic entity read); any other reuse is a conflict.
+      const onlyAlternates = accesses.every((a) => a.startsWith("alternates."));
+      if (accesses.length > 1 && !onlyAlternates) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
+    }
     for (const t of c.tools.sweep ?? []) if (!read.includes(t)) fail(["tools", "sweep"], `sweep tool ${t} must be a read tool: a write acts as exactly one account`);
     for (const t of c.tools.answer ?? []) if (!read.includes(t)) fail(["tools", "answer"], `answer tool ${t} must be a read tool: a write is sent as signed`);
     if (c.tools.sweep?.length && c.accounts !== "many") fail(["tools", "sweep"], "sweep runs across several accounts: set accounts: many");
@@ -609,6 +615,10 @@ const Signin = z.strictObject({
   disconnect: z.boolean().optional(),
   // An adapter's sign-in that can also link by a code typed in the vendor's app for the owner's number, instead of a QR code.
   phone: z.boolean().optional(),
+  // What signing in here gives, by kind (`mail`): a chat that needs that kind offers this sign-in on its Connect card. `label` is
+  // the owner's word for it, `scopes` the grants of which an account holds at least one (none named: any account), and `before`
+  // what the owner should know before leaving to set it up.
+  access: z.record(name, z.strictObject({ label: text.max(40), scopes: z.array(z.string().min(1)).max(12).optional(), before: text.max(300).optional() })).optional(),
 }).superRefine((s, ctx) => {
   const first = (s.callback_path ?? `/${s.id}/callback`).split("/")[1] ?? "";
   if (RESERVED_SEGMENTS.has(first)) ctx.addIssue({ code: "custom", path: [s.callback_path ? "callback_path" : "id"], message: `a callback under /${first}/ would shadow the kernel's own routes: pick another path` });
@@ -631,6 +641,9 @@ const SetupStep = z.discriminatedUnion("kind", [
       kind: z.literal("paste"),
       // The secret the pasted value is saved as.
       secret: text.optional(),
+      // The vendor hands this client out as a downloaded file (Google's OAuth client JSON, a Web application client): the step also
+      // takes that file, saving its client id as this step's secret and its client secret as the one named here.
+      client_file: name.optional(),
       // A paste needed only while its secret is unsaved (Slack's bot token, which an https Allow saves): done once saved.
       if_unsaved: z.literal(true).optional(),
     })
@@ -802,11 +815,12 @@ const Agent = z.strictObject({
   enabled: z.boolean().optional(),
   // A module's own identity (its `calls.as`): enabled so its calls run, but never listed or assigned as a work target.
   internal: z.boolean().optional(),
-  // What the owner meets the agent as (the Board's teammate card): a one-line job, a sample of its work, a face-kit spec,
+  // What the owner meets the agent as (the Board's teammate card): a one-line job, what it does in one plain line, a sample of its work, a face-kit spec,
   // the agents it brings along (`key?` when optional) and its place in the hiring list. Hidden staff have none.
   teammate: z
     .strictObject({
       job: text,
+      does: z.string().max(200).optional(),
       sample: z.string().optional(),
       face: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
       staff: z.array(z.string()).optional(),
@@ -866,6 +880,8 @@ export const Routine = z.strictObject({
   after_connect: name.optional(),
   after_setup: z.boolean().optional(),
   trial: z.boolean().optional(),
+  // Upkeep AidenHQ runs to look after itself: the Board lists it under Maintenance, after the owner's own routines.
+  maintenance: z.boolean().optional(),
   model: text.optional(),
   // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
   // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
@@ -934,7 +950,8 @@ export const whenHolds = (when: ServiceWhen | undefined, get: (key: string) => s
   whenClauses(when).some((clause) => Object.entries(clause).every(([k, v]) => get(k) === v));
 /** One of a module's own foreign-runtime containers (`services:`): the kernel reads the stored declarations with it too. */
 export const Service = z.strictObject({
-  image: z.string().regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/, "pin the image by digest: <repository>@sha256:<64 hex digits>"),
+  // Required unless the module ships in the product release (RELEASE_ONLY), whose release pins the image it built.
+  image: z.string().regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/, "pin the image by digest: <repository>@sha256:<64 hex digits>").optional(),
   port: z.number().int().min(1).max(65535),
   command: z.array(z.string()).optional(),
   env: z
@@ -954,6 +971,9 @@ export const Service = z.strictObject({
   // The service is the module's own web app: AidenHQ admins open it at the module door (the gate's door host for the install's exposure).
   // Official modules only (OWNER_IDENTITY_ONLY): the door serves at the Board's origin; the kernel serves one door per install.
   share: z.literal(true).optional(),
+  // A bearer made per install that only the service (/run/secrets/credential) and the kernel read: the kernel puts it on every
+  // request it sends the service, so no module code ever holds it (RELEASE_ONLY).
+  credential: z.literal(true).optional(),
   limits: z.strictObject(
     {
       memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory is a whole number of megabytes or gigabytes (at most 6 digits), like 512m or 2g"),
@@ -1158,6 +1178,10 @@ export const Manifest = z.strictObject({
   core: z.string({ error: `set core: the module API versions this module works with, such as ^${MODULE_API}` }).regex(CORE_RANGE, `the module API versions this module works with, as a caret range such as "^${MODULE_API}"`),
   title: text,
   description: text,
+  // A module that starts off, until the owner switches it on: one whose containers or cost nobody should get unasked (RELEASE_ONLY).
+  opt_in: z.literal(true).optional(),
+  // Not offered anywhere yet (the Modules page leaves it out): one the release carries before its parts are complete (RELEASE_ONLY).
+  unlisted: z.literal(true).optional(),
   requires: z.array(text).optional(),
   connections: z.record(name, Connection).optional(),
   secrets: z.record(z.string(), Secret).optional(),
@@ -1416,7 +1440,7 @@ export function withLegacyLocalHeader(raw: unknown): unknown {
 
 const connections = (m: Manifest) => Object.entries(m.connections ?? {});
 const onConnection = (field: string, holds: (c: Connection) => boolean) => (m: Manifest) => connections(m).flatMap(([c, def]) => (holds(def) ? [`connections.${c}.${field}`] : []));
-const declared = (key: "adapter_env" | "secret_probes") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
+const declared = (key: "adapter_env" | "secret_probes" | "opt_in" | "unlisted") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
 
 /**
  * The manifest keys that speak with the owner's authority or reach the owner as the owner's own: only an official module
@@ -1453,9 +1477,20 @@ const ISOLATION_ONLY: Record<string, (m: Manifest) => string[]> = {
   "apps.<name>.isolation": (m) => (m.apps ?? []).flatMap((a) => (a.isolation !== undefined ? [`apps.${a.name}.isolation`] : [])),
 };
 
-/** A tier's own refusals, read from its TIER flags (never from the tier's name): owner identity, then isolation. */
+/** The manifest keys that need the product's own release behind them: only a module it ships may declare them. */
+const RELEASE_ONLY: Record<string, (m: Manifest) => string[]> = {
+  opt_in: declared("opt_in"),
+  unlisted: declared("unlisted"),
+  "services.<name>.credential": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.credential ? [`services.${svc}.credential`] : [])),
+};
+
+/** A tier's own refusals, read from its TIER flags (never from the tier's name): the release's keys, owner identity, then isolation. */
 function tierErrors(m: Manifest, tier: Tier): string[] {
   const errors: string[] = [];
+  if (!TIER[tier].shipped) {
+    for (const use of Object.values(RELEASE_ONLY).flatMap((uses) => uses(m))) errors.push(`${use} is for modules the product ships: remove it`);
+    for (const [svc, def] of Object.entries(m.services ?? {})) if (def.image === undefined) errors.push(`services.${svc}.image: pin the image by digest: <repository>@sha256:<64 hex digits>`);
+  }
   if (!TIER[tier].mayAttest) {
     for (const use of Object.values(ownerIdentityUses).flatMap((uses) => uses(m))) errors.push(`${use} speaks as the owner (OWNER_IDENTITY_ONLY): only an official module may declare it, so remove it`);
   }
@@ -1510,9 +1545,17 @@ export function toolsOf(c: Connection): { tool: string; access: Access; signs: s
     named: named.has(tool),
     grants: c.tools.owner_only?.includes(tool) ? ("none" as const) : c.tools.owner_granted?.includes(tool) ? ("owner" as const) : ("any" as const),
   });
+  const seen = new Set(c.tools.read);
+  const alternates = Object.values(c.tools.alternates ?? {}).flatMap((names) =>
+    names.flatMap((t) => {
+      if (seen.has(t)) return [];
+      seen.add(t);
+      return [row(t, "read")];
+    }),
+  );
   return [
     ...c.tools.read.map((t) => row(t, "read")),
-    ...Object.values(c.tools.alternates ?? {}).flatMap((names) => names.map((t) => row(t, "read"))),
+    ...alternates,
     ...c.tools.write.map((t) => row(t, "write")),
     ...c.tools.destructive.map((t) => row(t, "destructive")),
   ];

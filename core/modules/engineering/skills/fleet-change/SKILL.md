@@ -30,7 +30,7 @@ and what it affects. Rollback is the previous value, changed the same way.
   in, apply again; the files of an official module are a product PR. Rollback of an update is a revert commit applied the same way, with the module's `PLAN.md` (apply writes it) restored to
   `origin/main`'s version first (`git checkout origin/main -- modules/<name>/PLAN.md`), which apply refuses to change; a
   module you just added cannot be reverted that way (a revert deletes its folder, which apply refuses): the owner removes or disables it
-  on the board's Modules page. Your own
+  on the board's Add page, under Installed. Your own
   skills and routines are `library_change`.
 - The product pin (`product:`) is the updater's: a release is installed by the nightly update (`auto_update`) or the owner's
   Update now, so there is no pin to bump.

@@ -27,7 +27,7 @@ import { fedEntries, applySchema, recordConnection, accountsHandler, connectAcco
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { askReview, askSeams, attemptHandler, boxAttempt, close, incidentPort, resumeCapped, resumeInstallLimit, spendLimitReview, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { askReview, askSeams, attemptHandler, boxAttempt, close, connectionChanged, incidentPort, resumeCapped, resumeInstallLimit, spendLimitReview, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, pausedByOf, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -59,6 +59,8 @@ type CoreDeps = {
   wrapKey?: KeyWrapper;
   now?(): Date;
   attests?(connection: string): boolean;
+  /** Whether a model has ever worked on the install (`WorkDeps.modelWorked`); absent, one has. */
+  modelWorked?: WorkDeps["modelWorked"];
   leaseSeconds?: number;
   retry?: { attempts: number; baseSeconds: number };
   replyExpiryMs?: number;
@@ -431,7 +433,7 @@ export async function startCore(
   const waits = host ? moduleWaits(host, (msg, f) => log("error", "runtime", msg, f ?? {})) : undefined;
   // The write record is built with the engine below; an agent's settle reaches it once it exists.
   const settleWrite: Writes["settleByAgent"] = async (...a) => (writes ? writes.settleByAgent(...a) : refuse("not_wired", "the write record is not started yet"));
-  const loop = deps.loop?.({ store, billing, settleWrite, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(waits ? { waits } : {}), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
+  const loop = deps.loop?.({ store, billing, settleWrite, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(waits ? { waits } : {}), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), connects: host.signin, ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const body = loop?.body ?? deps.body;
   if (!body) throw new Error("runtime: startCore needs a body or a loop");
   // A hook the caller supplies wins; otherwise the loop's own one decides.
@@ -506,7 +508,7 @@ export async function startCore(
       return "unknown";
     },
   };
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws) } : {}), ...(waits ? { waits } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(deps.modelWorked ? { modelWorked: deps.modelWorked } : {}), ...(host ? { due: routineDue(host, store, host.registry.ws) } : {}), ...(waits ? { waits } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
   const incidents = incidentPort((fn) => store.tx(fn), () => fleetWork);
   if (host) bindIncidents(host, { store, ws: host.registry.ws, run: incidents });
@@ -841,7 +843,11 @@ export async function startCore(
     summonOf,
     summonsOn,
     signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
-    ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint, account?: string) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString(), account))) } : {}),
+    accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint, account?: string) => {
+      if (sd?.loaded().some((l) => l.connection === connection)) await spawnAccountsSync(started.engine, tx, ws, connection, position.toString(), account);
+      // A chat waiting for this connection carries on.
+      if (host) await connectionChanged({ ...work, tx, ws }, host.signin, connection);
+    },
   });
   // The lease keeper starts a source's `listen`, which takes vendor traffic: a held kernel starts none (it opens with the writers).
   const gatedListeners = sd ? gateListeners(sd) : undefined;

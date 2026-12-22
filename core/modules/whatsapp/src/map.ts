@@ -15,7 +15,7 @@ export const Update = z.discriminatedUnion("kind", [
   z.object({ ...seq, kind: z.literal("owner_message"), chat: z.string(), message_id: z.string(), at: z.iso.datetime({ offset: true }), text: z.string(), reply_to_message_id: z.string().nullable() }),
   z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), at: z.iso.datetime({ offset: true }), revision: z.string(), stale: z.literal(true).optional() }),
   z.object({ ...seq, kind: z.literal("revoke"), chat: Chat, message_id: z.string(), lids: z.array(z.string()) }),
-  z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactor: z.string(), emoji: z.string() }),
+  z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactor: z.string(), emoji: z.string(), from_me: z.boolean().optional() }),
   z.object({ ...seq, kind: z.literal("chat"), chat: Chat }),
   z.object({ ...seq, kind: z.literal("gap"), from: z.iso.datetime({ offset: true }).nullable() }),
   z.object({ ...seq, kind: z.literal("user"), jid: z.string(), name: z.string().nullable(), push_name: z.string().nullable() }),
@@ -78,6 +78,6 @@ export function items(u: Update, o: { at: string; read?: true }): Item[] {
       // The message under every address the chat went by: rows written under a LID before the pair was known are blanked too.
       return [c.key, ...u.lids].map((jid) => ({ at: o.at, table: "message", row: { ...key(u.message_id, jid), text_truncated: false, deleted: true }, tombstone: true as const, ...(jid === c.key ? { events: [{ resource: c.jid, id: `${c.key}:${u.message_id}`, kind: "message", revision: "deleted", deleted: true }] } : {}) }));
     case "reaction":
-      return [{ at: o.at, table: "reaction", row: { ...key(u.message_id), reactor: u.reactor, emoji: u.emoji } }];
+      return [{ at: o.at, table: "reaction", row: { ...key(u.message_id), reactor: u.reactor, emoji: u.emoji, from_me: u.from_me ?? null } }];
   }
 }

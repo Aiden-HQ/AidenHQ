@@ -1,14 +1,15 @@
 // An agent's chats as two lists, shown on the Chat tab and in Ask Aiden: the active ones (the channel chat first, then the
-// rest newest first) and, folded away, the settled and finished ones. Each row opens that chat; older ones load on request.
+// rest newest first) and, folded away, the archived and finished ones. Each row opens that chat; older ones load on request.
+import { CHAT_WORD } from "../../sdk/src/state-names";
 import { useEffect, useRef, useState } from "react";
 import { chatApi, type ChatRow, type Chats } from "./kernel-chat";
 import { channelName } from "./channel-names";
 import { Disclosure } from "./ui";
 import { ago } from "./util";
 
-type Props = { agent: string; chats: Chats; href: (task: string) => string; onPick?: (task: string) => void; selected?: string; /** Ask Aiden calls the settled chats "Archived". */ archive?: boolean };
+type Props = { agent: string; chats: Chats; href: (task: string) => string; onPick?: (task: string) => void; selected?: string };
 
-export function ChatList({ agent, chats, href, onPick, selected, archive }: Props) {
+export function ChatList({ agent, chats, href, onPick, selected }: Props) {
   // Pages read after the first: dropped when the first is read again (an event), so a settled chat never shows twice.
   const [more, setMore] = useState<{ rows: ChatRow[]; more: boolean } | null>(null);
   const [problem, setProblem] = useState("");
@@ -44,7 +45,7 @@ export function ChatList({ agent, chats, href, onPick, selected, archive }: Prop
   return (
     <>
       {active.length ? list(active) : <p className="ask-empty">No active chats.</p>}
-      {settled.length > 0 && <Disclosure summary={`${archive ? "Archived" : "Settled"} (${settled.length}${older ? "+" : ""})`}>{list(settled)}</Disclosure>}
+      {settled.length > 0 && <Disclosure summary={`${CHAT_WORD.archived} (${settled.length}${older ? "+" : ""})`}>{list(settled)}</Disclosure>}
       {older && <button type="button" className="link-btn" onClick={() => void loadOlder()}>Show older chats</button>}
       {problem && <p className="q-error" role="alert">Couldn't load older chats: {problem}</p>}
     </>

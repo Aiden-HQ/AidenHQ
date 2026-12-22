@@ -386,6 +386,25 @@ test("a decision notice carries Approve and Reject (and Approve all with others 
   expect(await markup({ questions: ["Yes"] })).toBeUndefined();
 });
 
+test("a notice's Markdown shows as Telegram formatting with links to tap; HTML in it stays text, and a decision's words go as composed", async () => {
+  const ctx = { host: async () => ({ identity: "55" }) } as unknown as Parameters<typeof sendNotice>[1];
+  const body = async (input: Record<string, unknown>) => {
+    const r = await sendNotice(input, ctx);
+    return "requests" in r ? r.requests[0]?.body : undefined;
+  };
+  const text = '**Done:** [T-12](https://agents.example.ts.net/#/t/T-12) <tg-button type="callback_data" data="x">Go</tg-button>';
+  expect(await body({ kind: "done", text })).toEqual({
+    chat_id: "55",
+    text: 'Done: T-12 <tg-button type="callback_data" data="x">Go</tg-button>',
+    entities: [{ type: "bold", offset: 0, length: 5 }, { type: "text_link", offset: 6, length: 4, url: "https://agents.example.ts.net/#/t/T-12" }],
+    disable_web_page_preview: true,
+  });
+  // Ranges count from the start of the whole message, the alert's own line included.
+  expect(await body({ kind: "alert", text: "`x` failed" })).toMatchObject({ text: "\u{1F6A8} Needs you now\nx failed", entities: [{ type: "code", offset: 17, length: 1 }] });
+  for (const plain of ["```\n```", "|x|||\n".repeat(600).trim()]) expect(await body({ kind: "info", text: plain })).toEqual({ chat_id: "55", text: plain, disable_web_page_preview: true });
+  expect(await body({ kind: "decision", text, decision: { write: "w" } })).toEqual({ chat_id: "55", text, disable_web_page_preview: true });
+});
+
 test("the owner's Approve button decides the decision it sat under, once, as the owner; a look-alike text or a stranger's tap decides nothing", async () => {
   h = await botWorld();
   const x = h;

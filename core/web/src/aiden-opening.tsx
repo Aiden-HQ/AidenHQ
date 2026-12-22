@@ -1,6 +1,7 @@
 // What Aiden's empty chat opens with: static words from the board (no model is called) and three asks. The first needs mail (Aiden
 // walks through connecting it); the others work with nothing connected. With no working model, the chosen or typed words stay
 // in the box while the owner connects one, and they come back to them.
+import { NEEDS_REPLY } from "../../sdk/src/state-names";
 import type { Opening } from "./ChatPane";
 import { go } from "./route";
 import { useHome } from "./queries";
@@ -9,7 +10,6 @@ import { LinkButton } from "./ui";
 const AIDEN = "chief-of-staff";
 const MAIN = `agents/t/${AIDEN}`;
 /** The last two need no account, no teammate set up and no web search (a Claude plan has none). */
-export const NEEDS_REPLY = "Show me which messages need my reply";
 const FIRST_ASKS = [NEEDS_REPLY, "What can you and your team do for me?", "Help me plan my week"];
 
 /** The opening of `agent`'s empty chat (`chat`: the one shown; none for the main chat); none for any agent but Aiden. */

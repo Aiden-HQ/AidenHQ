@@ -19,6 +19,11 @@ turns anything off with the controls that already exist.
   enabled, every connection it needs connected): `after_connect: <connection>` the first time that connection connects,
   `after_setup: true` when the owner finishes Get started, and `trial` for a teammate's first run.
 
+**No model yet, nothing runs.** Until a model provider has worked on the install (one connected now or once, or a call one
+answered: `modelHasWorked`, `core/src/board/connections.ts`), no agent run starts, routine slots pass without a task and are
+not caught up, events routines would read pass unread, and one-off runs stay owed. Work a task already carries waits and
+starts within a minute of the first working model. A model that stops later pauses runs as before.
+
 Declared today: Aria, Calendar Guard and Doc Summaries wait for Google, and the Maintainer's weekly pass for GitHub.
 
 ## 2. On by default

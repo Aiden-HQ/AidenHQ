@@ -288,7 +288,7 @@ describe("Tasks › Delegated", () => {
       working: ["Ship invoices"], needs_you: ["Pick a week"], blocked: ["Fix the build"], queued: ["Draft notes"], done_today: ["Sort labels"],
     });
     const { el, sent } = await mount("delegated");
-    expect(titles(section(el, "Waiting on you"))).toEqual(["Pick a week"]);
+    expect(titles(section(el, "Needs you"))).toEqual(["Pick a week"]);
     expect(section(el, "Blocked").textContent).toContain("Stopped on an error");
     await click([...section(el, "Blocked").querySelectorAll("button")].find((b) => b.textContent === "Try again"));
     expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(12)}/retry`, body: {} });
@@ -296,14 +296,14 @@ describe("Tasks › Delegated", () => {
 });
 
 describe("Tasks › All", () => {
-  it("puts Waiting on you before Blocked in Needs attention, and highlights the wait", async () => {
+  it("puts the owner's waits before Blocked in Needs you, and highlights the wait", async () => {
     const { el } = await mount("all");
-    const attention = section(el, "Needs attention");
+    const attention = section(el, "Needs you");
     expect(titles(attention)).toEqual(["Pick a week", "Fix the build"]);
     const cards = [...attention.querySelectorAll<HTMLElement>(".aw-card")];
     expect(cards[0]?.classList.contains("wait")).toBe(true);
     expect(cards[1]?.classList.contains("wait")).toBe(false);
-    // Needs attention takes no quick add.
+    // Needs you takes no quick add.
     expect(attention.querySelector("input")).toBeNull();
   });
 
@@ -328,7 +328,7 @@ describe("Tasks › All", () => {
   it("offers quick add only in the owner's planning columns", async () => {
     const { el } = await mount("all");
     for (const name of ["New", "Today", "Tomorrow", "This week", "Backlog"]) expect(section(el, name).querySelector("input")?.getAttribute("aria-label")).toBe(`Add a task to ${name}`);
-    expect(section(el, "Needs attention").querySelector("input")).toBeNull();
+    expect(section(el, "Needs you").querySelector("input")).toBeNull();
     await key("d");
     expect(section(el, "Done").querySelector("input")).toBeNull();
   });
@@ -340,7 +340,7 @@ describe("Tasks › All", () => {
       Object.defineProperty(e, "dataTransfer", { value: { getData: () => uuid(1) } });
       return act(async () => void target.dispatchEvent(e));
     };
-    await drop(section(el, "Needs attention"));
+    await drop(section(el, "Needs you"));
     expect(sent.some((s) => s.path === "/api/board/order")).toBe(false);
     await drop(section(el, "Today"));
     expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(2), uuid(1)], move: { task: uuid(1), bucket: "today", planOn: null } });
@@ -392,7 +392,7 @@ describe("Tasks › All", () => {
     await click([...document.querySelectorAll<HTMLElement>(".popover [role=menuitemcheckbox]")].find((b) => b.textContent?.includes("You")));
     expect(titles(section(el, "New"))).toEqual(["Triage the inbox"]);
     expect(titles(section(el, "Today"))).toEqual(["Write the plan"]);
-    expect(titles(section(el, "Needs attention"))).toEqual([]);
+    expect(titles(section(el, "Needs you"))).toEqual([]);
   });
 
   it("searches the union: one query finds the owner's task and the agent's", async () => {

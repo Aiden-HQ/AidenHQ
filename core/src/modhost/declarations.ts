@@ -10,7 +10,7 @@ import { AgentId, Cell, errText, head, log, Tier, ToolOutside, type WorkspaceId,
 import { AgentModels } from "../models/index.ts";
 import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
-import type { Tx } from "../store/index.ts";
+import { lockRoutinesOf, type Tx } from "../store/index.ts";
 import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import { TIER, type LoadedModule } from "./module.ts";
 import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts";
@@ -352,7 +352,7 @@ function zoneOf(tz: string | undefined, o: DeclOpts, at: string): string {
 // listed tool a recipe's agent lacks refuses the recipe (a routine's is left out: the owner may have narrowed its agent's
 // grants), `read` is the agent's read tools there, and a `connection?` the agent holds nothing on drops. Core tools come as `core.<tool>`, and the web search and page reads when a recipe has `web_search: true`.
 type RoutineOf = NonNullable<Manifest["routines"]>[string];
-async function recipeTools(l: Load, man: Manifest, agent: string, routine?: RoutineOf): Promise<string[] | undefined> {
+async function recipeTools(l: Load, man: Manifest, agent: string, routine?: RoutineOf, dropMissing = false): Promise<string[] | undefined> {
   const recipe = man.recipe !== undefined;
   const uses = man.recipe ? man.recipe.uses : routine?.uses;
   if (!uses) return undefined;
@@ -372,10 +372,25 @@ async function recipeTools(l: Load, man: Manifest, agent: string, routine?: Rout
       if (optional(raw) || !recipe) continue;
       refuse(`uses names connection ${conn}, but the recipe's agent holds no ${conn} tools (write ${conn}? to use it only while it is available)`);
     }
-    // `read` and `write` expand as grants do (named and destructive tools only by name), to what the agent holds.
-    const list = Array.isArray(g) ? g : expand(conn, g, tools ?? []).filter((t) => mine.has(t));
-    if (recipe) for (const t of list) if (!mine.has(t)) refuse(`uses ${conn}.${t}, which the recipe's agent doesn't hold`);
-    for (const t of list) if (mine.has(t)) out.add(`${conn}.${t}`);
+    const have = tools ?? [];
+    if (!Array.isArray(g)) {
+      // `read` and `write` expand as grants do (named and destructive tools only by name), to what the agent holds.
+      for (const t of expand(conn, g, have).filter((t) => mine.has(t))) out.add(`${conn}.${t}`);
+      continue;
+    }
+    // An explicit uses list names tools: a recipe's agent must hold each, and alternates join only when held too. A
+    // refresh drops a name the connection no longer serves instead of emptying the routine's whole scope.
+    const byTool = new Map(have.map((t) => [t.tool, t]));
+    for (const t of g) {
+      const row = byTool.get(t);
+      if (!row) {
+        if (dropMissing) continue;
+        return refuse(`${conn} has no tool ${t}`);
+      }
+      if (recipe && !mine.has(t)) refuse(`uses ${conn}.${t}, which the recipe's agent doesn't hold`);
+      if (mine.has(t)) out.add(`${conn}.${t}`);
+      for (const alt of row.alternates ?? []) if (mine.has(alt)) out.add(`${conn}.${alt}`);
+    }
   }
   if (man.recipe?.web_search) for (const t of [WEB_SEARCH, WEB_FETCH]) out.add(t);
   return [...out].sort();
@@ -388,12 +403,35 @@ export async function settleContributions({ tx, ws, admitted }: Load, o: { offer
   if (o.offers) await settleOffers(tx, ws);
 }
 
+const isScoped = (m: LoadedModule): boolean => m.manifest.recipe !== undefined || Object.values(m.manifest.routines ?? {}).some((r) => r.uses !== undefined);
+
+/**
+ * The routines a publish, a settle or a retraction of `modules` may write (their locks, their schedules, then the tasks they filed
+ * in id order), taken before anything in its transaction takes the event head. A delivery, a slot, a run's end, a comment and an
+ * unarmed check each hold one of these while they wait for the head, so taking one after it would deadlock with them.
+ * `scopes`: the modules whose recipes and scoped routines are refreshed too (`refreshRecipes`).
+ */
+export async function lockRoutines(tx: Tx, ws: WorkspaceId, modules: string[], scopes: ReadonlyMap<string, LoadedModule> = new Map()): Promise<void> {
+  const names = [...new Set([...modules, ...[...scopes.values()].filter(isScoped).map((m) => m.name)])];
+  await lockRoutinesOf(tx, ws, names);
+  const { rows } = await tx.query("select id from core.schedules where workspace_id = $1 and module = any($2::text[]) order by id for no key update", [ws, names]);
+  // What `stampStandingModule` marks (a closed standing task too), `narrowOpen` narrows and a re-registration edits or adopts.
+  await tx.query(
+    `select 1 from core.tasks t
+      where t.workspace_id = $1 and t.created_by->>'kind' = 'schedule'
+        and ((t.created_by->>'schedule' = any($3::text[]) and (${OPEN_TASK("t")} or t.created_by->>'standing' = 'true'))
+          or (${OPEN_TASK("t")} and (t.created_by->>'module' = any($2::text[])
+            or t.id in (select b.task_id from core.subscriptions b where b.workspace_id = $1 and b.schedule_id::text = any($3::text[])))))
+      order by t.id for no key update of t`,
+    [ws, names, rows.map((r) => Row.parse(r).id)],
+  );
+}
+
 // Every other recipe's (and scoped routine's) tools resolve again against today's tools and grants, so a tool reclassified
 // or a grant dropped since it published never stays in its runs' scope. One that no longer resolves runs with no tools.
 export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
   for (const r of [...c.admitted.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-    const scoped = r.manifest.recipe !== undefined || Object.values(r.manifest.routines ?? {}).some((x) => x.uses !== undefined);
-    if (r.name === publishing?.name || !scoped) continue;
+    if (r.name === publishing?.name || !isScoped(r)) continue;
     const { rows } = await c.tx.query("select id, agent_id, task_template, key from core.schedules where workspace_id = $1 and module = $2 order by id", [c.ws, r.name]);
     let needs: string[] = [];
     try {
@@ -409,7 +447,7 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
       if (!r.manifest.recipe && routine?.uses === undefined) continue;
       let tools: string[] = [];
       try {
-        tools = (await recipeTools(c, r.manifest, String(row.agent_id), routine)) ?? [];
+        tools = (await recipeTools(c, r.manifest, String(row.agent_id), routine, true)) ?? [];
       } catch (err) {
         if (!(err instanceof Refused)) throw err;
       }
@@ -669,7 +707,7 @@ export async function pointEntries(tx: Tx, ws: WorkspaceId, m: LoadedModule, poi
 
 // ---- Grants ----
 
-type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: boolean; grants: GrantRule };
+type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: boolean; grants: GrantRule; alternates?: string[] };
 
 // The tools a connection has now: the manifest of a module of this load that declares it, else the stored rows (the
 // core's own tools, and a connection no loaded module declares); undefined when it has none. `dropping`: not the rows of a
@@ -682,7 +720,13 @@ async function toolsOn({ tx, ws, all }: Load, connection: string, dropping = fal
     const decl = m.manifest.connections?.[connection];
     if (!decl) continue;
     const tools = toolsOf(decl);
-    return tools.length ? tools.map((t) => ({ tool: t.tool, access: t.access, named: t.named, grants: t.grants })) : undefined;
+    const families = decl.tools.alternates ?? {};
+    return tools.length
+      ? tools.map((t) => {
+          const alternates = Object.hasOwn(families, t.tool) ? families[t.tool] : undefined;
+          return { tool: t.tool, access: t.access, named: t.named, grants: t.grants, ...(alternates ? { alternates } : {}) };
+        })
+      : undefined;
   }
   const { rows } = await tx.query("select t.tool, t.access, t.grants from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2 and not coalesce(c.module = any($3), false)", [ws, connection, dropping ? [...all.keys()] : []]);
   if (!rows.length) return undefined;
@@ -706,12 +750,16 @@ export async function uncoveredRequiredConnection(l: Load, m: LoadedModule): Pro
 // come only by name.
 function expand(connection: string, g: "read" | "write" | string[], tools: ToolRow[]): string[] {
   if (Array.isArray(g)) {
-    const have = new Map(tools.map((t) => [t.tool, t]));
+    const byTool = new Map(tools.map((t) => [t.tool, t]));
+    const out = new Set<string>();
     for (const t of g) {
-      if (!have.has(t)) refuse(`${connection} has no tool ${t}`);
-      if (have.get(t)?.grants !== "any") refuse(`${connection}.${t} is granted by the owner directly, never by a manifest: remove it`);
+      const row = byTool.get(t);
+      if (!row) return refuse(`${connection} has no tool ${t}`);
+      if (row.grants !== "any") return refuse(`${connection}.${t} is granted by the owner directly, never by a manifest: remove it`);
+      out.add(t);
+      for (const alt of row.alternates ?? []) if (byTool.get(alt)?.grants === "any") out.add(alt);
     }
-    return [...new Set(g)];
+    return [...out];
   }
   // A named tool (a read listed once, or a service's own kernel tool) comes only by name, an owner-granted one only from the owner.
   return tools.filter((t) => !t.named && t.grants === "any" && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
@@ -821,7 +869,11 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         if (!applies({ ...(g.when ? { when: g.when } : {}), ...(g.unless ? { unless: g.unless } : {}) }, view)) continue;
         for (const t of g.tools) {
           const [c = "", tool = ""] = t.split(/\.(.*)/s);
-          if ((await tools(c))?.some((x) => x.tool === tool && x.grants === "any")) held.set(c, new Set([...(held.get(c) ?? []), tool]));
+          const have = await tools(c);
+          if (!have?.some((x) => x.tool === tool && x.grants === "any")) continue;
+          const ts = held.get(c) ?? new Set<string>();
+          for (const x of expand(c, [tool], have)) ts.add(x);
+          held.set(c, ts);
         }
       }
     }
@@ -1122,7 +1174,7 @@ const WHO = { team: "your team", anyone: "anyone" } as const;
 
 /**
  * The boot's last pass: the first start with at least one offer opens them all with their module defaults (they already stand
- * so: no owner narrowing) and says so once; from then on a new offer starts off (writeOffers). With no offer nothing is marked,
+ * so: no owner narrowing) and, on an install already set up, says so once; from then on a new offer starts off (writeOffers). With no offer nothing is marked,
  * so the release that ships the first offers is the one that opens them.
  */
 export async function settleOffers(tx: Tx, ws: WorkspaceId): Promise<void> {
@@ -1132,6 +1184,8 @@ export async function settleOffers(tx: Tx, ws: WorkspaceId): Promise<void> {
   for (const r of rows) for (const s of await offerStates(tx, ws, AgentId.parse(r.id))) lines.push(`${String(r.name)}: ${s.name.replace(/_/g, " ")} (${WHO[s.now.to]})`);
   if (!lines.length) return;
   const text = `Your agents now offer services to people outside your team, each to the audience shown: ${lines.join("; ")}. Open an agent's page to narrow or switch one off.`;
-  await recordNotice(tx, ws, { source: "core", key: "services:introduced", actor: { kind: "system" }, notice: { kind: "info", text } });
+  // The notice is news to an install that existed before services did. On a new one they are just how it is.
+  const onboarded = (await tx.query("select 1 from core.workspaces where id = $1 and onboarded_at is not null", [ws])).rows.length > 0;
+  if (onboarded) await recordNotice(tx, ws, { source: "core", key: "services:introduced", actor: { kind: "system" }, notice: { kind: "info", text } });
   await markIntroduced(tx, ws);
 }

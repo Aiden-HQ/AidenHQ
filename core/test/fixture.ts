@@ -33,6 +33,7 @@ export const external: Actor = { kind: "connector", connection: "slack", externa
 // A running core on a fresh database: one workspace, an owner, scripted bodies per agent, a movable clock.
 export type WorldOpts = {
   attests?: (c: string) => boolean;
+  modelWorked?: Parameters<typeof startCore>[1]["modelWorked"];
   replyExpiryMs?: number;
   attempts?: number;
   executor?: Executor;
@@ -139,6 +140,7 @@ export async function world(o: WorldOpts = {}) {
     secret: () => "test-secret-0123456789-0123456789-0123456789",
     now,
     attests: o.attests ?? ((c) => c === "attesting"),
+    ...(o.modelWorked ? { modelWorked: o.modelWorked } : {}),
     leaseSeconds: o.leaseSeconds ?? 30,
     ...(o.loop ? { loop: o.loop } : failedReply ? { loop: () => ({ body, failedReply }) } : {}),
     retry: { attempts: o.attempts ?? 2, baseSeconds: 0 },
@@ -171,7 +173,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.trueUp ? { trueUp: o.trueUp } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
-    core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now, attests: o.attests ?? ((c) => c === "attesting") }));
+    core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now, attests: o.attests ?? ((c) => c === "attesting"), ...(o.modelWorked ? { modelWorked: o.modelWorked } : {}) }));
   const q = async (sql: string, params: unknown[] = []) => (await core.store.pool.query(sql, params)).rows;
   const user: UserId = o.restart?.ownerId ?? (await db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'o@x.test', 'Owner', 'owner') returning id", [ws]))).rows[0].id;
   return {

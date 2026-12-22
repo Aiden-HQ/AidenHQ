@@ -46,3 +46,6 @@ grep -q 'cloud.google.com/compute-class: aiden-sandbox' "$out" || fail "the host
 # A reserved handle is refused by the schema.
 if helm template x "$chart" -f "$here/values-platform.yaml" --set handle=auth >/dev/null 2>&1; then fail "the reserved handle auth rendered"; fi
 echo "render.sh: ok"
+# A module's services and an isolated service each keep their own policy.
+for n in module-services isolated; do [ "$(grep -c "^  name: aidenhq-$n$" "$out")" -eq 1 ] || fail "no aidenhq-$n policy"; done
+awk '/^---/{n=0} /^kind: NetworkPolicy/{if(++n>1) exit 1}' "$out" || fail "two policies share a document"
