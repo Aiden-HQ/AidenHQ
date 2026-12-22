@@ -154,8 +154,8 @@ it("waits while the server is still starting, then carries on by itself", async 
   const o = { state: { status: 503, body: { code: "setup_starting", why: "AidenHQ is still starting" } } as { status: number; body: unknown } };
   server(o);
   const every: (() => void)[] = [];
-  const original = globalThis.setInterval;
-  stubGlobal("setInterval", (f: () => void, ms: number) => (ms === 3_000 ? (every.push(f), 0) : original(f, ms)));
+  const original = globalThis.setTimeout;
+  stubGlobal("setTimeout", (f: () => void, ms: number) => (ms === 3_000 ? (every.push(f), 0) : original(f, ms)));
   await mount();
   expect(el.textContent).toContain("AidenHQ is still starting. This page continues by itself.");
   expect(el.textContent).not.toContain("no longer valid");

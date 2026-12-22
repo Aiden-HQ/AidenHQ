@@ -2,7 +2,7 @@
 // Aiden's chat. It asks for no model (Home's "Connect a model" and the chat do). It talks only to /v1/firstrun/*, which the
 // one-time token protects; a reload resumes at the first unfinished step (the password is asked again, since it is never kept
 // past this page). A link opened while the installer is still storing it waits and continues by itself.
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Input as RouteInput, Output } from "./kernel";
 import { QrCode } from "./qr";
 import { Banner, Button, Field, Input, LinkButton, Stepper } from "./ui";
@@ -70,15 +70,16 @@ export function FirstRun({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    if (step !== "starting") return;
-    const t = setInterval(() => setAttempt((n) => n + 1), AGAIN_MS);
-    return () => clearInterval(t);
-  }, [step]);
+  // The server answered "still starting": the read repeats until it says anything else.
+  const waiting = useRef(false);
 
   useEffect(() => {
+    let again: ReturnType<typeof setTimeout> | undefined;
+    let left = false;
+    // The next read is set only once this one has answered, so two never overlap.
+    const later = () => void (left || (again = setTimeout(() => setAttempt((n) => n + 1), AGAIN_MS)));
     // A failed read while waiting is asked again like any other: the server is still starting.
-    const failed = () => setStep((s) => (s === "starting" ? s : "unreachable"));
+    const failed = () => (waiting.current ? later() : setStep("unreachable"));
     // Another tab submitting a step answers 409 for a moment: the state is asked again, up to a few times.
     const ask = (tries: number): Promise<void> =>
       fetch(`/v1/firstrun/state?token=${encodeURIComponent(token)}`)
@@ -93,7 +94,11 @@ export function FirstRun({ token }: { token: string }) {
           }
           // The kernel answers a used, expired or unknown link 410: anything else is a failed read, and the link may be fine.
           if (status === 410) return setStep("gone");
-          if (body.code === "setup_starting") return setStep("starting");
+          waiting.current = body.code === "setup_starting";
+          if (waiting.current) {
+            setStep("starting");
+            return later();
+          }
           if (!ok) return failed();
           if (body.email) {
             setEmail(body.email);
@@ -105,6 +110,10 @@ export function FirstRun({ token }: { token: string }) {
           setStep(body.step === "account" ? 0 : 1);
         });
     void ask(5).catch(failed);
+    return () => {
+      left = true;
+      clearTimeout(again);
+    };
   }, [token, attempt]);
 
   const run = (f: () => Promise<void>) => async (e: FormEvent) => {

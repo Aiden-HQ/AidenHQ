@@ -112,13 +112,15 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     d.store.tx(async (tx) => !(await owner(tx)) && !(await tx.query("select 1 from core.setup_tokens where workspace_id = $1 limit 1", [d.ws])).rows.length);
 
   const state = on("GET /v1/firstrun/state", async ({ input }) => {
+  // Read before the link, so one stored in between is found, never called used.
+  const early = await starting();
   const r = await withToken(input.token, async (tx, t) => {
     const o = await owner(tx);
     if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
     // The first unfinished step: no account yet, an account without a confirmed authenticator, or one that only needs `finish`.
     return { step: t.pending_user === null ? "account" as const : o?.enrolled ? "finish" as const : "totp" as const, email: t.email, name: t.name };
   });
-  return r === USED && (await starting()) ? STARTING : r;
+  return r === USED && early ? STARTING : r;
   });
 
   const account = on("POST /v1/firstrun/account", async ({ input: b }) => {
