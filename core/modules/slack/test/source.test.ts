@@ -747,6 +747,11 @@ test("a served scope's unreadable history walk ends unread and records one gap, 
   expect(await fetchScope(failing, "D1", { ...range, page: "p2" }, marked)).toEqual({ page: { items: [], done: true, unread: true } });
   // A weekly scope's recovery walk ends unread while its accessibility gap is open.
   expect(await fetchScope(failing, "week:D1", { ...from("week:D1"), until: ISO(NOW) }, { type: ["channel"], inaccessible: [ISO(NOW)] })).toEqual({ page: { items: [], done: true, unread: true } });
+});
+
+test("the live walk of a served conversation records one gap, and a resumed live page does the same", async () => {
+  const failing: Env = { ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")) };
+  const served = { type: ["im"] };
   // The live walk records the gap once with its exact bounds; the next reach reads plainly unread.
   const live = await fetchScope(failing, "D1", from("D1"), served);
   if (!("page" in live)) throw new Error("no page");
