@@ -95,7 +95,7 @@ setup_flows:
 }
 
 type Tile = { name: string; module: string; title: string; usedBy: { agent: { key: string; name: string }; writes: boolean }[]; bulkIngest?: boolean; setup?: { flow: string; done: boolean; skipped?: boolean }; lines?: { label: string }[]; signin: null | { id: string; mode: string; groups: { id: string; label: string; scopes: string[]; on: boolean }[]; granted: Record<string, string[]>; readOnly: boolean; many: boolean }; view: { state: string; label: string; why?: string; action?: { kind: string; label: string; href?: string } } };
-type List = { tiles: Tile[]; added: Tile[]; organisation: { chosen: string | null; suggested: string | null }; organisations: { id: string; name: string; domains: string[]; connections: string[] }[]; model: { providers: { id: string; key: boolean; terms: string; account?: string | null; view: { state: string; why?: string; action?: { kind: string } } }[] } };
+type List = { tiles: Tile[]; added: Tile[]; organisation: { chosen: string | null; suggested: string | null }; organisations: { id: string; name: string; domains: string[]; connections: string[] }[]; model: { active: string; providers: { id: string; key: boolean; terms: string; account?: string | null; view: { state: string; why?: string; action?: { kind: string } } }[] } };
 
 async function setup(o: { provider?: (store: Store) => ProviderSignin; providers?: boolean } = {}) {
   const vendor = oauthServer();
@@ -632,6 +632,8 @@ describe("model provider sign-in", () => {
     expect(p.creds.v.get("chatgpt_tokens")).toContain("rt-1");
     expect(p.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(1);
     expect(await providerView(c, "chatgpt")).toMatchObject({ account: "me@x.test", view: { state: "connected" } });
+    // The install's first working model is the one it runs on: nothing left to choose.
+    expect((await c.list()).model.active).toBe("chatgpt");
 
     // The access token ends and its refresh is refused: the login reads as needing a reconnect, and the banner stays off
     // the Connections door (it names outside systems only).
@@ -651,6 +653,16 @@ describe("model provider sign-in", () => {
     expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "chatgpt" }, input: {} })).body).toEqual({ ok: true });
     expect(p.creds.secret("chatgpt_tokens")).toBeUndefined();
     expect(await providerView(c, "chatgpt")).toMatchObject({ account: null, view: { state: "not_connected" } });
+  });
+
+  test("a sign-in leaves the chosen provider alone once that one has worked, even while it is down", async () => {
+    const p = await providers();
+    const c = await setup({ provider: p.signin() });
+    await c.report("openrouter", { status: "connected" });
+    await c.report("openrouter", { status: "problem", problem: "OpenRouter couldn't be reached" });
+    await c.call("POST", "/api/connections/:id/connect", { params: { id: "claude" }, input: {} });
+    expect((await c.call("POST", "/api/connections/:id/test", { params: { id: "claude" }, input: { code: "GOODCODE12" } })).body).toMatchObject({ state: "connected" });
+    expect((await c.list()).model.active).toBe("openrouter");
   });
 
   test("Claude signs in through the box, keeps only the account address, and refuses a wrong code", async () => {

@@ -2,6 +2,7 @@
 // from the kernel's `Home.getStarted`; each item opens the page that does it (Connections, Agents), so a thing is set
 // up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { NEEDS_REPLY } from "./aiden-opening";
 import { openAsk } from "./AskAiden";
 import { channelName } from "./channel-names";
 import { HttpStatusError } from "./kernel";
@@ -87,7 +88,7 @@ function ConnectEmail({ modelReady }: { modelReady: boolean }) {
     setBusy(true);
     setError("");
     try {
-      const text = "Help me connect my email.";
+      const text = NEEDS_REPLY;
       const { task } = await chatApi.start("chief-of-staff", text, request.current.idFor(text));
       request.current.landed();
       openAsk({ chat: task });

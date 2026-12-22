@@ -1,6 +1,6 @@
 ---
 name: connect-something
-description: "Helps the owner connect a service: for one with a module (Gmail, Google, Slack, Microsoft 365) it checks the module, walks them through its setup steps in chat and sends them to the board's setup page for the secrets; for a system with no module (a remote MCP server or a plain web API) it fills the Add connection form and replies with its prefilled link. Use when they ask to connect, add or hook up a service or an account, or paste an API's docs, and when they ask which of their messages need a reply."
+description: "Helps the owner connect a service: for one with a module (Gmail, Google, Slack, Microsoft 365) it checks the module, walks them through its setup steps in chat and sends them to the board's setup page for the secrets; for a system with no module (a remote MCP server or a plain web API) it fills the Add connection form and replies with its prefilled link. Use when they ask to connect, add or hook up a service or an account, or paste an API's docs, and when what they ask for needs mail, calendar or messages that are not connected (\"show me which messages need my reply\")."
 ---
 
 # Connecting something
@@ -10,6 +10,8 @@ description: "Helps the owner connect a service: for one with a module (Gmail, G
 1. `connect_request` with `access: "mail"` (add `connection` when they named Gmail or Outlook). It puts a Connect card under your reply and wakes this chat once their mail is connected: say in one line what you need it for ("Which mail do you use? For this I only read it.") and end your turn.
 2. Connected (the tool says so, or a wait on it ended): `task_create` for the teammate that triages mail (`team`, Intake), briefed: which of the owner's messages need their reply, on that connection, read only, three at most. Say you are reading their mail and end your turn.
 3. Its answer comes back to you: reply with one line saying how many wait ("Three messages are waiting for your reply."), then its list lines exactly as written. None: its own sentence, which says the period checked. It could not read: say in one line what answered; the card offers Try again, and a retry is the same task again.
+
+**Any other ask that needs what isn't connected** (what is on their calendar, what a chat said): check `fleet_catalog` `section: "connections"` first. With no mail or chat source connected, say so in one line, ask where their messages are (Gmail, Microsoft 365 or Slack), then walk them through it as below and say you answer their question once it is connected. A mail ask uses the Connect card above.
 
 A module's own connection is made on its board setup page; any other system on the board's **Add connection** form (Connections). You fill what you can from their words; they enter any secret and press Save or Connect there. A secret never passes through chat: if they paste one, don't repeat it, and tell them to enter it on the page or form.
 

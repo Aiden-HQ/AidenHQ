@@ -16,21 +16,29 @@ working.
 
 ## 2. Open the link
 
-When the install reaches 100% your agent prints one setup link (one use, valid 72 hours). Open it. The first-run page
-asks you to:
+When the install reaches 100% your agent prints one setup link (one use, valid 24 hours). Open it and:
 
-1. create your account and set up an authenticator app,
-2. connect OpenRouter (or paste a model key), which is what runs your agents.
+1. create your account (email, name, password),
+2. set up an authenticator app and enter its 6 digits.
 
-Next you see the recovery key page: save the key somewhere safe.
+That's all the setup page asks. No key and no recovery key page.
 
-## 3. Three quick steps
+Lost the link, or it expired? On the computer you installed on (your server, or your Mac's Terminal), run:
 
-The board then offers a short wizard: save your recovery key, connect Telegram, connect Slack. Each is skippable and
-can be done later from the board.
+```sh
+curl -fsSL https://get.aidenhq.ai | sh -s -- --link
+```
 
-## 4. Talk to Aiden
+## 3. Talk to Aiden
 
-Aiden says hello, learns how you work and takes your first job.
+Finishing opens your chat with Aiden. Pick one of its starters or type your own.
+The installer says which device can open the setup link: any computer or phone for a public address, one on your tailnet
+for Tailscale, the computer running the SSH tunnel (kept open), or the Mac itself for a Mac install.
+
+Before its first reply Aiden needs a model: **Connect a model** in the chat (or on Home) takes you to Settings, where you
+sign in with a ChatGPT or Claude plan or paste an OpenRouter key, then brings you back to your message.
+
+Home's **Get started** card holds what else you can set up when you like: your first teammate on your own data, and where
+your team reaches you (Telegram, Slack or only the board).
 
 Day-to-day use: [docs/USAGE.md](docs/USAGE.md). Backups and restores: [docs/operations/restore.md](docs/operations/restore.md).
