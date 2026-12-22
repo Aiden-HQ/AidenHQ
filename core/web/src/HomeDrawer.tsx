@@ -135,7 +135,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   if (row.kind === "answer" && !receipt) {
     // A short question is the heading itself; anything longer keeps the heading short. What the agent wrote and what it asks
     // are both written out above the answer unless the heading already says them.
-    const short = row.title.length <= 100 && !row.title.includes("\n");
+    const short = row.questions.length <= 1 && row.title.length <= 100 && !row.title.includes("\n");
     const heading = short ? row.title : `${row.agent?.name ?? "An agent"} asks`;
     const lead = row.question.text;
     const asked = row.questions.length === 1 ? row.questions[0]!.question : "";
