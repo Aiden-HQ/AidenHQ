@@ -273,6 +273,31 @@ test("task_search finds a task by the words of a request, open ones unless asked
   expect(out[3]).toContain("not both");
 });
 
+test("task_search with messages finds an old message in the agent's own settled chat and tasks, never another agent's chat", async () => {
+  w = await fresh();
+  const { agent: aiden, chat } = await chatAgent(w, "aiden");
+  const { chat: theirs } = await chatAgent(w, "other");
+  const task = await w.tx((x) => createTask(x, { title: "Contract", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
+  const said = (on: TaskId, body: string) => w!.tx((x) => x.tx.query("insert into core.comments (workspace_id, task_id, author, authority, body, at) values ($1, $2, $3, 'owner', $4, '2026-01-05T10:00Z')", [x.ws, on, JSON.stringify(w!.owner), body]));
+  await said(chat, `${"Earlier words. ".repeat(500)}The zeppelin budget is nine thousand. <!-- hidden zeppelin note -->${" Later words.".repeat(500)}`);
+  await said(theirs, "My zeppelin password hint");
+  await said(task, "The zeppelin contract renews in May");
+  await w.q("update core.tasks set settled_at = now() where id = $1", [chat]);
+  w.replyAs(aiden, { events: calls(call("s1", "core__task_search", { query: "zeppel", messages: true })) }, { events: calls(call("s2", "core__task_search", { query: "hidden", messages: true })) }, { events: answer("Looked.") });
+  const run = await w.task(aiden, { title: "look" });
+  await w.settled(run);
+  const [out, hidden] = outputs(w, aiden);
+  // Words only a hidden comment holds match nothing.
+  expect(hidden).toContain("No message matches");
+  expect(out).toContain("zeppelin budget is nine thousand");
+  expect(out).toContain("zeppelin contract renews");
+  expect(out).toContain("2026-01-05, the owner:");
+  expect(out).not.toContain("password hint");
+  expect(out).not.toContain("hidden zeppelin note");
+  // A bounded snippet, not the message.
+  expect(out!.length).toBeLessThan(1_500);
+});
+
 test("a comment with reopen takes up a closed task the agent asked for, refuses one it didn't, and a plain one says the task stays closed", async () => {
   w = await fresh();
   const lead = await w.agent("lead");

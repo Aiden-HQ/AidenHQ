@@ -66,6 +66,18 @@ again after a cooldown. A row embedded by another model is re-embedded once the 
 - `semantic: false`: a quiet note in the filter row, "Meaning search unavailable; showing keyword matches." The search
   route failing: "Search unavailable right now; showing every task." Never an empty error.
 
+## Message search (`task_search` with `messages: true`)
+
+An agent finds something said earlier by its words, past what its context and `task_get`'s page show (`src/search/messages.ts`).
+
+- Postgres full text over `core.comments` (comments and notices), on the `comments_words` index; a message is indexed up to
+  its first 100,000 characters, HTML comments left out. The words are read as the task query reads them: all of them, in one message. No embeddings.
+- Scope: the calling agent's own chats (settled ones too), and every task that is no chat, except one serving a conversation
+  with someone other than the owner (a `service` or `represent` policy) that another agent holds. Another agent's chats are
+  never searched.
+- The newest matches first, 10 unless `limit` says (at most 25): task number, comment id, date, who wrote it and a short
+  snippet. `task_get` with `task` and `comment` opens the message.
+
 ## Summaries (optional)
 
 Setting `search_summaries` (`on` or `off`, default `off`). On, a row whose task's own words changed asks the default model

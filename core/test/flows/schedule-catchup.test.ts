@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
+import { createTask, recur } from "../../src/work/index.ts";
 import { world } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 
@@ -71,4 +72,35 @@ test("a run's date is its slot's day in the routine's zone, across a DST change;
     `2026-03-07 ${first.toISOString()} ${new Date(w.clock.frozenAt).toISOString()}`,
     `2026-03-08 2026-03-09T01:00:00.000Z ${new Date(w.clock.frozenAt).toISOString()}`,
   ]);
+});
+
+// A task an agent repeats on request (`recur`): no module, no routine key.
+// Its agent's runs wait on `hold`, so a filed run stays active.
+async function repeating(w: W, hold: Promise<void>) {
+  const key = `r${++n}`;
+  const agent = await w.agent(key);
+  w.bodies.set(agent, async () => hold.then(() => ({})));
+  const task = await w.tx((x) => createTask(x, { title: key, body: "Today is {{date}}.", assignee: { agent }, by: w.owner, authority: "owner" }));
+  const id = await w.tx((x) => recur(x, task, { cron: "0 9 * * *", tz: "UTC", by: w.owner }));
+  return z.string().parse(id);
+}
+const runs = async (w: W, sched: string) => (await w.q("select 1 from core.tasks where schedule_id = $1 and created_by->>'kind' = 'schedule'", [sched])).length;
+
+test("a repeating task files one run for the slots downtime missed, none while that run is active, and never holds another's", async () => {
+  const w = await fresh();
+  const { promise: hold, resolve: release } = Promise.withResolvers<void>();
+  w.clock.frozenAt = Date.UTC(2026, 11, 17, 8, 0);
+  const first = await repeating(w, hold);
+  // Three slots missed: one run. Its definition task, still open with input of its own, is no run.
+  w.clock.frozenAt = Date.UTC(2026, 11, 19, 12, 0);
+  await w.core.pass();
+  expect(await runs(w, first)).toBe(1);
+  // The next slot passes while that run is active; a second repeating task due then runs all the same.
+  const second = await repeating(w, hold);
+  w.clock.frozenAt = Date.UTC(2026, 11, 20, 12, 0);
+  await w.core.pass();
+  expect(await runs(w, first)).toBe(1);
+  expect(await skipped(w, first)).toContain("an earlier run is still active");
+  expect(await runs(w, second)).toBe(1);
+  release();
 });
