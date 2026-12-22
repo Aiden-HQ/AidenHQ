@@ -1570,6 +1570,26 @@ test("an event routine wakes its agent with the matching events", () =>
     expect(await marks(batched)).toEqual([true]);
   }));
 
+test("a taskless core event wakes an event routine that has no standing task yet", () =>
+  run(async (s) => {
+    const r = await routine(s, "checker", "checks.finished", { filter: Selector.parse({ connection: "core", resource: "*", kind: ["check.finished"] }) });
+    await s.w.tx((x) =>
+      append(x.tx, x.ws, {
+        source: "core",
+        sourceId: "check.finished:chk_p:1",
+        kind: "check.finished",
+        actor: { kind: "system" },
+        body: { sandbox: "chk_p", verdict: "pass" },
+      }),
+    );
+    await s.w.core.pass();
+    const task = await r.task();
+    expect(task).not.toBeNull();
+    const inputs = await inputsOf(s, TaskId.parse(task));
+    expect(inputs).toHaveLength(1);
+    expect(z.object({ event: z.string() }).parse(inputs[0]?.body).event).toBe("check.finished");
+  }));
+
 test("an event delivered as a routine's slot fires starts one run, not two", () =>
   run(async (s) => {
     const slot = new Date(Math.floor((Date.now() + 3_600_000) / 60_000) * 60_000);
