@@ -282,9 +282,10 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall, agent?: AgentId):
   const row = (await tx.query("select c.status, c.last_ok_at, c.optional, coalesce(c.transport->'auth'->>'credential', c.name) as signin, coalesce(l.transport->'auth'->'scopes'->'optional', '{}'::jsonb) as scope_groups, c.lines from core.connections c left join core.connections l on l.workspace_id = c.workspace_id and l.name = coalesce(c.transport->'auth'->>'credential', c.name) where c.workspace_id = $1 and c.name = $2", [ws, call.connection])).rows[0];
   if (!row) return refuse("unknown_connection", `no connection ${call.connection}`);
   const c = Conn.parse(row);
-  // An optional extra is never the owner's to connect, whatever the call names: one that stopped is the fleet's (fleet_status
-  // `lost_connections`). Checked before the write and need branches, which would otherwise page the owner about it.
-  if (c.optional) return notOwners(`${call.connection} is an optional extra the owner is never asked to connect: its outage is the fleet's, in fleet_status lost_connections`);
+  // An optional extra that never worked is never the owner's to connect, whatever the call names: provisioning it is the
+  // fleet's. One that worked and stopped is the `lost_connections` condition and can need the owner to re-save a credential
+  // only they supply (a secret-map entry such as a per-agent Slack app), so it falls through to the checks below.
+  if (c.optional && c.last_ok_at === null) return notOwners(`${call.connection} is an optional extra the owner is never asked to connect: its outage is the fleet's, in fleet_status lost_connections`);
   if (call.write) {
     const w = (await tx.query("select tool, args->>'repo' as repo, updated_at as at from core.writes where workspace_id = $1 and id = $2 and connection = $3 and state in ('failed', 'unknown')", [ws, call.write, call.connection])).rows[0];
     // A refused write never reached the vendor (a review or policy said no): nothing there for the owner to grant.

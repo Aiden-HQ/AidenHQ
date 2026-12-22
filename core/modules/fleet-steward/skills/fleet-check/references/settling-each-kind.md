@@ -66,8 +66,8 @@
   itself once the module reports a pass that works. Ship's "PR merge refused
   by GitHub" quotes GitHub: a missing App permission or a branch rule is the owner's setting (name it exactly); Ship asks again
   on a backoff (at most hourly, sooner when the default branch moves) and the row leaves once each merges. An agent's own Slack app that stopped connecting is reported here: its
-  connection row stays connected through its secret map, so the owner is never asked to connect it, and the agent's own
-  credential on its module page fixes it.
+  connection row stays connected through its secret map, so the fix is the owner re-saving the app's tokens on the Slack
+  page (no agent can write `slack_agent_apps`).
 - `feed_lag` (a module subscription falling behind: `reader` is `module:<module>:<handler>`, with its `connection`,
   `position`, `waiting`, `state` and `subscription` id; `since` is when the router made the oldest waiting event
   readable on the delivery clock): the module is not consuming its events, so its work (a PR review, a message) is
@@ -87,9 +87,11 @@
   It is a list only (no kernel incident): when it persists, file a product bug naming the router, `position`, `ahead` and
   `oldest`; it recovers when the router reaches the head.
 - `lost_connections` (an optional extra that worked and stopped while agents hold its tools; `agents` names who is affected):
-  one incident, key `connection:<name>`. The owner is never asked to connect an extra, so this is yours: tell the affected
-  agents' owner-facing lead what is lost, and the fix is the agent's own credential on its module page. It recovers when the
-  connection reads connected again (the row leaves the list).
+  one incident, key `connection:<name>`. A never-used optional extra remains the fleet's, but one that worked and stopped
+  whose credential only the owner supplies (a secret-map entry such as an agent's own Slack app, `slack_app`) is fixed by
+  the owner re-saving the entry on its module page: page them once with `owner: { class: "access", connection: "<name>" }`
+  and tell the affected agents' owner-facing lead what is lost. It recovers when the connection reads connected again (the
+  row leaves the list).
 - An incident task (an alert, a stopped service, a model the canary found refusing, CI runners down): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the code agent (host or module code), an app's owner, or a product bug.
   A disk alert: `fleet_status`'s `deploy.disk_used_by` breaks down the data disk (/var/lib/aidenhq) only; another mount's cause is read on that mount (its `mountpoint`, `du -x`), never on timings.

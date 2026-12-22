@@ -408,10 +408,12 @@ test("an owner call reaches the owner only while live state backs it", async () 
        ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'slack_user', 'conn', $3, 'needs_connect', null),
        ($1, 'mail', 'conn', '{}', 'needs_connect', null), ($1, 'mail_user', 'conn', $4, 'needs_connect', null),
        ($1, 'calendar', 'conn', '{}', 'needs_connect', null),
-       ($1, 'github', 'conn', '{}', 'connected', $2), ($1, 'extra', 'conn', '{}', 'needs_connect', null)`,
+       ($1, 'github', 'conn', '{}', 'connected', $2), ($1, 'extra', 'conn', '{}', 'needs_connect', null),
+       ($1, 'extra_ok', 'conn', '{}', 'connected', null)`,
     [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }]), JSON.stringify({ auth: { credential: "slack" } }), JSON.stringify({ auth: { credential: "mail" } })],
   );
-  await l.q("update core.connections set optional = true where workspace_id = $1 and name = 'extra'", [l.ws]);
+  await l.q("update core.connections set optional = true where workspace_id = $1 and name in ('extra', 'extra_ok')", [l.ws]);
+  await l.q("update core.connections set last_ok_at = now() - interval '1 hour' where workspace_id = $1 and name = 'extra_ok'", [l.ws]);
   // A delivered write-permission page on Slack asks for a different fix: it does not stand in for the lost sign-in. Mail's
   // sign-in page reached the owner already (delivered, naming the user connection that borrows it): one outage, one page.
   const write = randomUUID();
@@ -474,6 +476,8 @@ test("an owner call reaches the owner only while live state backs it", async () 
         alert("n19", "Extra needs its SSO authorized.", { class: "access", connection: "extra", need: "sso:extra" }),
         // An info notice supplying an owner call passes the same gate as an alert.
         call("n20", "core__notify", { kind: "info", text: "Connect the optional extra to get started.", owner: { class: "access", connection: "extra" } }),
+        // A connected optional extra still reports nothing the owner must fix.
+        alert("n21", "Extra is connected.", { class: "access", connection: "extra_ok" }),
       ),
     },
     { events: answer("Done.") },
@@ -507,11 +511,33 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(said[19]).toContain("optional extra");
   expect(said[20]).toContain("optional extra");
   expect(said[21]).toContain("optional extra");
+  expect(said[22]).toContain("reports nothing the owner must fix");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
     { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
   ]);
+
+  // Once an optional extra has worked and stopped, it is the `lost_connections` condition: the owner is paged once to
+  // re-save a credential only they supply, under the connection's subject.
+  await l.q("update core.connections set last_ok_at = now() - interval '1 hour' where workspace_id = $1 and name = 'extra'", [l.ws]);
+  const beforePage = texts(l, steward).length;
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        alert("n22", "Extra lost its credential: re-save it on its module page.", { class: "access", connection: "extra" }),
+        alert("n23", "Extra still needs re-saving.", { class: "access", connection: "extra" }),
+      ),
+    },
+    { events: answer("Done.") },
+  );
+  await l.settled(await fromSchedule(l, steward, "Fleet Ops: check"));
+  const afterPage = texts(l, steward).slice(beforePage);
+  expect(afterPage).toHaveLength(2);
+  expect(afterPage[0]).toContain("queued for the owner");
+  expect(afterPage[1]).toContain("already_told");
+  expect((await l.events("notice.owner")).at(-1)?.body).toMatchObject({ kind: "alert", text: "Extra lost its credential: re-save it on its module page.", subject: "connection:extra" });
 }, 30_000);
 
 test("a notice whose words tell the owner to run a root or shell command is refused as bad_args and records nothing", async () => {
