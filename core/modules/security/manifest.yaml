@@ -3,7 +3,7 @@
 # source mirrors it into src_security for agents. Findings the scan files as fix tasks come from the subscriber below.
 protocol: 2
 version: 1.0.0
-core: ^3.21.0
+core: ^3.24.0
 name: security
 title: Security
 description: Security Watch scans everything you run for known vulnerabilities and files fix tasks; the Red Teamer attacks your own apps and agents and reports what it finds, but never patches.
@@ -40,6 +40,7 @@ connections:
   # AppSec's App Auditor through its MCP server behind Cloudflare Access: the address and the service token's client id are
   # settings, and the client secret is this connection's own credential (nothing in this module's code holds it).
   app_auditor:
+    about: Security audits of your repos
     title: App Auditor
     why: Lets Security Watch start and read App Auditor audits of your repos; paste the Cloudflare Access client secret to turn it on.
     transport:

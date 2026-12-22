@@ -4,7 +4,7 @@
 # requests) are not listed.
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.24.0
 name: grafana
 title: Grafana
 description: "Lets the agents granted it look at your Grafana Cloud dashboards and data."
@@ -12,6 +12,7 @@ requires:
   - board
 connections:
   grafana:
+    about: Dashboards and alerts
     transport:
       kind: mcp
       url: ${settings.grafana_mcp_url}

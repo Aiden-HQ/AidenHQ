@@ -22,6 +22,31 @@ const open = async (connect: unknown, comments: unknown[]) => {
   return m;
 };
 
+describe("a chat on a phone", () => {
+  it("has one header: back, who, search, and the rest behind More", async () => {
+    const page = (window as unknown as { happyDOM: { setViewport: (v: { width: number }) => void } }).happyDOM;
+    page.setViewport({ width: 390 });
+    try {
+      const { el } = await open(null, [comment("c1", "me", "Hello", 0)]);
+      expect(el.querySelector<HTMLElement>(".topbar")!.hidden).toBe(true);
+      expect(el.querySelectorAll(".phone-head, .conv-head, .first-head, .ui-head")).toHaveLength(1);
+      const head = el.querySelector(".phone-head")!;
+      expect(head.querySelector("a")!.getAttribute("href")).toBe("#/agents");
+      expect(head.querySelector("h1")!.textContent).toBe("Aiden");
+      expect(head.textContent).toContain("Chief of staff");
+      expect(head.querySelector('[aria-label="Search and jump"]')).not.toBeNull();
+      await act(async () => head.querySelector<HTMLButtonElement>('[aria-label="More for Aiden"]')!.click());
+      const items = [...head.querySelectorAll("[role=menuitem]")].map((x) => x.textContent);
+      for (const want of ["Settings", "All chats", "New chat", "Details", "Archive this chat", "Pause Aiden"]) expect(items).toContain(want);
+      await act(async () => [...head.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find((x) => x.textContent === "All chats")!.click());
+      await settle();
+      expect(el.querySelector('.sheet[role="dialog"]')!.textContent).toContain("How to reach");
+    } finally {
+      page.setViewport({ width: 1024 });
+    }
+  });
+});
+
 describe("a chat's connect request", () => {
   it("offers what can be connected, in one column without tabs, and says what a failed sign-in needs", async () => {
     const option = { connection: "google_workspace", module: "google", label: "Gmail", groups: [], setup: "needed", state: "open" };

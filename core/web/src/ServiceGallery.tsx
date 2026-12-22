@@ -25,7 +25,7 @@ export function ServiceGallery({ waiting, all, added, onOpen, action, onStarted 
   const have = (s: Service) =>
     "module" in s ? all.some((t) => t.module === s.module) : added.some((t) => t.def.url === s.url) || all.some((t) => t.name === slugOf(s.name));
   const hit = (name: string, about: string) => `${name} ${about}`.toLowerCase().includes(search.trim().toLowerCase());
-  const mine = waiting.map((t) => ({ t, about: serviceFor(t.module)?.about ?? t.view.why ?? "" })).filter(({ t, about }) => hit(t.title, about));
+  const mine = waiting.filter((t) => hit(t.title, t.about ?? ""));
   const listed = SERVICES.filter((s) => !have(s) && hit(s.name, s.about));
   const connect = (s: Extract<Service, { url: string }>) => {
     setBusy(s.name);
@@ -47,8 +47,8 @@ export function ServiceGallery({ waiting, all, added, onOpen, action, onStarted 
         <p className="setup-hint">No listed service matches. <a href="#/connections/add">Add it as a custom connection</a>.</p>
       ) : (
         <ul className="svc-grid">
-          {mine.map(({ t, about }) => (
-            <ServiceRow key={t.name} name={t.title} logo={serviceFor(t.module)?.logo} onOpen={() => onOpen(t.name)} sub={t.setup?.skipped ? "Skipped for now: set it up whenever you like." : about}>
+          {mine.map((t) => (
+            <ServiceRow key={t.name} name={t.title} logo={serviceFor(t.module)?.logo} onOpen={() => onOpen(t.name)} sub={t.setup?.skipped ? "Skipped for now: set it up whenever you like." : t.about}>
               {action(t)}
             </ServiceRow>
           ))}

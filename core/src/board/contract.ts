@@ -1165,6 +1165,8 @@ export const ConnectionTile = z.object({
   /** The module the connection row belongs to, kept when the module is not loaded (`module` is then empty). */
   holder: z.string(),
   title: z.string(),
+  /** The module's short line on what it is for. */
+  about: z.string().optional(),
   kind: z.enum(["connection", "service"]),
   /** The row's raw status, and whether the module declares it an optional extra (not connected, it asks nothing of the owner). */
   status: z.enum(["connected", "needs_connect", "problem", "disabled"]),

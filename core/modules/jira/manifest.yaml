@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.24.0
 name: jira
 title: Jira and Confluence
 description: Lets your agents work in Jira and Confluence, signed in as you with the access you choose.
@@ -10,6 +10,7 @@ worker:
   entry: src/worker.ts
 connections:
   jira:
+    about: Tickets and wiki pages
     transport:
       kind: mcp
       url: ${settings.atlassian_mcp_url}

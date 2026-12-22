@@ -3,10 +3,12 @@
 // a Chat tab, at its own address (#/agents/t/<key>[/c/<chat>]), so a link to its chat opens this page on it.
 import { useCallback, useEffect, useState } from "react";
 import { AgentActivity } from "./AgentActivity";
-import { AgentChatTab, ChatCard } from "./AgentChat";
+import { AgentChatTab, ChatCard, ChatSide } from "./AgentChat";
 import { AgentHandbook } from "./AgentHandbook";
 import { AgentSettings } from "./AgentSettings";
-import { NEEDS_YOU, WORK_STATE } from "../../sdk/src/state-names";
+import { CHAT_WORD, NEEDS_YOU, WORK_STATE } from "../../sdk/src/state-names";
+import type { ChatHead } from "./ChatPane";
+import { CloseIcon } from "./components";
 import { usdFine as usd } from "./format";
 import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage as AgentView, type BehindRow, type Scorecard } from "./kernel-agents";
 import type { NeedRow } from "./kernel-home";
@@ -18,6 +20,7 @@ import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { ago, stamp, stampOpts, errText } from "./util";
 import { TASK_TONE, TASK_WORD } from "./own-tasks";
+import { Icon } from "./ui/icons";
 import { Button, EmptyState, Face, ListRow, ListRows, Menu, PageHeader, Section, StatBlock, StatusDot, Tabs, hueClass, faceProps, faceStateOf } from "./ui";
 import "./settings.css";
 import "./agent-page.css";
@@ -28,12 +31,15 @@ const TABS: [AgentTab, string][] = [["overview", "Overview"], ["activity", "Acti
 const CHAT_TAB: [AgentTab, string] = ["chat", "Chat"];
 const tabHref = (key: string, t: AgentTab) => (t === "chat" ? `#/agents/t/${key}` : `#/agents/all/${key}${t === "overview" ? "" : `/${t}`}`);
 
-export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab: AgentTab; /** The Chat tab's other chat (`/c/<chat>` or `new`) and its composer prefill. */ chat?: string; text?: string }) {
+export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: string; tab: AgentTab; /** The Chat tab's other chat (`/c/<chat>` or `new`) and its composer prefill. */ chat?: string; text?: string; /** Set on a phone: a chat is then the whole screen under one header, which has search too. */ onSearch?: () => void }) {
   const q = useQuery(agentPageQuery(agentKey));
   const page = q.data ?? null;
   const error = q.error;
   const load = q.reload;
   const [note, setNote] = useState("");
+  // The phone's "All chats" sheet; picking one closes it.
+  const [sheet, setSheet] = useState(false);
+  useEffect(() => setSheet(false), [chat, tab]);
   const roster = useQuery(QUERIES.roster);
   // Aiden's first chat is one column with one header: the tabs and the side column come with a second chat.
   const chats = useQuery(chatsQuery(agentKey));
@@ -86,6 +92,37 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
   };
   const menu = [{ label: paused ? `Resume ${p.name}` : `Pause ${p.name}`, onSelect: () => void pause() }, ...(paused ? [] : [{ label: `Pause and stop ${p.name} now`, onSelect: () => void stop() }])];
   const saved = <div className="agp-saved"><SavedReceipt live={live} />{note && live.receipt && <span className="agp-note" role="status"> {note}</span>}</div>;
+  const tabItems = TABS.map(([t, label]) => ({ label, onSelect: () => go(tabHref(p.key, t)) }));
+  const newChat = { label: "New chat", onSelect: () => go(`#/agents/t/${p.key}/c/new`) };
+  if (onSearch && tab === "chat" && chatTab) {
+    // Another chat says which it is where the job stands, and Back returns to the main one.
+    const header: ChatHead = (c) => (
+      <header className="phone-head">
+        <a className="icon-btn" href={chat ? tabHref(p.key, "chat") : "#/agents"} aria-label={chat ? "Back to the main chat" : "Back to your team"}><Icon name="back" size={22} /></a>
+        <Face seed={p.key} {...faceProps(teammateOf(p)?.face)} state={faceStateOf(p)} size={36} label={p.name} />
+        <span className="phone-head-who">
+          <h1>{p.name}</h1>
+          <span>{[paused ? WORK_STATE.paused : null, (chat && c.title) || teammateOf(p)?.job, c.archived ? CHAT_WORD.archived : null].filter(Boolean).join(" · ")}</span>
+        </span>
+        <button type="button" className="icon-btn" onClick={onSearch} aria-label="Search and jump"><Icon name="search" size={20} /></button>
+        <Menu label={`More for ${p.name}`} items={[...tabItems, { label: "All chats", onSelect: () => setSheet(true) }, newChat, ...c.items, ...menu]} />
+      </header>
+    );
+    return (
+      <main className={`page wide agp phone-chat${first ? " first-chat" : ""} ${hueClass(p.name)}`}>
+        {saved}
+        <ChatCard key={text ?? ""} a={p} chat={chat} text={text} header={header} />
+        {sheet && (
+          <div className="sheet-backdrop" onClick={(e) => (e.target === e.currentTarget || (e.target instanceof Element && e.target.closest("a"))) && setSheet(false)} onKeyDown={(e) => e.key === "Escape" && setSheet(false)}>
+            <div className="sheet phone-chats" role="dialog" aria-label={`Chats and reach of ${p.name}`}>
+              <button autoFocus className="icon-btn subtle sheet-close" aria-label="Close" onClick={() => setSheet(false)}><CloseIcon /></button>
+              <ChatSide a={p} current={chat} />
+            </div>
+          </div>
+        )}
+      </main>
+    );
+  }
   if (first)
     return (
       <main className={`page wide agp first-chat ${hueClass(p.name)}`}>
@@ -93,7 +130,7 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
           <Face seed={p.key} {...faceProps(teammateOf(p)?.face)} state={faceStateOf(p)} size={40} label={p.name} />
           <h1>{p.name}</h1>
           <span className="muted">{paused ? "Paused" : teammateOf(p)?.job}</span>
-          <Menu label={`More for ${p.name}`} items={[{ label: "New chat", onSelect: () => go(`#/agents/t/${p.key}/c/new`) }, ...TABS.map(([t, label]) => ({ label, onSelect: () => go(tabHref(p.key, t)) })), ...menu]} />
+          <Menu label={`More for ${p.name}`} items={[newChat, ...tabItems, ...menu]} />
         </header>
         {saved}
         <ChatCard key={text ?? ""} a={p} text={text} />

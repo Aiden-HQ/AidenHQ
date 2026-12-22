@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.15.0
+core: ^3.24.0
 name: github
 title: GitHub
 description: "One GitHub sign-in (a code typed at github.com). Agents read and work in GitHub as you, labelled as AidenHQ: issues, pull requests, reviews, checks and code."
@@ -31,6 +31,7 @@ http:
       graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, head_checks, base_rules, commits, releases, deployments, merge_state, merge_queue, branch_prs, issue_edited, comment_edits, pr_parent, member_comments, branch_sweep, review_candidates, issue_status]
 connections:
   github:
+    about: Code and pull requests
     transport:
       kind: http
       base: https://api.github.com

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.6.0
+core: ^3.24.0
 name: slack
 title: Slack
 description: Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect. With your own Slack app they can also reply in Slack, message you there and take tasks from channels.
@@ -16,6 +16,7 @@ retention:
   - { table: feed_seen, time_column: at, days: 8 }
 connections:
   slack:
+    about: Agents read and send as you
     title: Slack (your account)
     transport:
       kind: mcp
@@ -400,6 +401,7 @@ connections:
           only:
             body: [channel, markdown_text, unfurl_links, thread_ts]
   slack_bot:
+    about: Chat with Aiden in Slack
     title: Slack (Aiden's bot)
     why: Lets Aiden post and take messages in Slack as its own bot; Connect Slack sets it up.
     transport:
@@ -501,6 +503,7 @@ connections:
         "slack:app:*": slack_app.send_notice
   # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
   slack_config:
+    about: Creates and updates Slack apps
     title: Slack (app setup)
     why: Lets AidenHQ make and update Slack apps for you. Connect Slack pastes it; it lasts 12 hours.
     optional: true

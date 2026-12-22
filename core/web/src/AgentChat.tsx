@@ -2,7 +2,7 @@
 // and settled, with New chat), the ways to reach it and the agents behind it. The tab opens on the channel chat; any other chat is
 // at /c/<chat>, and /c/new starts one.
 import { useState } from "react";
-import { AgentChat as ChannelChat, Conversation, ChatFrame, FirstMessage, useMates } from "./ChatPane";
+import { AgentChat as ChannelChat, Conversation, ChatFrame, FirstMessage, useMates, type ChatHead } from "./ChatPane";
 import { ChatList } from "./ChatList";
 import type { RosterAgent } from "./kernel-agents";
 import { QUERIES, chatsQuery } from "./queries";
@@ -15,28 +15,37 @@ import { go } from "./route";
 import "./team.css";
 
 export function AgentChatTab({ a, chat, text }: { a: RosterAgent; chat?: string; text?: string }) {
-  const roster = useQuery(QUERIES.roster).data?.roster ?? [];
-  const staff = roster.filter((r) => r.reportsTo === a.id);
   return (
     <div className="mate-grid">
       <ChatCard key={text ?? ""} a={a} chat={chat} text={text} />
       <aside className="mate-side" aria-label={`Chats and reach of ${a.name}`}>
-        <ChatsCard a={a} current={chat} />
-        <TeammateReach agent={a.key} name={a.name} />
-        {staff.length > 0 && (
-          <Card>
-            <Disclosure summary={`Team behind ${a.name} (${staff.length})`}>
-              <div className="mate-staff">{staff.map((s) => <a key={s.key} href={`#/agents/all/${s.key}`}>{s.name}</a>)}</div>
-            </Disclosure>
-          </Card>
-        )}
+        <ChatSide a={a} current={chat} />
       </aside>
     </div>
   );
 }
 
-/** The chat: the agent's channel chat, another of its chats (`/c/<chat>`), or a new one (`/c/new`). */
-export function ChatCard({ a, chat, text }: { a: RosterAgent; chat?: string; text?: string }) {
+/** Beside the chat (on a phone, behind "All chats"): its chats, the ways to reach it and the agents behind it. */
+export function ChatSide({ a, current }: { a: RosterAgent; current?: string }) {
+  const roster = useQuery(QUERIES.roster).data?.roster ?? [];
+  const staff = roster.filter((r) => r.reportsTo === a.id);
+  return (
+    <>
+      <ChatsCard a={a} current={current} />
+      <TeammateReach agent={a.key} name={a.name} />
+      {staff.length > 0 && (
+        <Card>
+          <Disclosure summary={`Team behind ${a.name} (${staff.length})`}>
+            <div className="mate-staff">{staff.map((s) => <a key={s.key} href={`#/agents/all/${s.key}`}>{s.name}</a>)}</div>
+          </Disclosure>
+        </Card>
+      )}
+    </>
+  );
+}
+
+/** The chat: the agent's channel chat, another of its chats (`/c/<chat>`), or a new one (`/c/new`). `header` is the phone's. */
+export function ChatCard({ a, chat, text, header }: { a: RosterAgent; chat?: string; text?: string; header?: ChatHead }) {
   const agent = { key: a.key, name: a.name };
   const mates = useMates();
   const chats = useQuery(chatsQuery(a.key));
@@ -48,16 +57,16 @@ export function ChatCard({ a, chat, text }: { a: RosterAgent; chat?: string; tex
   const body = (
     <div className="mate-chat">
       {chat === "new" ? (
-        <ChatFrame><FirstMessage key="new" {...props} draftKey={`draft:new:${agent.key}`} fresh started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} /></ChatFrame>
+        <ChatFrame>{header?.({ title: "New chat", items: [] })}<FirstMessage key="new" {...props} draftKey={`draft:new:${agent.key}`} fresh started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} /></ChatFrame>
       ) : chat ? (
-        <Conversation key={chat} task={chat} {...props} draftFrom={chats.data?.current === chat ? `draft:first:${a.key}` : undefined} />
+        <Conversation key={chat} task={chat} header={header} {...props} draftFrom={chats.data?.current === chat ? `draft:first:${a.key}` : undefined} />
       ) : (
-        <ChannelChat {...props} seed={text ? { text: prefill, n: 1 } : undefined} onSeeded={seeded} />
+        <ChannelChat {...props} header={header} seed={text ? { text: prefill, n: 1 } : undefined} onSeeded={seeded} />
       )}
     </div>
   );
-  // The main chat is what the Chat tab is: no title of its own; another chat says how to get back.
-  return chat ? <SectionCard title="Chat" action={<a href={`#/agents/t/${a.key}`}>Back to the main chat</a>} flush>{body}</SectionCard> : <section className="ui-sc"><div className="ui-sc-flush">{body}</div></section>;
+  // The main chat is what the Chat tab is: no title of its own; another chat says how to get back (the phone's header has Back).
+  return chat && !header ? <SectionCard title="Chat" action={<a href={`#/agents/t/${a.key}`}>Back to the main chat</a>} flush>{body}</SectionCard> : <section className="ui-sc"><div className="ui-sc-flush">{body}</div></section>;
 }
 
 /** The agent's chats, active and settled, and the New chat button. */

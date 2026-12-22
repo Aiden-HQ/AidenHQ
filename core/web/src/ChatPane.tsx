@@ -22,6 +22,7 @@ import { SkeletonLines } from "./Skeleton";
 import { Composer, UnconfirmedSend, jobOf, type Mate } from "./Composer";
 import { carryDraft, carryDraftFiles, dropDraft, dropDraftFile } from "./drafts";
 import { Face, Tag, faceProps } from "./ui";
+import type { MenuItem } from "./ui/Menu";
 import { clockTime as clock, elapsed, fileSize, stamp, useMobile, errText, frameOf } from "./util";
 import { toast } from "./toast";
 import { go } from "./route";
@@ -48,7 +49,10 @@ const Speaker = ({ name, agentKey, size, mates }: { name: string; agentKey?: str
 
 // ------------------------------------------------------------------ the conversation
 
-type Chat = { agent: { key: string; name: string }; mates: Mate[]; /** The page of a teammate's chats, or Ask Aiden's sheet (`WORDS`). */ variant?: "page" | "sheet"; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** What an empty chat opens with, over `empty` and `starters`. */ opening?: Opening; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
+/** The phone's one header for a chat, drawn by the agent page: it takes this chat's title and actions in place of `conv-head`. */
+export type ChatHead = (chat: { title?: string; archived?: boolean; items: MenuItem[] }) => React.ReactNode;
+
+type Chat = { header?: ChatHead; agent: { key: string; name: string }; mates: Mate[]; /** The page of a teammate's chats, or Ask Aiden's sheet (`WORDS`). */ variant?: "page" | "sheet"; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** What an empty chat opens with, over `empty` and `starters`. */ opening?: Opening; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
 
 /** A chat nothing has been said in yet: its greeting, its example asks, and what choosing one does beyond filling the box. */
 export type Opening = { greeting: React.ReactNode; starters: string[]; needsModel?: () => void; waiting?: boolean };
@@ -88,7 +92,7 @@ export function PendingBubble({ text, files, state, error, failedLabel = "Not se
 }
 
 /** One chat's thread, with its composer, live reply text and the Archive / Unarchive button. */
-export function Conversation({ agent: asked, task, mates, variant = "page", intercept, seed, onSeeded, starters, empty, opening, draftFrom }: Chat & { task: string }) {
+export function Conversation({ agent: asked, task, mates, header, variant = "page", intercept, seed, onSeeded, starters, empty, opening, draftFrom }: Chat & { task: string }) {
   const shows = SHOWS[variant];
   const mobile = useMobile();
   const query = useQuery(threadQuery(task));
@@ -255,12 +259,23 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
     [lines, mates, prefix, task, thread?.files, notRight, connect, carried, carriedAt],
   );
 
-  const head = (
+  const archived = !!thread?.chat?.settled || closed;
+  const archivable = thread?.chat && !thread.asideOf && !closed ? thread.chat : null;
+  const lastRun = thread && shows.attempts ? thread.attempts[0] : undefined;
+  const head = header ? header({
+    ...(thread ? { title: shortTitle(thread.title) } : {}),
+    archived,
+    items: [
+      ...(thread ? [{ label: thread.decisions.length ? `Details (${thread.decisions.length} to approve)` : "Details", onSelect: () => setSheet(true) }] : []),
+      ...(lastRun ? [{ label: "Last run", onSelect: () => go(`#/r/${lastRun.id}`) }] : []),
+      ...(archivable && !settling ? [{ label: `${archivable.settled ? CHAT_WORD.unarchive : CHAT_WORD.archive} this chat`, onSelect: () => void settle(!archivable.settled) }] : []),
+    ],
+  }) : (
     <header className="conv-head">
       {shows.face && <Speaker name={agent.name} agentKey={agent.key} size={32} mates={mates} />}
       <span className="conv-who">
         <span className="conv-name" title={thread?.title}>{thread ? shortTitle(thread.title) : agent.name}</span>
-        <span className="conv-title">{agent.name}{jobOf(mates, agent.key) && ` · ${jobOf(mates, agent.key)}`}{(thread?.chat?.settled || closed) && <Tag tone="neutral">{CHAT_WORD.archived}</Tag>}</span>
+        <span className="conv-title">{agent.name}{jobOf(mates, agent.key) && ` · ${jobOf(mates, agent.key)}`}{archived && <Tag tone="neutral">{CHAT_WORD.archived}</Tag>}</span>
       </span>
       {thread?.chat && !thread.asideOf && !closed && (
         <button className="btn" disabled={settling} onClick={() => void settle(!thread.chat!.settled)} title={thread.chat.settled ? "Back to the active chats" : "Out of the active chats until something is said on it"}>
@@ -283,6 +298,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
     return (
       <div className="chatpane">
         <section className="ws-main conv">
+          {header && head}
           {query.error ? (
             <div className="alert">
               Couldn't open this chat: {query.error}{" "}
@@ -364,7 +380,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
 }
 
 /** The agent's current chat: its chat task, found through the agent. The `sheet` variant (Ask Aiden) drops the header's face. */
-export function AgentChat({ agent, ...rest }: Chat) {
+export function AgentChat({ agent, header, ...rest }: Chat) {
   const chats = useQuery(chatsQuery(agent.key));
   // The chat task is made by the first message (the kernel's POST /api/agents/:key/chat): until then `current` is null.
   // It stands only against the chat list it was made beside: a later list is the kernel's word (a reassigned channel has none).
@@ -375,9 +391,10 @@ export function AgentChat({ agent, ...rest }: Chat) {
   const latest = useRef(chats.data);
   latest.current = chats.data;
   const current = made && chats.data === made.base ? made.task : chats.data?.current ?? null;
-  if (current && !opening) return <Conversation key={current} agent={agent} task={current} {...rest} draftFrom={`draft:first:${agent.key}`} />;
+  if (current && !opening) return <Conversation key={current} agent={agent} task={current} header={header} {...rest} draftFrom={`draft:first:${agent.key}`} />;
   return (
     <ChatFrame>
+      {header?.({ items: [] })}
       {chats.error ? (
         <div className="alert">Couldn't open {agent.name}'s chat: {chats.error} <button className="link-btn" onClick={() => void chats.reload()}>Retry</button></div>
       ) : chats.data ? (

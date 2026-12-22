@@ -67,7 +67,9 @@ connection's details: state, Test, accounts, **Saved copy for search** (the "Kee
 source with its state and Resync), its tools, setup ways and technical details.
 
 **Add a service** holds what is installed and not connected, then the listed services of `core/web/src/gallery.ts`, with
-search. A row there is data: name, one line, address, sign-in type and logo. Adding a service is adding a row (run
+search. An installed connection's row says what it is for in its module's `connections.<name>.about` (at most 40
+characters; `core/test/gate/connections-listed.test.ts` holds official modules to it), never a cut setup sentence: `why` is
+the sentence on the connection's own page. A listed row is data: name, one line, address, sign-in type and logo. Adding a service is adding a row (run
 `bun scripts/logos.ts` when it names a new logo; marks come from the pinned `@iconify-json/logos` and `simple-icons` sets, and
 a letter tile stands in). A service an official module covers leads to that module. A server is listed only when its public
 metadata (protected-resource and authorization-server documents) shows it registers a public client at sign-in, and its docs

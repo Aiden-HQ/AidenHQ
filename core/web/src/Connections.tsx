@@ -261,7 +261,7 @@ export function ConnectionsView({ add }: { add?: boolean }) {
             <Disclosure summary={`Optional extras (${g.extras.length})`}>
               <ul className="svc-grid">
                 {g.extras.map((t) => (
-                  <ServiceRow key={t.name} name={t.title} logo={logoOf(t)} onOpen={() => openOne(t.name)} sub={t.setup?.skipped ? "Skipped for now: set it up whenever you like." : t.view.why}>
+                  <ServiceRow key={t.name} name={t.title} logo={logoOf(t)} onOpen={() => openOne(t.name)} sub={t.setup?.skipped ? "Skipped for now: set it up whenever you like." : t.about}>
                     {actionOf(t)}
                   </ServiceRow>
                 ))}

@@ -48,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.23.0";
+export const MODULE_API = "3.24.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -372,7 +372,9 @@ const Connection = z
     // What the owner sees on the Connections page when the module's own title would repeat (`Slack (your account)`): the
     // vendor's own words.
     title: z.string().min(1).max(60).optional(),
-    // One line on what the connection is for while it is not set up.
+    // The line under the connection's name in a list: what it is for, a few words (`Chat with Aiden in Telegram`).
+    about: z.string().min(1).max(40).optional(),
+    // The sentence that asks the owner to set it up, shown on its page.
     why: z.string().min(1).max(200).optional(),
     // An extra the module works without (Slack's app setup token, an agent's own app): never set up, it asks nothing of the owner.
     optional: z.literal(true).optional(),

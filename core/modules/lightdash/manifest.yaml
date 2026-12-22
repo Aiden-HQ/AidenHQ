@@ -1,11 +1,12 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.24.0
 name: lightdash
 title: Lightdash
 description: Lets your agents explore your Lightdash projects, metrics, charts and dashboards, and run SQL.
 connections:
   lightdash:
+    about: Charts and metrics
     transport:
       kind: mcp
       url: ${settings.lightdash_mcp_url}

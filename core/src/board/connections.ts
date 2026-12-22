@@ -26,6 +26,7 @@ export type ConnectionDecl = {
   name: string;
   module: string;
   title: string;
+  about?: string;
   /** The banner's name when the title says more than the banner needs. */
   short?: string;
   kind: "connection" | "service";
@@ -311,6 +312,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       module: decl?.module ?? "",
       holder: j.module,
       title: decl?.title ?? j.name,
+      ...(decl?.about ? { about: decl.about } : {}),
       kind: decl?.kind ?? "connection",
       status: j.row.status,
       optional: decl?.optional === true,

@@ -91,3 +91,18 @@
 .first-chat .ws-composer, .first-chat .composer { background: none; }
 @media (min-width: 641px) { .first-chat .conv-scroll { flex: 0 1 auto; } }
 @media (max-width: 640px) { .first-chat .mate-chat { height: calc(100dvh - 215px); } .first-chat .msg-time, .first-chat .msg.owner:not(.pending) .msg-meta { display: none; } }
+
+/* A phone's chat is the whole screen: one header (back, who, search, "…"), then the thread. */
+.page.wide.agp.phone-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 0; padding: 0; max-width: none; }
+.phone-chat > .ui-sc, .phone-chat > .ui-sc > .ui-sc-flush, .phone-chat .mate-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.phone-chat > .ui-sc { border: 0; border-radius: 0; box-shadow: none; }
+.phone-chat .mate-chat, .phone-chat.first-chat .mate-chat { height: auto; }
+.phone-head { display: flex; align-items: center; gap: 8px; flex: none; padding: 6px 8px; padding-top: max(6px, env(safe-area-inset-top)); border-bottom: 1px solid var(--border); }
+.phone-head .icon-btn, .phone-head .ui-menu-btn { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; }
+.phone-head-who { display: grid; flex: 1; min-width: 0; }
+.phone-head-who h1 { margin: 0; font-size: var(--text-lg); line-height: 1.25; }
+.phone-head-who h1, .phone-head-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-head-who span { color: var(--muted); font-size: var(--text-base); }
+.phone-head .ui-menu-list { width: max-content; }
+.phone-head .ui-menu-list button { min-height: 44px; padding-inline: 14px; }
+.phone-chats { display: grid; gap: 12px; padding: 56px 12px max(12px, env(safe-area-inset-bottom)); }

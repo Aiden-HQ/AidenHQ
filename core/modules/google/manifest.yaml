@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.20.0
+core: ^3.24.0
 name: google
 title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox.
@@ -35,6 +35,7 @@ connections:
       doc_summary_save:
         none: a summary kept in the module's own storage; it reaches no one
   google_workspace:
+    about: Mail, calendar, docs and files
     transport:
       kind: http
       base: https://www.googleapis.com
