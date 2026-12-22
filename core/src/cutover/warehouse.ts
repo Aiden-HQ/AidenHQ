@@ -96,7 +96,7 @@ async function targetOf(tx: Tx, t: { schema: string; name: string }): Promise<Ta
 }
 
 // The key columns of a source table the new core re-keyed on a column legacy never had (Drive's `src_docs.doc` gained
-// `account`: AidenHQ #4882). Its legacy rows have no value for them, so they are not carried: the source's table stays empty and
+// `account`). Its legacy rows have no value for them, so they are not carried: the source's table stays empty and
 // its scopes start over in history (cursors.ts importSourceState), as on a fresh install.
 const unkeyed = (t: Table, n: Target) => (SRC.test(t.schema) ? n.bare.filter((c) => !t.cols.includes(c) && !(n.ws && c === "workspace_id")) : []);
 
