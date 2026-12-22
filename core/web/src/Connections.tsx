@@ -140,13 +140,15 @@ export function ConnectionsView({ add }: { add?: boolean }) {
   const check = (t: ConnectionTile, primary?: boolean) => <Button size="sm" variant={primary ? "primary" : undefined} onClick={() => void connectionsApi.test(t.name).finally(() => void q.reload())}>Check again</Button>;
   // A need a connected connection raised (the GitHub App, a repository outside the list) shows on its row; its hint is the action.
   const needOf = (t: ConnectionTile) => (t.view.state === "connected" ? (t.lines ?? []).find((l) => l.state !== "ok") : undefined);
+  // One press for what broke. A retired scope is left to its own button in the details: resyncing it turns the saved copy
+  // back on, which the owner may have turned off.
   const resyncButton = (t: ConnectionTile, primary?: boolean) => {
-    const rows = rowsOf(t).filter((r) => r.resync);
+    const rows = rowsOf(t).filter((r) => r.resync && r.state !== "retired");
     return rows.length ? <Button size="sm" variant={primary ? "primary" : undefined} disabled={sources.busy !== null} onClick={() => void sources.resync(rows)}>{sources.busy !== null ? "Resyncing…" : resyncWord(rows)}</Button> : undefined;
   };
   const needAction = (t: ConnectionTile, primary: boolean) => {
     if (unfinished(t)) return <a className={`btn sm${primary ? " primary" : ""}`} href={confirmHref(t.name)}>Finish setting up</a>;
-    if (trouble(t)) return resyncButton(t, primary);
+    if (trouble(t)) return resyncButton(t, primary) ?? <Button size="sm" variant={primary ? "primary" : undefined} onClick={() => openOne(t.name)}>See what failed</Button>;
     return actionOf(t, primary) ?? (t.view.state === "problem" || t.view.state === "retrying" ? check(t, primary && t.view.state === "problem") : undefined);
   };
   const logoOf = (t: ConnectionTile) => serviceFor(t.module, addedByName.get(t.name)?.def.url)?.logo;
@@ -248,7 +250,6 @@ export function ConnectionsView({ add }: { add?: boolean }) {
                     >
                       {need?.hint && <a className="btn sm" href={need.hint}>{need.label}</a>}
                       {t.view.state === "retrying" && check(t)}
-                      {resyncButton(t)}
                       <Button size="sm" aria-label={`Manage ${t.title}`} onClick={() => openOne(t.name)}>Manage</Button>
                     </ServiceRow>
                   );

@@ -41,6 +41,8 @@ export function AddConnection({ prefill, editing, onSaved, onCancel }: { prefill
   const [taken, setTaken] = useState<string[]>([]);
   // The name follows the address until the owner types one.
   const [typed, setTyped] = useState<string | null>(def?.label || (linked ? linked[0]!.toUpperCase() + linked.slice(1).replace(/_/g, " ") : null));
+  // A link's name is the id until the owner types their own: a clash must be theirs to fix.
+  const [renamed, setRenamed] = useState(false);
   const [kind, setKind] = useState<Kind>(def?.kind ?? (prefill.get("kind") === "http" ? "http" : "mcp"));
   const [url, setUrl] = useState(def?.url ?? prefill.get("url") ?? "");
   // A web API signs in with a key header or nothing (the kernel refuses OAuth for it): its default follows the kind it starts as.
@@ -58,7 +60,7 @@ export function AddConnection({ prefill, editing, onSaved, onCancel }: { prefill
   }, []);
 
   const label = (typed ?? nameFromUrl(url)).trim();
-  const name = editing?.name ?? (NAME.test(linked) ? linked : slugOf(label));
+  const name = editing?.name ?? (!renamed && NAME.test(linked) ? linked : slugOf(label));
   const clash = !editing && taken.includes(name);
   const nameError = clash ? "You already have a connection with this name. Give this one another." : label && !NAME.test(name) ? "Use at least two letters or digits, starting with a letter." : null;
   const urlOk = /^https?:\/\/[^\s/]+/.test(url.trim()) && url.trim().length <= URL_MAX;
@@ -122,7 +124,7 @@ export function AddConnection({ prefill, editing, onSaved, onCancel }: { prefill
             {(id, d) => <Input id={id} aria-describedby={d} type="url" value={url} placeholder={kind === "mcp" ? "https://mcp.example.com/mcp" : "https://api.example.com/v1"} spellCheck={false} onChange={(e) => setUrl(e.target.value)} />}
           </Field>
           <Field label="Name" help="Filled in from the address. Change it if you like." error={nameError}>
-            {(id, d) => <Input id={id} aria-describedby={d} value={typed ?? nameFromUrl(url)} maxLength={60} disabled={Boolean(editing)} onChange={(e) => setTyped(e.target.value)} aria-invalid={Boolean(nameError)} />}
+            {(id, d) => <Input id={id} aria-describedby={d} value={typed ?? nameFromUrl(url)} maxLength={60} disabled={Boolean(editing)} onChange={(e) => (setTyped(e.target.value), setRenamed(true))} aria-invalid={Boolean(nameError)} />}
           </Field>
           <div className="ui-field">
             <span className="ui-field-label">How it signs in</span>

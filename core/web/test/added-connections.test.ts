@@ -49,7 +49,8 @@ const access = (held: Record<string, string[]>, revs: Record<string, number> = {
 const tile = { tiles: [], added: [], organisations: [], organisation: { chosen: null, suggested: null }, model: { active: "openrouter", providers: [] } };
 
 const PREFILL = "#/connections/add?name=notes&url=https%3A%2F%2Fmcp.example.com%2Fmcp";
-const roster2 = { ...roster, roster: [agent("a1", "chief-of-staff", "Aiden"), agent("a2", "assistant", "Rhea"), agent("a3", "milo", "Milo")] };
+const member = (id: string, key: string, name: string, more: object) => ({ ...agent(id, key, name), reportsTo: "a1", internal: false, module: "chief-of-staff", ...more });
+const roster2 = { ...roster, roster: [member("a1", "chief-of-staff", "Aiden", { reportsTo: null }), member("a2", "assistant", "Rhea", {}), member("a3", "milo", "Milo", { module: null })] };
 const users = (granted: Record<string, string[]>) => ({ agents: [["a1", "chief-of-staff", "Aiden"], ["a2", "assistant", "Rhea"]].map(([id, key, name]) => ({ id: id!, key: key!, name: name!, job: "Researcher", rev: 4, tools: tools(granted[id!] ?? []) })) });
 const addedTile = (def: object, state = "connected") => ({ name: "notes", module: "added", title: "Notes", kind: "connection", view: { state, label: state === "connected" ? "Connected" : "Not connected" }, account: null, lines: null, accounts: null, connectedAt: null, lastOkAt: null, signin: state === "connected" ? null : { id: "notes", mode: "redirect", offer: false }, setup: null, bulkIngest: false, tools: { read: 0, write: 0 }, usedBy: [], def });
 const found = { revision: 1, tools: [{ name: "search", description: "find", proposed: "read" }, { name: "post", description: "send", proposed: "write" }, { name: "wipe", description: "erase", proposed: "destructive" }] };

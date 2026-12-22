@@ -25,11 +25,13 @@ function standingOf(s: SourceRow): Standing {
 }
 
 /** Why a saved copy needs the owner, in one plain line; a single failed pass retries by itself and says nothing. */
-export function troubleOf(rows: SourceRow[]): string | undefined {
+export function troubleOf(all: SourceRow[]): string | undefined {
+  // A scope left out on purpose is not a failure.
+  const rows = all.filter((s) => s.state !== "retired");
   if (rows.some((s) => s.auth !== null || s.state === "needs_authorization")) return "Its sign-in was refused, so the saved copy stopped updating.";
   if (rows.some((s) => s.gap)) return "Part of its saved copy is missing.";
   if (rows.some((s) => s.empty)) return "Its saved copy is empty though it reports items.";
-  if (rows.some((s) => s.state !== "retired" && s.fails >= 3)) return "Its saved copy keeps failing to update.";
+  if (rows.some((s) => s.fails >= 3)) return "Its saved copy keeps failing to update.";
   if (rows.some((s) => s.behind)) return "Its saved copy hasn't updated for a while.";
   return undefined;
 }

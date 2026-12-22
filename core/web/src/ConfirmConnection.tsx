@@ -29,9 +29,8 @@ type Choice = ToolClass | "off";
 const WORD: Record<ToolClass, string> = { read: "Reads", write: "Changes", destructive: "Can't be undone" };
 const CHOICES: readonly (readonly [Choice, string])[] = [["off", "Off"], ["read", WORD.read], ["write", WORD.write], ["destructive", WORD.destructive]];
 
-/** The agents a new connection starts with: the chief of staff reads, the researcher reads and changes. */
-const DEFAULT_USERS: Record<string, "read" | "write"> = { "chief-of-staff": "read", assistant: "write" };
-type User = AgentChoice & { key: string };
+/** An agent a new connection starts with (`start`): the team's lead reads, the chief-of-staff module's researcher reads and changes. */
+type User = AgentChoice & { start?: "read" | "write" };
 
 export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone, onChange, onRemoved, onLater }: {
   tile: AddedTile;
@@ -48,7 +47,11 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone,
   const http = def.kind === "http";
   const signedIn = def.auth.mode !== "oauth" || tile.view.state === "connected";
   const c = { id: name, label: title, signin: tile.signin };
-  const [tools, setTools] = useState<ToolRow[] | null>(null);
+  // The tools with the revision they were looked up on: a change made elsewhere since is looked up again, and a save of
+  // the old choices is refused by the kernel.
+  const [found, setFound] = useState<{ revision: number; tools: ToolRow[] } | null>(null);
+  const tools = found?.tools ?? null;
+  const setTools = (next: ToolRow[]) => setFound((f) => f && { ...f, tools: next });
   const [looking, setLooking] = useState(false);
   const [lookError, setLookError] = useState("");
   const look = async () => {
@@ -57,34 +60,44 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone,
     try {
       const r = await addedApi.refresh(name);
       // Proposed on, except what can't be undone: nothing is served until "Turn on" saves it.
-      setTools(r.tools.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: http || t.proposed !== "destructive" })));
+      setFound({ revision: r.revision, tools: r.tools.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: http || t.proposed !== "destructive" })) });
     } catch (e) {
       setLookError(message(e));
     } finally {
       setLooking(false);
     }
   };
-  const looked = useRef(false);
+  const looked = useRef(0);
   useEffect(() => {
-    if (signedIn && !looked.current) {
-      looked.current = true;
+    if (signedIn && looked.current !== def.revision) {
+      looked.current = def.revision;
+      setFound(null);
       void look();
     }
-  }, [signedIn]);
+  }, [signedIn, def.revision]);
 
-  const [agents, setAgents] = useState<User[]>([]);
+  // null until the team is read: an empty one and an unread one are not the same.
+  const [team, setTeam] = useState<User[] | null>(null);
+  const [teamError, setTeamError] = useState("");
+  const agents = team ?? [];
   const [grants, setGrants] = useState<Grants>({});
   const [others, setOthers] = useState(false);
-  useEffect(() => {
+  const readTeam = () => {
+    setTeamError("");
     agentsApi.read().then(
       (a) => {
-        const all = a.roster.map((r) => ({ id: r.id, key: r.key, name: r.name, ...(r.teammate?.job ? { job: r.teammate.job } : {}) }));
-        setAgents(all);
-        setGrants(Object.fromEntries(all.flatMap((x) => (DEFAULT_USERS[x.key] ? [[x.id, { access: DEFAULT_USERS[x.key]! }]] : []))));
+        const leads = a.roster.filter((r) => r.reportsTo === null && !r.internal);
+        const all = a.roster.map((r): User => {
+          const start = leads.length === 1 && r === leads[0] ? "read" : r.module === "chief-of-staff" && r.key === "assistant" ? "write" : undefined;
+          return { id: r.id, name: r.name, ...(r.teammate?.job ? { job: r.teammate.job } : {}), ...(start ? { start } : {}) };
+        });
+        setTeam(all);
+        setGrants(Object.fromEntries(all.flatMap((x) => (x.start ? [[x.id, { access: x.start }]] : []))));
       },
-      (e) => setProblem(message(e)),
+      (e) => setTeamError(message(e)),
     );
-  }, []);
+  };
+  useEffect(readTeam, []);
 
   const [purpose, setPurpose] = useState("");
   const [docs, setDocs] = useState(def.guide ?? "");
@@ -99,11 +112,12 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone,
   const guide = http ? guideOf(purpose, docs) : "";
   const destructive = served.filter((t) => t.class === "destructive").map((t) => t.name);
   const why = !served.length ? "Switch on at least one thing agents can do." : http && !guide ? "Say in one line what it's for." : guide.length > GUIDE_MAX ? `The docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters: shorten them.` : "";
-  const users = agents.filter((a) => DEFAULT_USERS[a.key]);
+  const users = agents.filter((a) => a.start);
   const count = (k: ToolClass) => served.filter((t) => t.class === k).length;
 
   const turnOn = async () => {
     const list = (tools ?? []).map(({ name: n, class: k, on }) => ({ name: n, class: k, on }));
+    if (!found) return;
     setBusy("on");
     setProblem("");
     try {
@@ -114,7 +128,7 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone,
         url: def.url,
         auth: def.auth,
         tools: list,
-        revision: def.revision,
+        revision: found.revision,
         ...(http ? { guide, reviewAll } : def.guide ? { guide: def.guide } : {}),
         ...(def.testPath ? { testPath: def.testPath } : {}),
       });
@@ -218,14 +232,16 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone,
                   <h2>Who uses it</h2>
                   {!others && agents.length > users.length && <Button size="sm" variant="quiet" onClick={() => setOthers(true)}>Choose others</Button>}
                 </div>
-                {others || (destructive.length > 0) || !users.length ? (
+                {!team ? (
+                  teamError ? <Banner tone="danger" action={<Button size="sm" onClick={readTeam}>Try again</Button>}>Couldn't read your team: {teamError}</Banner> : <p className="lc-muted" role="status">Loading your team…</p>
+                ) : others || destructive.length > 0 || !users.length ? (
                   <WhoUses agents={agents} grants={grants} onChange={setGrants} destructive={destructive} canWrite={canWriteGrants(def.kind, tools)} />
                 ) : (
                   <ul className="lc-who">
                     {users.map((a) => (
                       <li key={a.id} className="lc-user">
-                        <span className="lc-tool-text"><b>{a.name}</b><span className="lc-tool-desc">{DEFAULT_USERS[a.key] === "write" && canWriteGrants(def.kind, tools) ? "Reads and changes" : "Reads"}</span></span>
-                        <Switch on={Boolean(grants[a.id])} label={`${a.name} uses it`} onChange={(on) => setGrants((g) => { const next = { ...g }; delete next[a.id]; return on ? { ...next, [a.id]: { access: DEFAULT_USERS[a.key]! } } : next; })} />
+                        <span className="lc-tool-text"><b>{a.name}</b><span className="lc-tool-desc">{a.start === "write" && canWriteGrants(def.kind, tools) ? "Reads and changes" : "Reads"}</span></span>
+                        <Switch on={Boolean(grants[a.id])} label={`${a.name} uses it`} onChange={(on) => setGrants((g) => { const next = { ...g }; delete next[a.id]; return on ? { ...next, [a.id]: { access: a.start! } } : next; })} />
                       </li>
                     ))}
                   </ul>
@@ -243,7 +259,7 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone,
                 </>
               ) : (
                 <>
-                  <Button variant="primary" disabled={!tools || Boolean(why) || busy !== ""} onClick={() => void turnOn()}>{busy === "on" ? "Turning on…" : `Turn on ${title}`}</Button>
+                  <Button variant="primary" disabled={!tools || !team || Boolean(why) || busy !== ""} onClick={() => void turnOn()}>{busy === "on" ? "Turning on…" : `Turn on ${title}`}</Button>
                   <Button variant="quiet" onClick={onLater}>Finish later</Button>
                   {tools && why && <span className="lc-muted">{why}</span>}
                   {tools?.length === 0 && <><Button onClick={onChange}>Change address or sign-in</Button>{removeButtons}</>}
