@@ -6,7 +6,7 @@ import { z } from "zod";
 import { indexTask } from "../../src/search/index.ts";
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import { AgentId, AttemptId, TaskId, WriteId } from "../../src/kinds/index.ts";
-import { close, comment, createTask, ONE_RUN, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
+import { attach, close, comment, createTask, ONE_RUN, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import type { Models } from "../../src/models/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { boardModulesWorld, boardWorld, workerModule, type BoardWorld } from "../board-world.ts";
@@ -620,7 +620,7 @@ test("the owner decides a card and resolves an unknown delivery from the Board",
   expect(calls).toHaveLength(1);
   const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
   const why = await x.call("GET", "/api/writes/:id", { params: { id: write } });
-  expect(why.body).toMatchObject({ decider: { kind: "owner" }, review: { note: "deletes data" }, request: { connection: "chat", tool: "send", args: { untrusted: true } } });
+  expect(why.body).toMatchObject({ decider: { kind: "owner" }, review: { note: "deletes data", concern: true }, request: { connection: "chat", tool: "send", args: { untrusted: true } } });
   expect((await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } })).body).toMatchObject({ code: "not_pending" });
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
 });
@@ -1097,4 +1097,82 @@ test("an internal identity's tasks (the kernel's release proofs) are nobody's de
   expect(home.since.items.map((i) => i.task?.id)).not.toContain(proof);
   // No module declares a teammate here, so nobody is on the team (hidden staff never are).
   expect(home.team).toEqual([]);
+});
+
+test("a card carries every argument of a send and says so, and stops saying so for one it does not know or cannot show", async () => {
+  const { x, task } = await cardWorld();
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  await x.q("update core.tools set sends = $2 where workspace_id = $1 and connection = 'chat' and tool = 'send'", [x.ws, JSON.stringify({ verify: { format: "json", content: { arg: "text", at: "/text" }, recipient: { arg: "to", at: "/to" } } })]);
+  const Card = z.object({ card: z.object({ layout: z.string(), title: z.string(), action: z.string(), fields: z.array(z.object({ label: z.string(), value: z.string() })), body: z.string().nullable(), more: z.number(), complete: z.boolean() }) });
+  const card = async (args: Record<string, unknown>) => {
+    await x.q("update core.writes set account = 'alex@example.com', args = $2 where id = $1", [write, JSON.stringify(args)]);
+    return Card.parse((await x.call("GET", "/api/writes/:id", { params: { id: write } })).body).card;
+  };
+  const mail = { to: ["Morgan Lee <morgan@fernway.example>"], cc: [], subject: "Re: yearly plan", text: "Hi Morgan,\n\nWe can do it." };
+  const whole = await card(mail);
+  expect(whole).toMatchObject({ layout: "message", title: "Send this email to Morgan Lee?", action: "Approve and send", body: mail.text, more: 0, complete: true });
+  // The real address stays on the card, and an empty copy list sends nothing so it is not listed.
+  expect(whole.fields).toEqual([{ label: "To", value: "Morgan Lee <morgan@fernway.example>" }, { label: "From", value: "alex@example.com" }, { label: "Subject", value: "Re: yearly plan" }]);
+
+  const unknown = await card({ ...mail, reply_to: "other@example.com" });
+  expect(unknown.complete).toBe(false);
+  expect(unknown.fields).toContainEqual({ label: "Reply to", value: "other@example.com" });
+  for (const hidden of [
+    { ...mail, text: Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n") },
+    { ...mail, subject: "s".repeat(600) },
+    { ...mail, attachments: [{ name: "terms.pdf", sha256: "ab", size: 184320 }] },
+    { ...mail, thread_id: "18f2c9a1b2c3" },
+    { ...mail, to: ["morgan@fernway.example\u200b"] },
+    { ...mail, subject: { rich: "text" } },
+  ])
+    expect((await card(hidden)).complete).toBe(false);
+  expect((await card({ ...mail, text: Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n") })).more).toBe(80);
+  // An account argument is on the card whether or not it names the bound one; one that can't be written out is not.
+  expect((await card({ ...mail, account: "alex@example.com" })).complete).toBe(true);
+  expect((await card({ ...mail, account: "sam@example.com" })).fields).toContainEqual({ label: "Account asked for", value: "sam@example.com" });
+  expect((await card({ ...mail, account: { id: "other" } })).complete).toBe(false);
+  // An event keeps its own layout though its description is the signed text.
+  await x.q("update core.tools set sends = $2 where workspace_id = $1 and connection = 'chat' and tool = 'send'", [x.ws, JSON.stringify({ verify: { format: "json", content: { arg: "description", at: "/description" } } })]);
+  expect(await card({ summary: "Planning", start: "2026-01-12T10:00:00+04:00", end: "2026-01-12T11:00:00+04:00", description: "Agenda" })).toMatchObject({ layout: "event", body: "Agenda", complete: true, fields: [{ label: "What", value: "Planning" }, { label: "Starts", value: "Mon, 12 Jan 2026, 10:00 (UTC+04:00)" }, { label: "Ends", value: "Mon, 12 Jan 2026, 11:00 (UTC+04:00)" }, { label: "Account", value: "alex@example.com" }] });
+  // A plan that changes more than once does more than the arguments on the card say.
+  await x.q("update core.writes set rendered = $2 where id = $1", [write, JSON.stringify({ requests: [{ method: "POST", path: "https://api.example.com/a" }, { method: "DELETE", path: "https://api.example.com/b" }] })]);
+  expect((await card({ summary: "Planning", start: "2026-01-12T10:00:00+04:00", end: "2026-01-12T11:00:00+04:00" })).complete).toBe(false);
+});
+
+test("a failed task is one Needs you row in plain words, and its chat says why with one fix", async () => {
+  const x = await open();
+  const broken = await x.agent("broken");
+  x.bodies.set(broken, async () => Promise.reject(new Error("boom")));
+  const task = await x.task(broken, { title: "Weekly digest" });
+  const failed = async (n: number) => until("failed work", async () => (await x.q("select 1 from core.attempts where task_id = $1 and state = 'failed'", [task])).length >= n && (await x.pending(broken, task))?.live_run === null);
+  await failed(1);
+  await x.tx((t) => comment(t, task, { body: "Please try once more.", by: x.owner }));
+  await failed(2);
+  const Rows = z.object({ rows: z.array(z.object({ kind: z.string(), title: z.string(), why: z.string(), detail: z.object({ text: z.string() }).nullish() })) });
+  const { rows } = Rows.parse((await x.call("GET", "/api/home/needs")).body);
+  expect(rows).toEqual([expect.objectContaining({ kind: "failed", title: "Run “Weekly digest” again?", why: "failed twice: something went wrong" })]);
+  expect(rows[0]?.detail?.text).toContain("boom");
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body).toMatchObject({ failure: { says: "something went wrong", fix: "retry", connection: null } });
+});
+
+test("a file a run attached belongs to that run's reply; one the owner uploaded stays in the list", async () => {
+  const x = await open();
+  const maker = await x.agent("maker");
+  x.bodies.set(maker, async (a: AttemptCtx) => {
+    await x.tx((t) => attach(t, a.task, { name: "chart.png", mime: "image/png", bytes: Buffer.from("png"), by: { kind: "agent", agent: a.agent, attempt: a.attempt } }));
+    await a.comment("reply", "Here is the chart.");
+    // A progress notice after it is not the reply.
+    await x.tx((t) => comment(t, a.task, { body: "Filing it.", by: { kind: "agent", agent: a.agent, attempt: a.attempt } }));
+    await x.q("update core.comments set kind = 'notice' where body = 'Filing it.'");
+    return {};
+  });
+  const task = await x.task(maker, { title: "Chart the tickets" });
+  await x.tx((t) => attach(t, task, { name: "mine.txt", mime: "text/plain", bytes: Buffer.from("x"), by: x.owner }));
+  const View = z.object({ comments: z.array(z.object({ id: z.string(), body: z.string() })), files: z.array(z.object({ name: z.string(), reply: z.string().optional() })) });
+  const view = await until("the reply and its file", async () => {
+    const v = View.parse((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body);
+    return v.files.some((f) => f.reply) ? v : undefined;
+  });
+  const reply = view.comments.find((c) => c.body === "Here is the chart.")?.id;
+  expect(view.files).toEqual([{ name: "chart.png", reply }, { name: "mine.txt" }]);
 });

@@ -6,6 +6,7 @@ import { tasksApi } from "./kernel-tasks";
 export type ScheduledRow = Of<typeof C.Board>["schedules"][number];
 export type DecisionRow = Of<typeof C.DecisionRow>;
 export type Explanation = Of<typeof C.Explanation>;
+export type WriteCard = Of<typeof C.WriteCard>;
 export type RunTrace = Of<typeof C.RunTrace>;
 
 // The request id of a Run now that has no answer yet, per schedule and for every view that offers it: pressing again (here or on

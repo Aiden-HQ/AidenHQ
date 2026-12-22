@@ -1,3 +1,4 @@
+import type { StreamBus } from "./stream.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { lockNumbering, type Tx } from "../store/index.ts";
@@ -161,6 +162,8 @@ const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.descri
 type CodexCallsDeps = EnvDeps & {
   // The attempt as a box's call acts for it (work's `boxAttempt`).
   attempt(ref: AttemptRef, item: string, sandbox: string): Promise<AttemptCtx | undefined>;
+  /** Says which tool runs now to whoever watches the task; the returned function says it ended. */
+  step?: StreamBus["step"];
 };
 
 /** The same call (tool and arguments) made this many times in a row, every earlier one answered the same way, is refused. */
@@ -371,6 +374,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     // Each call is its own step: a second call is a second action.
     let r: Awaited<ReturnType<typeof runCall>>;
     const started = performance.now();
+    const ran = d.step?.(a, { connection: tool.connection, tool: tool.tool, access: tool.access });
     try {
       if (flush) await a.comment(`${step}:said`, flush);
       r = isAsk(tool) ? await askLater(env, a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
@@ -381,6 +385,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // ends the attempt: the owner is paged here instead.
       if (e instanceof PolicyRefused && e.code === "spend_limit") await pageSpendLimitFor(store, a);
       return e instanceof PolicyRefused && e.code === "stale_authority" ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true, failure: "failed", ms: Math.round(performance.now() - started) };
+    } finally {
+      ran?.();
     }
     const ms = Math.round(performance.now() - started);
     const counted = await store.tx(async (tx) => {
