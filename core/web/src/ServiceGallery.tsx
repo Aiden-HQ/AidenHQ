@@ -25,7 +25,8 @@ export function ServiceGallery({ waiting, all, added, onOpen, action, onStarted 
   const have = (s: Service) =>
     "module" in s ? all.some((t) => t.module === s.module) : added.some((t) => t.def.url === s.url) || all.some((t) => t.name === slugOf(s.name));
   const hit = (name: string, about: string) => `${name} ${about}`.toLowerCase().includes(search.trim().toLowerCase());
-  const mine = waiting.filter((t) => hit(t.title, t.about ?? ""));
+  // Search also reads the setup sentence, which finds a connection by its words though the row never shows it.
+  const mine = waiting.filter((t) => hit(t.title, `${t.about ?? ""} ${t.view.why ?? ""}`));
   const listed = SERVICES.filter((s) => !have(s) && hit(s.name, s.about));
   const connect = (s: Extract<Service, { url: string }>) => {
     setBusy(s.name);
