@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkPinDrift } from "../../src/lifecycle/index.ts";
 import { codePart } from "../../src/code/index.ts";
-import type { TaskId } from "../../src/kinds/index.ts";
+import { AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { devSandbox } from "../../src/modhost/index.ts";
 import { codeHostFor, codePush, gitCache, localCodeHost, openPrFacts } from "../../src/sandbox/index.ts";
 import { grant } from "../grant.ts";
@@ -497,9 +497,33 @@ connections:
 `;
 const KIT_TIDY = "---\nname: tidy\ndescription: Keeps notes tidy.\n---\nKeep notes short.\n";
 const KIT_WRITES = "---\nname: writes\ndescription: Writes through two.\ntools: [c.two]\n---\nWrite through the second tool.\n";
+const KIT_ROUTINE = (description: string) => `protocol: 2
+version: 1.0.0
+core: ^3.0.0
+name: kit
+title: Kit
+description: A local module.
+agents:
+  a:
+    name: A
+    description: Keeps the notes.
+    skills: [kit.tidy]
+    connections:
+      c: [one]
+routines:
+  a-improve_note:
+    title: Improve notes
+    agent: a
+    description: ${description}
+    schedules: [{ schedule: "0 9 * * 1" }]
+connections:
+  c:
+    transport: { kind: http, base: "https://vendor.test/api", auth: { kind: none } }
+    tools: { read: [one, two] }
+`;
 
 /** A world with a bare instance repo on the local code host, a pin store and a build sandbox, for local module pins driven through `code.pin_module`. */
-async function pinWorld(seedFiles: Record<string, string>) {
+async function pinWorld(seedFiles: Record<string, string>, review?: ReviewHook) {
   const dir = mkdtempSync(join(tmpdir(), "pin-load-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const writeTree = async (root: string, files: Record<string, string>) => {
@@ -542,7 +566,7 @@ async function pinWorld(seedFiles: Record<string, string>) {
       image: () => "img",
       backstopMs: 60_000,
     },
-    review: async () => ({ decision: "approve", reason: "test" }),
+    review: review ?? (async () => ({ decision: "approve", reason: "test" })),
   });
   w = h;
   const commit = async (files: Record<string, string>, message: string) => {
@@ -714,4 +738,142 @@ test("two pins claiming the same connection are serialized with admission: the s
   // A later pass keeps the refused module at its previous pin.
   await h.host.converge();
   expect(await moduleRow(h, loser)).toMatchObject({ source: { sha: a } });
+}, 120_000);
+
+/** Answers one tool call for `agent` on a fresh task. */
+async function toolCall(h: HostWorld, agent: AgentId, tool: "pin_module" | "library_change", args: unknown): Promise<ToolResult> {
+  let answer: ToolResult | undefined;
+  h.bodies.set(agent, async (ctx: AttemptCtx) => {
+    answer = await ctx.tool(tool, { connection: "code", tool, args });
+    return {};
+  });
+  await h.settled(await h.task(agent));
+  return await until(`the ${tool} answers`, async () => answer, 30_000);
+}
+
+test("a pin of a local module whose running-pin commit is gone is reviewed from the empty tree, pins at main, and still checks staleness", async () => {
+  const missing = "deadbeef".repeat(5);
+  const moved = "badc0ffe".repeat(5);
+  const reviewRef: { mutate: (() => Promise<void>) | undefined } = { mutate: undefined };
+  const { h, inst, base: a, commit } = await pinWorld(
+    {
+      "modules/kit/manifest.yaml": KIT_MANIFEST(["one"], ["kit.tidy"]),
+      "modules/kit/agents/a/AGENTS.md": "# A\n\nKeep notes.\n",
+      "modules/kit/skills/tidy/SKILL.md": KIT_TIDY,
+      "agents/a.md": "Keep notes clean.\n",
+    },
+    async () => {
+      const mutate = reviewRef.mutate;
+      reviewRef.mutate = undefined;
+      if (mutate) await mutate();
+      return { decision: "approve", reason: "test" };
+    },
+  );
+  await pinAt(h, inst, "kit", a);
+  const b = await commit({
+    "modules/kit/skills/tidy/SKILL.md": "---\nname: tidy\ndescription: Keeps notes tidy.\n---\nKeep notes short. Date every entry.\n",
+    "agents/a.md": "Keep notes clean. Date every entry.\n",
+  }, "B");
+  // The module runs a pin the instance repository no longer holds.
+  await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", missing]);
+
+  // The drift check still compares the module instead of dropping it, using the empty tree as the baseline.
+  const drift = await h.core.pinDrift!(h.ws, ["kit"]);
+  expect(drift?.get("kit")).toMatchObject({ from: missing, removed: false, files: expect.arrayContaining(["modules/kit/manifest.yaml", "modules/kit/skills/tidy/SKILL.md", "agents/a.md"]) });
+
+  const steward = await h.tx((t) => createAgent(t, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
+  await h.tx((t) => grant(t, steward, "code", "pin_module"));
+  const pinned = await toolCall(h, steward, "pin_module", { name: "kit" });
+  expect(pinned).toMatchObject({ kind: "ok", result: { module: "kit", commit: b } });
+  const [write] = await h.q("select args, state from core.writes where workspace_id = $1 and connection = 'code' and tool = 'pin_module' order by created_at desc, id desc limit 1", [h.ws]);
+  expect(write).toMatchObject({ state: "delivered", args: { name: "kit", sha: b, from: missing } });
+  const change = String(write?.args?.change ?? "");
+  expect(change).not.toMatch(/^\+/);
+  expect(change).toContain(`The running-pin commit ${missing} is unavailable in the instance repository`);
+  expect(change).toContain("reviewed from the empty tree");
+  expect(change).toContain("+++ b/modules/kit/manifest.yaml");
+  expect(change).toContain("+++ b/modules/kit/skills/tidy/SKILL.md");
+  expect(change).toContain("+Keep notes short. Date every entry.");
+  expect(change).toContain("+++ b/agents/a.md");
+  expect(change).toContain("+Keep notes clean. Date every entry.");
+  expect(await moduleRow(h, "kit")).toMatchObject({ state: "loaded", enabled: true, source: { sha: b } });
+
+  // Main holds the same content the module runs and the running pin is missing again: the empty-tree change still lists the
+  // module's files, so the pin is reviewed and delivered instead of reporting nothing to pin.
+  await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", missing]);
+  const same = await toolCall(h, steward, "pin_module", { name: "kit" });
+  expect(same).toMatchObject({ kind: "ok", result: { module: "kit", commit: b } });
+  const [again] = await h.q("select args from core.writes where workspace_id = $1 and connection = 'code' and tool = 'pin_module' order by created_at desc, id desc limit 1", [h.ws]);
+  expect(again?.args?.from).toBe(missing);
+  expect(String(again?.args?.change ?? "")).toContain("+++ b/modules/kit/manifest.yaml");
+  expect(await moduleRow(h, "kit")).toMatchObject({ source: { sha: b } });
+
+  // The running pin moves after prepare: the send compares against the real missing pin and refuses.
+  await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", missing]);
+  reviewRef.mutate = async () => {
+    await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", moved]);
+  };
+  const stale = await toolCall(h, steward, "pin_module", { name: "kit" });
+  expect(stale).toMatchObject({ kind: "failed", error: expect.stringContaining("was pinned again") });
+  expect(await moduleRow(h, "kit")).toMatchObject({ source: { sha: moved } });
+}, 120_000);
+
+test("a library change on a local module whose running-pin commit is gone lands and pins from the empty tree, and refuses if the pin moves", async () => {
+  const missing = "0badf00d".repeat(5);
+  const moved = "beefcafe".repeat(5);
+  const reviewRef: { mutate: (() => Promise<void>) | undefined } = { mutate: undefined };
+  const { h, inst, base: a, commit } = await pinWorld(
+    {
+      "modules/kit/manifest.yaml": KIT_ROUTINE("Old description"),
+      "modules/kit/agents/a/AGENTS.md": "# A\n\nKeep notes.\n",
+      "modules/kit/skills/tidy/SKILL.md": KIT_TIDY,
+      "agents/a.md": "Keep notes clean.\n",
+    },
+    async () => {
+      const mutate = reviewRef.mutate;
+      reviewRef.mutate = undefined;
+      if (mutate) await mutate();
+      return { decision: "approve", reason: "test" };
+    },
+  );
+  await pinAt(h, inst, "kit", a);
+  await commit({
+    "modules/kit/skills/tidy/SKILL.md": "---\nname: tidy\ndescription: Keeps notes tidy.\n---\nKeep notes short. Date every entry.\n",
+    "agents/a.md": "Keep notes clean. Date every entry.\n",
+  }, "B");
+  await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", missing]);
+
+  const writer = AgentId.parse((await h.q("select id from core.agents where workspace_id = $1 and key = 'a'", [h.ws]))[0]?.id);
+  await h.tx((t) => grant(t, writer, "code", "library_change"));
+  const routine = (description: string) => ({ changes: [{ kind: "routine_def", key: "improve_note", routine: { title: "Improve notes", description, schedules: [{ schedule: "0 9 * * 1" }] } }], why: "the routine description moved" });
+
+  const landed = await toolCall(h, writer, "library_change", routine("Read the taste skill."));
+  expect(landed.kind).toBe("ok");
+  expect(landed).not.toMatchObject({ result: { not_applied: expect.anything() } });
+  const landedCommit = landed.kind === "ok" && typeof landed.result === "object" && landed.result !== null && "commit" in landed.result ? String(landed.result.commit) : "";
+  expect(landedCommit).toMatch(/^[0-9a-f]{40}$/);
+  expect(await moduleRow(h, "kit")).toMatchObject({ state: "loaded", enabled: true, source: { sha: landedCommit } });
+  const [write] = await h.q("select args, state from core.writes where workspace_id = $1 and connection = 'code' and tool = 'library_change' order by created_at desc, id desc limit 1", [h.ws]);
+  expect(write).toMatchObject({ state: "delivered", args: { name: "kit", expected: landedCommit, from: missing } });
+  const change = String(write?.args?.change ?? "");
+  expect(change).not.toMatch(/^\+/);
+  expect(change).toContain(`The running-pin commit ${missing} is unavailable in the instance repository`);
+  expect(change).toContain("reviewed from the empty tree");
+  expect(change).toContain("+++ b/modules/kit/skills/tidy/SKILL.md");
+  expect(change).toContain("+Keep notes short. Date every entry.");
+  expect(change).toContain("Read the taste skill.");
+  expect(change).toContain("+++ b/agents/a.md");
+  expect(change).toContain("+Keep notes clean. Date every entry.");
+
+  // The running pin moves after prepare: the send rebuilds against the real running pin and refuses.
+  await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", missing]);
+  reviewRef.mutate = async () => {
+    await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", moved]);
+  };
+  const stale = await toolCall(h, writer, "library_change", routine("Read the taste skill, twice."));
+  expect(stale).toMatchObject({ kind: "failed", error: expect.stringContaining("was pinned again") });
+  expect(await moduleRow(h, "kit")).toMatchObject({ source: { sha: moved } });
+  const [prepared] = await h.q("select args from core.writes where workspace_id = $1 and connection = 'code' and tool = 'library_change' and args->>'from' = $2 order by created_at desc, id desc limit 1", [h.ws, missing]);
+  expect(prepared?.args?.from).toBe(missing);
+  expect(String(prepared?.args?.change ?? "")).toContain(`The running-pin commit ${missing} is unavailable in the instance repository`);
 }, 120_000);

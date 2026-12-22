@@ -91,20 +91,27 @@ const ruleDiff = (path: string, was: string | undefined, now: string | undefined
 
 /**
  * What pinning the local module `name` at `to` changes in what runs: everything its pin installs, from the running pin (null: it
- * never ran, so nothing) to `to`: its folder, and each instance rule it installs on either side, compared as installed. The one
- * measure of a pin: every pinning write binds it for the reviewer, and the drift check reads it against the instance's main.
- * `rules`: the rules part alone; `cut`: past `max` characters; `declared`: the secret names `to`'s manifest declares.
+ * never ran, so nothing) to `to`: its folder, and each instance rule it installs on either side, compared as installed. When
+ * the running pin's commit is unavailable in the instance repository, the comparison is from the empty tree, with a note in
+ * the change, while `from` keeps the real running pin for staleness checks. The one measure of a pin: every pinning write
+ * binds it for the reviewer, and the drift check reads it against the instance's main. `rules`: the rules part alone; `cut`:
+ * past `max` characters; `declared`: the secret names `to`'s manifest declares.
  */
 export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, name, to, max = CHANGE_MAX }: { ws: WorkspaceId; repo: string; name: string; to: string; max?: number }): Promise<{ from: string | null; files: string[]; diff: string; rules: string; cut: boolean; declared: Set<string> }> {
   const from = await runningPin(d.store, ws, name);
   // A pin the cache lacks (main was rewritten since) is fetched by its sha.
   if (from && !(await d.git.has(repo, from))) await d.git.fetch(repo, from);
+  // The running pin may still be gone from the instance repository (history rewritten or replaced): compare from the empty
+  // tree so the review reads the whole module at `to` plus its rules, and keep `from` as the real pin for staleness checks.
+  const baseline = from !== null && !(await d.git.has(repo, from)) ? null : from;
+  const note = from !== null && baseline === null ? `The running-pin commit ${from} is unavailable in the instance repository; the change is reviewed from the empty tree.\n` : "";
   const now = await pinned(d.git, repo, name, to);
-  const was = from ? (await pinned(d.git, repo, name, from)).rules : new Map<string, string>();
+  const was = baseline ? (await pinned(d.git, repo, name, baseline)).rules : new Map<string, string>();
   const ruled = [...new Set([...was.keys(), ...now.rules.keys()])].sort().filter((p) => was.get(p) !== now.rules.get(p));
   const rules = ruled.map((p) => ruleDiff(p, was.get(p), now.rules.get(p))).join("");
-  const folder = await d.git.publishes(repo, to, [from], Math.max(0, max - rules.length), [`modules/${name}`]);
-  return { from, files: [...folder.files, ...ruled], diff: folder.diff + rules, rules, cut: folder.cut || rules.length > max, declared: now.declared };
+  const folder = await d.git.publishes(repo, to, [baseline], Math.max(0, max - rules.length - note.length), [`modules/${name}`]);
+  const diff = note + folder.diff + rules;
+  return { from, files: [...folder.files, ...ruled], diff, rules, cut: folder.cut || rules.length > max || diff.length > max, declared: now.declared };
 }
 /** A pin change the review can't read whole, or whose added lines hold what looks like a credential (a commit made straight to
  * main passed no proposal check), is refused, never reviewed in part or sent on. Removed lines already ran in the pinned module. */
