@@ -32,7 +32,7 @@ connections:
 calls:
   as: meetings
   tools:
-    google_workspace: [drive_read_file]
+    google_workspace: [drive_read_file, calendar_get_event]
 migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
 retention:

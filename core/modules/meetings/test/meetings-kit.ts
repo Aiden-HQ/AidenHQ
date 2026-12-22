@@ -1,4 +1,5 @@
 import { test } from "bun:test";
+import { isMap } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -62,7 +63,19 @@ export async function attempt(x: HostWorld, calls: { tool: string; args: unknown
   return until("Nora's calls to answer", async () => out, 30_000);
 }
 
+/** The calendar stand-in's state for one event id (null deletes it), as a meeting_match lookup by id reads it. */
+export async function setCalendarEvent(x: HostWorld, id: string, event: unknown): Promise<void> {
+  if (event === null) await x.db.owner.pool.query("delete from mod_google.calendar_events where id = $1", [id]);
+  else await x.db.owner.pool.query("insert into mod_google.calendar_events (id, event) values ($1, $2::jsonb) on conflict (id) do update set event = excluded.event", [id, JSON.stringify(event)]);
+}
+
 export async function run(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<Dict[]> {
+  // The calendar stand-in keeps every event a meeting_match offers, so a later lookup by id sees the event's last known state.
+  for (const c of calls) {
+    if (c.tool !== "meeting_match") continue;
+    const events = isMap(c.args) && Array.isArray(c.args.events) ? c.args.events : [];
+    for (const e of events) if (isMap(e) && typeof e.id === "string") await setCalendarEvent(x, e.id, e);
+  }
   return (await attempt(x, calls)).map((r) => {
     if (r.kind !== "ok") throw new Error(`${r.kind}: ${JSON.stringify(r)}`);
     const v = typeof r.result === "string" ? JSON.parse(r.result) : r.result;
