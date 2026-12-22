@@ -6,13 +6,13 @@ import { append, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, AttemptId, Authority, refuse, ToolOutside, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
 import { actionOf, holds, holdsUnderTaskLock, normalizedArgs, PolicyRefused, provenanceOfWrite, type Authorized, type Verdict } from "../policy/index.ts";
 import { lockNumbering, type Store, type Tx } from "../store/index.ts";
-import { signedFieldsIn, signedPaths, withField, fieldAt, SIGN_AS, type SignAs } from "@aidenhq/core-sdk";
+import { signedFieldsIn, signedPaths, withField, fieldAt, SIGN_AS, signatureAs, type SignAs } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { collapse, proves, quotedFromWrite, targetOf } from "./readback.ts";
 import { defaultPorts, type AskSeams, type Executor, type ResumeCheck, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 import { isOwner, ownerId } from "../identity/index.ts";
-import { boardLinks, toPersonProblem } from "../text/index.ts";
+import { boardLinks, outsideCode, toPersonProblem } from "../text/index.ts";
 
 const SignAsOf = z.enum(SIGN_AS);
 type Refused = Extract<Verdict, { kind: "refused" }>;
@@ -297,7 +297,9 @@ function signed(args: unknown, field: string | null, template: string, agent: st
   for (const at of found) {
     const text = fieldAt(args, at);
     if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${at} is empty: write the message`);
-    out = withField(out, at, signText(template, agent, boardLinks(text, board), as));
+    // A plain-text field shows no Markdown, so its links read `label (address)`, as the signature's does.
+    const linked = boardLinks(text, board);
+    out = withField(out, at, signText(template, agent, as === "plain" ? outsideCode(linked, (prose) => signatureAs(prose, as)) : linked, as));
   }
   return { kind: "signed", args: out, signed: { field, signature: agentSignature(template, agent, as) } };
 }

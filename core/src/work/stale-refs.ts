@@ -1,6 +1,7 @@
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { CLOSED_TASK, taskIdentifier } from "../kinds/index.ts";
+import { outsideCode } from "../text/index.ts";
 
 // Text an agent publishes to the owner (a brief, a chat reply, a notice) names tasks by number (`#` or `T-` and digits). Code
 // resolves each to its live status, and one that is closed gets its status appended, so the owner reads what is true now
@@ -12,9 +13,9 @@ const OTHER = /\b(?:prs?|pull requests?|issues?|releases?|versions?|v)\s*$/i;
 
 // A link to another system's page: the number in its label is that page's.
 const ELSEWHERE = /\[[^\]\n]*\]\((?!#\/)(?:[^\s()]|\([^\s()]*\))*\)/g;
-// A task's route, alone or on whatever host an agent gave it; and a plain `/tasks/12` only on the product's own domain, since
-// another tracker's task may have the same number.
-const TASK_LINK = /\]\((?:(?:https?:\/\/[^\s()/]+\/)?#\/(?:t|tasks)|https?:\/\/(?:[\w-]+\.)*aidenhq\.(?:ai|com)\/tasks)\/(?:T-)?(\d{1,9})\)/g;
+// A task's route, alone or on the product's own domain, where no Board lives: an agent that guesses the Board's address guesses
+// one there. Any other host is another system, whose task may have the same number.
+const TASK_LINK = /\]\((?:https?:\/\/(?:[\w-]+\.)*aidenhq\.(?:ai|com)\/(?:#\/)?|#\/)(?:t|tasks)\/(?:T-)?(\d{1,9})\)/g;
 
 /** `text` with every link to one of the workspace's tasks written as the Board's own route, `[label](#/t/T-12)`. */
 export async function linkTasks(tx: Tx, ws: WorkspaceId, text: string): Promise<string> {
@@ -22,7 +23,7 @@ export async function linkTasks(tx: Tx, ws: WorkspaceId, text: string): Promise<
   if (!numbers.length) return text;
   const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and number = any($2::int[])", [ws, numbers]);
   const known = new Set(rows.map((r) => Number(r.number)));
-  return text.replace(TASK_LINK, (all, n: string) => (known.has(Number(n)) ? `](#/t/${taskIdentifier(Number(n))})` : all));
+  return outsideCode(text, (prose) => prose.replace(TASK_LINK, (all, n: string) => (known.has(Number(n)) ? `](#/t/${taskIdentifier(Number(n))})` : all)));
 }
 
 /** The references to tasks in `text`, by where each starts. */

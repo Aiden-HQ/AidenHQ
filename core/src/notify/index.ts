@@ -82,6 +82,8 @@ const BATCH = 100;
 const DIGEST_HOUR = 9;
 const DIGEST_BYTES = 2_200;
 const LINE_MAX = 300;
+// How far a line runs on to keep a link whole: with its task's link it still fits a message.
+const LINE_LINK_MAX = 1_500;
 /** The kinds that wait for the digest; a decision, an alert and a scheduled report go at once. */
 const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 
@@ -361,7 +363,7 @@ export function createNotices(d: Deps) {
       // A line cut short links its task, where the whole text is. The address goes in before the lines are packed by size.
       const lines = kept.map((r) => {
         const whole = (rebuilt.get(r.id) ?? r.text).replace(/\s+/g, " ").trim();
-        const line = clipMarkdown(whole, LINE_MAX);
+        const line = clipMarkdown(whole, LINE_MAX, LINE_LINK_MAX);
         return boardLinks(`- ${line}${line !== whole && r.task !== null ? ` [Open](#/t/${taskIdentifier(r.task)})` : ""}`, d.board);
       });
       const owed = await stillWaiting(tx, d.ws, now());
@@ -507,7 +509,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
         // Where the owner asked, in a thread, the chat and the thread root go to that channel's send, so a reply lands in
         // the thread it answers. Another channel gets the words alone.
         const to = n.to_channel && n.to_thread && module === n.prefer ? { channel: n.to_channel, thread: n.to_thread, ...(n.to_entry ? { entry: n.to_entry } : {}) } : {};
-        const args = { kind: n.kind, text: boardLinks(view?.text ?? n.text, d.board), ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}), ...to };
+        // A decision's words go as composed: a tap is checked against them.
+        const args = { kind: n.kind, text: view?.text ?? boardLinks(n.text, d.board), ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}), ...to };
         r = await d.systemWrite(d.ws, { connection: send.connection, tool: send.tool, args, run, name: "send", claim });
       }
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
