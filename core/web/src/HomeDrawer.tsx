@@ -14,7 +14,7 @@ import { LaterMenu } from "./LaterMenu";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
 import { agoLabel, errText } from "./util";
-import { Button, LinkButton, Facts, Monogram, RowDrawer, TeammateChip } from "./ui";
+import { Button, Facts, Monogram, RowDrawer, TeammateChip } from "./ui";
 
 /** What a row's buttons do: each reports a receipt or says why it could not. */
 export type Acts = {
@@ -22,6 +22,7 @@ export type Acts = {
   decided: (r: NeedRow, as: "approve" | "reject") => void;
   later: (r: NeedRow, date: string) => Promise<void>;
   done: (r: NeedRow) => Promise<void>;
+  reply: (r: NeedRow & { kind: "open" }, text: string) => Promise<void>;
   dismiss: (r: NeedRow) => Promise<void>;
   retry: (r: NeedRow) => Promise<void>;
   resolve: (r: NeedRow & { kind: "delivery" }, outcome: "delivered" | "failed") => Promise<void>;
@@ -96,8 +97,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
     </>
   ) : row.kind === "open" ? (
     <>
-      <LinkButton variant="primary" href={`#/t/${row.task.identifier}`}>Reply</LinkButton>
-      <Button disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
+      <Button variant={row.agent ? "default" : "primary"} disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
       {later}
       <Button variant="quiet" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>
     </>
@@ -113,8 +113,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
       {later}
     </>
   );
-  // A person waiting already has Reply, which is the way into its task.
-  const open = row.task && row.kind !== "open" && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>;
+  const open = row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>;
   const facts = row.task ? <TaskFacts task={row.task} issue={task} /> : <Facts items={[["Task", "Not tied to a task"]]} />;
   const drawer = (body: React.ReactNode, foot: React.ReactNode, heading = row.title) => (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={foot}>
@@ -151,6 +150,17 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
       ? drawer(<AnswerSheet key={key} options={row.options} onAnswer={send} extra={<>{later}{open}</>}>{question}{about}</AnswerSheet>, null, heading)
       : drawer(<>{question}<AnswerForm key={key} questions={row.questions} askedAbove onAnswer={send} />{about}</>, <>{later}{open}</>, heading);
   }
+  // What a teammate is waiting on is answered here. A reply owed to someone else is sent where they wrote: the box would
+  // only comment on the owner's own task.
+  if (row.kind === "open" && row.agent && !receipt)
+    return drawer(
+      <>
+        <AnswerForm key={`${row.id}:${row.since}`} questions={[{ question: "Your reply", options: [] }]} askedAbove onAnswer={(t) => (setBusy(true), acts.reply(row, t).finally(() => setBusy(false)))} />
+        <TaskText task={task} />
+        {facts}
+      </>,
+      <>{actions}{open}</>,
+    );
   return (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={open}>
       <DetailBody title={row.title} actions={actions} facts={facts}>
@@ -162,6 +172,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
         )}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
         {row.kind === "delivery" && <ExplainPanel write={row.write} />}
+        {row.kind === "open" && !row.agent && <p className="home-muted">Reply where they wrote to you, then mark it done.</p>}
         <TaskText task={task} />
       </DetailBody>
     </RowDrawer>

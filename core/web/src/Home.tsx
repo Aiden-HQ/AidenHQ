@@ -255,6 +255,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
       if (act === "done" && row.kind === "open") await attempt("do that", () => tasksApi.close(row.task.id, "done")).then(() => receipt(row, { text: "Marked done" }));
       else if (act === "retry") await acts.retry(row);
     },
+    reply: (row, text) => attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: "Reply sent" })),
     dismiss: async (row) => {
       if (receipts.has(needKey(row)) || row.kind !== "open") return;
       await attempt("dismiss", () => tasksApi.close(row.task.id, "cancelled")).then(() => receipt(row, { text: "Dismissed" }));

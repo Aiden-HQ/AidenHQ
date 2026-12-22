@@ -99,15 +99,26 @@ describe("Home", () => {
       expect(post(sent, "/api/tasks/t1/close")[0]?.body).toEqual({ as: "done" });
     });
 
-  it("answers a person waiting with Reply, which leads to its task; Done is in the drawer", async () => {
-    const { el } = await mount();
-    const row = el.querySelector("#need-open-t1")!;
-    const reply = [...row.querySelectorAll("button")].find((b) => b.textContent === "Reply")!;
+  it("answers a teammate who is waiting with Reply, in the drawer; Done sits beside it", async () => {
+    const waiting = { kind: "open" as const, title: "Morning brief", why: "stopped, and nothing will restart it", id: "t9", since: "2026-12-07T07:30:00Z", task: task(9, "Morning brief"), agent };
+    const { el, sent } = await mount(undefined, () => ({ ...base, needs: { total: 1, rows: [waiting] } }));
+    const row = el.querySelector("#need-open-t9")!;
     expect([...row.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Done");
-    await act(async () => reply.click());
+    await act(async () => [...row.querySelectorAll("button")].find((b) => b.textContent === "Reply")!.click());
     await settle();
-    expect(document.querySelector("a.btn.primary")?.textContent).toBe("Reply");
     expect([...document.querySelectorAll("button")].map((b) => b.textContent)).toContain("Done");
+    await typeInto(document.querySelector<HTMLInputElement>(".q-own")!, "Send it at nine");
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => /^Send/.test(b.textContent ?? ""))!.click());
+    await settle();
+    expect(post(sent, "/api/tasks/t9/comments")[0]?.body).toMatchObject({ body: "Send it at nine" });
+  });
+
+  it("a reply owed to someone else opens its task text with Done, and no box that would only comment on it", async () => {
+    const { el } = await mount();
+    await act(async () => [...el.querySelector("#need-open-t1")!.querySelectorAll("button")].find((b) => b.textContent === "Reply")!.click());
+    await settle();
+    expect(document.body.textContent).toContain("Reply where they wrote to you, then mark it done.");
+    expect(document.querySelector(".q-own")).toBeNull();
   });
 
   it("closes an open task as done on J, E", async () => {
