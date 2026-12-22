@@ -27,6 +27,8 @@ COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=deps /app/node_modules /app/node_modules
 COPY src/contract.ts /app/src/contract.ts
 COPY service/src /app/service/src
+# Never offers to keep a password: sign-ins stay as the sites' own cookies, and agents share this profile.
+RUN mkdir -p /etc/chromium/policies/managed && echo '{"PasswordManagerEnabled":false}' > /etc/chromium/policies/managed/aidenhq.json
 RUN useradd -u 1000 -m browser && mkdir -p /data /tmp/.X11-unix && chown 1000:1000 /data && chmod 1777 /tmp/.X11-unix
 USER browser
 ENV HOME=/data/home DISPLAY=:1
