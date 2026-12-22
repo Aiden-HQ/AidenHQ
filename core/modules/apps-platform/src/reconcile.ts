@@ -106,7 +106,7 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
   }
   let rows: Record<string, unknown>[];
   try {
-    rows = (await passRead(ctx, "reading the deploy asks", () => ctx.db.query("select app, sha, token, tries, filings, filed_at is not null and filed_at > now() - make_interval(mins => $1) as recent from auto_deploys order by app", [REFILE_MIN]))).rows;
+    rows = (await passRead(ctx, "reading the deploy asks", () => ctx.db.query("select app from auto_deploys order by app"))).rows;
   } catch (err) {
     if (isPassCut(err)) return true;
     throw err;
@@ -118,20 +118,21 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
       break;
     }
     const app = String(r.app);
-    const sha = r.sha === null ? null : String(r.sha);
-    const token = String(r.token);
-    const tries = Number(r.tries);
-    const filings = Number(r.filings);
-    const nextFilings = filings + 1;
     type Picked =
       | { kind: "none" }
-      | { kind: "file"; file: { tool: "app_incident" | "app_deploy"; args: Record<string, unknown>; key: string }; claim?: { previous: number; next: number } };
+      | { kind: "file"; file: { tool: "app_incident" | "app_deploy"; args: Record<string, unknown>; key: string }; claim?: { token: string; previous: number; next: number } };
     let picked: Picked;
     try {
       picked = await passTx(ctx, `checking ${app}'s deploy ask`, async (q) => {
         await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
+        const current = (await q("select sha, token, tries, filings, filed_at is not null and filed_at > now() - make_interval(mins => $2) as recent from auto_deploys where app = $1", [app, REFILE_MIN])).rows[0];
+        if (!current) return { kind: "none" as const };
+        const sha = current.sha === null ? null : String(current.sha);
+        const token = String(current.token);
+        const tries = Number(current.tries);
+        const filings = Number(current.filings);
         if (await settled(q, app, token)) {
-          await q("delete from auto_deploys where app = $1", [app]);
+          await q("delete from auto_deploys where app = $1 and token = $2", [app, token]);
           return { kind: "none" as const };
         }
         if (tries >= BUILD_ATTEMPTS) {
@@ -147,11 +148,12 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
           `select exists (select 1 from pending_deploys where app = $1 and (auto is null or auto = $3)) or exists (select 1 from ops where app = $1 and since > now() - make_interval(secs => $2)) as busy`,
           [app, CLAIM_STALE_S, token],
         );
-        if (busy.rows[0]?.busy === true || r.recent === true) return { kind: "none" as const };
+        if (busy.rows[0]?.busy === true || current.recent === true) return { kind: "none" as const };
+        const nextFilings = filings + 1;
         return {
           kind: "file" as const,
           file: { tool: "app_deploy" as const, args: { name: app, auto: token }, key: `auto-deploy:${app}:${token}:${nextFilings}` },
-          claim: { previous: filings, next: nextFilings },
+          claim: { token, previous: filings, next: nextFilings },
         };
       });
     } catch (err) {
@@ -177,7 +179,7 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
       try {
         const claimed = await passTx(ctx, `claiming ${app}'s deploy ask`, async (q) => {
           await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
-          return (await q("update auto_deploys set filed_at = now(), filings = $4 where app = $1 and token = $2 and filings = $3 returning app", [app, token, claim.previous, claim.next])).rows.length > 0;
+          return (await q("update auto_deploys set filed_at = now(), filings = $4 where app = $1 and token = $2 and filings = $3 returning app", [app, claim.token, claim.previous, claim.next])).rows.length > 0;
         }, { reserve: WRITE_RESERVE_MS });
         if (!claimed) more = true;
       } catch (err) {

@@ -1,5 +1,5 @@
 import type { HostApi } from "@aidenhq/core-sdk";
-import { isPassCut, PassCut, passRead, z } from "@aidenhq/core-sdk";
+import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
 import { Changed, reconcileBuilds } from "./builds.ts";
 import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
 import { pendingDeploys } from "./pending.ts";
@@ -219,10 +219,18 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
       const known = new Set((await q("select repo from prs_known")).rows.map((r) => String(r.repo)));
       const notes = new Map((await q("select name, app, pr, repo, said, comment from previews")).rows.map((r) => [String(r.name), r]));
       const want = new Map<string, { app: string; pr: number; sha: string; repo: string }>();
-      for (const a of plan.apps) {
-        if (!inPass(ctx, by)) throw new PassCut("reading the wanted previews");
-        const { rows } = await q("select number, head from prs where repo = $1 and base_ref = $2 and not fork and head is not null order by number desc limit $3", [a.repo.toLowerCase(), a.branch, PER_APP]);
-        for (const r of rows) want.set(name(a.app, Number(r.number)), { app: a.app, pr: Number(r.number), sha: String(r.head), repo: a.repo });
+      if (plan.apps.length) {
+        const { rows } = await q(
+          `select a.app, a.repo, p.number, p.head
+           from unnest($1::text[], $2::text[], $3::text[]) as a(app, repo, branch)
+           join lateral (
+             select number, head from prs
+             where repo = lower(a.repo) and base_ref = a.branch and not fork and head is not null
+             order by number desc limit $4
+           ) p on true`,
+          [plan.apps.map((a) => a.app), plan.apps.map((a) => a.repo), plan.apps.map((a) => a.branch), PER_APP],
+        );
+        for (const r of rows) want.set(name(String(r.app), Number(r.number)), { app: String(r.app), pr: Number(r.number), sha: String(r.head), repo: String(r.repo) });
       }
       return { known, notes, want };
     });
@@ -282,23 +290,28 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
       passMore = true;
       break;
     }
+    const note = snap.notes.get(n);
     // A PR back while its removal note waits: its note is said afresh.
-    ops.push({ sql: `insert into previews (name, app, pr, repo) values ($1, $2, $3, $4) on conflict (name) do update set repo = excluded.repo, said = case when previews.said like '${GONE}%' then null else previews.said end`, params: [n, w.app, w.pr, w.repo] });
-    try {
-      await passRead(ctx, `starting preview ${n}`, () => ctx.host("apps.preview_put", { app: w.app, pr: w.pr, sha: w.sha }));
-    } catch (err) {
-      if (isPassCut(err)) {
-        passMore = true;
-        break;
+    if (!note || String(note.repo ?? "") !== w.repo || (typeof note.said === "string" && note.said.startsWith(GONE))) {
+      ops.push({ sql: `insert into previews (name, app, pr, repo) values ($1, $2, $3, $4) on conflict (name) do update set repo = excluded.repo, said = case when previews.said like '${GONE}%' then null else previews.said end`, params: [n, w.app, w.pr, w.repo] });
+    }
+    const current = live.find((x) => x.name === n && x.sha === w.sha);
+    if (!current || current.state === "unknown" || current.state === "removing") {
+      try {
+        await passRead(ctx, `starting preview ${n}`, () => ctx.host("apps.preview_put", { app: w.app, pr: w.pr, sha: w.sha }));
+      } catch (err) {
+        if (isPassCut(err)) {
+          passMore = true;
+          break;
+        }
+        // One PR the kernel won't preview (its name too long) never holds up the others.
+        console.error(`apps: preview ${n} not started`, err);
       }
-      // One PR the kernel won't preview (its name too long) never holds up the others.
-      console.error(`apps: preview ${n} not started`, err);
     }
     // The note follows what the kernel last reported for this head: its address once healthy, or why it failed.
     const p = live.find((x) => x.name === n && x.sha === w.sha && (x.state === "healthy" || x.state === "failed" || x.state === "unknown"));
     // Its address is part of what was said: a host the owner moved is said again.
     const key = p ? `${w.sha}:${p.state}:${digest(p.url ?? "")}` : undefined;
-    const note = snap.notes.get(n);
     if (!p || !key || note?.said === key) continue;
     say({ ...w, comment: note?.comment }, noteBody({ app: w.app, sha: w.sha, state: p.state === "healthy" ? "healthy" : "failed", url: p.url, reason: p.reason }), `preview:${n}:${key}`);
     ops.push({ sql: "update previews set said = $2 where name = $1", params: [n, key] });

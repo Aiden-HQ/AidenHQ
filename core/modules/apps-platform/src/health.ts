@@ -3,7 +3,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import type { Effect } from "./previews.ts";
 import { CLAIM_STALE_S } from "./incidents.ts";
 import { ownerOf } from "./deploy.ts";
-import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
+import { inPass, passTx, WRITE_RESERVE_MS, type Query } from "./pass.ts";
 
 // The periodic health tick: every deployed app is looked at once a minute, an outage opens
 // one incident (coalesced) and a healthy look closes it. The probe is the launcher's own status read; one that cannot be made at all
@@ -103,6 +103,8 @@ export async function healthTick(ctx: HostApi, position: string, now = Date.now(
   const out: Effect[] = [];
   let more = false;
   let cursor = after;
+  const saveEffects = (q: Query, remaining: boolean) =>
+    q("insert into health_effects (position, effects, more) values ($1, $2, $3) on conflict (position) do update set effects = excluded.effects, more = excluded.more", [position, JSON.stringify(out), remaining]);
   for (const l of looks) {
     if (l.name <= cursor) continue;
     if (!inPass(ctx, by)) {
@@ -129,7 +131,15 @@ export async function healthTick(ctx: HostApi, position: string, now = Date.now(
     }
     cursor = l.name;
     try {
-      await passTx(ctx, "recording the health sweep's cursor", (q) => q("update health_cursor set after = $1 where id", [cursor]), { reserve: WRITE_RESERVE_MS });
+      await passTx(
+        ctx,
+        "recording the health sweep's cursor",
+        async (q) => {
+          await q("update health_cursor set after = $1 where id", [cursor]);
+          await saveEffects(q, true);
+        },
+        { reserve: WRITE_RESERVE_MS },
+      );
     } catch (err) {
       if (isPassCut(err)) {
         more = true;
@@ -139,22 +149,32 @@ export async function healthTick(ctx: HostApi, position: string, now = Date.now(
     }
   }
 
+  let finished = false;
   if (!more) {
     try {
-      await passTx(ctx, "finishing the health sweep", (q) => q("delete from health_cursor where id"), { reserve: WRITE_RESERVE_MS });
+      await passTx(
+        ctx,
+        "finishing the health sweep",
+        async (q) => {
+          await q("delete from health_cursor where id");
+          await saveEffects(q, false);
+        },
+        { reserve: WRITE_RESERVE_MS },
+      );
+      finished = true;
     } catch (err) {
       if (isPassCut(err)) more = true;
       else throw err;
     }
   }
-
-  try {
-    await passTx(ctx, "storing the health tick's answer", (q) => q("insert into health_effects (position, effects, more) values ($1, $2, $3) on conflict (position) do nothing", [position, JSON.stringify(out), more]), { reserve: WRITE_RESERVE_MS });
-    if (inPass(ctx, by)) await passRead(ctx, "pruning old health answers", () => ctx.db.query("delete from health_effects where at < now() - interval '2 days'")).catch(() => undefined);
-  } catch (err) {
-    if (isPassCut(err)) more = true;
-    else throw err;
+  if (!finished) {
+    try {
+      await passTx(ctx, "storing the health tick's answer", (q) => saveEffects(q, true), { reserve: WRITE_RESERVE_MS });
+    } catch (err) {
+      if (!isPassCut(err)) throw err;
+    }
   }
+  if (inPass(ctx, by)) await passRead(ctx, "pruning old health answers", () => ctx.db.query("delete from health_effects where at < now() - interval '2 days'")).catch(() => undefined);
   return { effects: out, more };
 }
 

@@ -182,7 +182,13 @@ const PASS_BUILDS = 100;
  * due ask follows when more work remains.
  */
 export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, position: string, by?: number): Promise<{ effects: z.infer<typeof Changed>[]; more: boolean }> {
-  const { rows } = await q("select key, body->>'task' as task, body->>'name' as name from builds where stage <> 'live' order by key");
+  const after = String((await q("select after from builds_cursor where id")).rows[0]?.after ?? "");
+  const { rows } = await q(
+    `select key, body->>'task' as task, body->>'name' as name from builds
+     where stage <> 'live' and btrim(coalesce(body->>'task', '')) > $1
+     order by btrim(coalesce(body->>'task', '')), key`,
+    [after],
+  );
   const groups = new Map<string, { key: string; app: string }[]>();
   for (const r of rows) {
     const task = typeof r.task === "string" ? r.task.trim() : "";
@@ -193,6 +199,7 @@ export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, p
   }
   const gone: { key: string; app: string }[] = [];
   let more = false;
+  let cursor = after;
   for (const [task, builds] of groups) {
     if (gone.length >= PASS_BUILDS) {
       more = true;
@@ -203,20 +210,30 @@ export async function reconcileBuilds(q: HostApi["db"]["query"], ctx: HostApi, p
       break;
     }
     const state = await taskState(ctx, task);
-    if (state?.status !== "cancelled") continue;
+    if (state?.status !== "cancelled") {
+      cursor = task;
+      continue;
+    }
     // The scan above is a snapshot: lock the task and re-read its state, then lock each build and let the delete re-check it.
     for (const lock of [`task:uuid:${state.id.toLowerCase()}`, `task:num:${state.number}`].sort()) await q("select pg_advisory_xact_lock(hashtext($1))", [lock]);
     const now = await taskState(ctx, task);
-    if (now?.status !== "cancelled") continue;
+    if (now?.status !== "cancelled") {
+      cursor = task;
+      continue;
+    }
     const batch = builds.slice(0, PASS_BUILDS - gone.length);
     if (batch.length < builds.length) more = true;
+    else cursor = task;
     for (const b of batch) await q("select pg_advisory_xact_lock(hashtext($1))", [`build:${b.key}`]);
     const { rows: removed } = await q(
       `delete from builds where key = any($1::text[]) and stage <> 'live' and ${matches("$2", "$3")} returning key, body->>'name' as name`,
       [batch.map((b) => b.key), now.id, String(now.number)],
     );
     for (const r of removed) gone.push({ key: String(r.key), app: String(r.name ?? "") });
+    if (more) break;
   }
+  if (more) await q("insert into builds_cursor (id, after) values (true, $1) on conflict (id) do update set after = excluded.after", [cursor]);
+  else await q("delete from builds_cursor where id");
   const out: z.infer<typeof Changed>[] = gone
     .sort((a, b) => a.key.localeCompare(b.key))
     .map((r) => ({ position, kind: "emit" as const, event: "app.changed" as const, body: { app: r.app } }));

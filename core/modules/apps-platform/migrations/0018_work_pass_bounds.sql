@@ -5,8 +5,14 @@ create table health_cursor (
   after text not null default ''
 );
 
+create table builds_cursor (
+  id boolean primary key default true check (id),
+  after text not null default ''
+);
+
 alter table health_effects add column more boolean not null default false;
 alter table preview_deliveries add column more boolean not null default false;
+alter table pending_deploys add column rearmed_at timestamptz;
 
 create table people_scan (
   id boolean primary key default true check (id),

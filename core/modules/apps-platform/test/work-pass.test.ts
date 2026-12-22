@@ -37,6 +37,7 @@ type World = {
   links: Map<string, number>;
   hostCallsInTx: string[];
   fileCalls: { tool: string; args: Record<string, unknown>; key: string }[];
+  previewPuts: number[];
   warehouseCalls: { sql: string; params: unknown[] }[];
   incidentReads: string[];
 };
@@ -72,6 +73,7 @@ function world(o: Opts = {}): World {
     links: new Map((o.links ?? []).map((l) => [`${l.source}/${l.source_user_id}`, l.person_id])),
     hostCallsInTx: [],
     fileCalls: [],
+    previewPuts: [],
     warehouseCalls: [],
     incidentReads: [],
   };
@@ -109,6 +111,12 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
       const rows = o.prs?.[String(params[0])] ?? [];
       return { rows: rows.map((r) => ({ ...r })), rowCount: rows.length };
     }
+    if (s.startsWith("select a.app, a.repo, p.number, p.head")) {
+      const [apps, repos] = [strings(params[0]), strings(params[1])];
+      const limit = Number(params[3] ?? 3);
+      const rows = apps.flatMap((app, i) => (o.prs?.[(repos[i] ?? "").toLowerCase()] ?? []).slice(0, limit).map((r) => ({ app, repo: repos[i] ?? "", number: r.number, head: r.head })));
+      return { rows, rowCount: rows.length };
+    }
     if (s.startsWith("insert into previews (name, app, pr, repo) values")) {
       const [name, app, pr, repo] = [String(params[0]), String(params[1]), Number(params[2]), String(params[3])];
       const cur = w.notes.find((n) => n.name === name);
@@ -137,7 +145,9 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
       return { rows: [], rowCount: before - w.notes.length };
     }
     if (s.startsWith("delete from pending_deploys") || s.startsWith("update pending_deploys") || s.startsWith("select app, req, sha, grace, tries from pending_deploys")) return empty();
+    if (s.startsWith("select app, sha, req from pending_deploys")) return empty();
     if (s.startsWith("select key, body->>'task'")) return empty();
+    if (s.startsWith("select after from builds_cursor") || s.startsWith("delete from builds_cursor") || s.startsWith("insert into builds_cursor")) return empty();
     if (s.startsWith("delete from auto_deploys where not (app = any($1::text[]))")) {
       const names = strings(params[0]);
       const autos = strings(params[1]);
@@ -151,8 +161,13 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
       }
       return { rows: [], rowCount: 0 };
     }
-    if (s.startsWith("select app, sha, token, tries, filings, filed_at is not null")) {
-      return { rows: w.auto.map((r) => ({ ...r })).sort((a, b) => a.app.localeCompare(b.app)), rowCount: w.auto.length };
+    if (s.startsWith("select app from auto_deploys order by app")) {
+      const rows = w.auto.map((r) => ({ app: r.app })).sort((a, b) => a.app.localeCompare(b.app));
+      return { rows, rowCount: rows.length };
+    }
+    if (s.startsWith("select sha, token, tries, filings, filed_at is not null") && s.includes("where app = $1")) {
+      const r = w.auto.find((x) => x.app === String(params[0]));
+      return r ? { rows: [{ ...r }], rowCount: 1 } : empty();
     }
     if (s.startsWith("select 1 from deploys where app = $1 and kind = 'deploy'")) return empty();
     if (s.startsWith("select exists (select 1 from pending_deploys where app = $1")) return { rows: [{ busy: false }], rowCount: 1 };
@@ -162,6 +177,11 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
       r.filings = Number(params[3]);
       r.recent = true;
       return { rows: [{ app: r.app }], rowCount: 1 };
+    }
+    if (s.startsWith("delete from auto_deploys where app = $1 and token = $2")) {
+      const before = w.auto.length;
+      w.auto = w.auto.filter((r) => !(r.app === String(params[0]) && r.token === String(params[1])));
+      return { rows: [], rowCount: before - w.auto.length };
     }
     if (s.startsWith("select effects, more from health_effects where position = $1")) {
       const r = w.healthEffects.get(String(params[0]));
@@ -310,6 +330,7 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
     if (fn === "apps.previews") return { previews: w.live.map((p) => ({ ...p })) };
     if (fn === "apps.preview_put") {
       const a = z.object({ app: z.string(), pr: z.number(), sha: z.string() }).parse(raw);
+      w.previewPuts.push(a.pr);
       o.onPreviewPut?.(a);
       const name = `${a.app}-pr-${a.pr}`;
       if (!w.live.some((p) => p.name === name && p.sha === a.sha)) w.live.push({ name, app: a.app, pr: a.pr, sha: a.sha, state: "healthy", url: `https://pr-${a.pr}.${a.app}.example.com` });
@@ -374,12 +395,9 @@ test("on_previews stops at its budget, keeps preview host calls out of transacti
   setSystemTime(new Date(BASE));
   let deadline = BASE + 8000;
   let advanced = false;
-  const notes: NoteRow[] = [{ name: "dash-pr-1", app: "dash", pr: 1, repo: "Example-Org/dash", said: null, comment: null }];
   const o: Opts = {
     previewApps: [{ app: "dash", repo: "Example-Org/dash", branch: "main", host: "dash.example.com" }],
-    notes,
     live: [
-      { name: "dash-pr-1", app: "dash", pr: 1, sha: SHA1, state: "healthy", url: "https://pr-1.dash.example.com" },
       { name: "dash-pr-2", app: "dash", pr: 2, sha: SHA2, state: "healthy", url: "https://pr-2.dash.example.com" },
     ],
     prs: { "example-org/dash": [{ number: 1, head: SHA1 }, { number: 2, head: SHA2 }] },
@@ -395,18 +413,21 @@ test("on_previews stops at its budget, keeps preview host calls out of transacti
   const first = await runPass(ctx, [{ position: "tick-1", kind: "apps-platform.tick", body: { name: "previews" } }]);
   expect(Date.now()).toBeLessThan(deadline);
   expect(first.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([{ position: "tick-1", kind: "emit", event: DUE, body: {} }]);
-  expect(first.filter((e) => e.kind === "call").map((e) => e.args?.number)).toEqual([1]);
+  expect(first.filter((e) => e.kind === "call")).toEqual([]);
   expect(w.hostCallsInTx).toEqual([]);
-  expect(notes.find((n) => n.name === "dash-pr-1")?.said).toContain(SHA1);
-  expect(notes.some((n) => n.name === "dash-pr-2")).toBe(false);
+  expect(w.previewPuts).toEqual([1]);
+  expect(w.notes.some((n) => n.name === "dash-pr-1")).toBe(true);
+  expect(w.notes.some((n) => n.name === "dash-pr-2")).toBe(false);
   expect(w.receipts.get("tick-1")?.more).toBe(true);
 
   deadline = Date.now() + 30_000;
   const second = await runPass(ctx, [{ position: "due-1", kind: DUE, body: {} }]);
   expect(second.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
-  expect(second.filter((e) => e.kind === "call").map((e) => e.args?.number)).toEqual([2]);
+  expect(second.filter((e) => e.kind === "call").map((e) => e.args?.number)).toEqual([1, 2]);
   expect(w.hostCallsInTx).toEqual([]);
-  expect(notes.map((n) => n.name).sort()).toEqual(["dash-pr-1", "dash-pr-2"]);
+  expect(w.previewPuts).toEqual([1]);
+  expect(w.notes.map((n) => n.name).sort()).toEqual(["dash-pr-1", "dash-pr-2"]);
+  expect(w.notes.every((n) => typeof n.said === "string")).toBe(true);
   expect(w.live.map((p) => p.name)).toContain("dash-pr-2");
 });
 
