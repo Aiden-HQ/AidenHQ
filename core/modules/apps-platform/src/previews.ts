@@ -213,12 +213,13 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
     throw err;
   }
 
-  let snap: { known: Set<string>; notes: Map<string, Record<string, unknown>>; want: Map<string, { app: string; pr: number; sha: string; repo: string }>; previewCursor: string };
+  let snap: { known: Set<string>; notes: Map<string, Record<string, unknown>>; want: Map<string, { app: string; pr: number; sha: string; repo: string }>; previewCursor: { after: string; retry: string } };
   try {
     snap = await passTx(ctx, "reading preview state", async (q) => {
       const known = new Set((await q("select repo from prs_known")).rows.map((r) => String(r.repo)));
       const notes = new Map((await q("select name, app, pr, repo, said, comment from previews")).rows.map((r) => [String(r.name), r]));
-      const previewCursor = String((await q("select after from preview_cursor where id")).rows[0]?.after ?? "");
+      const cursorRow = (await q("select after, retry from preview_cursor where id")).rows[0];
+      const previewCursor = { after: String(cursorRow?.after ?? ""), retry: String(cursorRow?.retry ?? "") };
       const want = new Map<string, { app: string; pr: number; sha: string; repo: string }>();
       if (plan.apps.length) {
         const { rows } = await q(
@@ -286,18 +287,24 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
     ops.push({ sql: "update previews set said = $2, repo = $3 where name = $1", params: [n, `${GONE}${sha}`, repo] });
   }
 
-  let wantCursor = snap.previewCursor;
+  let wantCursor = snap.previewCursor.after;
+  let retry = snap.previewCursor.retry;
+  if (retry && !snap.want.has(retry)) retry = "";
+  let nextRetry = retry;
   let wantMore = false;
-  // Advance before a start attempt so a prefix the kernel keeps refusing or cutting cannot starve later previews; the
-  // cursor clears once the sweep finishes, and later sweeps try the entry again.
+  // Entries settle in name order. A put that succeeds, is refused, or is not needed advances the cursor. A put cut by the
+  // deadline is left unsettled and retried once by the next continuation (`retry`); if it is cut again the cursor moves
+  // past it, so a stuck prefix cannot starve later previews. The cursor clears when the sweep finishes, so a settled entry
+  // cut by the deadline is tried again on the next sweep.
   for (const [n, w] of [...snap.want.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const skipPut = n <= wantCursor;
+    const retrying = retry === n;
+    const skipPut = !retrying && n <= wantCursor;
     if (!inPass(ctx, by)) {
       passMore = true;
       wantMore = true;
       break;
     }
-    if (!skipPut) wantCursor = n;
+    if (retrying) nextRetry = "";
     const note = snap.notes.get(n);
     // A PR back while its removal note waits: its note is said afresh.
     if (!note || String(note.repo ?? "") !== w.repo || (typeof note.said === "string" && note.said.startsWith(GONE))) {
@@ -311,12 +318,15 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
         if (isPassCut(err)) {
           passMore = true;
           wantMore = true;
+          if (retrying) wantCursor = n;
+          else nextRetry = n;
           break;
         }
         // One PR the kernel won't preview (its name too long) never holds up the others.
         console.error(`apps: preview ${n} not started`, err);
       }
     }
+    if (n > wantCursor) wantCursor = n;
     // The note follows what the kernel last reported for this head: its address once healthy, or why it failed.
     const p = live.find((x) => x.name === n && x.sha === w.sha && (x.state === "healthy" || x.state === "failed" || x.state === "unknown"));
     // Its address is part of what was said: a host the owner moved is said again.
@@ -343,7 +353,7 @@ async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typ
       const changed = (await q("select id, app from build_changes order by build_key, id limit 100")).rows;
       if (changed.length) await q("delete from build_changes where id = any($1::bigint[])", [changed.map((r) => Number(r.id))]);
       const changedEffects: Effect[] = changed.map((r) => ({ position, kind: "emit" as const, event: "app.changed", body: { app: String(r.app) } }));
-      if (wantMore) await q("insert into preview_cursor (id, after) values (true, $1) on conflict (id) do update set after = excluded.after", [wantCursor]);
+      if (wantMore) await q("insert into preview_cursor (id, after, retry) values (true, $1, $2) on conflict (id) do update set after = excluded.after, retry = excluded.retry", [wantCursor, nextRetry]);
       else await q("delete from preview_cursor where id");
       for (const op of ops) await q(op.sql, op.params);
       const effects: Effect[] = [...sent, ...changedEffects, ...noteEffects];

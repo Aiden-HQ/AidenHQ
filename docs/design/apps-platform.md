@@ -29,8 +29,8 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
   at the SDK's reserve with the deadline checked between items, catches a pass cut as more work, and returns an
   `apps-platform.due` emit for the rest. A due body `{}` runs reconcile and previews; `{ health: true }` and `{ people: true }`
   continue those sub-passes from their durable state (the health app cursor, the staged people scan). Build reconciliation
-  looks up tasks outside every transaction and records removed builds as durable `app.changed` changes independently of the
-  preview commit.
+  looks up tasks outside every transaction, re-checks each deleted task and puts its builds back if it was reopened, and
+  records removed builds as durable `app.changed` changes independently of the preview commit.
 - The apps platform's health tick (`core/modules/apps-platform/src/health.ts`, tick `health`, once a minute): the kernel's `apps.health` reads
   every app's launcher status for no agent; an app past its grace and not mid-deploy that is down or not answering opens one incident (one open
   per app, migration `0005_incidents.sql`; the outage joins an open one) through the module's own `app_incident` write, which wakes the app-incident routine; a
@@ -89,7 +89,8 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
   reads and updates its note rows in short transactions, makes its `apps.preview_put`/`apps.preview_remove` host calls outside
   them, and commits the preview state with the delivery's effects, stopping before the deadline and continuing through
   `apps-platform.due` when previews remain. A durable preview cursor skips repeating `preview_put` for earlier entries in a
-  continued sweep while still updating their notes. The kernel
+  continued sweep while still updating their notes, and retries an entry whose put was deadline-cut once before settling it
+  so a stuck prefix cannot starve later previews. The kernel
   (`src/apps/app-previews.ts`, table `core.app_previews`) builds and runs each in the background as `<app>-pr-<n>`, never a
   `core.apps` row (so `retireApps` and the deploy path never see one): the parent's spec with its own empty login and schema reading the
   parent's sources (`apps.previewDb`), placeholder secrets, no calls or API, never stateful. The gate routes `pr-<n>.<host>` with the

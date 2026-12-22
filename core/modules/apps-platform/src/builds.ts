@@ -178,9 +178,11 @@ const PASS_BUILDS = 100;
 /**
  * The work pass (the minute previews tick, `apps-platform.due`, and therefore every cancellation): removes unfinished builds
  * whose task is currently cancelled, including records left from before this subscription existed, and emits `app.changed`
- * for each. Live records stay as history, and a task reopened before the pass runs keeps its build. Bounded per pass; another
- * due ask follows when more work remains. Host task lookups stay outside every transaction, and each deletion records its
- * `app.changed` in the same transaction so the preview pass can carry it durably.
+ * for each. Live records stay as history, and a task reopened before the cleanup is confirmed keeps its build. Bounded per
+ * pass; another due ask follows when more work remains. Host task lookups stay outside every transaction: the deletion's
+ * task locks do not serialize with the kernel, so the task is looked up again after the delete and its records are put back
+ * if it was reopened in between. Each deletion records its `app.changed` in the same transaction so the preview pass can
+ * carry it durably.
  */
 export async function reconcileBuilds(ctx: HostApi, by?: number): Promise<boolean> {
   if (!inPass(ctx, by)) return true;
@@ -244,28 +246,67 @@ export async function reconcileBuilds(ctx: HostApi, by?: number): Promise<boolea
     // record their app.changed effects in the same transaction.
     const batch = builds.slice(0, PASS_BUILDS - gone);
     const truncated = batch.length < builds.length;
-    let removed: { key: string; app: string }[];
+    let removed: { builds: { key: string; app: string; body: unknown; stage: string; updated_at: number }[]; changeIds: number[] };
     try {
       removed = await passTx(ctx, `removing ${task}'s cancelled builds`, async (q) => {
         for (const lock of [`task:uuid:${cancelled.id.toLowerCase()}`, `task:num:${cancelled.number}`].sort()) await q("select pg_advisory_xact_lock(hashtext($1))", [lock]);
         for (const b of batch) await q("select pg_advisory_xact_lock(hashtext($1))", [`build:${b.key}`]);
         const { rows: deletedRows } = await q(
-          `delete from builds where key = any($1::text[]) and stage <> 'live' and ${matches("$2", "$3")} returning key, body->>'name' as name`,
+          `delete from builds where key = any($1::text[]) and stage <> 'live' and ${matches("$2", "$3")} returning key, body->>'name' as name, body, stage, updated_at`,
           [batch.map((b) => b.key), cancelled.id, String(cancelled.number)],
         );
-        const deleted = deletedRows.map((r) => ({ key: String(r.key), app: String(r.name ?? "") }));
+        const deleted = deletedRows.map((r) => ({ key: String(r.key), app: String(r.name ?? ""), body: r.body, stage: String(r.stage), updated_at: Number(r.updated_at) }));
+        let changeIds: number[] = [];
         if (deleted.length)
-          await q("insert into build_changes (build_key, app) select * from unnest($1::text[], $2::text[])", [deleted.map((b) => b.key), deleted.map((b) => b.app)]);
-        return deleted;
+          changeIds = (await q("insert into build_changes (build_key, app) select * from unnest($1::text[], $2::text[]) returning id", [deleted.map((b) => b.key), deleted.map((b) => b.app)])).rows.map((r) => Number(r.id));
+        return { builds: deleted, changeIds };
       });
     } catch (err) {
       if (isPassCut(err)) {
         more = true;
+        cursor = task;
         break;
       }
       throw err;
     }
-    gone += removed.length;
+    // The task's lock does not serialize with the kernel reopening it: re-read the task after the delete, and put the
+    // records back if it became active in between.
+    if (removed.builds.length) {
+      let now: TaskState | undefined;
+      try {
+        now = await passRead(ctx, `rechecking ${task}'s build`, () => taskState(ctx, task));
+      } catch (err) {
+        if (isPassCut(err)) {
+          more = true;
+          cursor = task;
+          break;
+        }
+        throw err;
+      }
+      if (now?.status !== "cancelled") {
+        try {
+          await passTx(ctx, `restoring ${task}'s reopened builds`, async (q) => {
+            for (const lock of [`task:uuid:${cancelled.id.toLowerCase()}`, `task:num:${cancelled.number}`].sort()) await q("select pg_advisory_xact_lock(hashtext($1))", [lock]);
+            for (const b of removed.builds) await q("select pg_advisory_xact_lock(hashtext($1))", [`build:${b.key}`]);
+            await q(
+              "insert into builds (key, body, stage, updated_at) select * from unnest($1::text[], $2::jsonb[], $3::text[], $4::bigint[]) on conflict (key) do nothing",
+              [removed.builds.map((b) => b.key), removed.builds.map((b) => JSON.stringify(b.body)), removed.builds.map((b) => b.stage), removed.builds.map((b) => b.updated_at)],
+            );
+            await q("delete from build_changes where id = any($1::bigint[])", [removed.changeIds]);
+          });
+        } catch (err) {
+          if (isPassCut(err)) {
+            more = true;
+            cursor = task;
+            break;
+          }
+          throw err;
+        }
+        cursor = task;
+        continue;
+      }
+    }
+    gone += removed.builds.length;
     if (truncated) {
       more = true;
       break;

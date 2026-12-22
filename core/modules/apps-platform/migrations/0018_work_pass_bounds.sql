@@ -15,20 +15,9 @@ create table reconcile_cursor (
   after text not null default ''
 );
 
-create table preview_cursor (
-  id boolean primary key default true check (id),
-  after text not null default ''
-);
-
 create table pending_sweep (
   id boolean primary key default true check (id),
   started_at timestamptz not null default now()
-);
-
-create table build_changes (
-  id bigint generated always as identity primary key,
-  build_key text not null,
-  app text not null
 );
 
 alter table health_effects add column more boolean not null default false;

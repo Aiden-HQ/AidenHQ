@@ -62,7 +62,7 @@ const WRITE_SQL = `with g as (select * from jsonb_to_recordset($1::jsonb) as x(e
   on conflict (source, source_user_id) do nothing`;
 
 const read = (ctx: HostApi, what: string, sql: string, params: unknown[] = []) => passRead(ctx, what, () => ctx.db.query(sql, params));
-const unreadableSource = (err: unknown): boolean => /does not exist|permission denied|insufficient privilege/i.test(err instanceof Error ? err.message : String(err));
+const unreadableSource = (err: unknown): boolean => /relation "[^"]*\.users" does not exist|permission denied|insufficient privilege/i.test(err instanceof Error ? err.message : String(err));
 
 /** One bounded pass of the people proposal scan: pages a scan cursor, stages its pages, then plans and writes proposals in batches. */
 export async function proposeIdentities(ctx: HostApi, by?: number): Promise<{ proposed: number; more: boolean }> {
@@ -138,7 +138,9 @@ export async function proposeIdentities(ctx: HostApi, by?: number): Promise<{ pr
             `skipping ${current.source}'s users`,
             async (q) => {
               const following = (await q("select source from people_scan_sources where ordinal > $1 order by ordinal limit 1", [ordinal])).rows[0];
-              const next: State = following ? { ...current, source: String(following.source), after_user: "" } : { ...current, phase: "linked", source: "", after_user: "", linked_source: "", linked_user: "" };
+              const next: State = following
+                ? { ...current, source: String(following.source), after_user: "", after_email: "" }
+                : { ...current, phase: "linked", source: "", after_user: "", linked_source: "", linked_user: "", after_email: "" };
               await q("update people_scan set phase = $1, source = $2, after_user = $3, linked_source = $4, linked_user = $5, after_email = $6, at = now() where id", [next.phase, next.source, next.after_user, next.linked_source, next.linked_user, next.after_email]);
               return next;
             },
@@ -163,7 +165,7 @@ export async function proposeIdentities(ctx: HostApi, by?: number): Promise<{ pr
       let next: State;
       if (page.length < PAGE) {
         const following = (await read(ctx, "reading the people scan's next source", "select source from people_scan_sources where ordinal > $1 order by ordinal limit 1", [ordinal])).rows[0];
-        next = following ? { ...state, source: String(following.source), after_user: "" } : { ...state, phase: "linked", source: "", after_user: "", linked_source: "", linked_user: "" };
+        next = following ? { ...state, source: String(following.source), after_user: "", after_email: "" } : { ...state, phase: "linked", source: "", after_user: "", linked_source: "", linked_user: "", after_email: "" };
       } else {
         next = { ...state, after_user: last };
       }

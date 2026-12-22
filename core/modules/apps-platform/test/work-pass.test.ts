@@ -41,7 +41,7 @@ type World = {
   fileCalls: { tool: string; args: Record<string, unknown>; key: string }[];
   previewPuts: number[];
   reconcileCursor: string | null;
-  previewCursor: string | null;
+  previewCursor: { after: string; retry: string } | null;
   buildCursor: string | null;
   builds: BuildRow[];
   buildChanges: { id: number; build_key: string; app: string }[];
@@ -64,9 +64,10 @@ type Opts = {
   links?: { source: string; source_user_id: string; person_id: number }[];
   failSources?: string[];
   transientSources?: string[];
+  columnErrorSources?: string[];
   builds?: BuildRow[];
   tasks?: TaskRow[];
-  onPreviewPut?: (a: { app: string; pr: number; sha: string }) => void;
+  onPreviewPut?: (a: { app: string; pr: number; sha: string }) => void | Promise<unknown>;
   onFile?: (f: { tool: string; args: Record<string, unknown>; key: string }) => void;
   onCursor?: (after: string) => void;
   onScan?: (scan: Scan) => void;
@@ -128,9 +129,9 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
     if (s.startsWith("delete from preview_owed")) return empty();
     if (s.startsWith("select repo from prs_known")) return { rows: (o.known ?? []).map((repo) => ({ repo })), rowCount: o.known?.length ?? 0 };
     if (s.startsWith("select name, app, pr, repo, said, comment from previews")) return { rows: w.notes.map((n) => ({ ...n })), rowCount: w.notes.length };
-    if (s.startsWith("select after from preview_cursor where id")) return w.previewCursor === null ? empty() : { rows: [{ after: w.previewCursor }], rowCount: 1 };
+    if (s.startsWith("select after, retry from preview_cursor where id")) return w.previewCursor === null ? empty() : { rows: [{ ...w.previewCursor }], rowCount: 1 };
     if (s.startsWith("insert into preview_cursor")) {
-      w.previewCursor = String(params[0]);
+      w.previewCursor = { after: String(params[0]), retry: String(params[1] ?? "") };
       return { rows: [], rowCount: 1 };
     }
     if (s.startsWith("delete from preview_cursor where id")) {
@@ -195,22 +196,33 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
     }
     if (s.startsWith("delete from builds where key = any($1::text[]) and stage <> 'live'")) {
       const [keys, id, num] = [strings(params[0]), String(params[1]), String(params[2])];
-      const removed: { key: string; name: string }[] = [];
+      const removed: { key: string; name: string; body: unknown; stage: string; updated_at: number }[] = [];
       w.builds = w.builds.filter((b) => {
         const task = b.task.trim();
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(task);
         const digits = /([0-9]+)$/.exec(task)?.[1]?.replace(/^0+(?=\d)/, "");
         const matches = task.toLowerCase() === id.toLowerCase() || (!isUuid && digits === num);
         const hit = b.stage !== "live" && keys.includes(b.key) && matches;
-        if (hit) removed.push({ key: b.key, name: b.app });
+        if (hit) removed.push({ key: b.key, name: b.app, body: { task: b.task, name: b.app }, stage: b.stage, updated_at: BASE });
         return !hit;
       });
       return { rows: removed, rowCount: removed.length };
     }
+    if (s.startsWith("insert into builds (key, body, stage, updated_at) select")) {
+      const [keys, bodies, stages] = [strings(params[0]), strings(params[1]), strings(params[2])];
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i] ?? "";
+        if (w.builds.some((b) => b.key === key)) continue;
+        const body = z.object({ task: z.string(), name: z.string() }).parse(JSON.parse(bodies[i] ?? "{}"));
+        w.builds.push({ key, task: body.task, app: body.name, stage: stages[i] ?? "plan" });
+      }
+      return { rows: [], rowCount: keys.length };
+    }
     if (s.startsWith("insert into build_changes (build_key, app) select")) {
       const [keys, apps] = [strings(params[0]), strings(params[1])];
-      for (let i = 0; i < apps.length; i++) w.buildChanges.push({ id: w.nextBuildChangeId++, build_key: keys[i] ?? "", app: apps[i] ?? "" });
-      return { rows: [], rowCount: apps.length };
+      const rows = apps.map((_, i) => ({ id: w.nextBuildChangeId++ }));
+      for (let i = 0; i < apps.length; i++) w.buildChanges.push({ id: rows[i]?.id ?? 0, build_key: keys[i] ?? "", app: apps[i] ?? "" });
+      return { rows, rowCount: apps.length };
     }
     if (s.startsWith("select id, app from build_changes order by build_key, id limit 100")) {
       const rows = [...w.buildChanges].sort((a, b) => a.build_key.localeCompare(b.build_key) || a.id - b.id).slice(0, 100).map((r) => ({ id: r.id, app: r.app }));
@@ -424,7 +436,8 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
     if (fn === "apps.preview_put") {
       const a = z.object({ app: z.string(), pr: z.number(), sha: z.string() }).parse(raw);
       w.previewPuts.push(a.pr);
-      o.onPreviewPut?.(a);
+      const held = o.onPreviewPut?.(a);
+      if (held) return held;
       const name = `${a.app}-pr-${a.pr}`;
       if (!w.live.some((p) => p.name === name && p.sha === a.sha)) w.live.push({ name, app: a.app, pr: a.pr, sha: a.sha, state: "healthy", url: `https://pr-${a.pr}.${a.app}.example.com` });
       return { name, state: "healthy" };
@@ -458,6 +471,7 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
       if (!source) throw new Error(`fake warehouse query not handled: ${a.sql}`);
       if (o.failSources?.includes(source)) throw new Error(`relation "src_${source}.users" does not exist`);
       if (o.transientSources?.includes(source)) throw new Error("connection terminated unexpectedly");
+      if (o.columnErrorSources?.includes(source)) throw new Error('column "email" does not exist');
       const users = (o.userSources ?? []).find((x) => x.source === source)?.users ?? [];
       const rows = users
         .filter((u) => u.user_id > String(a.params[0] ?? ""))
@@ -678,6 +692,29 @@ test("a cut build task lookup leaves preview notes and build progress durable in
   expect(w.hostCallsInTx).toEqual([]);
 });
 
+test("a task reopened after the build lookup keeps its build", async () => {
+  setSystemTime(new Date(BASE));
+  const deadline = BASE + 30_000;
+  let lookups = 0;
+  const o: Opts = {
+    builds: [{ key: "dash", task: "T-1", app: "dash", stage: "build" }],
+    onTasksFind: (a) => {
+      if (a.number !== 1) return { tasks: [] };
+      lookups++;
+      return { tasks: [{ task: "00000000-0000-0000-0000-000000000001", number: 1, status: lookups === 1 ? "cancelled" : "open" }] };
+    },
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  const result = await runPass(ctx, [{ position: "tick-r1", kind: "apps-platform.tick", body: { name: "previews" } }]);
+  expect(lookups).toBe(2);
+  expect(w.builds.map((b) => b.key)).toEqual(["dash"]);
+  expect(w.buildChanges).toEqual([]);
+  expect(result.filter((e) => e.kind === "emit" && e.event === "app.changed")).toEqual([]);
+  expect(w.buildCursor).toBeNull();
+  expect(w.hostCallsInTx).toEqual([]);
+});
+
 test("preview progress advances past a failing preview_put across continuations", async () => {
   setSystemTime(new Date(BASE));
   let deadline = BASE + 8000;
@@ -697,7 +734,7 @@ test("preview progress advances past a failing preview_put across continuations"
   const { ctx } = makeCtx(w, o, () => deadline);
   const first = await runPass(ctx, [{ position: "tick-p1", kind: "apps-platform.tick", body: { name: "previews" } }]);
   expect(w.previewPuts).toEqual([1]);
-  expect(w.previewCursor).toBe("dash-pr-1");
+  expect(w.previewCursor).toEqual({ after: "dash-pr-1", retry: "" });
   expect(w.receipts.get("tick-p1")?.more).toBe(true);
   expect(w.notes.some((n) => n.name === "dash-pr-2")).toBe(false);
 
@@ -707,6 +744,59 @@ test("preview progress advances past a failing preview_put across continuations"
   expect(w.previewPuts).toEqual([1, 2]);
   expect(w.previewCursor).toBeNull();
   expect(w.notes.map((n) => n.name).sort()).toEqual(["dash-pr-1", "dash-pr-2"]);
+});
+
+test("a deadline-cut preview_put is retried once by the next continuation", async () => {
+  setSystemTime(new Date(BASE));
+  let deadline = BASE + 5100;
+  let attempts = 0;
+  const o: Opts = {
+    previewApps: [{ app: "dash", repo: "Example-Org/dash", branch: "main", host: "dash.example.com" }],
+    prs: { "example-org/dash": [{ number: 1, head: SHA1 }, { number: 2, head: SHA2 }] },
+    onPreviewPut: (a) => {
+      if (a.pr === 1 && attempts++ === 0) return new Promise(() => {});
+    },
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  const first = await runPass(ctx, [{ position: "tick-c1", kind: "apps-platform.tick", body: { name: "previews" } }]);
+  expect(first.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([{ position: "tick-c1", kind: "emit", event: DUE, body: {} }]);
+  expect(w.previewCursor).toEqual({ after: "", retry: "dash-pr-1" });
+  expect(w.previewPuts).toEqual([1]);
+
+  deadline = Date.now() + 30_000;
+  const second = await runPass(ctx, [{ position: "due-c1", kind: DUE, body: {} }]);
+  expect(second.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
+  expect(w.previewPuts).toEqual([1, 1, 2]);
+  expect(w.previewCursor).toBeNull();
+  expect(w.notes.map((n) => n.name).sort()).toEqual(["dash-pr-1", "dash-pr-2"]);
+});
+
+test("a preview_put cut twice settles so later previews can start", async () => {
+  setSystemTime(new Date(BASE));
+  let deadline = BASE + 5100;
+  const o: Opts = {
+    previewApps: [{ app: "dash", repo: "Example-Org/dash", branch: "main", host: "dash.example.com" }],
+    prs: { "example-org/dash": [{ number: 1, head: SHA1 }, { number: 2, head: SHA2 }, { number: 3, head: "3".repeat(40) }] },
+    onPreviewPut: (a) => {
+      if (a.pr === 1) return new Promise(() => {});
+    },
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  await runPass(ctx, [{ position: "tick-c2", kind: "apps-platform.tick", body: { name: "previews" } }]);
+  expect(w.previewCursor).toEqual({ after: "", retry: "dash-pr-1" });
+
+  await runPass(ctx, [{ position: "due-c2", kind: DUE, body: {} }]);
+  expect(w.previewCursor).toEqual({ after: "dash-pr-1", retry: "" });
+  expect(w.previewPuts).toEqual([1, 1]);
+
+  deadline = Date.now() + 30_000;
+  const third = await runPass(ctx, [{ position: "due-c3", kind: DUE, body: {} }]);
+  expect(w.previewPuts).toEqual([1, 1, 2, 3]);
+  expect(w.previewCursor).toBeNull();
+  expect(third.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
+  expect(w.notes.map((n) => n.name).sort()).toEqual(["dash-pr-1", "dash-pr-2", "dash-pr-3"]);
 });
 
 test("the people scan skips a staged source whose users read fails and finishes", async () => {
@@ -754,4 +844,44 @@ test("the people scan retries a transient source read instead of skipping it", a
   expect(second.filter((e) => e.kind === "emit" && e.event === DUE)).toEqual([]);
   expect(w.scan).toBeUndefined();
   expect([...w.links.values()].sort()).toEqual([1, 1]);
+});
+
+test("the people scan does not skip a source on a column error", async () => {
+  setSystemTime(new Date(BASE));
+  const deadline = BASE + 30_000;
+  const o: Opts = {
+    userSources: [
+      { source: "slack", users: [{ user_id: "U1", email: "ada@x.test" }] },
+      { source: "github", users: [{ user_id: "g1", email: "ada@x.test" }] },
+    ],
+    columnErrorSources: ["slack"],
+  };
+  const w = world(o);
+  const { ctx } = makeCtx(w, o, () => deadline);
+  await runPass(ctx, [{ position: "pt-column", kind: "apps-platform.tick", body: { name: "people" } }]);
+  expect(w.scan).toMatchObject({ phase: "users", source: "slack", after_user: "" });
+  expect(w.warehouseCalls.some((c) => c.sql.includes("from src_slack.users"))).toBe(true);
+  expect(w.warehouseCalls.some((c) => c.sql.includes("from src_github.users"))).toBe(false);
+});
+
+test("the people scan clears the email cursor when skipping a source", async () => {
+  setSystemTime(new Date(BASE));
+  const deadline = BASE + 30_000;
+  const o: Opts = {
+    userSources: [
+      { source: "slack", users: [{ user_id: "U1", email: "ada@x.test" }] },
+      { source: "github", users: [{ user_id: "g1", email: "ada@x.test" }] },
+    ],
+    failSources: ["slack"],
+    transientSources: ["github"],
+  };
+  const w = world(o);
+  w.scan = { phase: "users", source: "slack", after_user: "U0", linked_source: "", linked_user: "", after_email: "stale@x.test" };
+  w.sources = [
+    { ordinal: 1, source: "slack" },
+    { ordinal: 2, source: "github" },
+  ];
+  const { ctx } = makeCtx(w, o, () => deadline);
+  await runPass(ctx, [{ position: "pt-skip-email", kind: "apps-platform.tick", body: { name: "people" } }]);
+  expect(w.scan).toEqual({ phase: "users", source: "github", after_user: "", linked_source: "", linked_user: "", after_email: "" });
 });
