@@ -222,6 +222,64 @@ test("a colleague's mention on a chat source is an ordinary task, not a chat", (
     expect(await s.tasksOf(s.ada)).toHaveLength(1);
   }));
 
+// An unaddressed owner message to the bot reaches the team's sole lead, as an unnamed Board chat does; later unaddressed
+// lines stay on that chat, while explicit names, non-owners and a team without a sole lead keep their route.
+test("an unaddressed owner message to the bot reaches the team's sole lead as a chat, and later lines stay on it", () =>
+  run({}, async (s) => {
+    await s.w.q("update core.agents set reports_to = $1 where id = $2", [s.ada, s.intake]);
+    await s.post({ id: "D0BOT:1.1", resource: "D0BOT", text: "Are you live right now?", owner: true, to_agent: "*", entry: "slack:bot" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [claim] = await s.claims();
+    expect(claim?.agent_id).toBe(s.ada);
+    const chats = z.array(z.object({ id: z.string(), conversation: z.string().nullable() })).parse(await s.chats(s.ada));
+    expect(chats).toEqual([{ id: claim?.task_id, conversation: null }]);
+    expect(await s.intakeInputs()).toEqual([]);
+    await s.post({ id: "D0BOT:1.2", resource: "D0BOT", text: "And a follow-up", owner: true, to_agent: "*", entry: "slack:bot" });
+    await pass(s.w);
+    await until("the follow-up lands on the chat", async () => (await s.comments(claim?.task_id)).length === 2 || undefined);
+    expect(await s.comments(claim?.task_id)).toEqual([
+      { body: "Are you live right now?", authority: "owner" },
+      { body: "And a follow-up", authority: "owner" },
+    ]);
+    expect(await s.claims()).toHaveLength(1);
+    expect(await s.chats(s.ada)).toHaveLength(1);
+    expect(await s.intakeInputs()).toEqual([]);
+  }));
+
+test("the lead default picks the sole lead among several agents, and an explicit name still wins", () =>
+  run({}, async (s) => {
+    await s.w.q("update core.agents set reports_to = $1 where id = $2", [s.ada, s.intake]);
+    await s.post({ id: "D0A:1.1", resource: "D0A", text: "Are you live?", owner: true, to_agent: "*", entry: "slack:bot" });
+    await s.post({ id: "D0B:1.1", resource: "D0B", text: "cc Intake check the logs", owner: true, to_agent: "*", entry: "slack:bot" });
+    await pass(s.w);
+    await claimIs(s, "filed", 2);
+    expect(await s.w.q("select conversation, agent_id from core.summon_claims order by opened_at")).toEqual([
+      { conversation: `${CONN}|acct|D0A||slack:bot`, agent_id: s.ada },
+      { conversation: `${CONN}|acct|D0B||slack:bot`, agent_id: s.intake },
+    ]);
+  }));
+
+test("a non-owner's message to the bot naming no agent still goes to triage", () =>
+  run({}, async (s) => {
+    await s.w.q("update core.agents set reports_to = $1 where id = $2", [s.ada, s.intake]);
+    await s.post({ id: "D0BOT:1.1", resource: "D0BOT", text: "<@UBOT> can you look?", owner: false, author: "U9", to_agent: "*", entry: "slack:bot" });
+    await pass(s.w);
+    await until("triage read it", async () => (await s.intakeInputs()).length === 1 || undefined);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+  }));
+
+test("with no sole lead an unaddressed owner message to the bot falls back to triage", () =>
+  run({}, async (s) => {
+    // The default world has two roots (Intake and Ada), so there is no sole lead to default to.
+    await s.post({ id: "D0BOT:1.1", resource: "D0BOT", text: "Are you live?", owner: true, to_agent: "*", entry: "slack:bot" });
+    await pass(s.w);
+    await until("triage read it", async () => (await s.intakeInputs()).length === 1 || undefined);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+  }));
+
 test("the owner's reply in a DM thread opens that thread's chat, apart from the DM's own", () =>
   run({}, async (s) => {
     // The DM's top-level line opens the DM's channel chat; the owner's reply inside that message's thread opens the thread's.

@@ -629,6 +629,28 @@ test("an MPIM mention reaches its agent with no bot entry, so the owner's accoun
   expect(await live("D5", "im", "hello bot")).toMatchObject({ to_agent: "*", entry: "slack:bot" });
 });
 
+test("the paired owner's DM to the bot carries the bot entry, plain or naming the bot; a DM to anyone else has no target", async () => {
+  forgetAll();
+  const owner: Paired = { user: "UOWNER", channel: "D0", bot: "UBOT" };
+  // Slack names the other side of each one-to-one DM: the bot in D0, another person in D8.
+  const ask: ReturnType<Push["ask"]> = async (_reader, method, p) => {
+    if (method === "conversations.info" && p.channel === "D0") return { ok: true, channel: { id: "D0", is_im: true, user: "UBOT" } };
+    if (method === "conversations.info" && p.channel === "D8") return { ok: true, channel: { id: "D8", is_im: true, user: "UDANA" } };
+    return Promise.reject(new SlackError(method, "channel_not_found"));
+  };
+  const live = async (channel: string, text: string) => {
+    const r = await webhook(pushOf({ owner, ask }), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel, channel_type: "im", user: "UOWNER", text, ts: "1701000900.000100" } } });
+    if (!("items" in r)) throw new Error("refused");
+    return r.items[0]?.events?.[0];
+  };
+  expect(await live("D0", "Are you live right now?")).toMatchObject({ from_owner: true, to_agent: "*", entry: "slack:bot" });
+  expect(await live("D0", "<@UBOT> Are you live right now?")).toMatchObject({ from_owner: true, to_agent: "*", entry: "slack:bot" });
+  const person = await live("D8", "quick question");
+  expect(person).toMatchObject({ from_owner: true });
+  expect(person?.to_agent).toBeUndefined();
+  expect(person?.entry).toBeUndefined();
+});
+
 test("from.until bounds a resync: history and replies ask Slack for nothing newer", async () => {
   const env = homeEnv(tapeEnv());
   const until = ISO(NOW - 1000);

@@ -5,7 +5,7 @@ import { Actor, AgentId, TaskId, WorkspaceId, errText, log, refuse, type Princip
 import { admitClaim, admitLine, askKeyOf, freshAsk, isOutsiderMessage, policyFor, recordAsk, type AdmitDecision, type ClaimRef } from "../policy/index.ts";
 import type { LoadedSource, SourceCalls, Summon } from "../sources/index.ts";
 import { workspaces, type Store, type Tx, lockSummon } from "../store/index.ts";
-import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, originalsOf, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
+import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, leadAgent, originalsOf, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { matchSummons, ownerAddressed, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import { backoff } from "@aidenhq/core-sdk";
@@ -389,8 +389,12 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   }
   // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
   const reached = attests ? (f.data?.agent_address ?? []) : [];
+  const effective = roster.filter((t) => !reached.includes(t.key));
   const on = await d.summonsOn(tx, ws);
-  const r: Route = route({ released: false, attests, owner, summonable, on, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
+  // The owner's unaddressed message to the bot defaults to the team's sole lead; resolved here so `route` stays pure.
+  const leadId = on && summonable && !echo && owner && f.to_agent === "*" ? await leadAgent(tx, ws) : undefined;
+  const lead = leadId === undefined ? undefined : effective.find((t) => t.id === String(leadId))?.key;
+  const r: Route = route({ released: false, attests, owner, summonable, on, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: effective, ...(lead === undefined ? {} : { lead }) });
   if (r.route === "released") return;
   if (r.strip) await eventDisposition(tx, ws, e, "refused", "unattested: owner fields from a connection that does not attest were dropped", { connection });
   if (r.route === "echo") {
