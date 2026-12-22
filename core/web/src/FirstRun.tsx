@@ -101,6 +101,8 @@ export function FirstRun({ token }: { token: string }) {
             setStep("starting");
             return later();
           }
+          // A refusal (403: this install signs in another way) does not pass with time: stop waiting.
+          if (status === 403) waiting.current = false;
           if (!ok) return failed();
           waiting.current = false;
           if (body.email) {
