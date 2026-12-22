@@ -171,14 +171,6 @@ export function ConnectionsView({ add }: { add?: boolean }) {
         </main>
       );
     }
-    // Its first tools are confirmed once; after that its details are where they change.
-    if (params.get("saved") && tile && tile.def.tools.length > 0) {
-      return (
-        <main className="ui-page conn-page">
-          <EmptyState action={<LinkButton href={`#/connections?connect=${encodeURIComponent(tile.name)}`}>Manage {tile.title}</LinkButton>}><strong>{tile.title} is already on.</strong></EmptyState>
-        </main>
-      );
-    }
     return params.get("saved") && tile ? (
       <ConfirmConnection
         key={tile.name}

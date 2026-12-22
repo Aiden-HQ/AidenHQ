@@ -10,7 +10,7 @@ import { GUIDE_MAX, Steps } from "./AddConnection";
 import { ConnectButton, ConnectDialog, type Launch } from "./Connect";
 import { canWriteGrants, cleanGrants, WhoUses, type ToolRow } from "./ListedParts";
 import { SkeletonLines } from "./Skeleton";
-import { Banner, Button, Field, Input, Select, StatusDot, Switch } from "./ui";
+import { Banner, Button, EmptyState, Field, Input, LinkButton, Select, StatusDot, Switch } from "./ui";
 import { Page } from "./settings-ui";
 import "./listed-connections.css";
 import { errText } from "./util";
@@ -32,7 +32,19 @@ const CHOICES: readonly (readonly [Choice, string])[] = [["off", "Off"], ["read"
 /** An agent a new connection starts with (`start`): the team's lead reads, the chief-of-staff module's researcher reads and changes. */
 type User = AgentChoice & { start?: "read" | "write" };
 
-export function ConfirmConnection({ tile, launch, onLaunchDone, onStale, failure, onDone, onChange, onRemoved, onLater }: {
+/** A connection's first tools are confirmed once; after that its details are where they change. Decided as the step opens: this
+ *  step's own save puts tools on while it is still saving who uses it. */
+export function ConfirmConnection(p: Parameters<typeof Confirm>[0]) {
+  const [wasOn] = useState(p.tile.def.tools.length > 0);
+  if (!wasOn) return <Confirm {...p} />;
+  return (
+    <main className="ui-page conn-page">
+      <EmptyState action={<LinkButton href={`#/connections?connect=${encodeURIComponent(p.tile.name)}`}>Manage {p.tile.title}</LinkButton>}><strong>{p.tile.title} is already on.</strong></EmptyState>
+    </main>
+  );
+}
+
+function Confirm({ tile, launch, onLaunchDone, onStale, failure, onDone, onChange, onRemoved, onLater }: {
   tile: AddedTile;
   /** The sign-in step 1 opened. */
   launch?: Launch;
@@ -49,10 +61,15 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, onStale, failure
   const http = def.kind === "http";
   const signedIn = def.auth.mode !== "oauth" || tile.view.state === "connected";
   const c = { id: name, label: title, signin: tile.signin };
+  const [busy, setBusy] = useState("");
+  // Turned on, but who uses it didn't save: only the way out remains.
+  const [halfDone, setHalfDone] = useState(false);
+  // This page's own save moves the revision: what it is saving stays as shown.
+  const turnedOn = busy === "on" || halfDone;
   // The tools with the revision they were looked up on. They are shown and saved only while the definition on this page is
   // that revision: after a change made elsewhere the page is read again, then the tools.
   const [found, setFound] = useState<{ revision: number; tools: ToolRow[] } | null>(null);
-  const tools = found?.revision === def.revision ? found.tools : null;
+  const tools = found && (turnedOn || found.revision === def.revision) ? found.tools : null;
   const setTools = (next: ToolRow[]) => setFound((f) => f && { ...f, tools: next });
   // Only the latest lookup answers.
   const latest = useRef(0);
@@ -76,7 +93,7 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, onStale, failure
   };
   const looked = useRef(0);
   useEffect(() => {
-    if (signedIn && looked.current !== def.revision) {
+    if (signedIn && !turnedOn && looked.current !== def.revision) {
       // A change made elsewhere starts over from the saved definition.
       if (looked.current) {
         setPurpose("");
@@ -114,11 +131,8 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, onStale, failure
   const [purpose, setPurpose] = useState("");
   const [docs, setDocs] = useState(def.guide ?? "");
   const [reviewAll, setReviewAll] = useState(def.reviewAll);
-  const [busy, setBusy] = useState("");
   const [problem, setProblem] = useState("");
   const [confirmRemove, setConfirmRemove] = useState(false);
-  // Turned on, but who uses it didn't save: only the way out remains.
-  const [halfDone, setHalfDone] = useState(false);
 
   const served = (tools ?? []).filter((t) => t.on && !(http && reviewAll && t.name === "get"));
   const guide = http ? guideOf(purpose, docs) : "";
@@ -155,7 +169,6 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, onStale, failure
     } catch (e) {
       setProblem(`${title} is on, but who uses it wasn't saved: ${message(e)}. Open it in Connections to choose.`);
       setHalfDone(true);
-    } finally {
       setBusy("");
     }
   };

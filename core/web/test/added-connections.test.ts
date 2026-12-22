@@ -106,6 +106,24 @@ describe("Adding a connection in two steps", () => {
     expect(document.body.innerHTML).not.toContain(KEY);
   });
 
+  it("still says who uses it wasn't saved when the page is read again meanwhile", async () => {
+    location.hash = `${PREFILL}&header=X-Api-Key`;
+    const routes = kernel();
+    let fail = () => {};
+    const held = new Promise((_, reject) => (fail = () => reject(new Error("changed since it was read"))));
+    const { el } = await mount(createElement(ConnectionsView, { add: true }), { ...routes, "GET /api/connections/added/notes/access": () => users({}), "POST /api/settings": () => held });
+    await typeInto(input(el, "Value"), KEY);
+    await act(async () => button(el, "Save and continue").click());
+    await settle();
+    await act(async () => button(el, "Turn on Notes").click());
+    await settle();
+    await act(async () => refetchMounted());
+    await settle();
+    await act(async () => fail());
+    await settle();
+    expect(el.textContent).toContain("who uses it wasn't saved");
+  });
+
   it("says what to do when the key is refused, and saves nothing", async () => {
     location.hash = `${PREFILL}&header=X-Api-Key`;
     const { el, sent } = await mount(createElement(ConnectionsView, { add: true }), { ...kernel(), "POST /api/connections/added/try": () => ({ ok: false, error: "401 Unauthorized" }) });
