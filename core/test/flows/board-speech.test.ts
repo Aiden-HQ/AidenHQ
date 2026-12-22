@@ -65,12 +65,13 @@ describe("speech through OpenRouter", () => {
     }
   });
 
-  it("reads a reply aloud, priced by its characters", async () => {
+  it("reads a reply aloud, and leaves its cost to the vendor's record of the generation", async () => {
     const got = await w.call("POST", "/api/speech/say", { input: { text: SAID } });
     expect(got.body).toEqual({ audio: Buffer.from("mp3 bytes").toString("base64"), mime: "audio/mpeg" });
     expect(vendor.calls.at(-1)!.body).toMatchObject({ model: "hexgrad/kokoro-82m", input: SAID, provider: { zdr: true, only: ["keeps-nothing/b"] } });
-    const [row] = await w.q("select cost_usd::float from core.spend order by at desc limit 1");
-    expect(row.cost_usd).toBeCloseTo(SAID.length * 0.000001, 8);
+    const [row] = await w.q("select status, generation_id, reserved_usd::float from core.spend order by at desc limit 1");
+    expect(row).toMatchObject({ status: "reserved", generation_id: "gen-say" });
+    expect(row.reserved_usd).toBeCloseTo(SAID.length * 0.000001, 8);
   });
 
   it("refuses a recording it can't read, and settles a vendor's refusal at nothing", async () => {

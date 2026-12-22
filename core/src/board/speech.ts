@@ -81,7 +81,7 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
     model: string,
     units: number,
     send: (vendor: SpeechVendor, only: string[], signal: AbortSignal) => Promise<Response>,
-    read: (res: Response, route: PrivateRoute) => Promise<{ value: T; costUsd?: number | undefined }>,
+    read: (res: Response) => Promise<{ value: T; costUsd?: number | undefined }>,
   ): Promise<{ value: T } | Refusal> {
     const vendor = d.vendor;
     if (!vendor?.hasKey()) return noKey;
@@ -89,7 +89,7 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
     try {
       route = await vendor.route(model);
     } catch (e) {
-      log("error", "speech", "the zero data retention list could not be read", errText(e).slice(0, 200));
+      log("error", "board", "speech: the zero data retention list could not be read", errText(e).slice(0, 200));
       return noRoute;
     }
     if (!route) return noRoute;
@@ -112,18 +112,19 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
       if (!res.ok) {
         // Never the body: an upstream may echo what it was sent.
         await res.body?.cancel();
-        log("error", "speech", `${model} answered ${res.status}`);
+        log("error", "board", `speech: ${model} answered ${res.status}`);
         if (res.status >= 400 && res.status < 500) await settle({ costUsd: 0 }, "request", res.status, startedAt);
         return res.status === 401 || res.status === 402 ? refuse("speech_failed", "OpenRouter refused the key or it has no credit. Check it under Settings.") : failed;
       }
       const generationId = res.headers.get("x-generation-id") ?? undefined;
       // Named as soon as the vendor names it: an answer cut after this still trues up to its real cost.
       if (generationId) await d.store.tx((tx) => stampGeneration(tx, row, generationId));
-      const out = await read(res, route);
-      await settle({ costUsd: out.costUsd, generationId }, "ok", res.status, startedAt);
+      const out = await read(res);
+      // A cost the answer didn't report is the vendor's own record of the generation: the row stays held, and the reconciler reads it.
+      if (out.costUsd !== undefined || !generationId) await settle({ costUsd: out.costUsd, generationId }, "ok", res.status, startedAt);
       return { value: out.value };
     } catch (e) {
-      log("error", "speech", `${model} failed`, e instanceof Error ? e.name : "error");
+      log("error", "board", `speech: ${model} failed`, e instanceof Error ? e.name : "error");
       return failed;
     }
   }
@@ -152,7 +153,7 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
             .catch(() => undefined);
           const text = got?.kind === "ok" ? z.object({ text: z.string() }).safeParse(got.result) : undefined;
           if (!text?.success) {
-            log("error", "speech", "on-server transcription failed", got?.kind ?? "error");
+            log("error", "board", "speech: on-server transcription failed", got?.kind ?? "error");
             return refuse("speech_failed", "Speech on this server did not answer. Just after you choose it, it takes a few minutes to download and start. Try again.");
           }
           return { text: text.data.text.trim() };
@@ -179,8 +180,8 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
           SPEAK_MODEL,
           text.length,
           (v, only, signal) => v.speak({ text, only, signal }),
-          // The answer is the audio alone, so the cost is the listed price of the characters sent.
-          async (res, route) => ({ value: Buffer.from(await res.arrayBuffer()).toString("base64"), costUsd: route.usdPerUnit * text.length }),
+          // The answer is the audio alone: it reports no cost.
+          async (res) => ({ value: Buffer.from(await res.arrayBuffer()).toString("base64") }),
         );
         return "kind" in out ? out : { audio: out.value, mime: "audio/mpeg" };
       }),

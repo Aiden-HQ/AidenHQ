@@ -339,10 +339,12 @@ const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000
 const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
 const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
 const AttachmentAdded = z.object({ id: z.string() });
+/** The `speech` setting's two engines. */
+const SpeechEngine = z.literal(["openrouter", "server"]);
 /** `needs`: what is missing before speech works (an OpenRouter key, or the Voice notes add-on); `reads`: whether this engine can read aloud. */
-export const SpeechState = z.object({ engine: z.enum(["openrouter", "server"]), reads: z.boolean(), needs: z.enum(["key", "addon"]).nullable() });
+export const SpeechState = z.object({ engine: SpeechEngine, reads: z.boolean(), needs: z.enum(["key", "addon"]).nullable() });
 /** `engine`: the setting the recording was made under; a changed one is refused. */
-const Dictated = z.object({ audio: z.base64().min(1), mime: z.string().min(1).max(100), engine: z.enum(["openrouter", "server"]) });
+const Dictated = z.object({ audio: z.base64().min(1), mime: z.string().min(1).max(100), engine: SpeechEngine });
 const Transcript = z.object({ text: z.string() });
 const Say = z.object({ text: z.string().min(1).max(SAY_MAX_CHARS) });
 const Spoken = z.object({ audio: z.string(), mime: z.string() });

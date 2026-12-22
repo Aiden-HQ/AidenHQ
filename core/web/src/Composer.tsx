@@ -148,8 +148,8 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
       await onSend(t, f);
       // Only the draft this send carried: a composer mounted since (the chat switched away and back) may have saved newer words.
       dropDraft(draftKey, t);
-      // Words dictated while it was sending came after it, and stay.
-      setText((now) => now.slice(t.length).trim());
+      // Words dictated while it was sending stay: the sent words go from the front of them, when they are still there.
+      setText((now) => (now.startsWith(t) ? now.slice(t.length).trim() : now));
       setFiles([]);
     } catch (e) {
       setNote(e instanceof UnconfirmedSend ? e.message : `Couldn't send: ${errText(e)}`);
@@ -229,7 +229,7 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
           <button className="icon-btn" title="Attach files" aria-label="Attach files" disabled={busy || locked} onClick={() => picker.current?.click()}>
             <ClipIcon />
           </button>
-          <Dictation disabled={busy || Boolean(locked)} onText={(words) => setText((now) => (now.trim() ? `${now.trimEnd()} ${words}` : words))} />
+          <Dictation disabled={busy || Boolean(locked)} onText={(words) => setText((now) => (now.trim() ? `${now}${/\s$/.test(now) ? "" : " "}${words}` : words))} />
           <span className="muted small composer-hint">{mobile ? "" : "Enter to send · Shift+Enter for a new line · @ to bring in an agent"}</span>
           <button className="send-btn" aria-label="Send" disabled={(!text.trim() && !files.length) || busy || locked} onClick={() => void send()}>
             <SendIcon />
