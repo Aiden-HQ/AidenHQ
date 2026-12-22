@@ -15,8 +15,6 @@ import { askKey, paletteKey } from "./Shell";
 import "./get-started.css";
 import { errText, cssVars } from "./util.js";
 
-/** The job step's button, and the words it sends Aiden. */
-const NEEDS_REPLY = "Show me which messages need my reply";
 
 type Step = GetStarted["steps"][number];
 type StepId = Step["id"];
