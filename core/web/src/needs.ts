@@ -3,7 +3,6 @@
 // a row; every key is off while typing, with a modifier, or while focus is in Ask Aiden, a drawer, a dialog or the ⌘K palette.
 import { useEffect, useState } from "react";
 import type { NeedRow } from "./kernel-home";
-import { asks } from "./ApprovalCard";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import { closestTo } from "./util";
 
@@ -15,21 +14,10 @@ export const needDom = (r: NeedRow) => `need-${r.kind}-${r.id}`;
 export const needHref = (r: NeedRow) => (r.kind === "approval" ? `#/approvals/${r.decision.id}` : r.task ? `#/t/${r.task.id}` : "#/");
 /** The row's Later reference: a card is put off by its decision, a delivery by its write, every other kind by its task. */
 export const laterRef = (r: NeedRow) => (r.kind === "approval" ? `decision:${r.id}` : r.kind === "delivery" ? `write:${r.write}` : `task:${r.task.id}`);
-/** What a delivery row is about: its task, else the write's own connection and tool. */
-export const deliveryTitle = (r: Extract<NeedRow, { kind: "delivery" }>) => r.task?.title ?? `${r.connection} ${r.tool}`;
-
-const firstLine = (s: string) => s.trim().split("\n", 1)[0] ?? "";
 /** An ask with one single-choice question: answered on the row. */
 export const oneTap = (row: Extract<NeedRow, { kind: "answer" }>) => row.questions.length === 1 && !row.questions[0]!.multi && row.options.length > 0;
-/** What the row asks, in Home's words; the agent page shows the same line as Home does. */
-export function needText(row: NeedRow): string {
-  return row.kind === "open" ? "Waiting for your reply"
-    // With one-tap options the row says the question they answer, not only the ask's lead-in.
-    : row.kind === "answer" ? (oneTap(row) ? row.questions[0]!.question : firstLine(row.question.text)) || row.task.title
-    : row.kind === "approval" ? `Approve ${asks(row.decision)}?`
-    : row.kind === "failed" ? `Couldn't finish: ${row.task.title}`
-    : `Did it arrive? ${deliveryTitle(row)}`;
-}
+/** What the row asks, in the kernel's words; the agent page shows the same line as Home does. */
+export const needText = (row: NeedRow): string => row.title;
 
 /** What E does to a row: mark an open task done, retry failed work; null opens the drawer (a card is approved only where its
  * whole request shows, an answer is words, and a delivery is the owner's check). */

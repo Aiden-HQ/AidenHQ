@@ -1,8 +1,8 @@
-// Approve several cards at once, without lowering the single approve's floor: the sheet lists each selected card's whole
-// request (GET /api/writes/:id?full=true), and "Approve all" turns on only once every request has loaded whole with the
-// digest its decision covers. Each decision is its own POST; a refused one stays listed with why.
+// Approve several cards at once, without lowering the single approve's floor: the sheet lists each selected card's content
+// (GET /api/writes/:id?full=true), and "Approve all" turns on only once every request has been shown whole (on its card, or
+// opened in full) with the digest its decision covers. Each decision is its own POST; a refused one stays listed with why.
 import { useCallback, useState } from "react";
-import { ExplainPanel, asks } from "./ApprovalCard";
+import { ExplainPanel } from "./ApprovalCard";
 import { homeApi, type NeedRow } from "./kernel-home";
 import { SignInRequired } from "./kernel";
 import { Button, Dialog } from "./ui";
@@ -47,7 +47,7 @@ export function BatchReview({ rows, onClose, onDecided }: { rows: CardRow[]; onC
       actions={
         <>
           <Button variant="quiet" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button variant="primary" onClick={() => void approveAll()} disabled={!ready || busy} title={ready ? undefined : "Approve once every whole request shows"}>
+          <Button variant="primary" onClick={() => void approveAll()} disabled={!ready || busy} title={ready ? undefined : "Open each full request that is not shown whole"}>
             {busy ? "Approving…" : `Approve all ${open.length}`}
           </Button>
         </>
@@ -55,8 +55,8 @@ export function BatchReview({ rows, onClose, onDecided }: { rows: CardRow[]; onC
     >
       <div className="home-batch-list">
         {open.map((r) => (
-          <section key={r.decision.id} className="home-batch-item" aria-label={asks(r.decision)}>
-            <h3>{r.agent ? `${r.agent.name}: ` : ""}{asks(r.decision)}</h3>
+          <section key={r.decision.id} className="home-batch-item" aria-label={r.title}>
+            <h3>{r.agent ? `${r.agent.name}: ` : ""}{r.title}</h3>
             <Whole write={r.decision.id} mark={mark} />
             {errors[r.decision.id] && <p className="decide-error" role="alert">{errors[r.decision.id]}</p>}
           </section>

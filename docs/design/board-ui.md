@@ -194,6 +194,21 @@ looked** (stacked on a phone in that order), then Your team: only teammates (an 
 - **Needs you** holds everything waiting on the owner: teammates' asks, approval cards, handed-back tasks, and people waiting
   on a reply (`needs-response`). Each card lists the newest ten; "View all N" expands in place. Approve, Reject (with a
   reason) and Later are in the drawer; `#/approvals/<id>` opens one card.
+  Each row's question and reason come from the kernel (`NeedRow.title` and `why`, `board/reads/needs.ts`); a task whose runs
+  failed is one row however many wait for a retry, and asks and cards are never merged.
+- **A card shows the content first** (`board/reads/write-card.ts`): To, From, Subject and text for a send, the event's
+  fields, else every argument by name. **Approve is one tap only when the kernel marks the card `complete`**: every argument
+  is on it, unshortened and readable. An argument the layout does not know, an id that points at content held elsewhere,
+  nested data, attachments, a cut value, hidden characters or a plan with more than one changing request make it
+  incomplete, and Approve stays off until "Show full
+  request" is opened. The decision is bound to the digest of the whole request either way. While Approve is blocked the
+  primary button is "Show full request", which opens and scrolls to it. The reviewer's line is amber only when it objected
+  (`review.concern`).
+- **A chat** says which tool runs now (the stream's `step` event: names only, never arguments), why a failed run stopped with
+  one action for that cause (`board/reads/failure.ts`; the raw reason under "Technical details"), and shows the files a run
+  attached inside its reply (`core.attachments.attempt_id`), from the signed-in attachment route. Answers have Copy.
+- **On a phone** an install sheet shows once after setup (`InstallSheet.tsx`); a tapped notification opens its card, else its
+  task. An answer cannot be taken back, so the drawer picks an option first and sends it with a second tap, with no Undo.
 - **Keys** (`needs.ts`): J/K move, Enter opens, E does the row's main action, S is Later. Off while typing or with another
   layer open. Later hides a row until 08:00 next day, per account, with Undo.
 - **Since you last looked:** the window is per visit; the cursor moves once the digest has been on screen. A window past the

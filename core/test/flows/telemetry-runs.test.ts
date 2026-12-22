@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { Batch, MS_BUCKETS, ModelOutcome, ModelProvider, S_BUCKETS } from "../../src/kinds/telemetry.ts";
-import { runCause, startTelemetry } from "../../src/lifecycle/index.ts";
+import { runCause } from "../../src/kinds/index.ts";
+import { startTelemetry } from "../../src/lifecycle/index.ts";
 import { ModelErrorKind, PROVIDER_IDS } from "../../src/models/index.ts";
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
