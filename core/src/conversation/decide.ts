@@ -74,8 +74,9 @@ export function route(i: RouteInput): Route {
   const open = i.claims.filter((c) => !close.includes(c.id));
   const busy = new Set(open.map((c) => c.agent));
   const summons = owner && !reach ? matchSummons(f.text ?? "", i.roster, { vocative: true }) : reach === "*" ? matchSummons(f.text ?? "", i.roster, { vocative: owner }) : [];
-  // The owner's message to the bot naming no agent is for the team's sole lead, as an unnamed Board chat is.
-  const named = reach === "*" && owner && !summons.length && i.lead !== undefined ? [i.lead] : summons;
+  // The owner's message to the bot naming no agent is for the team's sole lead, as an unnamed Board chat is, only while no
+  // open claim already holds the conversation.
+  const named = reach === "*" && owner && !summons.length && i.lead !== undefined && open.length === 0 ? [i.lead] : summons;
   const all = reach && reach !== "*" ? [reach] : named;
   // Someone other than the owner who names several teammates is answered by the first one named in the text.
   const at = summonAt(f.text ?? "", i.roster, { vocative: owner });
