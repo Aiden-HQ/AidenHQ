@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { PassCut, type HostApi } from "@aidenhq/core-sdk";
-import type { HostWorld } from "../../../test/modhost-world.ts";
+import { holdModule, type HostWorld } from "../../../test/modhost-world.ts";
 import { moduleDb, strictModuleApi } from "../../../test/module-strict.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { close, createTask } from "../../../src/work/index.ts";
@@ -12,7 +12,9 @@ import { intakeTools } from "../src/tools.ts";
 import { intakeWorld, rows } from "./world.ts";
 
 // One world for the file, emptied before each journey.
-const fresh = sharedWorld(() => intakeWorld());
+// The tests drive the subscribers by hand, so the kernel's own delivery is held: a work pass of its own locks the rows a
+// test's pass would take, which then skips them.
+const fresh = sharedWorld(() => intakeWorld(), (w) => holdModule(w, "intake"));
 let h: HostWorld;
 
 const T0 = "2026-12-06T10:00:00.000Z";
