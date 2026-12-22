@@ -233,7 +233,7 @@ describe("on the real modules' boot", () => {
 
   test("the Gmail source declares a summon with no reaction but its own reply, so mail to an agent's address opens a task", () => {
     const sources = shared().host.registry.modules.get("google")?.manifest.sources;
-    expect(sources?.gmail?.summon).toEqual({ reply: "gmail_summon_reply", audience: "google_workspace.gmail_summon_audience" });
+    expect(sources?.gmail?.summon).toEqual({ reply: "gmail_summon_reply", audience: "google_workspace.gmail_summon_audience", vocative: false });
     expect(sources?.docs?.summon).toBeUndefined();
   });
 
