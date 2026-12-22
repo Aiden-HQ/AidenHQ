@@ -14,7 +14,7 @@ import { closeRetiredRoutineTasks, handOverRoutine } from "./subscribe/routines.
 import { plan } from "./board.ts";
 import { blocksAgentWork } from "./blocking.ts";
 import { rebalance } from "./rebalance.ts";
-import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, awaitsModel, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
 import { renderRoutineBody } from "./routine-body.ts";
 import { stalledIncidents } from "./incidents.ts";
@@ -143,6 +143,7 @@ async function owe(w: W, why: Why, where: string, params: unknown[]) {
 
 async function fileOwed(w: W): Promise<number> {
   await lockDeclarations(w.tx, w.ws);
+  if (await awaitsModel(w)) return 0;
   const { rows } = await w.tx.query(
     `select id, agent_id, key, task_template, tz, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
@@ -344,7 +345,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   // `only_if: { tool, nonempty }`: false when the routine's tool pre-check answered that there is nothing to do. A schedule without one,
   // a paused one, a disabled agent, a connection it needs that is not connected, an absent port and every failure of the check say nothing, and the slot files.
   const precheck = async (ws: WorkspaceId, id: string, budgetMs = CHECK_MS): Promise<boolean | undefined> => {
-    if (!deps.due) return undefined;
+    // Before a model works the slot passes anyway: no vendor is asked.
+    if (!deps.due || (await store.tx((tx) => awaitsModel({ ...deps, tx, ws })))) return undefined;
     const { rows } = await store.pool.query(
       `select s.agent_id, s.task_template->'only_if' as only_if from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
        where s.workspace_id = $1 and s.id = $2 and not s.paused and a.enabled
@@ -386,7 +388,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         const unmet = await w.tx.query("select n from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected') order by n", [w.ws, s.needs]);
         const enabled = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, s.agent_id]);
         // Why its slots pass without a task, if they do.
-        const held = s.paused ? "the routine is paused" : !enabled.rowCount ? "its agent is disabled" : unmet.rowCount ? `needs ${unmet.rows.map((r) => String(r.n)).join(", ")} connected` : undefined;
+        const noModel = await awaitsModel(w);
+        const held = s.paused ? "the routine is paused" : !enabled.rowCount ? "its agent is disabled" : unmet.rowCount ? `needs ${unmet.rows.map((r) => String(r.n)).join(", ")} connected` : noModel ? "no model has worked yet" : undefined;
         const heldCode: SkipCode = s.paused ? "paused" : !enabled.rowCount ? "agent_disabled" : "needs_connection";
         const files = held === undefined;
         let slot = s.last_slot ? nextSlot(s.cron, s.tz, s.last_slot) : s.next_at;

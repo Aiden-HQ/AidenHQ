@@ -192,7 +192,8 @@ export const WorkCard = Card.extend({
 export type WorkCard = z.infer<typeof WorkCard>;
 /** `task`: the per-task cap (`task_usd`) and the open tasks that have spent the most against it. */
 export const SpendNow = z.object({
-  day: z.object({ spent: z.number(), cap: z.number() }),
+  /** `spent`: what the limit counts, running calls' holds included; `billed`: what has been charged. */
+  day: z.object({ spent: z.number(), billed: z.number(), cap: z.number() }),
   month: z.object({ spent: z.number(), cap: z.number() }),
   task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: TaskRef, spent: z.number() })) }),
 });

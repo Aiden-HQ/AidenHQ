@@ -9,7 +9,7 @@ import type { ToolResult } from "../../writes/index.ts";
 import { serialLane, serialPass } from "../../proc/index.ts";
 import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "@aidenhq/core-sdk";
-import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
+import { applyPending, authorityFor, enqueue, type W, type WorkDeps, awaitsModel } from "../tasks.ts";
 import { policyOfPositions } from "../../policy/index.ts";
 import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, EffectDeferred, eventFileKeys, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
 import { AGENT_COLS, AgentSub, behind, routineInput, routineTask, RoutineBusy, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText, withinWindow } from "./routines.ts";
@@ -402,8 +402,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // paused passes its events unread, so it resumes with news. One whose agent is off, or a connection it requires is
       // not connected, keeps what it has not read and runs on it when it can; what the replay window no longer covers is
       // passed and recorded.
-      if (s.held && s.history && s.task_id === null) return;
-      if (s.held && s.paused) return void (await advance(through));
+      // Before a model has worked, every routine is held as a paused one is: nothing piles up for later.
+      const noModel = await awaitsModel(w);
+      if ((s.held || noModel) && s.history && s.task_id === null) return;
+      if ((s.held && s.paused) || noModel) return void (await advance(through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
       const narrow = { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}) };
       // Whether events the routine would have read lie in (from, to]. A range retention already removed can't be told, and

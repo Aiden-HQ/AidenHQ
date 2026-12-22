@@ -66,7 +66,7 @@ function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[
     if (path === "/api/settings/updates/refused") return body(null);
     if (path === "/api/notify/channels") return body({ channels: [{ module: "slack", up: true }, { module: "channel-telegram", up: false }] });
     if (path === "/api/session") return body({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password" });
-    if (path === "/api/board") return body({ assignees: [{ key: "iris", kind: "agent", name: "Iris", model: "deepseek/flash" }], timezone: "UTC", spend: { day: { spent: 3.42, cap: 50 }, month: { spent: 80, cap: 1000 }, task: { cap: 20, tasks: SPEND_TASKS } } });
+    if (path === "/api/board") return body({ assignees: [{ key: "iris", kind: "agent", name: "Iris", model: "deepseek/flash" }], timezone: "UTC", spend: { day: { spent: 3.42, billed: 3.42, cap: 50 }, month: { spent: 80, cap: 1000 }, task: { cap: 20, tasks: SPEND_TASKS } } });
     if (path === "/api/connections") return body({ tiles: [], added: [], organisations: [], model: { active: String(rows.get("setting:model_provider")?.value ?? "openrouter"), worked: opts.worked ?? true, providers: opts.providers ?? [] } });
     return body({ code: "not_found", why: "no route" }, 404);
   });
