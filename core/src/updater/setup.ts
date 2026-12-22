@@ -1,5 +1,5 @@
 // The host half of `aidenhq-updater install` (plan p7 Task 6): packages from their vendors' apt repositories at the exact versions in
-// host-pins.json (each signing key trusted only when the downloaded file holds exactly the pinned fingerprint), Docker's daemon
+// host-pins.json, the distro's base tools at or above their pinned floor (each signing key trusted only when the downloaded file holds exactly the pinned fingerprint), Docker's daemon
 // caps, runsc and the systemd units. Every step is idempotent and throws on failure; a rerun converges.
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -165,20 +165,27 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       mkdirSync(paths.opt, { recursive: true });
       noRestarts();
       await aptUpdate(o.run, (line) => o.log(line));
-      // The base tools are the distro's own packages, which its -updates and -security pockets keep moving past any pin: a fresh image
-      // already ships the newer gnupg, and an exact `=pin` on it is a downgrade apt refuses (held broken packages, its siblings gpg,
-      // gpg-agent ... sit at the newer version). So the pin is a floor: a package the host already has at or above it is left alone
-      // (held or not; unattended-upgrades keeps it current), and only a missing or older one is installed, at the reviewed exact version.
+      // The base tools are the distro's own packages, whose pockets move past any pin and drop superseded versions from the index,
+      // so the pin is a floor: a package at or above it is left alone, and a missing or older one is installed at apt's candidate,
+      // which must itself reach the floor.
       if (x.base !== false && rel.base) {
         const adopt: string[] = [];
         const keep: string[] = [];
+        const ge = async (a: string, b: string) => (await o.run(["dpkg", "--compare-versions", a, "ge", b])).code === 0;
         for (const [name, floor] of Object.entries(rel.base)) {
           const q = await o.run(["dpkg-query", "-W", "-f=${db:Status-Abbrev}|${Version}", name]);
           const [status = "", have = ""] = q.code === 0 ? q.out.trim().split("|") : [];
-          if (/^[hi]i/.test(status) && (await o.run(["dpkg", "--compare-versions", have, "ge", floor])).code === 0) keep.push(name);
-          else adopt.push(`${name}=${floor}`);
+          if (/^[hi]i/.test(status) && (await ge(have, floor))) {
+            keep.push(name);
+            continue;
+          }
+          const policy = await ok(["env", "LC_ALL=C", "apt-cache", "policy", name], `reading ${name}'s candidate`);
+          const candidate = /^\s*Candidate:\s*(\S+)/m.exec(policy.out)?.[1] ?? "(none)";
+          if (candidate === "(none)") throw new Error(`base package ${name} is not available from this host's apt sources (AidenHQ needs ${floor} or newer)`);
+          if (!(await ge(candidate, floor))) throw new Error(`base package ${name} ${candidate} is older than AidenHQ's floor ${floor}: the host's apt sources are behind (run apt-get update, check the -updates and -security pockets)`);
+          adopt.push(`${name}=${candidate}`);
         }
-        if (adopt.length > 0) await apt("install", "--allow-downgrades", ...adopt);
+        if (adopt.length > 0) await apt("install", ...adopt);
         // An explicit install marks a package manual; the kept ones get the same, so the daily autoremove never takes a tool the updater uses.
         if (keep.length > 0) await ok(["apt-mark", "manual", ...keep], "marking the base tools manual");
       }
