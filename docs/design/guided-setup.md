@@ -75,7 +75,8 @@ no key, file or command they have to understand.
 ### Part 1: first-run page and Aiden's first chat
 
 One short page behind a single-use setup link (`core/src/board/firstrun.ts`; the link lives 24 hours in every exposure mode and
-a reload resumes at the first unfinished step), in this order:
+a reload resumes at the first unfinished step; a link opened before the installer has stored it says AidenHQ is still
+starting and continues by itself), in this order:
 1. **Name, email, password.**
 2. **Authenticator.** It explains itself in one line ("an app on your phone, like Google Authenticator, that shows a
    6-digit code") and shows the QR code and the manual key.
