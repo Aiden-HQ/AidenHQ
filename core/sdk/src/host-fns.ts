@@ -61,7 +61,17 @@ export const HostFns = {
   ),
   "incident.resolve": fn(z.strictObject({ cause: Cause, episode: Episode, evidence: z.string().trim().min(1).max(500) }), z.looseObject({ state: z.enum(["closed", "stale", "none", "blocked"]) })),
   "incident.open": fn(none, z.looseObject({ open: z.array(z.looseObject({ cause: z.string(), episode: z.string(), since: z.string(), facts: z.record(z.string(), z.string()) })) })),
-  "module.health": fn(z.strictObject({ state: z.enum(["ok", "degraded"]), detail: z.string().optional(), evidence: z.string().optional() }), z.null()),
+  "module.health": fn(
+    z.union([
+      z.strictObject({
+        state: z.literal("degraded"),
+        detail: z.string().min(1).max(300).optional(),
+        owner_action: z.strictObject({ connection: z.string().min(1).max(100), action: z.enum(["reconnect", "reinstall"]) }).optional(),
+      }),
+      z.strictObject({ state: z.literal("ok"), evidence: z.string().trim().min(1).max(300).optional() }),
+    ]),
+    z.null(),
+  ),
   "waits.arm": fn(z.strictObject({ key: z.string().min(1).max(200), label: z.string().min(1).max(200) }), z.looseObject({ armed: z.boolean() })),
   "waits.end": fn(z.strictObject({ key: z.string().min(1).max(200), outcome: z.string().min(1).max(500) }), z.looseObject({ ended: z.number() })),
   "owner.words": fn(z.strictObject({ comment: z.uuid() })),

@@ -11,6 +11,8 @@ import { lockSigninPage, lockSpendPage, type Store, type Tx } from "../store/ind
 //   access: a sign-in, credential, single sign-on or permission on a connection. It holds when the connection is not
 //     connected (and no page about it reached the owner since it last worked), reports the named `need`, or the named
 //     failing `write` on it is still the latest word on that write.
+//     An optional connection holds only for an in-use secret map that worked and is `needs_connect`, or for its module's
+//     live `reconnect`/`reinstall` owner action; never for a `problem`, an unused extra, or a failed write.
 //   limit: `task_usd` raised for a named task, which must really be at its cap (the day and month limits page the owner from the core).
 //   grant: "no agent can do this", checked against the grants and always answered with the way that is not the owner's
 //     hands: the agents that hold the tool, a grant proposed through core.change_authority, or a product gap to file.
@@ -215,12 +217,46 @@ export function spendLimitReview(store: Store, ws: WorkspaceId, limits: LimitsOf
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =
-  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, the `need` is a module-declared owner-only action, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core), `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, how to get it, or the owner when the module declares an owner-only action on it), or on an alert with no answers `{class: product_bug}` (a product-bug link the fleet cannot file: the sender holds `github_issue_link` and not `github_product_issue`, and GitHub is not connected or no enabled agent holds `github_product_issue`) or `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides";
+  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, the `need` is a module-declared owner-only action, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core), `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, how to get it, or the owner when the module declares an owner-only action on it), or on an alert with no answers `{class: product_bug}` (a product-bug link the fleet cannot file: the sender holds `github_issue_link` and not `github_product_issue`, and GitHub is not connected or no enabled agent holds `github_product_issue`) or `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides. An optional connection is accepted only when its owner-supplied secret map worked and is `needs_connect`, or when its module reports a live `reconnect`/`reinstall` owner action; an outage, an unused extra, or a failed write stays with the fleet.";
 
 const HEADROOM_USD = 1;
 const DAY_MS = 86_400_000;
-const Conn = z.object({ status: z.string(), last_ok_at: z.date().nullable(), optional: z.boolean(), signin: z.string(), scope_groups: z.record(z.string(), z.unknown()).default({}), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
+export const OwnerAction = z.enum(["reconnect", "reinstall"]);
+export type OwnerAction = z.infer<typeof OwnerAction>;
+const Conn = z.object({
+  status: z.string(),
+  last_ok_at: z.date().nullable(),
+  optional: z.boolean(),
+  module: z.string(),
+  module_live: z.boolean(),
+  auth_kind: z.string().nullable(),
+  in_use: z.boolean(),
+  signin: z.string(),
+  scope_groups: z.record(z.string(), z.unknown()).default({}),
+  lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable(),
+});
 const Failed = z.object({ tool: z.string(), repo: z.string().nullable(), at: z.date() });
+
+/** The owner-only action live for a worked-and-stopped optional secret-map connection, or undefined when the failure is not theirs. */
+async function optionalOwnerAction(tx: Tx, ws: WorkspaceId, c: z.infer<typeof Conn>, connection: string): Promise<OwnerAction | undefined> {
+  if (!c.optional || c.last_ok_at === null || !c.module_live || c.auth_kind !== "secret_map" || !c.in_use) return undefined;
+  if (c.status === "needs_connect") return "reconnect";
+  if (c.status !== "connected") return undefined;
+  const { rows } = await tx.query(
+    `select fx.result->'facts'->>'owner_action' as action
+       from core.module_health h
+       join core.task_markers m on m.workspace_id = h.workspace_id and m.marker = 'incident:' || h.module || '|health'
+       join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and ${OPEN_TASK("t")}
+       join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
+      where h.workspace_id = $1 and h.module = $2
+        and fx.result->>'producer' = $2 and fx.result->>'cause' = 'health'
+        and fx.result->'facts'->>'connection' = $3
+        and fx.result->'facts'->>'owner_action' in ('reconnect', 'reinstall')
+      order by t.created_at desc limit 1`,
+    [ws, c.module, connection],
+  );
+  return OwnerAction.safeParse(rows[0]?.action).data;
+}
 
 /** The refusal for a word to the owner that is not theirs alone: `why` says so, and the rest says what to do instead. */
 export const notOwners = (why = "the owner hears from the fleet only what they alone can do (`owner` names it)") => refuse("not_owner_only", `${why}. Decide it yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can`);
@@ -279,14 +315,36 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall, agent?: AgentId):
     return spent <= cap - HEADROOM_USD ? notOwners(`task #${call.task} has spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} cap: it is not at the cap, so raising task_usd changes nothing`) : undefined;
   }
   // A connection borrowing a sibling's sign-in is held to the scopes that sign-in granted: read the lender's groups.
-  const row = (await tx.query("select c.status, c.last_ok_at, c.optional, coalesce(c.transport->'auth'->>'credential', c.name) as signin, coalesce(l.transport->'auth'->'scopes'->'optional', '{}'::jsonb) as scope_groups, c.lines from core.connections c left join core.connections l on l.workspace_id = c.workspace_id and l.name = coalesce(c.transport->'auth'->>'credential', c.name) where c.workspace_id = $1 and c.name = $2", [ws, call.connection])).rows[0];
+  const row = (await tx.query(
+    `select c.status, c.last_ok_at, c.optional, c.module,
+            exists (select 1 from core.modules m where m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled) as module_live,
+            c.transport->'auth'->>'kind' as auth_kind,
+            coalesce(c.transport->'auth'->>'credential', c.name) as signin,
+            coalesce(l.transport->'auth'->'scopes'->'optional', '{}'::jsonb) as scope_groups,
+            c.lines,
+            exists (select 1 from core.grants g
+                      join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+                      join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+                     where g.workspace_id = c.workspace_id and g.connection = c.name and a.enabled) as in_use
+       from core.connections c
+       left join core.connections l on l.workspace_id = c.workspace_id and l.name = coalesce(c.transport->'auth'->>'credential', c.name)
+      where c.workspace_id = $1 and c.name = $2`,
+    [ws, call.connection],
+  )).rows[0];
   if (!row) return refuse("unknown_connection", `no connection ${call.connection}`);
   const c = Conn.parse(row);
-  // An optional extra that never worked is never the owner's to connect, whatever the call names: provisioning it is the
-  // fleet's. One that worked and stopped is the `lost_connections` condition and can need the owner to re-save a credential
-  // only they supply (a secret-map entry such as a per-agent Slack app), so it falls through to the checks below.
-  if (c.optional && c.last_ok_at === null) return notOwners(`${call.connection} is an optional extra the owner is never asked to connect: its outage is the fleet's, in fleet_status lost_connections`);
-  if (call.write) {
+  // An optional extra is the owner's only when it is an in-use secret map that worked and has lost its owner-supplied
+  // credential, or when its module has an open health incident whose structured action names the owner's next step.
+  // Outages, never-connected extras, and failed writes remain the fleet's.
+  const optionalAction = c.optional ? await optionalOwnerAction(tx, ws, c, call.connection) : undefined;
+  if (c.optional && !optionalAction) {
+    return notOwners(`${call.connection} is an optional extra with no owner-only action backed by live state; an outage, an unused extra, or a failed write stays with the fleet`);
+  }
+  if (c.optional && call.write) return notOwners(`${call.connection} is an optional extra: a failed write is not a lost owner-supplied credential`);
+  if (c.optional && call.need !== undefined && call.need !== optionalAction) {
+    return notOwners(`${call.connection} is an optional extra whose live owner action is ${optionalAction}, not ${call.need}`);
+  }
+  if (!c.optional && call.write) {
     const w = (await tx.query("select tool, args->>'repo' as repo, updated_at as at from core.writes where workspace_id = $1 and id = $2 and connection = $3 and state in ('failed', 'unknown')", [ws, call.write, call.connection])).rows[0];
     // A refused write never reached the vendor (a review or policy said no): nothing there for the owner to grant.
     if (!w) return refuse("unknown_write", `write ${call.write} is not a write ${call.connection} failed`);
@@ -303,14 +361,14 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall, agent?: AgentId):
     if (deploy) return notOwners(`release ${String(deploy.release)} settled after that failure, so try ${f.tool} again first; name the new failure if it still fails`);
     return undefined;
   }
-  if (call.need) {
+  if (!c.optional && call.need) {
     if ((c.lines ?? []).some((l) => l.key === call.need && l.state === "warn")) return undefined;
     // An optional scope group the manifest declares is a grant the owner alone can give (Change access on the connection).
     if (Object.hasOwn(c.scope_groups, call.need)) return undefined;
     const ownerAction = await tx.query("select 1 from core.tools where workspace_id = $1 and connection = $2 and owner_actions ? $3", [ws, call.connection, call.need]);
     return ownerAction.rowCount ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
   }
-  if (c.status === "connected" || c.status === "disabled") return notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``);
+  if (!c.optional && (c.status === "connected" || c.status === "disabled")) return notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``);
   // One page per outage: since it last worked (and within a day), a page from anyone about any connection signing in with the
   // same sign-in already waits on the owner. The lock makes the check and this call's record one step, serialised with the
   // upgrade check (which takes the same key): two producers never both find nothing and then both page.

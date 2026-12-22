@@ -45,12 +45,12 @@ export function incidentPort(tx: <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>, 
   };
 }
 
-async function lock(w: W, producer: string, cause: string) {
+async function lock(w: Pick<W, "tx" | "ws">, producer: string, cause: string) {
   await lockIncident(w.tx, w.ws, marker(producer, cause));
 }
 
 /** The open task of this producer's cause: carrying its marker and its own incident record (never an agent's look-alike). */
-async function openTask(w: W, producer: string, cause: string): Promise<{ id: TaskId; record: Rec } | undefined> {
+async function openTask(w: Pick<W, "tx" | "ws">, producer: string, cause: string): Promise<{ id: TaskId; record: Rec } | undefined> {
   const { rows } = await w.tx.query(
     `select t.id, fx.result from core.task_markers m
      join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and ${OPEN_TASK("t")}
@@ -165,6 +165,15 @@ export async function recordIncidentFacts(w: W, producer: string, cause: string,
   const open = await openTask(w, producer, cause);
   if (!open || open.record.episode !== episode) return false;
   await w.tx.query("update core.effects set result = $3 where workspace_id = $1 and effect_key = $2", [w.ws, taskRecord(open.id), JSON.stringify({ ...open.record, facts: { ...open.record.facts, ...facts } })]);
+  return true;
+}
+
+/** Replaces the newest episode's facts for one incident, clearing values an earlier report carried. False: nothing open or a newer episode. */
+export async function replaceIncidentFacts(w: Pick<W, "tx" | "ws">, o: { producer: string; cause: string; episode: string; facts: Record<string, string> }): Promise<boolean> {
+  await lock(w, o.producer, o.cause);
+  const open = await openTask(w, o.producer, o.cause);
+  if (!open || open.record.episode !== o.episode) return false;
+  await w.tx.query("update core.effects set result = $3 where workspace_id = $1 and effect_key = $2", [w.ws, taskRecord(open.id), JSON.stringify({ ...open.record, facts: o.facts })]);
   return true;
 }
 

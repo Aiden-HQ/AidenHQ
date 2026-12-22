@@ -43,3 +43,22 @@ test("a broken agent app stays visible beside a delivery failure and after it cl
   await deliveryStored(ctx, "instance");
   expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("ada") });
 });
+
+test("only a recorded credential loss or missing scope asks the owner for a specific action", async () => {
+  for (const [problem, action] of [
+    ["Slack didn't accept the bot token (token_revoked)", "reconnect"],
+    ["can't tell whether the two tokens are one app: update and reinstall your Slack app (Update my app on the Slack setup page adds the bot scope users:read)", "reinstall"],
+  ] as const) {
+    resetHealth();
+    const { ctx, told } = world();
+    setApps(["ada"], new Map([["ada", problem]]));
+    await deliveryFailed(ctx, "instance", "refused");
+    expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining(problem), owner_action: { connection: "slack_app", action } });
+  }
+  resetHealth();
+  const { ctx, told } = world();
+  setApps(["ada"], new Map([["ada", "slack: apps.connections.open: internal_error"]]));
+  await deliveryFailed(ctx, "instance", "refused");
+  expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("internal_error") });
+  expect(told.at(-1)).not.toHaveProperty("owner_action");
+});

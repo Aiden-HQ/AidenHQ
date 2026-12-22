@@ -567,12 +567,29 @@ describe("the host API", () => {
   // settler as `degraded_modules` in fleet_status (the Steward's `module:<name>`), and leaves it when it works again.
   test("a module reports itself degraded and recovered, and fleet_status carries it to the settler", async () => {
     const degraded = () => h.tx((w) => fleetStatus(w.tx, w.ws, new Date())).then((s) => s.degraded_modules.items.map((m) => `${m.module}: ${m.detail}`));
-    await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "acme/api#7: 3 passes failed, the latest: rate_limited" } }]));
+    expect(await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "x".repeat(301) } }]))).toEqual([{ error: expect.stringContaining("module.health") }]);
+    const healthFacts = async () => (await h.q(
+      `select fx.result->'facts' as facts
+         from core.task_markers m
+         join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+         join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
+        where m.workspace_id = $1 and m.marker = 'incident:probe|health' and t.status = 'open'
+          and fx.result->>'producer' = 'probe' and fx.result->>'cause' = 'health'
+        order by t.created_at desc limit 1`,
+      [h.ws],
+    )).map((r) => r.facts);
+    await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "acme/api#7: 3 passes failed, the latest: rate_limited", owner_action: { connection: "probe-vendor", action: "reconnect" } } }]));
     expect(await degraded()).toEqual(["probe: acme/api#7: 3 passes failed, the latest: rate_limited"]);
+    expect(await healthFacts()).toEqual([{ connection: "probe-vendor", owner_action: "reconnect" }]);
+    expect((await h.tx((w) => fleetStatus(w.tx, w.ws, new Date()))).degraded_modules.items[0]).toMatchObject({ module: "probe", connection: "probe-vendor", owner_action: "reconnect" });
     const since = (await h.q("select since from core.module_health where module = 'probe'"))[0]?.since;
-    // A repeat keeps when it began.
-    await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "still failing" } }]));
+    // A repeat keeps when it began, replaces the action, then clears it when the module no longer names one.
+    await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "still failing", owner_action: { connection: "probe-vendor", action: "reinstall" } } }]));
     expect(await h.q("select detail, since from core.module_health where module = 'probe'")).toEqual([{ detail: "still failing", since }]);
+    expect(await healthFacts()).toEqual([{ connection: "probe-vendor", owner_action: "reinstall" }]);
+    expect((await h.tx((w) => fleetStatus(w.tx, w.ws, new Date()))).degraded_modules.items[0]).toMatchObject({ connection: "probe-vendor", owner_action: "reinstall" });
+    await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "failing again" } }]));
+    expect(await healthFacts()).toEqual([{}]);
     // It is also the module's own incident: one task while it stays degraded, whoever is there to take it.
     const tasks = () => h.q("select t.status from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'incident:probe|health'");
     expect(await tasks()).toEqual([{ status: "open" }]);

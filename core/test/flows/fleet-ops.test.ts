@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, checkOwnerCall, close, comment, connectionGrants, createTask, enqueue, fleetStatus, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
+import { agentReview, checkOwnerCall, close, comment, connectionGrants, createTask, enqueue, fleetStatus, raiseIncident, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { boardHost, external, world, type Delivered, type World } from "../fixture.ts";
@@ -401,7 +401,7 @@ test("an ask on a Steward-filed owner-decision task reaches the owner and its an
 test("an owner call reaches the owner only while live state backs it", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
-  await l.agent("helper");
+  const helper = await l.agent("helper");
   await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
   await l.q(
     `insert into core.connections (workspace_id, name, module, transport, status, lines) values
@@ -413,7 +413,10 @@ test("an owner call reaches the owner only while live state backs it", async () 
     [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }]), JSON.stringify({ auth: { credential: "slack" } }), JSON.stringify({ auth: { credential: "mail" } })],
   );
   await l.q("update core.connections set optional = true where workspace_id = $1 and name in ('extra', 'extra_ok')", [l.ws]);
+  await l.q("update core.connections set transport = $2 where workspace_id = $1 and name in ('extra', 'extra_ok')", [l.ws, JSON.stringify({ kind: "http", auth: { kind: "secret_map", secret_map: "apps", field: "token" } })]);
   await l.q("update core.connections set last_ok_at = now() - interval '1 hour' where workspace_id = $1 and name = 'extra_ok'", [l.ws]);
+  await l.tool(helper, "extra", "post", { access: "destructive" });
+  await l.tool(helper, "extra_ok", "post", { access: "destructive" });
   // A delivered write-permission page on Slack asks for a different fix: it does not stand in for the lost sign-in. Mail's
   // sign-in page reached the owner already (delivered, naming the user connection that borrows it): one outage, one page.
   const write = randomUUID();
@@ -511,7 +514,7 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(said[19]).toContain("optional extra");
   expect(said[20]).toContain("optional extra");
   expect(said[21]).toContain("optional extra");
-  expect(said[22]).toContain("reports nothing the owner must fix");
+  expect(said[22]).toContain("optional extra");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
@@ -538,6 +541,67 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(afterPage[0]).toContain("queued for the owner");
   expect(afterPage[1]).toContain("already_told");
   expect((await l.events("notice.owner")).at(-1)?.body).toMatchObject({ kind: "alert", text: "Extra lost its credential: re-save it on its module page.", subject: "connection:extra" });
+}, 30_000);
+
+test("an optional connection pages the owner only for a verified secret-map reconnect or reinstall", async () => {
+  l = await loopWorld();
+  await l.agent("steward", true);
+  const helper = await l.agent("helper");
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  const transport = JSON.stringify({ kind: "http", auth: { kind: "secret_map", secret_map: "apps", field: "token" } });
+  await l.q(
+    `insert into core.connections (workspace_id, name, module, transport, status, problem, outage_since, last_ok_at, optional) values
+       ($1, 'lost', 'conn', $2, 'needs_connect', null, null, now() - interval '1 hour', true),
+       ($1, 'outage', 'conn', $2, 'problem', 'Slack did not answer', now() - interval '1 hour', now() - interval '2 hours', true),
+       ($1, 'connected', 'conn', $2, 'connected', null, null, now() - interval '1 hour', true),
+       ($1, 'bare', 'conn', $2, 'connected', null, null, now() - interval '1 hour', true),
+       ($1, 'plain', 'conn', '{}', 'needs_connect', null, null, now() - interval '1 hour', true),
+       ($1, 'unused', 'conn', $2, 'needs_connect', null, null, now() - interval '1 hour', true)`,
+    [l.ws, transport],
+  );
+  for (const name of ["lost", "outage", "connected", "bare", "plain"]) await l.tool(helper, name, "post", { access: "destructive" });
+  await l.q("insert into core.module_health (workspace_id, module, detail) values ($1, 'conn', $2)", [l.ws, "the own Slack app of helper stopped connecting: Slack didn't accept the bot token (token_revoked)"]);
+  await l.tx((t) => raiseIncident(t, "conn", {
+    cause: "health",
+    episode: "1",
+    title: "conn keeps failing",
+    body: "A test module's own app stopped connecting.",
+    facts: { connection: "connected", owner_action: "reconnect" },
+  }));
+  const incidentTask = String((await l.q("select task_id from core.task_markers where workspace_id = $1 and marker = 'incident:conn|health' limit 1", [l.ws]))[0]?.task_id);
+  const route = (connection: string, extra: Record<string, unknown> = {}) => l!.tx((t) => checkOwnerCall(t.tx, t.ws, { class: "access", connection, ...extra }));
+  const setHealthFact = (fact: "connection" | "owner_action", value: string) => l!.q(
+    "update core.effects set result = jsonb_set(result, array['facts', $2]::text[], to_jsonb($3::text), true) where workspace_id = $1 and result->>'producer' = 'conn' and result->>'cause' = 'health'",
+    [l!.ws, fact, value],
+  );
+
+  expect(await route("lost")).toBeUndefined();
+  expect(await route("lost", { need: "reconnect" })).toBeUndefined();
+  expect(await route("lost", { need: "reinstall" })).toMatchObject({ code: "not_owner_only" });
+  expect(await route("outage")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("outage", { need: "reconnect" })).toMatchObject({ code: "not_owner_only" });
+  expect(await route("connected")).toBeUndefined();
+  expect(await route("connected", { need: "reconnect" })).toBeUndefined();
+  expect(await route("connected", { need: "reinstall" })).toMatchObject({ code: "not_owner_only" });
+  await setHealthFact("owner_action", "reinstall");
+  expect(await route("connected", { need: "reinstall" })).toBeUndefined();
+  expect(await route("connected", { need: "reconnect" })).toMatchObject({ code: "not_owner_only" });
+  expect(await route("connected", { write: randomUUID() })).toMatchObject({ code: "not_owner_only" });
+  expect(await route("bare")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("plain")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("unused")).toMatchObject({ code: "not_owner_only" });
+  await l.q("update core.modules set enabled = false where workspace_id = $1 and name = 'conn'", [l.ws]);
+  expect(await route("lost")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
+  await l.q("update core.modules set enabled = true where workspace_id = $1 and name = 'conn'", [l.ws]);
+
+  await setHealthFact("connection", "lost");
+  expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
+  await setHealthFact("connection", "connected");
+  await l.q("update core.tasks set status = 'done' where workspace_id = $1 and id = $2", [l.ws, incidentTask]);
+  expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
+  await l.q("delete from core.module_health where workspace_id = $1 and module = 'conn'", [l.ws]);
+  expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
 }, 30_000);
 
 test("a notice whose words tell the owner to run a root or shell command is refused as bad_args and records nothing", async () => {
