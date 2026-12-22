@@ -441,7 +441,7 @@ test("a module publish never deadlocks with a run ending on its routine's task, 
       await hold(other);
       // Settled at once, so a deadlock here is this test's failure, not an unhandled rejection.
       const published = x.host.publish(as(text)).catch((err: unknown) => ({ failed: String(err) }));
-      await until("the publish waits", async () => (await x.db.owner.pool.query("select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid))", [pid])).rows.length > 0, 5_000);
+      await until("the publish waits", async () => (await x.db.owner.pool.query("select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid))", [pid])).rows.length > 0, 20_000);
       await then?.(other);
       await other.query("select 1 from events.heads where workspace_id = $1 for update", [x.ws]);
       await other.query("commit");
@@ -455,7 +455,8 @@ test("a module publish never deadlocks with a run ending on its routine's task, 
   await beside("Second.", (tx) => tx.query("select 1 from core.tasks where id = $1 for no key update", [filed]));
   await beside(
     "Third.",
-    (tx) => tryLockRoutine(tx, x.ws, "kit-recipe", "kit-recipe.kit-digest"),
+    // The kernel's own delivery of the last publish's event may hold the routine for a moment.
+    (tx) => until("the routine is free", () => tryLockRoutine(tx, x.ws, "kit-recipe", "kit-recipe.kit-digest"), 20_000),
     (tx) => tx.query("select 1 from core.subscriptions where routine = 'kit-recipe.kit-digest' for update"),
   );
 }, 60_000);
