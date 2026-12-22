@@ -1,14 +1,14 @@
 // A write as its card shows it: the question, the content first, and whether the card shows every argument that will be
 // sent. `complete` is what lets Approve work in one tap, so it is true only when each argument is on the card, unshortened
 // and readable; anything else (an argument the layout doesn't know, a reference to content held elsewhere, nested data,
-// characters that hide or reorder text) makes the owner open the full request first. The digest still covers the request.
+// characters that hide or reorder text, a planned write that changes more than once) makes the owner open the full request first. The digest still covers the request.
 import { isMap } from "../../kinds/index.ts";
 import type { WriteCard } from "../contract.ts";
 
 /** What the tool declares it sends (`core.tools.sends`): the text argument and who receives it. */
 type SendFacts = { content?: string | undefined; recipients: string[] };
 
-type CardInput = { connection: string; tool: string; account: string | null; args: unknown; send: SendFacts };
+type CardInput = { connection: string; tool: string; account: string | null; args: unknown; rendered: unknown; send: SendFacts };
 
 const VALUE_MAX = 500;
 const BODY_MAX = 6000;
@@ -24,7 +24,7 @@ const VERBS = new Set(["add", "archive", "assign", "cancel", "close", "comment",
 
 const NAMES: Record<string, string> = {
   to: "To", cc: "Cc", bcc: "Bcc", subject: "Subject", channel: "Channel", chat: "Chat", attachments: "Attached",
-  summary: "What", title: "Title", name: "Name", start: "Starts", end: "Ends", time_zone: "Time zone", timezone: "Time zone",
+  account: "Account asked for", summary: "What", title: "Title", name: "Name", start: "Starts", end: "Ends", time_zone: "Time zone", timezone: "Time zone",
   timeZone: "Time zone", location: "Where", attendees: "Guests", send_updates: "Guests told", meet: "Video call",
 };
 function label(key: string): string {
@@ -84,22 +84,26 @@ export function writeCard(w: CardInput): WriteCard {
   const args: Record<string, unknown> = w.args;
   const keys = Object.keys(args);
   const content = w.send.content && typeof args[w.send.content] === "string" ? w.send.content : undefined;
-  const layout: WriteCard["layout"] = content ? "message" : typeof args.start === "string" && typeof args.end === "string" ? "event" : "action";
+  // A message is text going to someone. An event is an event though its description is the signed text, and a text with
+  // nobody named (an issue's body) is an action.
+  const addressed = w.send.recipients.length > 0 || ["to", "channel", "chat"].some((k) => keys.includes(k));
+  const layout: WriteCard["layout"] = typeof args.start === "string" && typeof args.end === "string" ? "event" : content && addressed ? "message" : "action";
   // What each layout knows, in the order it shows it; a plain action lists whatever there is.
   const known = layout === "message" ? ["to", "channel", "chat", ...w.send.recipients, "cc", "bcc", "subject", "attachments"]
     : layout === "event" ? ["summary", "title", "name", "start", "end", "time_zone", "timezone", "timeZone", "location", "attendees", "send_updates", "meet"]
     : ["name", "title", "summary"];
   const bodyKey = content ?? (layout === "event" && typeof args.description === "string" ? "description" : undefined);
-  const order = [...new Set([...known.filter((k) => keys.includes(k)), ...keys])].filter((k) => k !== bodyKey && k !== "account");
+  // An `account` argument naming the bound account is the From row; any other is shown as an argument.
+  const order = [...new Set([...known.filter((k) => keys.includes(k)), ...keys])].filter((k) => k !== bodyKey && !(k === "account" && args.account === account));
   const fields: Field[] = [];
-  let complete = true;
+  let complete = !manyWrites(w.rendered);
   for (const key of order) {
     const v = args[key];
     // An empty copy list or attachment list sends nothing, so there is nothing to show.
     if (layout === "message" && empty(v) && ["cc", "bcc", "attachments"].includes(key)) continue;
     const shown = show(key, v);
     // A layout vouches only for the arguments it knows; an attachment's bytes are never on the card.
-    if (!shown.whole || (layout !== "action" && !known.includes(key)) || key === "attachments") complete = false;
+    if (!shown.whole || (layout !== "action" && key !== "account" && !known.includes(key)) || key === "attachments") complete = false;
     fields.push({ label: label(key), value: key === "attachments" ? attached(v) : shown.value });
   }
   if (account) {
@@ -108,8 +112,6 @@ export function writeCard(w: CardInput): WriteCard {
     fields.splice(at < 0 ? 0 : last + 1, 0, { label: layout === "message" ? "From" : "Account", value: account });
     if (HIDDEN_CHARS.test(account)) complete = false;
   }
-  // An `account` argument that names another account than the bound one is shown as it is.
-  if (typeof args.account === "string" && args.account !== account) fields.push({ label: "Account asked for", value: show("account", args.account).value });
   let body: string | null = null;
   let more = 0;
   if (bodyKey) {
@@ -129,6 +131,13 @@ export function writeCard(w: CardInput): WriteCard {
   const list = keys.map((k) => args[k]).find((v): v is unknown[] => Array.isArray(v) && v.length > 1);
   const what = `${words}${named ? ` “${clip(named, 60)}”` : list ? ` (${list.length})` : ""}`;
   return { layout, title: `${what}?`, action: verb && words.length <= 28 ? words : "Approve", waits: "waiting for your approval", check: `Did this go through: ${what}?`, fields, body, more, complete };
+}
+
+/** A module's planned requests that change something: more than the one send the arguments describe is not on the card.
+ *  Values inside them are the kernel's plan check's business (recipient and text against the arguments). */
+function manyWrites(rendered: unknown): boolean {
+  const requests = isMap(rendered) && Array.isArray(rendered.requests) ? rendered.requests : [];
+  return requests.filter((r) => !isMap(r) || r.method !== "GET").length > 1;
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);

@@ -99,14 +99,14 @@ function sendFacts(sends: unknown, signs: string | null): { content: string | un
   return { content: v?.content?.arg ?? (signs ? signedPaths(signs)[0] : undefined), recipients: [v?.recipient ?? []].flat().map((p) => p.arg) };
 }
 
-const Carded = z.object({ id: z.string(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), sends: z.unknown(), signs: z.string().nullable() });
-const cardOf = (r: z.infer<typeof Carded>) => writeCard({ connection: r.connection, tool: r.tool, account: r.account, args: r.args, send: sendFacts(r.sends, r.signs) });
+const Carded = z.object({ id: z.string(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), rendered: z.unknown(), sends: z.unknown(), signs: z.string().nullable() });
+const cardOf = (r: z.infer<typeof Carded>) => writeCard({ connection: r.connection, tool: r.tool, account: r.account, args: r.args, rendered: r.rendered, send: sendFacts(r.sends, r.signs) });
 const TOOL_JOIN = "left join core.tools tool on tool.workspace_id = w.workspace_id and tool.connection = w.connection and tool.tool = w.tool";
 
 /** The cards of these writes, by write id. */
 export async function writeCards(tx: Tx, ws: WorkspaceId, ids: string[]): Promise<Map<string, WriteCard>> {
   if (!ids.length) return new Map();
-  const { rows } = await tx.query(`select w.id, w.connection, w.tool, w.account, w.args, tool.sends, tool.signs from core.writes w ${TOOL_JOIN} where w.workspace_id = $1 and w.id = any($2::uuid[])`, [ws, ids]);
+  const { rows } = await tx.query(`select w.id, w.connection, w.tool, w.account, w.args, w.rendered, tool.sends, tool.signs from core.writes w ${TOOL_JOIN} where w.workspace_id = $1 and w.id = any($2::uuid[])`, [ws, ids]);
   return new Map(rows.map((r) => Carded.parse(r)).map((r) => [r.id, cardOf(r)]));
 }
 
