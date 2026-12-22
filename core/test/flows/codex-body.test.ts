@@ -904,12 +904,33 @@ test("a Codex run's streamed text reaches the live preview, which ends when the 
   const agent = await l.agent("aiden");
   const task = await l.task(agent, { title: "Stream it" });
   const seen: string[] = [];
-  l.stream.subscribe(l.ws, task, (e) => void seen.push("done" in e ? "<done>" : e.delta));
+  l.stream.subscribe(l.ws, task, (e) => {
+    if ("done" in e) seen.push("<done>");
+    else if ("delta" in e) seen.push(e.delta);
+  });
   const b = await box(l, task, 1);
   expect(seen).toEqual([]);
   await ends(l, b, { exit: "done", final: "Streamed.", harnessSession: "t" });
   await l.settled(task);
   await until("the preview ends", async () => seen.includes("<done>"));
+});
+
+test("the live preview hears which tool runs, never its arguments", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const task = await l.task(agent, { title: "Show the step" });
+  const steps: unknown[] = [];
+  l.stream.subscribe(l.ws, task, (e) => void ("step" in e && steps.push(e.step)));
+  const b = await box(l, task, 1);
+  const item = String((await l.q("select work_item from core.sandboxes where id = $1", [b.id]))[0]?.work_item);
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
+  const ac = l.core.agentCalls;
+  if (!ac || !owner.ref) throw new Error("no attempt or no agent calls");
+  const ref = owner.ref;
+  await ac.call({ ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(b.id), gen: 1, kind: "session" as const, ref, item, untrusted: false, envelope: null }, "core__task_comment", { body: "private words", note: true }, "c1");
+  expect(steps).toEqual([{ connection: "core", tool: "task_comment", access: "write" }, null]);
+  await ends(l, b, { exit: "done", final: "Done.", harnessSession: "t" });
+  await l.settled(task);
 });
 
 test("a chat that filed a task and was paused is not told it only promised", async () => {

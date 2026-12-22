@@ -75,7 +75,8 @@ no key, file or command they have to understand.
 ### Part 1: first-run page and Aiden's first chat
 
 One short page behind a single-use setup link (`core/src/board/firstrun.ts`; the link lives 24 hours in every exposure mode and
-a reload resumes at the first unfinished step), in this order:
+a reload resumes at the first unfinished step; a link opened before the installer has stored it says AidenHQ is still
+starting and continues by itself), in this order:
 1. **Name, email, password.**
 2. **Authenticator.** It explains itself in one line ("an app on your phone, like Google Authenticator, that shows a
    6-digit code") and shows the QR code and the manual key.
@@ -88,8 +89,9 @@ On finish, the kernel signs the owner in and the page opens **Aiden's chat** (`#
 authenticator steps already done are kept across a failure; a retry never starts over.
 
 **The empty chat** (`core/web/src/aiden-opening.tsx`) is static words from the board, with no model call: a short greeting and
-three starters. The first, "Show me which messages need my reply" (also Home's **Connect your email**), leads Aiden to connect
-mail when none is (skill `connect-something`); the other two need nothing connected. A starter only fills the box. With no
+three starters. The first, "Show me which messages need my reply" (also Home's **Connect your email**), has Aiden answer from the
+mail and chat already connected, and offer the mail Connect card when no mail is; with neither it starts with the card
+(skill `connect-something`); the other two need nothing connected. A starter only fills the box. With no
 working model the greeting says so under one **Connect a model** button; a starter or a send keeps the words as the unsent
 draft and opens Settings › Model and provider (`?then=<chat>`), which returns there once the model in use is connected.
 
@@ -136,6 +138,13 @@ step carries short markdown instructions with links. The Board renders every flo
 - **Pairing.** A `wait` step with `pairs: <attesting connection>` shows a code the owner sends from their own account (with a
   link and QR code where the app supports one); the step ends when the pairing lands. The paired account is the owner's, and
   the paired chat decides approvals.
+
+- **A downloaded client file.** A paste step naming `client_file` also takes the vendor's JSON file of a Web application
+  client: read in the browser (never uploaded), checked for the board's redirect address, then saved through the two paste
+  steps. Typing the values stays.
+- **A chat that asks for a connection.** `connect_request` (core tool, owner chats) puts a Connect card under Aiden's reply
+  and arms a fact wait ([work.md](work.md#waits-on-a-fact)) on the sign-in it needs; the sign-in landing wakes that chat
+  once. With no sign-in app yet the card opens the guided setup, which returns to the chat.
 
 **A plain sign-in is not a flow.** A connection connects with one Connect from wherever it is listed (Connections;
 its module's page; its banner): the vendor's sign-in opens in a new tab. Where the vendor takes the board's own https address

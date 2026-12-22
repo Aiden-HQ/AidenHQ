@@ -233,7 +233,8 @@ export const CommentView = z.object({
   createdAt: At,
 });
 export type CommentView = z.infer<typeof CommentView>;
-const FileView = z.object({ id: Id, name: z.string(), type: z.string(), size: z.number() });
+/** `reply`: the comment the file belongs to, when a run attached it and then answered. */
+const FileView = z.object({ id: Id, name: z.string(), type: z.string(), size: z.number(), reply: Id.optional() });
 type FileView = z.infer<typeof FileView>;
 /** `questions`: the form the waiting ask offered (its options, for one-tap answers); one typed question when it offered none. Only a `reply` wait has it. */
 const TaskWait = z.object({ kind: z.enum(["reply", "decision", "delivery"]), wait: Id, since: At, toOwner: z.boolean(), write: Id.optional(), questions: z.array(z.lazy(() => Question)).optional() });
@@ -285,12 +286,37 @@ export const Lineage = z.object({
 });
 export type Lineage = z.infer<typeof Lineage>;
 
+/** A chat's request that the owner connect something (`connect_request`), as its Connect card shows it. */
+export const ConnectView = z.object({
+  /** When it was asked. */
+  since: At,
+  /** Asked to read mail: the card words it so, and the read that follows is followed up here. */
+  mail: z.boolean(),
+  /** What can be connected, while nothing is yet. `groups`: the optional scope groups that give the access asked for. */
+  options: z.array(z.object({ connection: z.string(), module: z.string(), label: z.string(), account: z.string().optional(), groups: z.array(z.string()), before: z.string().optional(), setup: z.enum(["needed", "done", "none"]), state: z.enum(["open", "no_access"]) })),
+  connected: z.object({ connection: z.string(), label: z.string(), at: At }).optional(),
+  /** The last sign-in a person came back from failed. */
+  failed: z.object({ connection: z.string(), why: Fenced }).optional(),
+  /** The work handed on once connected: still going, or it could not be done. */
+  read: z.enum(["reading", "failed"]).optional(),
+  /** Said once under the answer (`after`: that comment): the daily brief's next run, or null while it is paused. */
+  brief: z.object({ after: z.string(), nextAt: At.nullable() }).optional(),
+});
+export type ConnectView = z.infer<typeof ConnectView>;
+
+/** Why a chat's latest run stopped and the one action that fixes it; `connection` names the one to open. */
+export const RunFailure = z.object({ says: z.string(), fix: z.enum(["retry", "signin", "credit", "limit", "connection"]), connection: z.string().nullable() });
+export type RunFailure = z.infer<typeof RunFailure>;
+
 export const IssueView = Card.extend({
+  connect: ConnectView.optional(),
   description: z.string(),
   bucket: Bucket.nullable(),
   lane: Lane.nullable(),
   /** The task's latest work stopped on an error and waits for a retry (a chat task's too, which the board's work list leaves out). */
   failed: z.boolean(),
+  /** Set when the latest run failed. */
+  failure: RunFailure.nullable(),
   comments: z.array(CommentView),
   files: z.array(FileView),
   parentRef: TaskRef.nullable(),
@@ -379,14 +405,16 @@ const RecurringStopped = z.object({ stopped: z.boolean() });
 /** A multiple-choice question an agent asks (its recommended option first); the owner may always answer in their own words. */
 export const Question = z.object({ question: z.string(), options: z.array(z.string()), multi: z.boolean().optional() });
 export type Question = z.infer<typeof Question>;
+/** Every row says what is asked (`title`) and why, in words the kernel chose; the board adds who and when. */
+const Asks = { title: z.string(), why: z.string() };
 export const NeedRow = z.discriminatedUnion("kind", [
   // `options` are the first question's, for one-tap answers; `questions` is the whole form (one typed question when the ask offered none).
-  z.object({ kind: z.literal("answer"), id: Id, wait: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: Fenced, options: z.array(z.string()), questions: z.array(Question) }),
-  z.object({ kind: z.literal("approval"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), decision: DecisionRow }),
-  z.object({ kind: z.literal("open"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable() }),
-  z.object({ kind: z.literal("failed"), id: Id, since: At, task: TaskRef, agent: FaceRef, why: Fenced.nullable() }),
+  z.object({ ...Asks, kind: z.literal("answer"), id: Id, wait: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: Fenced, options: z.array(z.string()), questions: z.array(Question) }),
+  z.object({ ...Asks, kind: z.literal("approval"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), decision: DecisionRow }),
+  z.object({ ...Asks, kind: z.literal("open"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable() }),
+  z.object({ ...Asks, kind: z.literal("failed"), id: Id, since: At, task: TaskRef, agent: FaceRef, detail: Fenced.nullable() }),
   // A write whose delivery no check or agent could confirm: `id` is the write's, `task` its task when it has one.
-  z.object({ kind: z.literal("delivery"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), write: Id, connection: z.string(), tool: z.string() }),
+  z.object({ ...Asks, kind: z.literal("delivery"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), write: Id, connection: z.string(), tool: z.string() }),
 ]);
 export type NeedRow = z.infer<typeof NeedRow>;
 export const Waiting = z.object({ id: Id, task: TaskRef, ageDays: z.number(), quietDays: z.number() });
@@ -679,14 +707,34 @@ export const ApprovalSummary = z.object({
   needed: z.string(),
 });
 export type ApprovalSummary = z.infer<typeof ApprovalSummary>;
+/** A write as its card shows it: the question, then what will be sent. `complete`: every argument is here, whole. */
+export const WriteCard = z.object({
+  layout: z.enum(["message", "event", "action"]),
+  title: z.string(),
+  /** What the approving button says. */
+  action: z.string(),
+  /** The Needs you line under the question. */
+  waits: z.string(),
+  /** The question when a send could not be confirmed. */
+  check: z.string(),
+  fields: z.array(z.object({ label: z.string(), value: z.string() })),
+  body: z.string().nullable(),
+  /** Lines of the body left out. */
+  more: z.number(),
+  /** Code confirms the card shows every argument that will be sent, so Approve works without opening the full request. */
+  complete: z.boolean(),
+});
+export type WriteCard = z.infer<typeof WriteCard>;
 export const Explanation = z.object({
   id: Id,
+  card: WriteCard,
   sentence: z.string(),
   /** Cached or generated for this write; a read that could not generate one falls back to neutral plain words. */
   summary: ApprovalSummary.nullable(),
   decider: z.object({ kind: z.enum(["code", "reviewer", "owner", "pending-owner", "none"]), words: z.string() }),
   path: z.array(z.string()),
-  review: z.object({ note: z.string() }).nullable(),
+  /** `concern`: the reviewer (or a check) objected; without one the note only says why the decision is the owner's. */
+  review: z.object({ note: z.string(), concern: z.boolean() }).nullable(),
   ownerReason: z.string().nullable(),
   asked: Fenced.nullable(),
   // Everything the digest covers; `partial` when a part was cut to its preview (`full=true` reads it whole).
@@ -1283,7 +1331,7 @@ const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "chec
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait", "redirect"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait", "redirect"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), client_file: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
@@ -1456,7 +1504,7 @@ export const ROUTES = {
   "POST /api/connections/setup/:module/skip": { auth: "session", input: SetupSkip, output: Ok, boardOnly: true },
 
   // First run
-  "GET /v1/firstrun/state": { auth: "none", input: FirstRunQuery, output: FirstRunState, door: "password", statuses: { busy: 409, "*": 410 } },
+  "GET /v1/firstrun/state": { auth: "none", input: FirstRunQuery, output: FirstRunState, door: "password", statuses: { busy: 409, setup_starting: 503, "*": 410 } },
   "POST /v1/firstrun/account": { auth: "none", input: FirstRunAccount, output: FirstRunAccountMade, door: "password", statuses: { ...SETUP_LINK_STATUSES, email_bound: 403 } },
   "POST /v1/firstrun/totp": { auth: "none", input: FirstRunTotp, output: FirstRunTotpAnswer, door: "password", statuses: SETUP_LINK_STATUSES },
   // OpenRouter's own key check (10 s) and the provider's test call (90 s) before the setup token closes.

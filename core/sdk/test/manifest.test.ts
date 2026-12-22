@@ -321,7 +321,7 @@ describe("manifest", () => {
     expect(rows({ read: ["list", "secret_list"], named: ["secret_list"] })).toEqual(want);
   });
 
-  test("alternate tool names are one read family, listed as reads, and a name sits in one place only", () => {
+  test("alternate tool names are read families, a shared name is listed once, and only alternates may share a name", () => {
     const rows = (tools: Record<string, unknown>) => {
       const r = parseManifest(base({ connections: { demo: conn({ tools: { write: [], destructive: [], ...tools }, sends: {} }) } }), "official");
       if (!r.ok) throw new Error(r.errors.join("; "));
@@ -333,12 +333,17 @@ describe("manifest", () => {
       { tool: "ListIssues", ...read },
       { tool: "ListAllIssues", ...read },
     ]);
+    expect(rows({ read: ["list_issues", "list_users"], alternates: { list_issues: ["Shared"], list_users: ["Shared"] } })).toEqual([
+      { tool: "list_issues", ...read },
+      { tool: "list_users", ...read },
+      { tool: "Shared", ...read },
+    ]);
     const refuse = (tools: Record<string, unknown>, text: string) => expect(errorsOf(base({ connections: { demo: conn({ tools: { write: [], destructive: [], ...tools }, sends: {} }) } })).join("\n")).toContain(text);
     refuse({ read: [], alternates: { list: ["List"] } }, "alternate family list must be a read tool");
     refuse({ read: ["list"], alternates: { list: ["list"] } }, "alternate family list lists itself");
     refuse({ read: ["list"], alternates: { list: ["List", "List"] } }, "repeats an alternate");
     refuse({ read: ["list", "List"], alternates: { list: ["List"] } }, "listed under read and alternates.list");
-    refuse({ read: ["list", "other"], alternates: { list: ["List"], other: ["List"] } }, "listed under alternates.list and alternates.other");
+    refuse({ read: ["list", "other"], alternates: { list: ["other"] } }, "tool other is listed under read and alternates.list");
     refuse({ read: ["list"], alternates: { list: ["DeleteAll"] } }, "looks destructive");
   });
 
@@ -581,8 +586,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.19.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.19.0");
+  test("MODULE_API is 3.20.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.20.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);
@@ -593,7 +598,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(errorsOf(base({ core: "^3.17.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.18.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.19.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.20.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.20.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.21.0" })).join()).toContain("core:");
     expect(errorsOf(base({ sources: { demo: { connection: "demo", summon: { vocative: false } } } }))).toEqual([]);
   });
 });

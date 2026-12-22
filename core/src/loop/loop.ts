@@ -19,7 +19,7 @@ import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & Pick<Ports, "setupGuide" | "linkedState" | "filing" | "fleet" | "waits">;
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & Pick<Ports, "setupGuide" | "connects" | "linkedState" | "filing" | "fleet" | "waits">;
 
 type LoopDeps = Omit<ContextDeps, "coreTools"> &
   Pick<Ports, "isolated" | "fetchPage" | "searchTasks"> & {
@@ -95,7 +95,7 @@ export function createLoop(d: LoopDeps): {
         agentInbox: inbox,
         agentStream: (ref, delta) => stream.publish(ref, delta),
         agentCalls: (attempt) =>
-          codexCalls({ ...d, ...host, ...ports, store, billedCall: billing.billedCall, attempt }),
+          codexCalls({ ...d, ...host, ...ports, store, billedCall: billing.billedCall, attempt, step: stream.step }),
       };
     },
   };

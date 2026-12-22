@@ -16,6 +16,7 @@ import { declaredJourneys, flow } from "./reads/flow.ts";
 import { homeRead } from "./reads/home.ts";
 import { needs } from "./reads/needs.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
+import { connectRead } from "./reads/connect.ts";
 import { trace } from "./reads/trace.ts";
 import { searchTasks } from "../search/index.ts";
 import { familyOf, providerLabel } from "./model-names.ts";
@@ -109,7 +110,12 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     on("GET /api/board", (ctx) => reading(ctx, (tx, i) => boardRead(tx, { ...i, reg: registry(ctx.ws) }))),
     on("GET /api/tasks/:id", async (ctx) => {
       const id = uuid(ctx.params.id);
-      const got = id ? await reading(ctx, (tx, i) => issueRead(tx, i, id)) : undefined;
+      const got = id ? await reading(ctx, async (tx, i) => {
+        const task = await issueRead(tx, i, id);
+        if (!task || "kind" in task || !task.chat) return task;
+        const connect = await connectRead(tx, ctx.ws, TaskId.parse(id), ports.connects);
+        return connect ? { ...task, connect } : task;
+      }) : undefined;
       if (!got || "kind" in got) return got ?? notFound("task");
       // The modules' lines come from their own reads, outside the read transaction.
       const number = Number((await store.pool.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id])).rows[0]?.number);

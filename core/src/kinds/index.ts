@@ -473,3 +473,14 @@ export function readyState(status: number, body: string): ReadyState {
 export type { RunEndCode, ToolFailure } from "./telemetry.ts";
 export { AnswerVerdict, Capability, EligibleOffer, isBound, Principal, RequestPolicy, Visibility, ToolOutside, type Delivery, type PolicyCall, type Provenance, type Release, type RequestCode, type RequestFacts, type RequestRefusal, UNBOUND } from "./request.ts";
 export { AskAudience, Cell, PrincipalFacts, POLICY_KINDS, REQUEST_CODES, Tier } from "./request.ts"; // test seam: Lane 0 contract; the services card (L3) and the decision log (L1, L8) read them; L4 writes ask_audiences and principal_facts, L5 reads them
+
+/** A declared browser sign-in a chat may ask the owner to connect: the scopes each optional group adds, and what the module says about using it for a kind of access. */
+/** `setup`: the module's own setup flow, and whether Connect still needs it to make its sign-in app first. */
+export type ConnectOffer = { connection: string; module: string; label: string; setup: "needed" | "done" | "none"; groups: Record<string, readonly string[]>; access?: Record<string, { label: string; scopes?: string[] | undefined; before?: string | undefined }> };
+/** Whether a connection holds a usable sign-in for what was asked: `no_access` is signed in without the access. */
+export type Holding = "held" | "no_access" | "none";
+export type ConnectSignins = { offers(): ConnectOffer[]; holds(connection: string, o?: { account?: string; scopes?: readonly string[] }): Promise<Holding> };
+
+/** An account's name on a connection, as Connections lists it: not an email address. */
+export const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+export { runCause } from "./run-cause.ts";

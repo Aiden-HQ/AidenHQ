@@ -149,3 +149,18 @@ it("says a dropped setup request failed, keeping what was typed", async () => {
   expect(el.textContent).toContain("Couldn't reach the server");
   expect([...el.querySelectorAll("label")].find((l) => l.textContent === "Password")?.control).toHaveProperty("value", "correct horse battery");
 });
+
+it("waits while the server is still starting, then carries on by itself", async () => {
+  const o = { state: { status: 503, body: { code: "setup_starting", why: "AidenHQ is still starting" } } as { status: number; body: unknown } };
+  server(o);
+  const every: (() => void)[] = [];
+  const original = globalThis.setTimeout;
+  stubGlobal("setTimeout", (f: () => void, ms: number) => (ms === 3_000 ? (every.push(f), 0) : original(f, ms)));
+  await mount();
+  expect(el.textContent).toContain("AidenHQ is still starting. This page continues by itself.");
+  expect(el.textContent).not.toContain("no longer valid");
+  o.state = { status: 200, body: { step: "account", email: null } };
+  await act(async () => every.at(-1)!());
+  await settle(1, 5);
+  expect(el.textContent).toContain("Step 1 of 3 · Your account");
+});

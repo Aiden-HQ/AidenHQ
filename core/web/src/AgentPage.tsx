@@ -3,7 +3,7 @@
 // a Chat tab, at its own address (#/agents/t/<key>[/c/<chat>]), so a link to its chat opens this page on it.
 import { useCallback, useEffect, useState } from "react";
 import { AgentActivity } from "./AgentActivity";
-import { AgentChatTab } from "./AgentChat";
+import { AgentChatTab, ChatCard } from "./AgentChat";
 import { AgentHandbook } from "./AgentHandbook";
 import { AgentServices } from "./AgentServices";
 import { AgentSettings } from "./AgentSettings";
@@ -12,7 +12,8 @@ import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage
 import type { NeedRow } from "./kernel-home";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { needHref, needText } from "./needs";
-import { QUERIES, agentPageQuery, scorecardQuery } from "./queries";
+import { QUERIES, agentPageQuery, chatsQuery, scorecardQuery } from "./queries";
+import { go } from "./route";
 import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { ago, stamp, stampOpts, errText } from "./util";
@@ -34,6 +35,10 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
   const load = q.reload;
   const [note, setNote] = useState("");
   const roster = useQuery(QUERIES.roster);
+  // Aiden's first chat is one column with one header: the tabs and the side column come with a second chat.
+  const chats = useQuery(chatsQuery(agentKey));
+  const mayBeFirst = agentKey === "chief-of-staff" && tab === "chat" && !chat;
+  const first = mayBeFirst && !!chats.data && !chats.data.earlier.length && !chats.data.more;
   // One reload for what this page and the roster behind the sidebar show, after a save or an event.
   const reload = useCallback(() => Promise.all([load(), roster.reload()]), [load, roster.reload]);
   const live = useLiveSave(reload);
@@ -42,7 +47,7 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
   useEffect(() => {
     if (noChat) location.replace(`#/agents/all/${agentKey}`);
   }, [noChat, agentKey]);
-  if (!page)
+  if (!page || (mayBeFirst && !chats.data && !chats.error))
     return (
       <main className="page wide agp" aria-busy={!error}>
         {error ? <EmptyState action={<a className="btn" href="#/agents/all">Back to All agents</a>}>{/not found|no such/i.test(error) ? `No agent called ${agentKey}.` : `Couldn't load this agent: ${error}`}</EmptyState> : <SkeletonLines lines={6} />}
@@ -79,6 +84,21 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
       live.fail(e);
     }
   };
+  const menu = [{ label: paused ? `Resume ${p.name}` : `Pause ${p.name}`, onSelect: () => void pause() }, ...(paused ? [] : [{ label: `Pause and stop ${p.name} now`, onSelect: () => void stop() }])];
+  const saved = <div className="agp-saved"><SavedReceipt live={live} />{note && live.receipt && <span className="agp-note" role="status"> {note}</span>}</div>;
+  if (first)
+    return (
+      <main className={`page wide agp first-chat ${hueClass(p.name)}`}>
+        <header className="first-head">
+          <Face seed={p.key} {...faceProps(teammateOf(p)?.face)} state={faceStateOf(p)} size={40} label={p.name} />
+          <h1>{p.name}</h1>
+          <span className="muted">{paused ? "Paused" : teammateOf(p)?.job}</span>
+          <Menu label={`More for ${p.name}`} items={[{ label: "New chat", onSelect: () => go(`#/agents/t/${p.key}/c/new`) }, ...TABS.map(([t, label]) => ({ label, onSelect: () => go(tabHref(p.key, t)) })), ...menu]} />
+        </header>
+        {saved}
+        <ChatCard key={text ?? ""} a={p} text={text} />
+      </main>
+    );
   return (
     <main className={`page wide agp ${hueClass(p.name)}`}>
       <PageHeader
@@ -89,11 +109,11 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
         status={status}
         actions={
           <>
-            <Menu label={`More for ${p.name}`} items={[{ label: paused ? `Resume ${p.name}` : `Pause ${p.name}`, onSelect: () => void pause() }, ...(paused ? [] : [{ label: `Pause and stop ${p.name} now`, onSelect: () => void stop() }])]} />
+            <Menu label={`More for ${p.name}`} items={menu} />
           </>
         }
       />
-      <div className="agp-saved"><SavedReceipt live={live} />{note && live.receipt && <span className="agp-note" role="status"> {note}</span>}</div>
+      {saved}
       <Tabs label={`${p.name} sections`} tabs={chatTab ? [CHAT_TAB, ...TABS] : TABS} value={tab} href={(t) => tabHref(agentKey, t)} />
       {tab === "chat" && chatTab && <AgentChatTab a={p} chat={chat} text={text} />}
       {tab === "overview" && (
@@ -130,7 +150,7 @@ const NEED_TONE: Record<NeedRow["kind"], "needs" | "failed"> = { approval: "need
 const NeedRows = ({ rows }: { rows: NeedRow[] }) => (
   <ListRows>
     {rows.map((r) => (
-      <ListRow key={`${r.kind}:${r.id}`} href={needHref(r)} status={<StatusDot tone={NEED_TONE[r.kind]}>{NEED_WORD[r.kind]}</StatusDot>} title={needText(r)} tip={`${r.agent?.name ?? "An agent"}: ${needText(r)}`} id={r.task?.identifier} time={ago(r.since)} timeTitle={new Date(r.since).toLocaleString(undefined, stampOpts())} />
+      <ListRow key={`${r.kind}:${r.id}`} href={needHref(r)} status={<StatusDot tone={NEED_TONE[r.kind]}>{NEED_WORD[r.kind]}</StatusDot>} title={needText(r)} tip={`${needText(r)} · ${r.agent?.name ?? "An agent"} · ${r.why}`} id={r.task?.identifier} time={ago(r.since)} timeTitle={new Date(r.since).toLocaleString(undefined, stampOpts())} />
     ))}
   </ListRows>
 );
