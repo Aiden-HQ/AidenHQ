@@ -50,6 +50,14 @@ async function boot() {
   listed("catalog");
   listed("catalog2");
   listed("catalog3");
+  moduleDir(
+    local,
+    "pair",
+    {
+      "src/main.ts": `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ tools: { pair: { hello: () => "hello" }, "pair-b": { hello: () => "hello" } }, hooks: { tools: () => ({ pair: { hello: { description: "pair list", input_schema: { type: "object" } } }, "pair-b": { hello: { description: "pair-b list", input_schema: { type: "object" } } } }) } });\n`,
+    },
+    "  pair-b:\n    transport: { kind: worker }\n    tools: { read: [hello] }\n",
+  );
   const tp = mkdtempSync(join(tmpdir(), "ahq-tp-"));
   const v = mkdtempSync(join(tmpdir(), "ahq-vault-probe-"));
   writeFileSync(join(v, "agent_token_key"), KEY_FILL, { mode: 0o600 });
@@ -413,21 +421,92 @@ test("fleet_status reports a worker catalog held off as unread until a good refr
   }
 }, 30_000);
 
-test("a failed strict refresh rejects while keeping the connection's last complete list", async () => {
+test("a failed strict refresh keeps the saved worker list for the same revision and holds it off for a new one", async () => {
   const h = await world();
   const realInvoke = h.host.workers.invoke;
   const original = h.host.registry.modules.get("catalog3");
   if (!original) throw new Error("the catalog3 test module did not load");
+  const base = original.manifest.connections?.catalog3;
+  if (!base) throw new Error("the catalog3 test module has no catalog3 connection");
   const before = await h.q("select tool, description, input_schema, drift from core.tools where connection = 'catalog3' order by tool");
-  const revision = { ...original, digest: "catalog3-retry" };
+  const hello = { tool: "hello", description: "catalog3 list", input_schema: { type: "object", properties: { q: { type: "string" } } }, drift: null };
+  expect(before).toEqual([hello]);
   h.host.workers.invoke = async (module, op, input, deadlineMs, options) =>
     op === "hook:tools" && module === "catalog3" ? { error: "timeout" as const, why: "no answer" } : realInvoke(module, op, input, deadlineMs, options);
 
   try {
-    await expect(h.host.publish(revision)).rejects.toThrow("catalog3's tool list could not be read");
+    await expect(h.host.publish(original)).rejects.toThrow("catalog3's tool list could not be read");
     expect(await h.q("select tool, description, input_schema, drift from core.tools where connection = 'catalog3' order by tool")).toEqual(before);
+
+    const next = {
+      ...original,
+      digest: "catalog3-next",
+      manifest: {
+        ...original.manifest,
+        connections: {
+          ...original.manifest.connections,
+          catalog3: { ...base, tools: { ...base.tools, read: [...base.tools.read, "hello2"] } },
+        },
+      },
+    };
+    await expect(h.host.publish(next)).rejects.toThrow("catalog3's tool list could not be read");
+    expect(await h.q("select tool, description, input_schema, drift from core.tools where connection = 'catalog3' order by tool")).toEqual([
+      { ...hello, drift: `tool hello: ${TOOL_LIST_UNREAD}` },
+      { tool: "hello2", description: "", input_schema: { type: "object" }, drift: `tool hello2: ${TOOL_LIST_UNREAD}` },
+    ]);
   } finally {
     h.host.workers.invoke = realInvoke;
+    await h.host.publish(original).catch(() => undefined);
+  }
+}, 30_000);
+
+test("a failed strict refresh waits for the module's other connections before rejecting", async () => {
+  const h = await world();
+  const realInvoke = h.host.workers.invoke;
+  const original = h.host.registry.modules.get("pair");
+  if (!original) throw new Error("the pair test module did not load");
+  const names = Object.keys(original.manifest.connections ?? {});
+  if (names.length !== 2) throw new Error("the pair test module did not declare two connections");
+  const firstGate = Promise.withResolvers<void>();
+  const secondGate = Promise.withResolvers<void>();
+  let calls = 0;
+  let rejected = false;
+  h.host.workers.invoke = async (module, op, input, deadlineMs, options) => {
+    if (op === "hook:tools" && module === "pair") {
+      if (calls++ === 0) {
+        await firstGate.promise;
+        return { error: "timeout" as const, why: "no answer" };
+      }
+      await secondGate.promise;
+    }
+    return realInvoke(module, op, input, deadlineMs, options);
+  };
+  const held = async () =>
+    (await h.q("select connection from core.tools where connection = any($1::text[]) and drift is not null order by connection", [names])).map((r) => String(r.connection));
+
+  let publishing: Promise<{ ok: true } | { refused: string }> | undefined;
+  try {
+    publishing = h.host.publish({ ...original, digest: "pair-retry" }).catch((err: unknown) => {
+      rejected = true;
+      throw err;
+    });
+    await until("both connections' hook:tools calls started", async () => (calls === 2 ? true : undefined), 10_000);
+    firstGate.resolve();
+    await until("the failed connection's tools were held off", async () => ((await held()).length === 1 ? true : undefined), 10_000);
+    // A fail-fast pass would have released the serialized lane and rejected before the second connection finished.
+    await new Promise((r) => setImmediate(r));
+    expect(rejected).toBe(false);
+    secondGate.resolve();
+    await expect(publishing).rejects.toThrow("pair's tool list could not be read");
+    const failed = (await held())[0];
+    const other = names.find((name) => name !== failed);
+    if (!other) throw new Error("the pair test module did not have another connection");
+    expect(await h.q("select tools_revision from core.connections where name = $1", [other])).toEqual([{ tools_revision: "pair-retry" }]);
+  } finally {
+    firstGate.resolve();
+    secondGate.resolve();
+    h.host.workers.invoke = realInvoke;
+    await publishing?.catch(() => undefined);
     await h.host.publish(original).catch(() => undefined);
   }
 }, 30_000);

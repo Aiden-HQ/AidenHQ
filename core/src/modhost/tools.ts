@@ -644,7 +644,7 @@ export function createToolHost(d: Deps): ToolHost {
     const listedNow = Array.isArray(got) ? got : undefined;
     const noList = got === "no_list";
     await d.store.tx(async (tx) => {
-      const prev = await tx.query("select tools_seen, checked_at from core.connections where workspace_id = $1 and name = $2 for update", [d.ws, name]);
+      const prev = await tx.query("select tools_seen, checked_at, tools_revision from core.connections where workspace_id = $1 and name = $2 for update", [d.ws, name]);
       const before = z.array(Listed).catch([]).parse(prev.rows[0]?.tools_seen);
       // At start the vendor's last complete list is checked against today's manifest before anything is served.
       const listed = listedNow ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
@@ -659,7 +659,10 @@ export function createToolHost(d: Deps): ToolHost {
         const has = (tool: string) => listed.some((l) => l.name === tool);
         const hidden = vendor && writes.length > 0 && writes.every((t) => !has(t.tool)) && declared.some((t) => t.access === "read" && has(t.tool));
         if (listedNow && (vendor || c.transport.kind === "worker")) {
-          await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
+          await tx.query(
+            "update core.connections set tools_seen = $3, checked_at = now(), tools_revision = $4 where workspace_id = $1 and name = $2",
+            [d.ws, name, JSON.stringify(listed), c.transport.kind === "worker" ? m.digest : null],
+          );
         }
         const rows: { tool: string; drift: string | null; description: string; schema: string; account: string | null }[] = [];
         const familyDrift = new Map<string, string | undefined>();
@@ -714,10 +717,11 @@ export function createToolHost(d: Deps): ToolHost {
       } else {
         // With no list to read: a worker connection whose module has no worker can't be called, and a tool's name or
         // stored schema can still make it uncallable. A vendor's own drift stands until its next list. A worker's last
-        // complete list stands after a failed later read; only one that never had a complete list is held off.
+        // complete list stands after a failed later read of the same revision; one that never had a complete list, or
+        // whose saved list came from another revision, is held off.
         const noWorker = c.transport.kind === "worker" && !m.manifest.worker ? `module ${m.name} has no worker yet: its tools are not implemented` : undefined;
         const workerList = c.transport.kind === "worker" && m.manifest.worker;
-        const hadList = workerList && Boolean(prev.rows[0]?.checked_at);
+        const hadList = workerList && Boolean(prev.rows[0]?.checked_at) && prev.rows[0]?.tools_revision === m.digest;
         const flagged: { tool: string; drift: string | null }[] = [];
         for (const t of toolsOf(c)) {
           const off = noWorker ?? (workerList && !noList && !hadList ? unreadToolDrift(t.tool) : undefined) ?? toolUnavailable(name, t.tool, stored.get(t.tool));
@@ -800,7 +804,12 @@ export function createToolHost(d: Deps): ToolHost {
         started.push(run);
       }
     }
-    if (started.length) await Promise.all(started);
+    const settled = await Promise.allSettled(started);
+    // Surface a strict failure only after every connection's refresh has settled, so the serialized pass (which
+    // `stop` waits on) does not release while another connection is still reading.
+    if (strict) {
+      for (const r of settled) if (r.status === "rejected") throw r.reason;
+    }
   }
   const timer = setInterval(() => void refresh(), REFRESH_MS);
 
