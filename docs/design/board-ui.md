@@ -196,7 +196,8 @@ error; a lost one does.
   target and opens a right-hand drawer (`ui/RowDrawer.tsx`) with every action; hover buttons lie over the row's right end
   (a touch screen has none; the drawer has them all).
 - **Needs you** holds everything waiting on the owner: teammates' asks, approval cards, handed-back tasks, and people waiting
-  on a reply (`needs-response`). Each card lists the newest ten; "View all N" expands in place. Approve, Reject (with a
+  on a reply (`needs-response`). A person waiting has **Reply**: what a teammate waits on is answered in the drawer (a task
+  comment); a reply owed to someone else is sent where they wrote, and the drawer has Done. Each card lists the newest ten; "View all N" expands in place. Approve, Reject (with a
   reason) and Later are in the drawer; `#/approvals/<id>` opens one card.
   Each row's question and reason come from the kernel (`NeedRow.title` and `why`, `board/reads/needs.ts`); a task whose runs
   failed is one row however many wait for a retry, and asks and cards are never merged.
@@ -234,7 +235,8 @@ error; a lost one does.
 
 ## Agents
 
-A teammate is an agent with a `teammate:` block (its module's); the rest are hidden staff behind one. The owner meets
+A teammate is an agent with a `teammate:` block (its module's: `job`, `does`, the plain line its card shows, and a `sample`
+shown only marked as an example); the rest are hidden staff behind one. The owner meets
 teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat headers, the "@" list, the palette and the assign picker); hidden staff appear only under Team's "Behind the scenes" and in a teammate's "behind" list. A module identity that takes no task (`calls.as`) is `internal: true`.
 
 - **Team** (`#/agents`) is one page: a card per teammate with its state and at most one problem, then "Behind the scenes" with
