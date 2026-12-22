@@ -123,6 +123,16 @@ export function writeCard(w: CardInput): WriteCard {
     fields.splice(last < 0 ? fields.length : last + 1, 0, { label: layout === "message" ? "From" : "Account", value: account });
     if (HIDDEN_CHARS.test(account)) complete = false;
   }
+  // Who the prepared request reaches beyond the arguments: a booking's guest the tool worked out itself.
+  const added = addressesIn(planned(w.rendered)).filter((a) => a !== account?.toLowerCase() && !addressesIn(args).includes(a));
+  if (added.length) {
+    const row = layout === "event" ? "Guests" : "Also goes to";
+    const shown = show("attendees", added);
+    if (!shown.whole) complete = false;
+    const guests = fields.find((f) => f.label === row);
+    if (guests) guests.value += `\n${shown.value}`;
+    else fields.push({ label: row, value: shown.value });
+  }
   let body: string | null = null;
   let more = 0;
   if (bodyKey) {
@@ -146,10 +156,16 @@ export function writeCard(w: CardInput): WriteCard {
 
 /** A module's planned requests that change something: more than the one send the arguments describe is not on the card.
  *  Values inside them are the kernel's plan check's business (recipient and text against the arguments). */
-function manyWrites(rendered: unknown): boolean {
+const manyWrites = (rendered: unknown): boolean => planned(rendered).length > 1;
+
+/** The prepared requests that change something. */
+function planned(rendered: unknown): unknown[] {
   const requests = isMap(rendered) && Array.isArray(rendered.requests) ? rendered.requests : [];
-  return requests.filter((r) => !isMap(r) || r.method !== "GET").length > 1;
+  return requests.filter((r) => !isMap(r) || r.method !== "GET");
 }
+
+const ADDRESS = /[\w.+%-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,8}/g;
+const addressesIn = (v: unknown): string[] => [...new Set((JSON.stringify(v) ?? "").toLowerCase().match(ADDRESS) ?? [])];
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
