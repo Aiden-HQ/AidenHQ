@@ -123,6 +123,17 @@ export function writeCard(w: CardInput): WriteCard {
     fields.splice(last < 0 ? fields.length : last + 1, 0, { label: layout === "message" ? "From" : "Account", value: account });
     if (HIDDEN_CHARS.test(account)) complete = false;
   }
+  // The guests the prepared event invites beyond the arguments: a booking tool that works out its guest itself.
+  // Outlook splits its guests over several arguments (optional ones, rooms), each with its own row.
+  const asked = new Set([...guestsOf(args), ...Object.values(args).filter(Array.isArray).flat().filter((v) => typeof v === "string").map((v) => v.toLowerCase())]);
+  const added = planned(w.rendered).flatMap((r) => (isMap(r) ? guestsOf(r.body) : [])).filter((g) => !asked.has(g) && g !== account?.toLowerCase());
+  if (added.length) {
+    const shown = show("attendees", added);
+    if (!shown.whole) complete = false;
+    const guests = fields.find((f) => f.label === NAMES.attendees);
+    if (guests) guests.value += `\n${shown.value}`;
+    else fields.push({ label: NAMES.attendees!, value: shown.value });
+  }
   let body: string | null = null;
   let more = 0;
   if (bodyKey) {
@@ -146,9 +157,21 @@ export function writeCard(w: CardInput): WriteCard {
 
 /** A module's planned requests that change something: more than the one send the arguments describe is not on the card.
  *  Values inside them are the kernel's plan check's business (recipient and text against the arguments). */
-function manyWrites(rendered: unknown): boolean {
+const manyWrites = (rendered: unknown): boolean => planned(rendered).length > 1;
+
+/** The prepared requests that change something. */
+function planned(rendered: unknown): unknown[] {
   const requests = isMap(rendered) && Array.isArray(rendered.requests) ? rendered.requests : [];
-  return requests.filter((r) => !isMap(r) || r.method !== "GET").length > 1;
+  return requests.filter((r) => !isMap(r) || r.method !== "GET");
+}
+
+/** An event's guests as addresses: plain ones, Google's `email` or Microsoft's `emailAddress.address`. */
+function guestsOf(event: unknown): string[] {
+  const list = isMap(event) && Array.isArray(event.attendees) ? event.attendees : [];
+  return list.flatMap((g: unknown) => {
+    const to = isMap(g) ? (isMap(g.emailAddress) ? g.emailAddress.address : g.email) : g;
+    return typeof to === "string" ? [to.toLowerCase()] : [];
+  });
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
