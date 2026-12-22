@@ -282,6 +282,45 @@ function offeredOccurrence(prior: PriorMeeting, events: CalendarEvent[]): Occurr
   return { id: prior.id, title: e.title || prior.title, start: e.start, end: e.end, attachments: e.attachments, ...(series_id ? { series_id } : {}) };
 }
 
+/**
+ * The calendar event this source's document is linked to, read by id when a complete offered window omits it (the
+ * occurrence moved outside the window, was cancelled, or was deleted): the stored meeting row is not its current state.
+ * `unavailable` when the event cannot be read for another reason, so the match waits for the calendar instead of trusting
+ * the stored row.
+ */
+async function linkedCalendarEvent(ctx: HostApi, s: Source, offered: CalendarEvent[]): Promise<CalendarEvent | "unavailable" | undefined> {
+  if (["processed", "ignored", "superseded"].includes(s.status)) return undefined;
+  const q = ctx.db.query;
+  const d = await decision(q, s.id);
+  const own = d?.status === "matched" && d.event_id !== undefined && !d.event_id.startsWith(UNSCHEDULED) ? d.event_id : undefined;
+  if (own !== undefined && offered.some((e) => e.id === own)) return undefined;
+  const links = await priorLinks(q, s);
+  const id = own ?? links.find((l) => !l.id.startsWith(UNSCHEDULED))?.id;
+  if (id === undefined || offered.some((e) => e.id === id)) return undefined;
+  const r = await ctx.tools.call("google_workspace", "calendar_get_event", { id, ...(s.account ? { account: s.account } : {}) });
+  if (!isMap(r)) return "unavailable";
+  if (r.kind === "ok") {
+    let body: unknown = r.result;
+    if (typeof body === "string") {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        return "unavailable";
+      }
+    }
+    return isMap(body) && body.id === id && typeof body.title === "string" && typeof body.start === "string" && typeof body.end === "string" && Array.isArray(body.attendees) && Array.isArray(body.attachments)
+      ? stored<CalendarEvent>(body)
+      : "unavailable";
+  }
+  const why = String(r.why ?? r.error ?? "");
+  if (/Google API 404\b/.test(why)) {
+    const prior = links.find((l) => l.id === id);
+    // Gone from the calendar: offer it as cancelled so the stored meeting row is not treated as its current state.
+    return { id, title: prior?.title ?? "", start: prior?.start ?? "", end: prior?.end ?? "", attendees: [], attachments: [], status: "cancelled" };
+  }
+  return "unavailable";
+}
+
 /** The occurrence a stored decision chose, from its stored candidate or its linked meeting. */
 function storedOccurrence(d: Decision, m: Meeting | undefined): OccurrenceFit | undefined {
   if (d.event_id === undefined) return undefined;
@@ -611,13 +650,14 @@ async function carried(q: Query, s: Source, cfg: MatchConfig, calendar: { status
   const links = await priorLinks(q, s);
   const prior = links[0];
   if (!prior) return undefined;
+  // Classify against the occurrence recorded at match time, not a meeting row a late carry may have refreshed near this edit.
+  const recorded = await recordedOccurrence(q, s, undefined, prior);
   const edit = Date.parse(s.modified_at);
-  const start = Date.parse(prior.start);
+  const start = Date.parse(recorded.start);
   if (edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS) return { meeting: prior, late: false };
   if (calendar.status !== "ok" || !calendar.complete || links.length > 1) return undefined;
   const occurrence = offeredOccurrence(prior, calendar.events);
   if (occurrence === undefined) return undefined;
-  const recorded = await recordedOccurrence(q, s, undefined, prior);
   const moved = occurrenceMoved(s, recorded, occurrence, cfg);
   if (!lateSeriesCarryFits(s, occurrence, cfg, { events: calendar.events, complete: true }, moved, recorded)) return undefined;
   const offered = calendar.events.find((x) => x.id === prior.id);
@@ -628,6 +668,18 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ source_id: string; calendar_status: "ok" | "unavailable"; calendar_complete?: boolean; events: CalendarEvent[]; hints?: MatchHints }>(input);
   const { cfg } = await owner(ctx);
   const calendarComplete = a.calendar_complete === true;
+  // A complete window that omits the linked occurrence has moved outside it or gone: read it by id so the stored row is not
+  // taken as its current state, and wait for the calendar if it cannot be read.
+  let calendarStatus = a.calendar_status;
+  let calendarEvents = a.events;
+  if (calendarStatus === "ok" && calendarComplete) {
+    const s = await source(ctx.db.query, a.source_id);
+    if (s) {
+      const linked = await linkedCalendarEvent(ctx, s, calendarEvents);
+      if (linked === "unavailable") calendarStatus = "unavailable";
+      else if (linked !== undefined) calendarEvents = [...calendarEvents, linked];
+    }
+  }
   return ctx.db.tx(async ({ query: q }) => {
     // Every write that moves a source between meetings runs under the revision lock, taken before its first read.
     await lockRevs(q);
@@ -640,17 +692,17 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const awaitingOwner = prior?.status === "needs_review" && prior.decided_by === "owner";
     const pinned = prior !== undefined && !awaitingOwner && (prior.decided_by === "owner" || prior.status === "matched");
     const priorLinked = pinned && prior.event_id !== undefined ? await meetingOfSource(q, s.id) : undefined;
-    const pinnedFits = !pinned || await decisionFits(q, s, prior, { cfg, stored: storedOccurrence(prior, priorLinked), ...(a.calendar_status === "ok" ? { offered: a.events, calendarComplete } : {}) });
+    const pinnedFits = !pinned || await decisionFits(q, s, prior, { cfg, stored: storedOccurrence(prior, priorLinked), ...(calendarStatus === "ok" ? { offered: calendarEvents, calendarComplete } : {}) });
     // The owner's choice, and a match already made, stand for this revision only while their occurrence still fits it.
     if (pinned && pinnedFits) {
       // A retained match keeps the meeting's current title, times and guests from the calendar, as a late carry does.
-      const offered = priorLinked && a.calendar_status === "ok" ? a.events.find((e) => e.id === priorLinked.id && !e.all_day && e.status !== "cancelled") : undefined;
+      const offered = priorLinked && calendarStatus === "ok" ? calendarEvents.find((e) => e.id === priorLinked.id && !e.all_day && e.status !== "cancelled") : undefined;
       if (offered) await refreshMeeting(q, offered, cfg.self.emails);
       return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
     }
     const staleDecision = pinned && !pinnedFits ? prior : undefined;
     // Without the calendar, a stale match waits for it; drop the stale link so the old occurrence cannot be published meanwhile.
-    if (staleDecision && a.calendar_status === "unavailable") {
+    if (staleDecision && calendarStatus === "unavailable") {
       await unlink(q, s.id);
       // Invalidate the stored decision in the same transaction: a retry must answer pending, never matched without a link.
       const staleTitle = staleDecision.candidates.find((c) => c.event_id === staleDecision.event_id)?.title ?? priorLinked?.title;
@@ -668,7 +720,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     // A transcript is one occurrence's immutable document: a later revision corrects that occurrence, so its earlier
     // match carries forward however long after the meeting it is edited. A running document carries only while the edit fits.
     const transcript = meetDocKind(s.title) === "occurrence";
-    const carryInfo = staleDecision || awaitingOwner || transcript ? undefined : await carried(q, s, cfg, { status: a.calendar_status, events: a.events, complete: calendarComplete });
+    const carryInfo = staleDecision || awaitingOwner || transcript ? undefined : await carried(q, s, cfg, { status: calendarStatus, events: calendarEvents, complete: calendarComplete });
     const carry = staleDecision || awaitingOwner ? undefined : transcript ? await priorMeeting(q, s) : carryInfo?.meeting;
     const lateCarry = carryInfo?.late === true;
     const edit = Date.parse(s.modified_at);
@@ -681,10 +733,10 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     // next one (its series or title), or that is any meeting at all while the edit no longer fits this one: a file reused for
     // the next day's meeting never rewrites the note already published from it. Otherwise the revision carries forward.
     const sameMeeting = (e: CalendarEvent) => sameOccurrence(carry?.series_id, carry?.title, e);
-    const moved = !transcript && carry && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
+    const moved = !transcript && carry && calendarEvents.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
     // Without the calendar, only a revision whose edit still fits that meeting carries; a transcript's correction
     // needs no calendar at all, and any other revision waits for it.
-    if (carry && carryFits && !moved && (transcript || a.calendar_status === "ok" || fitsEdit(carry))) {
+    if (carry && carryFits && !moved && (transcript || calendarStatus === "ok" || fitsEdit(carry))) {
       const explanation = transcript
         ? `A later revision of the transcript of "${carry.title}": its occurrence stands.`
         : lateCarry
@@ -699,7 +751,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
       await setStatus(q, s.id, "matched", "carried forward from the document's earlier revision");
       return { source_id: s.id, status: "matched", event_id: carriedId, next_step: "read the source and call meeting_publish" };
     }
-    if (a.calendar_status === "unavailable") {
+    if (calendarStatus === "unavailable") {
       await setStatus(q, s.id, "pending", "calendar unavailable; retry later", true);
       return { source_id: s.id, status: "pending", note: "Calendar unavailable: not guessing. The source stays pending." };
     }
@@ -714,8 +766,8 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
       driveFileId: s.file_id,
       peopleHints: hints.people,
     };
-    const events = new Map(a.events.map((e) => [e.id, e]));
-    const scored = await editOccurrences(q, s, scoreCandidates(ev, a.events, cfg), events, ev, cfg);
+    const events = new Map(calendarEvents.map((e) => [e.id, e]));
+    const scored = await editOccurrences(q, s, scoreCandidates(ev, calendarEvents, cfg), events, ev, cfg);
     let d = decide(scored, cfg);
     const candidates: StoredCandidate[] = scored.slice(0, 8).flatMap((c) => {
       const e = events.get(c.event_id);

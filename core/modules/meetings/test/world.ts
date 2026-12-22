@@ -69,6 +69,23 @@ const LATE_DOCS: Record<string, ReturnType<typeof lateDoc>[]> = {
     lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
     lateDoc(WEEKLY, "2026-01-20T09:00:00.000Z", "Weekly sync notes, moved near the edit: the rollout plan is approved."),
   ],
+  "doc-late-subsequent-near-edit": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-01-20T09:00:00.000Z", "Weekly sync notes, moved near the edit: the rollout plan is approved."),
+    lateDoc(WEEKLY, "2026-01-20T09:40:00.000Z", "Weekly sync notes, moved near the edit, corrected: the rollout plan is approved."),
+  ],
+  "doc-late-deleted": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, deleted occurrence: the rollout plan is approved."),
+  ],
+  "doc-late-unreadable": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, unreadable occurrence: the rollout plan is approved."),
+  ],
+  "doc-all-hands-fetched": [
+    lateDoc(ALL_HANDS, "2026-12-14T17:10:00.000Z", "All Hands notes: the team agreed the launch plan."),
+    lateDoc(ALL_HANDS, "2026-12-18T10:00:00.000Z", "All Hands notes, moved outside the window: the team agreed the launch plan. Sam Owner will finalize the Q1 roadmap by Friday."),
+  ],
   "doc-late-no-series": [
     lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
     lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, no series: the rollout plan is approved."),
@@ -134,7 +151,11 @@ const file = (id, name) => ({ id, name, modifiedTime: "2026-12-07T06:50:00Z", we
 const read = () => ({ events: [] });
 export default { tools: { google_workspace: {
   calendar_list_events: read,
-  calendar_get_event: read,
+  calendar_get_event: async (a, ctx) => {
+    const r = (await ctx.db.query("select event from calendar_events where id = $1", [a.id])).rows[0];
+    if (!r) throw new Error("Google API 404: File not found");
+    return r.event;
+  },
   // What Drive lists as changed: the transcript and its Gemini notes, at the time their reads report.
   drive_list_meeting_documents: () => ({ files: ["doc-1", "doc-notes", "doc-gone"].map((id) => ({ id, name: id, mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-12-07T06:50:00Z", version: "3" })) }),
   drive_read_file: (a) => {
@@ -279,8 +300,11 @@ export const STUBS: Record<string, Stub> = {
   google_workspace:
     transport: { kind: worker }
     tools: { read: [calendar_list_events, calendar_get_event, drive_list_meeting_documents, drive_read_file] }
+migrations: true
 worker: { entry: src/main.ts }`,
     main: GOOGLE_MAIN,
+    // The calendar the stand-in serves by event id: what a test seeds and what meeting_match's offered events update.
+    migration: "create table calendar_events (id text primary key, event jsonb not null);\n",
   },
   "chief-of-staff": CHIEF_OF_STAFF,
 };
