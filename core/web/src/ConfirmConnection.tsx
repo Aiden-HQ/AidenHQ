@@ -32,11 +32,13 @@ const CHOICES: readonly (readonly [Choice, string])[] = [["off", "Off"], ["read"
 /** An agent a new connection starts with (`start`): the team's lead reads, the chief-of-staff module's researcher reads and changes. */
 type User = AgentChoice & { start?: "read" | "write" };
 
-export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone, onChange, onRemoved, onLater }: {
+export function ConfirmConnection({ tile, launch, onLaunchDone, onStale, failure, onDone, onChange, onRemoved, onLater }: {
   tile: AddedTile;
   /** The sign-in step 1 opened. */
   launch?: Launch;
   onLaunchDone: () => void;
+  /** The connection changed since this page read it. */
+  onStale: () => void;
   failure?: React.ReactNode;
   onDone: () => void;
   onChange: () => void;
@@ -47,32 +49,37 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone,
   const http = def.kind === "http";
   const signedIn = def.auth.mode !== "oauth" || tile.view.state === "connected";
   const c = { id: name, label: title, signin: tile.signin };
-  // The tools with the revision they were looked up on: a change made elsewhere since is looked up again, and a save of
-  // the old choices is refused by the kernel.
+  // The tools with the revision they were looked up on. They are shown and saved only while the definition on this page is
+  // that revision: after a change made elsewhere the page is read again, then the tools.
   const [found, setFound] = useState<{ revision: number; tools: ToolRow[] } | null>(null);
-  const tools = found?.tools ?? null;
+  const tools = found?.revision === def.revision ? found.tools : null;
   const setTools = (next: ToolRow[]) => setFound((f) => f && { ...f, tools: next });
+  // Only the latest lookup answers.
+  const latest = useRef(0);
   const [looking, setLooking] = useState(false);
   const [lookError, setLookError] = useState("");
   const look = async () => {
+    const mine = ++latest.current;
     setLooking(true);
     setLookError("");
     try {
       const r = await addedApi.refresh(name);
+      if (mine !== latest.current) return;
       // Proposed on, except what can't be undone: nothing is served until "Turn on" saves it.
       setFound({ revision: r.revision, tools: r.tools.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: http || t.proposed !== "destructive" })) });
+      if (r.revision !== def.revision) onStale();
     } catch (e) {
-      setLookError(message(e));
+      if (mine === latest.current) setLookError(message(e));
     } finally {
-      setLooking(false);
+      if (mine === latest.current) setLooking(false);
     }
   };
   const looked = useRef(0);
   useEffect(() => {
     if (signedIn && looked.current !== def.revision) {
       looked.current = def.revision;
-      setFound(null);
-      void look();
+      // A lookup that already answered for this revision is kept.
+      if (found?.revision !== def.revision) void look();
     }
   }, [signedIn, def.revision]);
 
@@ -86,7 +93,7 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone,
     setTeamError("");
     agentsApi.read().then(
       (a) => {
-        const leads = a.roster.filter((r) => r.reportsTo === null && !r.internal);
+        const leads = a.roster.filter((r) => r.reportsTo === null && r.state !== "paused" && !r.internal);
         const all = a.roster.map((r): User => {
           const start = leads.length === 1 && r === leads[0] ? "read" : r.module === "chief-of-staff" && r.key === "assistant" ? "write" : undefined;
           return { id: r.id, name: r.name, ...(r.teammate?.job ? { job: r.teammate.job } : {}), ...(start ? { start } : {}) };
@@ -117,7 +124,7 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, failure, onDone,
 
   const turnOn = async () => {
     const list = (tools ?? []).map(({ name: n, class: k, on }) => ({ name: n, class: k, on }));
-    if (!found) return;
+    if (!found || found.revision !== def.revision) return;
     setBusy("on");
     setProblem("");
     try {

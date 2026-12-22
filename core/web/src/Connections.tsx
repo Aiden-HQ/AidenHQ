@@ -185,6 +185,7 @@ export function ConnectionsView({ add }: { add?: boolean }) {
         tile={tile}
         launch={signingIn?.name === tile.name ? signingIn.launch : undefined}
         onLaunchDone={() => (setSigningIn(null), void q.reload())}
+        onStale={() => void q.reload()}
         failure={failed && failed.connection === tile.name ? <SignInFailed why={failed.why} t={tile} onDismiss={dismissFailed} /> : undefined}
         onDone={() => finished(tile.name)}
         onChange={() => (location.hash = `#/connections/add?edit=${encodeURIComponent(tile.name)}`)}
