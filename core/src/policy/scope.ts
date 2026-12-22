@@ -3,6 +3,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
 const Lists = z.array(z.object({ tools: z.array(z.string()) }));
+const Gap = z.object({ connection: z.string(), tool: z.string(), drift: z.string() });
 
 /**
  * A work item's recipe scope: the intersection of its task's `tools` and its snapshot inputs' non-null `tools`, each a
@@ -21,4 +22,22 @@ export async function scopeOf(tx: Tx, ws: WorkspaceId, workItem: string): Promis
   const lists = Lists.parse(rows);
   if (!lists.length) return null;
   return lists.map((l) => l.tools).reduce((a, b) => a.filter((t) => b.includes(t)));
+}
+
+/** A scoped work item's missing granted tools, with the drift reasons that removed them from its catalog. */
+export async function requiredToolGaps(tx: Tx, ws: WorkspaceId, agent: string, workItem: string): Promise<{ scope: string[] | null; missing: { name: string; why: string }[] }> {
+  const scope = await scopeOf(tx, ws, workItem);
+  if (!scope?.length) return { scope, missing: [] };
+  const { rows } = await tx.query(
+    `select t.connection, t.tool, t.drift from core.grants g
+     join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+     where g.workspace_id = $1 and g.agent_id = $2 and t.drift is not null
+       and (t.connection || '.' || t.tool) = any($3::text[])
+     order by t.connection, t.tool`,
+    [ws, agent, scope],
+  );
+  return {
+    scope,
+    missing: z.array(Gap).parse(rows).map((r) => ({ name: `${r.connection}.${r.tool}`, why: r.drift })),
+  };
 }

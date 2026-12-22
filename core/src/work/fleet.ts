@@ -7,7 +7,7 @@ import { detectorLists, HOUR, TITLE, type DetectorLists } from "./fleet-detector
 import { OwnerAction } from "./owner-call.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
-import { AGENT_ENDED, CODE_AGENT_DEFAULT, OPEN_TASK, OWED, PARKED, TaskId } from "../kinds/index.ts";
+import { AGENT_ENDED, CODE_AGENT_DEFAULT, OPEN_TASK, OWED, PARKED, TaskId, TOOL_LIST_UNREAD } from "../kinds/index.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
@@ -49,6 +49,15 @@ const Degraded = z.object({
   owner_action: OwnerAction.nullable().catch(null),
 });
 
+// A connection whose worker never supplied a complete tool list, so its declared tools are held off as unread drift.
+const UnreadToolDrift = z.object({
+  module: z.string(),
+  connection: z.string(),
+  tool_count: z.coerce.number(),
+  why: z.string(),
+  agents: z.array(z.string()),
+});
+
 // An enabled module's connection to a vendor's own MCP server that no agent holds a tool of: connected (or not) but nobody can use it.
 const Ungranted = z.object({ connection: z.string(), module: z.string(), status: z.string() });
 
@@ -69,6 +78,7 @@ type FleetStatus = {
   paused_routines: List<z.infer<typeof Routine>>;
   held_routines: List<z.infer<typeof Held>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
+  unread_tool_drift: List<z.infer<typeof UnreadToolDrift>>;
   ungranted_connections: List<z.infer<typeof Ungranted>>;
   lost_connections: List<z.infer<typeof Lost>>;
 } & Awaited<ReturnType<typeof sourceFleetLists>> & DetectorLists;
@@ -259,6 +269,23 @@ export async function fleetStatus(
         where h.workspace_id = $1
         order by h.since`,
       [ws],
+    ),
+    unread_tool_drift: await list(
+      tx,
+      UnreadToolDrift,
+      `select c.module, c.name as connection, count(distinct t.tool)::int as tool_count, $2::text as why,
+              array(select distinct a.key from core.grants g
+                      join core.tools held on held.workspace_id = g.workspace_id and held.connection = g.connection and held.tool = g.tool
+                      join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+                     where g.workspace_id = $1 and g.connection = c.name
+                       and held.drift = 'tool ' || held.tool || ': ' || $2
+                     order by a.key) as agents
+         from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
+         join core.tools t on t.workspace_id = c.workspace_id and t.connection = c.name
+        where c.workspace_id = $1 and c.status <> 'disabled' and t.drift = 'tool ' || t.tool || ': ' || $2
+        group by c.module, c.name
+        order by c.module, c.name`,
+      [ws, TOOL_LIST_UNREAD],
     ),
     ungranted_connections: await list(
       tx,

@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { createIdentity } from "../../src/identity/index.ts";
+import { TOOL_LIST_UNREAD } from "../../src/kinds/index.ts";
 import { bwrapSandbox, detectSandbox } from "../../src/modhost/index.ts";
+import { fleetStatus } from "../../src/work/index.ts";
 import { fixtures, hostWorld, probe, KEY_FILL, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { linux, linuxTest } from "../gates.ts";
@@ -41,6 +43,12 @@ async function boot() {
     "src/main.ts": 'import { defineModule } from "@aidenhq/core-sdk";\nimport { greet } from "./greet.ts";\nexport default defineModule({ tools: { kit: { hello: (i) => greet(String(i)) } } });\n',
     "src/greet.ts": "export const greet = (who: string) => `hello ${who}`;\n",
   });
+  const listed = (name: string) =>
+    moduleDir(local, name, {
+      "src/main.ts": `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ tools: { ${name}: { hello: () => "hello" } }, hooks: { tools: () => ({ ${name}: { hello: { description: "${name} list", input_schema: { type: "object", properties: { q: { type: "string" } } } } } }) } });\n`,
+    });
+  listed("catalog");
+  listed("catalog2");
   const tp = mkdtempSync(join(tmpdir(), "ahq-tp-"));
   const v = mkdtempSync(join(tmpdir(), "ahq-vault-probe-"));
   writeFileSync(join(v, "agent_token_key"), KEY_FILL, { mode: 0o600 });
@@ -319,6 +327,90 @@ test("a revision refused at its migration leaves the running one's connections, 
   expect({ state: await state(), tools: await tools(), agents: await agents() }).toEqual(before);
   expect(before.state).toContainEqual(expect.objectContaining({ name: "probe-vendor", account: "work" }));
 }, 60_000);
+
+test("a worker's last complete tool list survives a failed refresh while another connection refreshes alongside it", async () => {
+  const h = await world();
+  const realInvoke = h.host.workers.invoke;
+  const modules = [...h.host.registry.modules.values()].filter((m) => m.name === "catalog" || m.name === "catalog2");
+  const connections = modules.flatMap((module) =>
+    Object.entries(module.manifest.connections ?? {})
+      .filter(([, connection]) => connection.transport.kind === "worker")
+      .map(([connection]) => ({ module, connection })),
+  );
+  const [slow, fast] = connections;
+  if (!slow || !fast) throw new Error("the catalog test modules did not load");
+
+  await h.host.refresh({ live: false });
+  const before = await h.q("select tool, description, input_schema, drift from core.tools where connection = $1 order by tool", [slow.connection]);
+  expect(before).toEqual([{ tool: "hello", description: `${slow.module.name} list`, input_schema: { type: "object", properties: { q: { type: "string" } } }, drift: null }]);
+  expect((await h.q("select checked_at from core.connections where name = $1", [slow.connection]))[0]?.checked_at).not.toBeNull();
+
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  let entered = false;
+  let fastStarted = false;
+  h.host.workers.invoke = async (module, op, input, deadlineMs, options) => {
+    if (op === "hook:tools" && module === slow.module.name && calls++ === 0) {
+      entered = true;
+      await release.promise;
+      return { error: "timeout" as const, why: "no answer" };
+    }
+    if (op === "hook:tools" && module === fast.module.name) fastStarted = true;
+    return realInvoke(module, op, input, deadlineMs, options);
+  };
+
+  let running: Promise<void> | undefined;
+  try {
+    running = h.host.refresh({ live: true });
+    await until(
+      "a later connection's hook starts while the first is waiting",
+      async () => {
+        if (!entered) return;
+        return fastStarted ? true : undefined;
+      },
+      10_000,
+    );
+    release.resolve();
+    await running;
+  } finally {
+    release.resolve();
+    if (running) await running;
+    h.host.workers.invoke = realInvoke;
+  }
+
+  expect(await h.q("select tool, description, input_schema, drift from core.tools where connection = $1 order by tool", [slow.connection])).toEqual(before);
+  expect((await h.q("select checked_at from core.connections where name = $1", [slow.connection]))[0]?.checked_at).not.toBeNull();
+}, 30_000);
+
+test("fleet_status reports a worker catalog held off as unread until a good refresh clears it", async () => {
+  const h = await world();
+  const realInvoke = h.host.workers.invoke;
+  const agent = await h.agent("catalog-user");
+  await h.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'catalog', 'hello')", [h.ws, agent]);
+  await h.q("update core.connections set tools_seen = '[]'::jsonb, checked_at = null where name = 'catalog'");
+  h.host.workers.invoke = async (module, op, input, deadlineMs, options) =>
+    op === "hook:tools" && module === "catalog" ? { error: "timeout" as const, why: "no answer" } : realInvoke(module, op, input, deadlineMs, options);
+
+  const status = () => h.tx((w) => fleetStatus(w.tx, w.ws, new Date()));
+  const held = async () => (await status()).unread_tool_drift.items.filter((row) => row.connection === "catalog");
+  try {
+    await h.host.refresh({ live: true, connection: "catalog" });
+    expect(await h.q("select tool, drift from core.tools where connection = 'catalog' order by tool")).toEqual([{ tool: "hello", drift: `tool hello: ${TOOL_LIST_UNREAD}` }]);
+    expect(await held()).toEqual([
+      { module: "catalog", connection: "catalog", tool_count: 1, why: TOOL_LIST_UNREAD, agents: ["catalog-user"] },
+    ]);
+    expect((await status()).degraded_modules.items.filter((row) => row.module === "catalog")).toEqual([]);
+    expect(await h.q("select status from core.connections where name = 'catalog'")).toEqual([{ status: "connected" }]);
+
+    h.host.workers.invoke = realInvoke;
+    await h.host.refresh({ live: true, connection: "catalog" });
+    expect(await h.q("select drift from core.tools where connection = 'catalog'")).toEqual([{ drift: null }]);
+    expect(await held()).toEqual([]);
+  } finally {
+    h.host.workers.invoke = realInvoke;
+    await h.host.refresh({ live: true, connection: "catalog" }).catch(() => undefined);
+  }
+}, 30_000);
 
 test("a worker connection declared with no worker stays visibly unavailable", async () => {
   const h = await world();

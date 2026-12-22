@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson, signedPaths, toolsOf, type Connection, type Outside } from "@aidenhq/core-sdk";
 import { argsRefusal, evidenced, outsideOf, releaseResult } from "../policy/index.ts";
 import { z } from "zod";
-import { type AttemptRef, errText, ToolOutside, GOAL_ARG, inputValidator, isMap, OWNER_REPOS_SETTING, ownerListed, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
+import { type AttemptRef, errText, ToolOutside, GOAL_ARG, inputValidator, isMap, OWNER_REPOS_SETTING, ownerListed, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, unreadToolDrift, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
 import { keyedSerial } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
@@ -629,7 +629,7 @@ export function createToolHost(d: Deps): ToolHost {
     return now !== undefined && now.module === r.module && now.transport === r.transport;
   };
 
-  async function refreshOne(name: string, r: ResolvedConnection, o: { live: boolean; deadline?: number }): Promise<void> {
+  async function refreshOne(name: string, r: ResolvedConnection, o: { live: boolean; deadline?: number; strict?: boolean }): Promise<void> {
     const { module: m, decl: c } = r;
     const { live, deadline } = o;
     const vendor = c.transport.kind === "mcp";
@@ -640,6 +640,7 @@ export function createToolHost(d: Deps): ToolHost {
     const by = new Map<string, string>();
     const got = (live || c.transport.kind === "worker") && (startupLeft === undefined || startupLeft > 0) ? await listOf(name, r, startupLeft, by) : undefined;
     if (!currentRevision(name, r)) return;
+    if (o.strict && c.transport.kind === "worker" && m.manifest.worker && got === undefined) throw new Error(`${name}'s tool list could not be read`);
     const listedNow = Array.isArray(got) ? got : undefined;
     const noList = got === "no_list";
     await d.store.tx(async (tx) => {
@@ -657,7 +658,9 @@ export function createToolHost(d: Deps): ToolHost {
         const writes = declared.filter((t) => t.access !== "read");
         const has = (tool: string) => listed.some((l) => l.name === tool);
         const hidden = vendor && writes.length > 0 && writes.every((t) => !has(t.tool)) && declared.some((t) => t.access === "read" && has(t.tool));
-        if (vendor && listedNow) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
+        if (listedNow && (vendor || c.transport.kind === "worker")) {
+          await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
+        }
         const rows: { tool: string; drift: string | null; description: string; schema: string; account: string | null }[] = [];
         const familyDrift = new Map<string, string | undefined>();
         for (const t of declared) {
@@ -710,17 +713,14 @@ export function createToolHost(d: Deps): ToolHost {
         }
       } else {
         // With no list to read: a worker connection whose module has no worker can't be called, and a tool's name or
-        // stored schema can still make it uncallable. A vendor's own drift stands until its next list, and a worker's
-        // tools stay unavailable once the startup pass could not read their list (and the hook is not simply absent), so
-        // no tool is served without a schema it could not read; a later pass that reads the list clears it, a failed one
-        // keeps it.
+        // stored schema can still make it uncallable. A vendor's own drift stands until its next list. A worker's last
+        // complete list stands after a failed later read; only one that never had a complete list is held off.
         const noWorker = c.transport.kind === "worker" && !m.manifest.worker ? `module ${m.name} has no worker yet: its tools are not implemented` : undefined;
-        const unread = (tool: string) => `tool ${tool}: its module did not answer its tool list, so it is unavailable until a refresh reads it`;
         const workerList = c.transport.kind === "worker" && m.manifest.worker;
+        const hadList = workerList && Boolean(prev.rows[0]?.checked_at);
         const flagged: { tool: string; drift: string | null }[] = [];
         for (const t of toolsOf(c)) {
-          const kept = workerList && held.get(t.tool) === unread(t.tool);
-          const off = noWorker ?? (workerList && !noList && (!live || kept) ? unread(t.tool) : undefined) ?? toolUnavailable(name, t.tool, stored.get(t.tool));
+          const off = noWorker ?? (workerList && !noList && !hadList ? unreadToolDrift(t.tool) : undefined) ?? toolUnavailable(name, t.tool, stored.get(t.tool));
           if (off || !vendor) flagged.push({ tool: t.tool, drift: off ?? null });
         }
         if (flagged.length) {
@@ -779,7 +779,7 @@ export function createToolHost(d: Deps): ToolHost {
   };
   async function pass(live: boolean, only: { module?: string; connection?: string } = {}, strict = false): Promise<void> {
     // The startup pass waits on worker hooks before prepared: bound it, so a broken module's hook cannot hold the kernel
-    // past the updater's readiness gate, and refresh the connections together so one hanging hook does not starve the rest.
+    // past the updater's readiness gate. Every pass refreshes connections together so one slow hook cannot starve the rest.
     const deadline = live ? undefined : Date.now() + START_CATALOG_MS;
     const started: Promise<void>[] = [];
     for (const m of d.registry.modules.values()) {
@@ -791,13 +791,12 @@ export function createToolHost(d: Deps): ToolHost {
         if (only.module !== undefined && (c.transport.kind === "mcp" || c.transport.kind === "adapter")) continue;
         const r = d.registry.connection(name);
         if (!r) continue;
-        const run = lane(name, () => refreshOne(name, r, { live, ...(deadline === undefined ? {} : { deadline }) })).catch((err: unknown) => {
+        const run = lane(name, () => refreshOne(name, r, { live, strict, ...(deadline === undefined ? {} : { deadline }) })).catch((err: unknown) => {
           if (strict) throw err;
           // One vendor's failure never stops the others; the next pass tries again.
           log("error", "modhost", `refreshing ${name}'s tools failed`, err);
         });
-        if (live) await run;
-        else started.push(run);
+        started.push(run);
       }
     }
     if (started.length) await Promise.all(started);
