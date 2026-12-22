@@ -21,8 +21,9 @@
 //     delivery take them, so they never deadlock; one that enqueues to a plain standing subscription: its row, then
 //     the task row, the order delivery takes; a routine's slot: `tryLockRoutine` (so a delivery or batch working the
 //     routine defers the slot, not the scheduler lane), then the filing of its run (`lockNumbering`, then the head);
-//   - a module's publish or settle: `lockDeclarations`, then its routines' rows (`lockRoutines`: schedules, then their tasks
-//     in id order), and only then the event head; a refusal or a module turned off starts at `lockRoutines`;
+//   - a module's publish or settle: `lockDeclarations`, then `lockRoutines` (its routines' locks, so a delivery or batch
+//     defers, then their schedule rows, then their tasks in id order), and only then the event head; a refusal or a module
+//     turned off starts at `lockRoutines`;
 //   - an incident: `lockIncident`, then the filing of its task (`lockNumbering`).
 // The others (`lockBlockers`, `lockAppsReconcile`, `lockVolume` ...) guard one check-then-write and are held across none of the above.
 import type { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
@@ -50,6 +51,13 @@ export const tryLockRoutine = async (tx: Q, ws: WorkspaceId, module: string, key
   const out = (await tx.query("select pg_try_advisory_xact_lock(hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1))) as held", [ws, module, key])) as { rows: { held?: unknown }[] }; // as: pg's untyped row
   return out.rows[0]?.held === true;
 };
+/** Every routine these modules have scheduled, waited on: whoever holds one only ever tries another, so waiting here never deadlocks. */
+export const lockRoutinesOf = (tx: Q, ws: WorkspaceId, modules: string[]) =>
+  tx.query(
+    `select pg_advisory_xact_lock(k) from (select distinct hashtext('core.routine:' || $1::text || ':' || module || ':' || split_part(key, '#', 1)) as k
+       from core.schedules where workspace_id = $1::text::uuid and module = any($2::text[]) order by k) r`,
+    [ws, modules],
+  );
 /** The workspace's app databases being reconciled with the declared apps. */
 export const lockAppsReconcile = (tx: Q, ws: WorkspaceId) => xact(tx, "hashtext('core.apps.reconcile:' || $1)", [ws]);
 /** One incident (a producer's marker) being filed or closed. */

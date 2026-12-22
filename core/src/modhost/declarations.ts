@@ -10,7 +10,7 @@ import { AgentId, Cell, errText, head, log, Tier, ToolOutside, type WorkspaceId,
 import { AgentModels } from "../models/index.ts";
 import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
-import type { Tx } from "../store/index.ts";
+import { lockRoutinesOf, type Tx } from "../store/index.ts";
 import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import { TIER, type LoadedModule } from "./module.ts";
 import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts";
@@ -406,13 +406,14 @@ export async function settleContributions({ tx, ws, admitted }: Load, o: { offer
 const isScoped = (m: LoadedModule): boolean => m.manifest.recipe !== undefined || Object.values(m.manifest.routines ?? {}).some((r) => r.uses !== undefined);
 
 /**
- * The schedules a publish, a settle or a retraction of `modules` may write and the tasks they filed, locked (tasks in id order)
- * before anything in its transaction takes the event head. A slot, a run's end, a comment and an unarmed check each hold one of
- * these rows while they wait for the head, so taking one after it would deadlock with them.
+ * The routines a publish, a settle or a retraction of `modules` may write (their locks, their schedules, then the tasks they filed
+ * in id order), taken before anything in its transaction takes the event head. A delivery, a slot, a run's end, a comment and an
+ * unarmed check each hold one of these while they wait for the head, so taking one after it would deadlock with them.
  * `scopes`: the modules whose recipes and scoped routines are refreshed too (`refreshRecipes`).
  */
 export async function lockRoutines(tx: Tx, ws: WorkspaceId, modules: string[], scopes: ReadonlyMap<string, LoadedModule> = new Map()): Promise<void> {
   const names = [...new Set([...modules, ...[...scopes.values()].filter(isScoped).map((m) => m.name)])];
+  await lockRoutinesOf(tx, ws, names);
   const { rows } = await tx.query("select id from core.schedules where workspace_id = $1 and module = any($2::text[]) order by id for no key update", [ws, names]);
   // What `stampStandingModule` marks (a closed standing task too), `narrowOpen` narrows and a re-registration edits or adopts.
   await tx.query(

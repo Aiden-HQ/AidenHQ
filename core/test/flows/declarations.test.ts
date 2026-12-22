@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { consentOf, type LoadedModule, type ModuleHostOpts } from "../../src/modhost/index.ts";
-import { lockDeclarations } from "../../src/store/index.ts";
+import { lockDeclarations, tryLockRoutine, type Tx } from "../../src/store/index.ts";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
@@ -413,7 +413,7 @@ test("a recipe run is held to its uses on every route", async () => {
 }, 60_000);
 
 
-test("a module publish that edits a standing task never deadlocks with a run ending on another of its routine's tasks", async () => {
+test("a module publish never deadlocks with a run ending on its routine's task, nor with the routine's delivery", async () => {
   h = await world({ local: root({ kit, "kit-recipe": join(decl, "kit-recipe") }) });
   const x = h;
   const recipe = mod(x, "kit-recipe");
@@ -431,22 +431,31 @@ test("a module publish that edits a standing task never deadlocks with a run end
   const filed = await file(901, {});
   const standing = await file(902, { standing: true });
   await x.q("update core.subscriptions set task_id = $1 where routine = 'kit-recipe.kit-digest'", [standing]);
-  const run = await x.db.owner.pool.connect();
-  try {
-    // What a run's end does: its task's lock, then the event head.
-    await run.query("begin");
-    await run.query("select 1 from core.tasks where id = $1 for no key update", [filed]);
-    // Settled at once, so a deadlock here is this test's failure, not an unhandled rejection.
-    const published = x.host.publish(as("Second.")).catch((err: unknown) => ({ failed: String(err) }));
-    await until("the publish waits on the run's task", async () => (await x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%'")).rows.length > 0, 5_000);
-    await run.query("select 1 from events.heads where workspace_id = $1 for update", [x.ws]);
-    await run.query("commit");
-    expect(await published).toEqual({ ok: true });
-    expect((await x.q("select body from core.tasks where id = $1", [standing]))[0]?.body).toContain("Second.");
-  } finally {
-    await run.query("rollback").catch(() => undefined);
-    run.release();
-  }
+  // Another transaction holds something of the routine's, then takes the event head while the publish waits for it.
+  const beside = async (text: string, hold: (tx: Tx) => Promise<unknown>, then?: (tx: Tx) => Promise<unknown>) => {
+    const other = await x.db.owner.pool.connect();
+    try {
+      await other.query("begin");
+      await hold(other);
+      // Settled at once, so a deadlock here is this test's failure, not an unhandled rejection.
+      const published = x.host.publish(as(text)).catch((err: unknown) => ({ failed: String(err) }));
+      await until("the publish waits", async () => (await other.query("select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid where a.datname = current_database() and not l.granted and pg_backend_pid() = any(pg_blocking_pids(l.pid))")).rows.length > 0, 5_000);
+      await then?.(other);
+      await other.query("select 1 from events.heads where workspace_id = $1 for update", [x.ws]);
+      await other.query("commit");
+      expect(await published).toEqual({ ok: true });
+    } finally {
+      await other.query("rollback").catch(() => undefined);
+      other.release();
+    }
+    expect((await x.q("select body from core.tasks where id = $1", [standing]))[0]?.body).toContain(text);
+  };
+  await beside("Second.", (tx) => tx.query("select 1 from core.tasks where id = $1 for no key update", [filed]));
+  await beside(
+    "Third.",
+    (tx) => tryLockRoutine(tx, x.ws, "kit-recipe", "kit-recipe.kit-digest"),
+    (tx) => tx.query("select 1 from core.subscriptions where routine = 'kit-recipe.kit-digest' for update"),
+  );
 }, 60_000);
 
 
