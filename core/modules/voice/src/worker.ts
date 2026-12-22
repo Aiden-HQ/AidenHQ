@@ -6,7 +6,7 @@ const field = (o: unknown, k: string): unknown => (typeof o === "object" && o !=
 const DECLARED = {
   voice: {
     transcribe: {
-      description: "Turn a voice note's audio into text on this server, through its own Whisper service (the audio never leaves it): { audio_base64: the audio, base64-encoded, filename? a plain file name, default voice.ogg }. Returns { text }. Only the Telegram bot's source calls it.",
+      description: "Turn a voice note's audio into text on this server, through its own Whisper service (the audio never leaves it): { audio_base64: the audio, base64-encoded, filename? a plain file name, default voice.ogg }. Returns { text }. The Telegram bot's source and the board's dictation call it.",
       input_schema: objectSchema({ audio_base64: { type: "string", minLength: 1, description: "the voice note's audio, base64-encoded" }, filename: { type: "string", pattern: "^[\\w.-]{1,100}$", description: "a plain file name, default voice.ogg" } }, ["audio_base64"]),
     },
   },

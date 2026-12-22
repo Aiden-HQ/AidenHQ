@@ -33,8 +33,8 @@ const Svc = z.strictObject({
   command: z.array(z.string()).optional(),
   // Literals, or `${settings.<key>}`: the value the kernel sends for that key, else empty.
   env: z.record(z.string().regex(ENV_NAME), z.string()).optional(),
-  // The settings that must hold for this service to run (`primer_mode: self-host`); a missing value never matches.
-  when: z.record(z.string().regex(SETTING), z.string()).optional(),
+  // The settings that must hold for this service to run (`primer_mode: self-host`), or a list of clauses any of which runs it; a missing value never matches.
+  when: z.union([z.record(z.string().regex(SETTING), z.string()), z.array(z.record(z.string().regex(SETTING), z.string())).min(1)]).optional(),
   // `uid:gid`; without it the image's own user, which owns the image's folders a named volume starts from.
   user: z.string().regex(/^\d{1,6}:\d{1,6}$/).optional(),
   // Every service runs with a read-only root and a small /tmp unless it says otherwise (a database's entrypoint writes its run dir).
@@ -102,7 +102,9 @@ export function vaultFiles(m: CoreManifest, module: string): { generated: string
 const resolve = (v: string, settings: Record<string, string>) => v.replace(SETTING_REF, (_m, key: string) => (settings[key] ?? "").replaceAll("$", "$$$$"));
 
 /** Whether a service's `when` holds for the values the kernel sent. */
-export const runs = (s: { when?: Record<string, string> | undefined }, settings: Record<string, string>) => Object.entries(s.when ?? {}).every(([k, v]) => settings[k] === v);
+export const runs = (s: { when?: Record<string, string> | Record<string, string>[] | undefined }, settings: Record<string, string>) =>
+  // A list's clauses: any one of them places the service.
+  [s.when ?? {}].flat().some((clause) => Object.entries(clause).every(([k, v]) => settings[k] === v));
 
 /**
  * The compose services, named volumes and network for one enabled module: `<module>-<service>` each, on the module's network only,

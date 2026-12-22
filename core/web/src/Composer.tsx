@@ -1,6 +1,7 @@
 // The chat composer: the box, its draft (kept per key), "@" mentions, attachments, and the send. Chat panes, a side chat and the Studio use it.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CloseIcon } from "./components";
+import { Dictation } from "./Dictation";
 import { dropDraft, saveDraftFiles, savedDraft, savedDraftFiles } from "./drafts";
 import { HttpStatusError } from "./kernel";
 import { MAX_FILE, fileSize, useMobile, errText, nodeOf } from "./util";
@@ -147,7 +148,8 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
       await onSend(t, f);
       // Only the draft this send carried: a composer mounted since (the chat switched away and back) may have saved newer words.
       dropDraft(draftKey, t);
-      setText("");
+      // Words dictated while it was sending came after it, and stay.
+      setText((now) => now.slice(t.length).trim());
       setFiles([]);
     } catch (e) {
       setNote(e instanceof UnconfirmedSend ? e.message : `Couldn't send: ${errText(e)}`);
@@ -227,6 +229,7 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
           <button className="icon-btn" title="Attach files" aria-label="Attach files" disabled={busy || locked} onClick={() => picker.current?.click()}>
             <ClipIcon />
           </button>
+          <Dictation disabled={busy || Boolean(locked)} onText={(words) => setText((now) => (now.trim() ? `${now.trimEnd()} ${words}` : words))} />
           <span className="muted small composer-hint">{mobile ? "" : "Enter to send · Shift+Enter for a new line · @ to bring in an agent"}</span>
           <button className="send-btn" aria-label="Send" disabled={(!text.trim() && !files.length) || busy || locked} onClick={() => void send()}>
             <SendIcon />

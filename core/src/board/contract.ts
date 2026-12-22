@@ -20,6 +20,11 @@ export type RefusalBody = z.infer<typeof RefusalBody>;
 const NoInput = z.object({});
 // A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields), by the Board or the owner MCP's attach_file.
 export const UPLOAD_MAX = 34 * 1024 * 1024;
+/** A dictation's caps: the board stops recording at the length; the kernel refuses past the size. */
+export const AUDIO_MAX_SECONDS = 300;
+export const AUDIO_MAX_BYTES = 8 * 1024 * 1024;
+/** The characters one read-aloud request takes; the board sends a longer reply in pieces. */
+const SAY_MAX_CHARS = 2000;
 
 // --- Session and sign-in ---
 
@@ -334,6 +339,12 @@ const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000
 const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
 const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
 const AttachmentAdded = z.object({ id: z.string() });
+/** `needs`: what is missing before speech works (an OpenRouter key, or the Voice notes add-on); `reads`: whether this engine can read aloud. */
+export const SpeechState = z.object({ engine: z.enum(["openrouter", "server"]), reads: z.boolean(), needs: z.enum(["key", "addon"]).nullable() });
+const Dictated = z.object({ audio: z.base64().min(1), mime: z.string().min(1).max(100) });
+const Transcript = z.object({ text: z.string() });
+const Say = z.object({ text: z.string().min(1).max(SAY_MAX_CHARS) });
+const Spoken = z.object({ audio: z.string(), mime: z.string() });
 // `agent`: the agent that runs the copies of a task the owner holds (an agent's own task repeats with its holder).
 const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60), agent: z.string().max(80).optional() });
 const WriteResolve = z.object({ outcome: z.enum(["delivered", "failed"]) });
@@ -1499,6 +1510,9 @@ export const ROUTES = {
   "POST /api/tasks/:id/retry": { auth: "session", input: NoInput, output: Ok },
   "POST /api/tasks/:id/stop": { auth: "session", input: StopRun, output: Stopped },
   "POST /api/tasks/:id/not-right": { auth: "session", input: NotRight, output: Posted },
+  "GET /api/speech": { auth: "session", input: NoInput, output: SpeechState },
+  "POST /api/speech/transcribe": { auth: "session", input: Dictated, output: Transcript, boardOnly: true, seconds: 200, maxBody: 12 * 1024 * 1024 },
+  "POST /api/speech/say": { auth: "session", input: Say, output: Spoken, boardOnly: true, seconds: 110 },
   "POST /api/tasks/:id/attachments": { auth: "session", input: TaskAttach, output: AttachmentAdded, maxBody: UPLOAD_MAX },
   "POST /api/tasks/:id/recurring": { auth: "session", input: TaskRecurring, output: RecurringSet },
   "POST /api/tasks/:id/recurring/stop": { auth: "session", input: NoInput, output: RecurringStopped },

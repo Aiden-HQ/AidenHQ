@@ -192,6 +192,7 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
   const rows = data?.rows ?? [];
   const provider = pick(rows, ["model_provider"]);
   const picks = pick(rows, ["model_picks"]);
+  const speech = pick(rows, ["speech"]);
   const active = String(provider[0]?.value ?? conns?.model.active ?? "openrouter");
   const tiles = conns?.model.providers ?? [];
   return (
@@ -218,7 +219,16 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
           />
         ) : <p className="muted">Loading…</p>}
       </Group>}
-      {data && <History rows={[...provider, ...picks]} revisions={data.revisions} reload={reload} />}
+      <Group title="Voice">
+        {data ? (
+          <SettingsCard
+            rows={speech}
+            reload={reload}
+            opts={{ speech: { sub: "Where dictation and Listen run. OpenRouter keeps nothing. On this server: dictation only, so audio never leaves it; reading aloud isn't available there yet.", labels: { openrouter: "OpenRouter", server: "On this server" } } }}
+          />
+        ) : <p className="muted">Loading…</p>}
+      </Group>
+      {data && <History rows={[...provider, ...picks, ...speech]} revisions={data.revisions} reload={reload} />}
     </Page>
   );
 }

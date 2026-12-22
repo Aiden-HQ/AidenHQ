@@ -1,4 +1,4 @@
-import { CONNECTED_KEY, HostFns, Service, SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
+import { CONNECTED_KEY, HostFns, Service, SERVICE_OWNER_SETTINGS, whenHolds, whenKeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -22,7 +22,7 @@ export function serviceSettings(services: Record<string, Service> | undefined): 
   const keys = new Set<string>();
   for (const s of Object.values(services ?? {})) {
     for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(settingRefs())) keys.add(key);
-    for (const key of Object.keys(s.when ?? {})) keys.add(key);
+    for (const key of whenKeys(s.when)) keys.add(key);
   }
   return [...keys].sort();
 }
@@ -63,9 +63,9 @@ export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[],
   for (const r of rows.map((x) => Row.parse(x))) {
     for (const [service, s] of Object.entries(r.services).sort(([a], [b]) => a.localeCompare(b))) {
       // A service whose `when` does not hold for the module's settings is not placed.
-      let held = true;
-      for (const [key, want] of Object.entries(s.when ?? {})) if (asEnv(await valueOf(r.name, key)) !== want) held = false;
-      if (!held) continue;
+      const tested = new Map<string, string>();
+      for (const key of whenKeys(s.when)) tested.set(key, asEnv(await valueOf(r.name, key)));
+      if (!whenHolds(s.when, (k) => tested.get(k))) continue;
       // Every referenced value first, then one substitution over the template: a value's text is never read as a pattern.
       const refs = settingRefs();
       const values = new Map<string, string>();

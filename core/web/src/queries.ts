@@ -13,6 +13,7 @@ import { tasksApi } from "./kernel-tasks";
 import { settingsApi } from "./kernel-settings";
 import { opsApi } from "./kernel-ops";
 import { pushApi } from "./kernel-push";
+import { speechApi } from "./kernel-speech";
 
 /** A read: memory only unless `persist` says otherwise. */
 const q = <T,>(key: string, fetch: () => Promise<T>, o: Partial<Omit<Query<T>, "key" | "fetch">> = {}): Query<T> => ({ key, fetch, persist: false, ...o });
@@ -62,6 +63,8 @@ export const QUERIES = {
 /** One teammate's ways to reach it (its own Slack app, an address). Memory only. */
 export const reachQuery = (agent: string) => q(`reach.${agent}`, () => modulesApi.reach(agent));
 
+/** Whether dictation and read aloud can run, and on which engine. */
+export const speechQuery = q("speech", speechApi.state, { on: ["settings", "connections", "fleet"] });
 /** One agent's chat task and its earlier chats. Chats stay in memory: their text never goes to the device. */
 export const chatsQuery = (agent: string) => q(`chat.${agent}`, () => chatApi.chats(agent), { on: ["chat"] });
 /** One chat's thread (a task): its own chat and task events, and its approvals. */
