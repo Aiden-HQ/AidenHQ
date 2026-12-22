@@ -419,6 +419,8 @@ export function productTelemetry(d: TelemetryDeps) {
       if (!to) return Promise.resolve();
       return queue({ kind: "update.outcome", id: eventId(["install.failed", o.started]), at: iso(), from: wireRelease(o.from), to, trigger: "install", outcome: "failed", failed_step: null, error_class: "other", rolled_back: false, phase_s: {}, dark_s: null, killed_at_grace: false, dumped: false, migrated: false });
     },
+    /** The host kind the installer recorded: a command run later has no installer environment to say it. */
+    hostKind: () => readIdentity()?.host_kind,
     /** The identity made (or its sticky opt-out recorded) now: the installer calls it before its service can send anything. */
     ensure: () =>
       locked(() => {

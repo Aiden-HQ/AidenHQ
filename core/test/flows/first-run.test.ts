@@ -384,6 +384,17 @@ test("aidenhq setup-link starts over for an owner who never enrolled, and leaves
   expect((await cli(w.db, ["reset", "member@example.com"])).code).not.toBe(0);
 }, 90_000);
 
+test("setup asks for no model: account and authenticator finish it", async () => {
+  w = await setup();
+  const token = await w.link();
+  await w.account(token);
+  const t = await w.totp(token);
+  const done = await w.finish(token, await code(String(t.body.uri)), { openrouter_key: undefined });
+  expect([done.status, done.body]).toEqual([200, { ok: true }]);
+  expect(await w.identity.session(String(done.cookie).split(";")[0] ?? "")).toMatchObject({ role: "owner" });
+  expect(w.puts).toEqual([]);
+}, 60_000);
+
 test("a key OpenRouter rejects keeps setup open and spends no code; a recovery keeps the key already stored", async () => {
   w = await setup({ verifyKey: async (k) => k !== "fake-revoked-key-xx" });
   const token = await w.link();
@@ -392,8 +403,6 @@ test("a key OpenRouter rejects keeps setup open and spends no code; a recovery k
   const bad = await w.finish(token, await code(String(t.body.uri)), { openrouter_key: "fake-revoked-key-xx" });
   expect([bad.status, bad.body.code, bad.cookie]).toEqual([422, "key_rejected", null]);
   expect(w.puts).toEqual([]);
-  // Nothing stored and none sent: a first run needs a key.
-  expect((await w.finish(token, await code(String(t.body.uri)), { openrouter_key: undefined })).body.code).toBe("key_needed");
   expect((await w.finish(token, await code(String(t.body.uri)))).status).toBe(200);
   // A recovery link: the owner re-enrols and finishes with no key typed; the stored one stays.
   expect(await w.identity.resetAuthenticator(EMAIL)).toBe(true);

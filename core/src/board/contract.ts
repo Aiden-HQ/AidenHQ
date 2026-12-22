@@ -1227,7 +1227,7 @@ export const Connections = z.object({
   organisations: z.array(z.object({ id: z.string(), name: z.string(), domains: z.array(z.string()), connections: z.array(z.string()) })),
   /** The one whose apps are in use (null: the owner's own), and the one the owner's email suggests. */
   organisation: z.object({ chosen: z.string().nullable(), suggested: z.string().nullable() }),
-  model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),
+  model: z.object({ active: z.string(), worked: z.boolean(), providers: z.array(ProviderTile) }),
 });
 /** `groups`: the optional scope groups to ask for; `paste`: the owner will paste the address the sign-in ends on; `phone`: link an adapter by a code typed in the vendor's app for this number, instead of a QR code. */
 const ConnectInput = z.object({ account: z.string().max(200).optional(), groups: z.array(z.string().max(80)).max(20).optional(), paste: z.boolean().optional(), returnTo: z.string().max(500).default("/"), phone: z.string().max(20).optional() });

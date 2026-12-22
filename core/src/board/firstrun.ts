@@ -2,7 +2,9 @@
 // state, decides who may finish: a crash anywhere resumes with the same token and the same pending owner.
 //   POST /v1/firstrun/account  { token, email, name, password }      the owner's account
 //   POST /v1/firstrun/totp     { token, password }                   the authenticator's secret, as an otpauth URI
-//   POST /v1/firstrun/finish   { token, password, totp_code, openrouter_key }   signs in, stores the key, closes the token
+//   POST /v1/firstrun/finish   { token, password, totp_code, openrouter_key? }   signs in, records a key the vault holds, closes the token
+// No model is asked for here: Home's "Connect a model" is the one place one is connected. A key in the request (a tab left open on
+// the older page) is still checked and stored.
 //   GET  /v1/firstrun/state?token=                                   the first unfinished step, for a reload
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -160,8 +162,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
       const o = await owner(tx);
       if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
       if (t.recovery) d.identity.liftLockout(o.email);
-      // The model key: kept when the owner already has one (a recovery needs none), checked with OpenRouter before the code is spent.
-      if (b.openrouter_key === undefined && d.vault.get("openrouter_key") === undefined) return refuse("key_needed", "paste your OpenRouter key");
+      // A key in the request is checked with OpenRouter before the code is spent; none is needed to finish.
       if (b.openrouter_key !== undefined && d.verifyKey && !(await d.verifyKey(b.openrouter_key))) return refuse("key_rejected", "OpenRouter rejected that key: check it and try again");
       // Sign-in first: it authenticates the caller, and its first success confirms the enrolment. A failure writes nothing.
       const s = await d.identity.signIn({ email: o.email, password: b.password, totp: b.totp_code }, d.admit);

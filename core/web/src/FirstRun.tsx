@@ -1,23 +1,19 @@
-// First run: the page `/setup?token=` opens. Four screens, one primary action each: your account, your authenticator, the model key,
-// then "Say hello to Aiden". It talks only to /v1/firstrun/*, which the one-time token protects; a reload resumes at the first
-// unfinished step (the password is asked again, since it is never kept past this page). The step the owner reached past the
-// authenticator is kept for this tab, so a reload after scanning resumes at the model key, not at the QR code.
+// First run: the page `/setup?token=` opens. Your account, then your authenticator, one primary action each; finishing opens
+// Aiden's chat. It asks for no model (Home's "Connect a model" and the chat do). It talks only to /v1/firstrun/*, which the
+// one-time token protects; a reload resumes at the first unfinished step (the password is asked again, since it is never kept
+// past this page).
 import { useEffect, useState, type FormEvent } from "react";
 import type { Input as RouteInput, Output } from "./kernel";
 import { QrCode } from "./qr";
-import { Banner, Button, Field, Input, Stepper } from "./ui";
+import { Banner, Button, Field, Input, LinkButton, Stepper } from "./ui";
 
-// The only thing kept across a reload: that this tab got past the authenticator (never the password or the code), under a key of its own link.
-const reachedKey = (token: string) => `aidenhq.setup.model-key.${token.slice(0, 16)}`;
-// Best effort: a browser that blocks storage resumes at the server's step, and never blocks the page.
-const store = {
-  reached: (token: string) => { try { return sessionStorage.getItem(reachedKey(token)) === "1"; } catch { return false; } },
-  mark: (token: string) => { try { sessionStorage.setItem(reachedKey(token), "1"); } catch { /* resumes at the server's step */ } },
-  clear: (token: string) => { try { sessionStorage.removeItem(reachedKey(token)); } catch { /* nothing kept */ } },
-};
+/** Where a finished setup lands. */
+const FIRST_PAGE = "/#/agents/t/chief-of-staff";
+/** A new setup link from the installer itself: the same line on a server and on a Mac. */
+const NEW_LINK = "curl -fsSL https://get.aidenhq.ai | sh -s -- --link";
 
-const STEPS = ["Your account", "Your authenticator", "A model key", "Say hello"];
-type Step = 0 | 1 | 2;
+const STEPS = ["Your account", "Your authenticator", "Say hello"];
+type Step = 0 | 1;
 type Answer = { ok: boolean; status: number; body: Record<string, unknown> };
 
 // First run reads its own statuses (a wrong password is 401 here, not a signed-out session), so it posts outside `api`, by the
@@ -67,10 +63,8 @@ export function FirstRun({ token }: { token: string }) {
   const [password, setPassword] = useState("");
   const [uri, setUri] = useState("");
   const [code, setCode] = useState("");
-  // Whether the finish step already has this session's password and a code the owner typed on the authenticator step.
-  const [haveCode, setHaveCode] = useState(false);
-  const [havePassword, setHavePassword] = useState(false);
-  const [key, setKey] = useState("");
+  // The authenticator was confirmed before a reload: only its code (and the password) are left to finish with.
+  const [enrolled, setEnrolled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -96,7 +90,8 @@ export function FirstRun({ token }: { token: string }) {
           }
           // The name given at install starts the field; the owner can change it.
           if (body.name) setName(body.name);
-          setStep(body.step === "account" ? 0 : store.reached(token) ? 2 : 1);
+          setEnrolled(body.step === "finish");
+          setStep(body.step === "account" ? 0 : 1);
         });
     void ask(5).catch(() => setStep("unreachable"));
   }, [token, attempt]);
@@ -118,36 +113,26 @@ export function FirstRun({ token }: { token: string }) {
   const account = run(async () => {
     const a = await post("POST /v1/firstrun/account", { token, email, name, password });
     if (!a.ok) return setError(why(a));
-    setHavePassword(true);
     await authenticator();
   });
   // The authenticator's secret is made by the server; asking again replaces an earlier one, and only the latest verifies.
   async function authenticator() {
     const t = await post("POST /v1/firstrun/totp", { token, password });
     if (!t.ok) return setError(why(t));
-    if (t.body.enrolled === true) return setStep(2);
-    setUri(String(t.body.uri ?? ""));
+    if (t.body.enrolled === true) setEnrolled(true);
+    else setUri(String(t.body.uri ?? ""));
     setStep(1);
   }
-  const scanned = run(async () => {
-    if (!uri) return authenticator();
-    if (!/^\d{6}$/.test(code)) return setError("Enter the 6 digits your authenticator shows.");
-    setHaveCode(true);
-    store.mark(token);
-    setStep(2);
-  });
   const finish = run(async () => {
-    const f = await post("POST /v1/firstrun/finish", { token, password, totp_code: code, ...(key ? { openrouter_key: key } : {}) });
+    if (!uri && !enrolled) return authenticator();
+    if (!/^\d{6}$/.test(code)) return setError("Enter the 6 digits your authenticator shows.");
+    const f = await post("POST /v1/firstrun/finish", { token, password, totp_code: code });
     if (!f.ok) {
-      // A wrong code or password sends the owner back to the step that asked for it; the link stays valid.
-      if (f.status === 401) {
-        setCode("");
-        setHaveCode(false);
-      }
+      // A wrong code or password: the link stays valid, the next code is typed here.
+      if (f.status === 401) setCode("");
       return setError(f.status === 401 ? "That code or password was not right. Try the next code from your app." : why(f));
     }
-    store.clear(token);
-    location.assign("/#/");
+    location.assign(FIRST_PAGE);
   });
 
   if (step === "loading") return <main className="auth-screen" aria-busy="true" />;
@@ -165,7 +150,10 @@ export function FirstRun({ token }: { token: string }) {
       <main className="auth-screen">
         <img src="/icon.png" alt="" />
         <h1>This setup link is no longer valid</h1>
-        <p className="muted">It was used already or has expired. On the server, ask for a new one with <code>aidenhq setup-link</code> (run it inside the kernel container).</p>
+        <p className="muted">A link works once and lasts 24 hours. For a new one, run this on the computer you installed AidenHQ on (your server, or your Mac's Terminal):</p>
+        <code className="firstrun-command">{NEW_LINK}</code>
+        <p className="muted">Already made your account?</p>
+        <LinkButton href="/">Sign in</LinkButton>
       </main>
     );
   const at = step;
@@ -188,38 +176,23 @@ export function FirstRun({ token }: { token: string }) {
         </form>
       )}
       {at === 1 && (
-        <form className="firstrun-form" onSubmit={scanned}>
-          {!uri ? (
-            <>
-              <p className="muted">Enter your password to show your authenticator again.</p>
-              <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
-            </>
-          ) : (
+        <form className="firstrun-form" onSubmit={finish}>
+          {!uri && !enrolled ? <p className="muted">Enter your password to show your authenticator again.</p> : null}
+          {uri ? (
             <>
               <p className="muted">Scan this with an authenticator app (1Password, Google Authenticator, Authy), then enter the 6 digits it shows.</p>
               <QrCode text={uri} label="QR code for your authenticator app" className="firstrun-qr" />
               <SetupKey uri={uri} />
-              <Field label="6-digit code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />}</Field>
+            </>
+          ) : (
+            <>
+              {enrolled && <p className="muted">Your authenticator is set up. Enter the 6 digits it shows to finish.</p>}
+              {/* After a reload the password is gone from this page. */}
+              <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
             </>
           )}
-          <Button type="submit" variant="primary" disabled={busy}>{uri ? "Continue" : "Show the code"}</Button>
-        </form>
-      )}
-      {at === 2 && (
-        <form className="firstrun-form" onSubmit={finish}>
-          <p className="muted">Aiden thinks with an OpenRouter model. Paste your OpenRouter key; it is stored on this server only, never shown again.</p>
-          <Field label="OpenRouter key" help="Make one at openrouter.ai/keys. Leave it empty to keep the key already stored on this server.">
-            {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="off" minLength={8} value={key} onChange={(e) => setKey(e.target.value)} />}
-          </Field>
-          {!havePassword && (
-            <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
-          )}
-          {!haveCode && (
-            <Field label="6-digit code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />}</Field>
-          )}
-          <Button type="submit" variant="primary" disabled={busy}>Say hello to Aiden</Button>
-          {/* A code typed from the wrong authenticator entry: back to the QR code, which asks for the password again. */}
-          <Button variant="quiet" size="sm" disabled={busy} onClick={() => (store.clear(token), setUri(""), setCode(""), setHaveCode(false), setError(""), setStep(1))}>Back to the authenticator</Button>
+          {(uri || enrolled) && <Field label="6-digit code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />}</Field>}
+          <Button type="submit" variant="primary" disabled={busy}>{uri || enrolled ? "Say hello to Aiden" : "Show the code"}</Button>
         </form>
       )}
     </main>

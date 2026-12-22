@@ -4,7 +4,7 @@
 import { type CoreManifest, type UpdaterState, runningOf, settled } from "./decide.ts";
 import { type Exposure } from "./compose.ts";
 import type { Applied } from "./config.ts";
-import { chooseDefault, type HostFacts } from "./exposure.ts";
+import { chooseDefault, reachLine, type HostFacts } from "./exposure.ts";
 import { Refused } from "./manifest.ts";
 import { Restart, SelfUpdated, repair, resume, runUpgrade, type Host } from "./run.ts";
 import { CommandFailed } from "./host.ts";
@@ -50,6 +50,8 @@ export type InstallDeps = {
   down(): Promise<void>;
   /** The `ssh -N -L 3121:…` command a laptop runs to reach a local-only board, naming this host by an address that works. */
   sshTunnel(): Promise<string>;
+  /** The install runs in the Mac's Linux VM (the installer's `AIDENHQ_HOST_KIND`). */
+  macVm?: boolean;
   /** Where a failed install appends the step's untruncated output (default INSTALL_LOG); tests point it at a temp dir. */
   logFile?: string;
   /** Product telemetry (telemetry.ts): the identity and the installer's opt-out recorded first, and a failure no settled run reports. */
@@ -293,16 +295,18 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   const out = (await d.kernel(args)).trim().split("\n").pop() ?? "";
   // A loopback-only board's link is a localhost address: it opens on a laptop only through the tunnel, so the person is told so in words
   // before the machine lines, or the link they open answers nothing.
-  const tunnel = live.mode === "local" && !live.lan ? await d.sshTunnel() : undefined;
+  const tunnel = live.mode === "local" && !live.lan && !d.macVm ? await d.sshTunnel() : undefined;
   if (tunnel) {
     d.say("The board listens on this server only. On your laptop, open this tunnel first and leave it running (use the address you reach this server at, if it is another):");
     d.say(`  ${tunnel}`);
-    if (!f.oneClick) d.say(`Then open the setup link on the laptop (it works once): ${url}${out}`);
+    if (!f.oneClick) d.say(`Then open the setup link on the laptop (it works once, for 24 hours): ${url}${out}`);
   }
   d.say(`AIDENHQ_EXPOSURE=${live.mode}`);
   d.say(`AIDENHQ_BOARD_URL=${url}`);
   if (f.oneClick) d.say("AIDENHQ_SETUP_PRESET=ok");
   else d.say(`AIDENHQ_SETUP_URL=${url}${out}`);
   if (tunnel) d.say(`AIDENHQ_SSH_TUNNEL=${tunnel}`);
+  // After the machine lines, so the installer's held closing lines carry it.
+  d.say(reachLine(live, d.macVm === true));
   return 0;
 }
