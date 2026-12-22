@@ -223,7 +223,7 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
     ready: listening.then(() => undefined),
     stream: (req, ws, alive, lastId) => sse(req, (sink) => join(ws, sink, lastId), { pingMs, track, alive }),
     taskStream: (req, ws, task, { bus, alive }) =>
-      sse(req, (sink) => bus.subscribe(ws, task, (e) => sink.send("done" in e ? frame("done", { attempt: e.attempt }) : frame("delta", { attempt: e.attempt, delta: e.delta }))), { pingMs, track, alive }),
+      sse(req, (sink) => bus.subscribe(ws, task, (e) => sink.send("done" in e ? frame("done", { attempt: e.attempt }) : "step" in e ? frame("step", { attempt: e.attempt, step: e.step }) : frame("delta", { attempt: e.attempt, delta: e.delta }))), { pingMs, track, alive }),
     async close() {
       for (const s of [...all]) s.end();
       rooms.clear();

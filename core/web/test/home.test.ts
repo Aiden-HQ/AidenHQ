@@ -20,9 +20,9 @@ const base: Home = {
   needs: {
     total: 3,
     rows: [
-      { kind: "open", id: "t1", since: "2026-12-07T07:30:00Z", task: task(1, "Reply to Sam"), agent: null },
-      { kind: "answer", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text: "Which week?", untrusted: true }, options: [], questions: [{ question: "Which week?", options: [] }] },
-      { kind: "approval", id: "d1", since: "2026-12-07T06:00:00Z", task: decisionRow.task, agent, decision: decisionRow },
+      { kind: "open", title: "Reply to Sam", why: "yours to reply to", id: "t1", since: "2026-12-07T07:30:00Z", task: task(1, "Reply to Sam"), agent: null },
+      { kind: "answer", title: "Which week?", why: "asked you a question", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text: "Which week?", untrusted: true }, options: [], questions: [{ question: "Which week?", options: [] }] },
+      { kind: "approval", title: "Merge pull request?", why: "waiting for your approval", id: "d1", since: "2026-12-07T06:00:00Z", task: decisionRow.task, agent, decision: decisionRow },
     ],
   },
   waiting: { total: 0, rows: [] },
@@ -45,7 +45,7 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
     if (own !== undefined) return own;
     if (path === "/api/home" && method === "GET") return answer(home());
     if (path.startsWith("/api/tasks/") && method === "GET") return answer({ description: "", parentRef: null, lines: [], labels: [], createdAt: "2026-12-01T00:00:00Z", assigneeName: "Iris", identifier: "WOR-1" });
-    if (path.startsWith("/api/writes/") && method === "GET") return answer({ id: "w1", sentence: "Merge the PR", summary: { why: "You must decide whether your agent may add finished work to the shared main copy.", what: "It adds the work to the main copy.", needed: "The work is ready and waiting to join." }, decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "github", tool: "merge_pull_request", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest: "sha256:9f2c", outcome: null, row: decisionRow });
+    if (path.startsWith("/api/writes/") && method === "GET") return answer({ id: "w1", card: { layout: "action", title: "Merge pull request?", action: "Approve", waits: "waiting for your approval", check: "Did it go through?", fields: [{ label: "Repo", value: "acme/app" }], body: null, more: 0, complete: false }, sentence: "Merge the PR", summary: { why: "You must decide whether your agent may add finished work to the shared main copy.", what: "It adds the work to the main copy.", needed: "The work is ready and waiting to join." }, decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "github", tool: "merge_pull_request", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest: "sha256:9f2c", outcome: null, row: decisionRow });
     if (method === "POST") return answer({ ok: true });
     return answer({ code: "not_found", why: "no route" }, 404);
   }));
@@ -102,7 +102,7 @@ describe("Home", () => {
     expect(post(sent, "/api/decisions/d1/decide")).toEqual([]);
     expect(sent.some((s) => s.path === "/api/writes/w1?full=true")).toBe(true);
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
-    const details = drawer.querySelector<HTMLDetailsElement>("details.approval-more")!;
+    const details = drawer.querySelector<HTMLDetailsElement>("details.approval-full")!;
     expect(details.open).toBe(false);
     await act(async () => details.querySelector("summary")!.click());
     expect(details.open).toBe(true);
@@ -166,7 +166,7 @@ describe("Home", () => {
     await act(async () => el.querySelector<HTMLElement>("#need-approval-d1 .ui-digest-open")!.click());
     await settle();
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
-    const details = drawer.querySelector<HTMLDetailsElement>("details.approval-more")!;
+    const details = drawer.querySelector<HTMLDetailsElement>("details.approval-full")!;
     await act(async () => details.querySelector("summary")!.click());
     await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Approve")!.click());
     await settle();
@@ -193,7 +193,7 @@ describe("Home", () => {
   });
 
   it("answers a single-choice ask on its row with one tap, the first option being the agent's recommendation", async () => {
-    const asks: Home = { ...base, needs: { total: 1, rows: [{ kind: "answer", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text: "Which week?", untrusted: true }, options: ["This week", "Next week", "Skip it", "A fourth"], questions: [{ question: "Which week?", options: ["This week", "Next week", "Skip it", "A fourth"] }] }] } };
+    const asks: Home = { ...base, needs: { total: 1, rows: [{ kind: "answer", title: "Which week?", why: "asked you a question", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text: "Which week?", untrusted: true }, options: ["This week", "Next week", "Skip it", "A fourth"], questions: [{ question: "Which week?", options: ["This week", "Next week", "Skip it", "A fourth"] }] }] } };
     const { el, sent } = await mount(() => undefined, () => asks);
     const row = el.querySelector<HTMLElement>("#need-answer-t2")!;
     const buttons = [...row.querySelectorAll<HTMLButtonElement>(".ui-digest-actions button")].map((b) => b.textContent);
@@ -223,7 +223,7 @@ describe("Home", () => {
     await settle();
     expect(el.querySelector("#need-answer-t2")?.textContent).toContain("Sent: Last week");
     // Rhea asks again on the same task: a newer wait.
-    asked = { ...base, needs: { ...base.needs, rows: base.needs.rows.map((r) => (r.kind === "answer" ? { ...r, since: "2026-12-07T08:05:00Z", question: { text: "Which day?", untrusted: true } } : r)) } };
+    asked = { ...base, needs: { ...base.needs, rows: base.needs.rows.map((r) => (r.kind === "answer" ? { ...r, title: "Which day?", since: "2026-12-07T08:05:00Z", question: { text: "Which day?", untrusted: true } } : r)) } };
     await act(async () => void (await readAgain(QUERIES.home.key)));
     await settle();
     const row = el.querySelector("#need-answer-t2")!;
@@ -424,12 +424,12 @@ describe("Home", () => {
 
   describe("Select", () => {
     const second = { ...decisionRow, id: "w2", decision: { id: "d2", state: "pending" as const, digest: "sha256:aaaa", expiresAt: "2026-12-09T00:00:00Z", stale: false }, tool: "delete_thread", connection: "gmail" };
-    const two = (): Home => ({ ...base, needs: { total: 3, rows: [...base.needs.rows, { kind: "approval", id: "d2", since: "2026-12-07T05:00:00Z", task: null, agent, decision: second }] } });
+    const two = (): Home => ({ ...base, needs: { total: 3, rows: [...base.needs.rows, { kind: "approval", title: "Delete branch?", why: "waiting for your approval", id: "d2", since: "2026-12-07T05:00:00Z", task: null, agent, decision: second }] } });
     const whole = (path: string, method: string) => {
       const m = /^\/api\/writes\/(w\d)\?full=true$/.exec(path);
       if (!m || method !== "GET") return undefined;
       const digest = m[1] === "w1" ? "sha256:9f2c" : "sha256:aaaa";
-      return answer({ id: m[1], sentence: "Do it", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "x", tool: "t", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest, outcome: null, row: m[1] === "w1" ? decisionRow : second });
+      return answer({ id: m[1], card: { layout: "action", title: "Do it?", action: "Approve", waits: "waiting for your approval", check: "Did it go through?", fields: [], body: null, more: 0, complete: false }, sentence: "Do it", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "x", tool: "t", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest, outcome: null, row: m[1] === "w1" ? decisionRow : second });
     };
     const button = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.startsWith(label))!;
     const pickBoth = async (el: HTMLElement) => {
@@ -461,7 +461,7 @@ describe("Home", () => {
       expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "reject" });
     });
 
-    it("approves all only after every whole request has loaded and its Details is opened", async () => {
+    it("approves all only after every request has loaded and each one not shown whole is opened", async () => {
       let hold: ((v: unknown) => void) | undefined;
       const gate = (path: string, method: string) => (path === "/api/writes/w2?full=true" && method === "GET" ? new Promise((r) => (hold = r)).then(() => whole(path, method)) : whole(path, method));
       const { el, sent } = await mount(gate, two);
@@ -472,7 +472,7 @@ describe("Home", () => {
       expect(button(dialog, "Approve all").disabled).toBe(true);
       await act(async () => hold!(undefined));
       await settle();
-      const details = [...dialog.querySelectorAll<HTMLDetailsElement>("details.approval-more")];
+      const details = [...dialog.querySelectorAll<HTMLDetailsElement>("details.approval-full")];
       expect(details).toHaveLength(2);
       expect(details.every((d) => !d.open)).toBe(true);
       expect(button(dialog, "Approve all").disabled).toBe(true);
@@ -501,6 +501,7 @@ describe("Home", () => {
       expect([...drawer.querySelectorAll(".q-label")].map((x) => x.textContent)).toEqual(["Last week", "This week"]);
       expect(drawer.querySelector(".q-rec")?.textContent).toBe("Recommended");
       await act(async () => buttons(drawer).find((b) => b.textContent?.startsWith("This week"))!.click());
+      await act(async () => buttons(drawer).find((b) => b.textContent === "Send: This week")!.click());
       await settle();
       expect(post(sent, "/api/tasks/t2/comments")[0]?.body).toEqual({ body: "This week", wait: "w-t2" });
     });

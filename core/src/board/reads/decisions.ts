@@ -1,9 +1,11 @@
+import { signedPaths } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Store, Tx } from "../../store/index.ts";
-import { DecisionRow, DecisionState, type Explanation, WriteState } from "../contract.ts";
+import { DecisionRow, DecisionState, type Explanation, type WriteCard, WriteState } from "../contract.ts";
 import { cachedSummary, summaryFor, summaryState, type SummaryDeps } from "./summary.ts";
 import { identifier, iso } from "./common.ts";
+import { writeCard } from "./write-card.ts";
 
 const Row = z.object({
   id: z.string(),
@@ -89,6 +91,25 @@ export async function decisionRows(tx: Tx, ws: WorkspaceId, o: { task?: string; 
   return rows.map((r) => rowOf(Row.parse(r)));
 }
 
+const Pointed = z.object({ arg: z.string() });
+// A tool's stored send declaration and signed fields: which argument is the text, and which name who receives it.
+const Sends = z.object({ verify: z.object({ content: Pointed.optional(), recipient: z.union([Pointed, z.array(Pointed)]).optional() }).optional() });
+function sendFacts(sends: unknown, signs: string | null): { content: string | undefined; recipients: string[] } {
+  const v = Sends.safeParse(sends).data?.verify;
+  return { content: v?.content?.arg ?? (signs ? signedPaths(signs)[0] : undefined), recipients: [v?.recipient ?? []].flat().map((p) => p.arg) };
+}
+
+const Carded = z.object({ id: z.string(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), sends: z.unknown(), signs: z.string().nullable() });
+const cardOf = (r: z.infer<typeof Carded>) => writeCard({ connection: r.connection, tool: r.tool, account: r.account, args: r.args, send: sendFacts(r.sends, r.signs) });
+const TOOL_JOIN = "left join core.tools tool on tool.workspace_id = w.workspace_id and tool.connection = w.connection and tool.tool = w.tool";
+
+/** The cards of these writes, by write id. */
+export async function writeCards(tx: Tx, ws: WorkspaceId, ids: string[]): Promise<Map<string, WriteCard>> {
+  if (!ids.length) return new Map();
+  const { rows } = await tx.query(`select w.id, w.connection, w.tool, w.account, w.args, tool.sends, tool.signs from core.writes w ${TOOL_JOIN} where w.workspace_id = $1 and w.id = any($2::uuid[])`, [ws, ids]);
+  return new Map(rows.map((r) => Carded.parse(r)).map((r) => [r.id, cardOf(r)]));
+}
+
 const fence = (text: string, untrusted: boolean) => ({ text, untrusted });
 
 // Characters of each part of the request shown before `full` is asked for.
@@ -99,9 +120,9 @@ const PREVIEW = 2000;
  * the digest covers; a part longer than the preview is cut and marked `partial` unless `full` is asked for.
  */
 export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false): Promise<Explanation | undefined> {
-  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.rendered, w.account, w.digest, w.origin, w.summary, w.task_id as origin_task,")} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
+  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.rendered, w.account, w.digest, w.origin, w.summary, w.task_id as origin_task, tool.sends, tool.signs,").replace("left join core.tasks t", `${TOOL_JOIN}\n  left join core.tasks t`)} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
   if (!rows[0]) return undefined;
-  const r = Row.extend({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable(), summary: z.unknown(), origin_task: z.string().nullable() }).parse(rows[0]);
+  const r = Row.extend({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable(), summary: z.unknown(), origin_task: z.string().nullable(), sends: z.unknown(), signs: z.string().nullable() }).parse(rows[0]);
   const row = rowOf(r);
   const who = decider(r);
   const kind = r.d_state === "pending" ? "pending-owner" : (who ?? "none");
@@ -126,6 +147,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const cut = (t: string) => (full ? t : t.slice(0, PREVIEW));
   return {
     id,
+    card: cardOf(r),
     sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
     summary: cachedSummary(r.summary, summaryState(kind, r.d_state, r.state)),
     decider: { kind, words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },

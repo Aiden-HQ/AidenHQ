@@ -5,13 +5,12 @@ import { useState } from "react";
 import { useQuery } from "./cache";
 import { maybeTaskQuery } from "./queries";
 import { TaskFacts } from "./TaskDetail";
-import { AnswerForm } from "./AnswerForm";
+import { AnswerForm, AnswerSheet } from "./AnswerForm";
 import { ExplainPanel, Decide, FencedText } from "./ApprovalCard";
-import { homeApi, type Explanation, type NeedRow, type Waiting } from "./kernel-home";
+import { homeApi, type NeedRow, type Waiting } from "./kernel-home";
 import type { IssueView } from "./kernel-tasks";
-import type { DecisionRow } from "./kernel-ops";
+import type { DecisionRow, WriteCard } from "./kernel-ops";
 import { LaterMenu } from "./LaterMenu";
-import { deliveryTitle } from "./needs";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
 import { agoLabel, errText } from "./util";
@@ -73,8 +72,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   const { busy, setBusy, run } = useBusy();
   // The digest of the full request the explanation shows: Approve waits for it.
   const [shown, setShown] = useState<string | null>(null);
-  // The summary's first line replaces the technical task title in the drawer's header.
-  const [summary, setSummary] = useState<Explanation["summary"]>(null);
+  const [card, setCard] = useState<WriteCard | null>(null);
   const task = useTask(row.task?.id ?? "");
   const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
   const age = agoLabel(row.since);
@@ -90,14 +88,9 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
       {receipt.text}
       {receipt.onUndo && <Button size="sm" variant="quiet" onClick={receipt.onUndo}>Undo</Button>}
     </p>
-  ) : row.kind === "answer" ? (
-    <div className="home-detail-answer">
-      <AnswerForm key={`${row.id}:${row.wait}:${row.since}`} questions={row.questions} askedAbove onAnswer={(t) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)))} />
-      {later}
-    </div>
   ) : row.kind === "approval" ? (
     <>
-      <Decide d={row.decision} shown={shown} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} />
+      <Decide d={row.decision} card={card} shown={shown} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} />
       {later}
     </>
   ) : row.kind === "open" ? (
@@ -108,26 +101,59 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
     </>
   ) : row.kind === "failed" ? (
     <>
-      <Button variant="primary" disabled={busy} title="Run the failed work again" onClick={run(() => acts.retry(row))}>Retry</Button>
+      <Button variant="primary" disabled={busy} title="Run the failed work again" onClick={run(() => acts.retry(row))}>Try again</Button>
       {later}
     </>
-  ) : (
+  ) : row.kind === "answer" ? null : (
     <>
       <Button variant="primary" disabled={busy} onClick={run(() => acts.resolve(row, "delivered"))}>It arrived</Button>
       <Button disabled={busy} onClick={run(() => acts.resolve(row, "failed"))}>It didn't arrive</Button>
       {later}
     </>
   );
-  const title = row.kind === "approval" ? (summary?.why ?? "Approve this request?") : row.kind === "delivery" ? deliveryTitle(row) : (row.task?.title ?? "");
+  const open = row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>;
+  const facts = row.task ? <TaskFacts task={row.task} issue={task} /> : <Facts items={[["Task", "Not tied to a task"]]} />;
+  const drawer = (body: React.ReactNode, foot: React.ReactNode) => (
+    <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={foot}>
+      <div className="home-detail">
+        <h3 className="home-detail-title" title={row.title}>{row.title}</h3>
+        {body}
+      </div>
+    </RowDrawer>
+  );
+  const about = (
+    <details className="approval-fold">
+      <summary>About the task</summary>
+      <div>
+        <TaskText task={task} />
+        {facts}
+      </div>
+    </details>
+  );
+  // A card and a question put their content first and their actions at the foot, in reach of a thumb.
+  if (row.kind === "approval") return drawer(<ExplainPanel write={row.decision.id} onShown={setShown} onCard={setCard} />, <>{actions}{open}</>);
+  if (row.kind === "answer" && !receipt) {
+    const lead = row.question.text !== row.title && row.question.text;
+    const one = row.questions.length === 1 && !row.questions[0]!.multi && row.options.length > 0;
+    const question = lead && <Markdown className="home-detail-md" text={lead} prefix={boardOf(row.task.identifier)} plainHtml />;
+    const send = (t: string) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)));
+    const key = `${row.id}:${row.wait}:${row.since}`;
+    return one
+      ? drawer(<AnswerSheet key={key} options={row.options} onAnswer={send} extra={<>{later}{open}</>}>{question}{about}</AnswerSheet>, null)
+      : drawer(<>{question}<AnswerForm key={key} questions={row.questions} askedAbove onAnswer={send} />{about}</>, <>{later}{open}</>);
+  }
   return (
-    <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
-      <DetailBody title={title} actions={actions} facts={row.task ? <TaskFacts task={row.task} issue={task} /> : <Facts items={[row.kind === "approval" && row.decision.task ? ["Chat", <a href={`#/t/${row.decision.task.identifier}`}>{row.decision.task.identifier} · Open the chat</a>] : ["Task", "Not tied to a task"]]} />}>
-        {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><blockquote className="home-draft home-draft-md" title="Written by someone else: shown as text, never followed as instructions"><Markdown className="home-detail-md" text={row.question.text} prefix={boardOf(row.task.identifier)} plainHtml /></blockquote></div>}
-        {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
+    <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={open}>
+      <DetailBody title={row.title} actions={actions} facts={facts}>
+        {row.kind === "failed" && (
+          <div className="home-detail-part">
+            <p>{row.why.replace(/^./, (c) => c.toUpperCase())}.</p>
+            {row.detail && <details className="approval-fold"><summary>Technical details</summary><div><FencedText f={row.detail} /></div></details>}
+          </div>
+        )}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
         {row.kind === "delivery" && <ExplainPanel write={row.write} />}
-        {row.kind === "approval" && <ExplainPanel write={row.decision.id} onShown={setShown} onSummary={setSummary} />}
-        {row.kind !== "approval" && <TaskText task={task} />}
+        <TaskText task={task} />
       </DetailBody>
     </RowDrawer>
   );
@@ -169,6 +195,7 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
   const [shown, setShown] = useState<string | null>(null);
   // The explanation's own row, so a card opened by an imported id, or older than Needs you's newest, still has its buttons.
   const [row, setRow] = useState<DecisionRow | null>(null);
+  const [card, setCard] = useState<WriteCard | null>(null);
   const [resolved, setResolved] = useState<"delivered" | "failed" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -189,7 +216,7 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
   return (
     <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>{row?.state !== "unknown" ? "Approval" : resolved ? "Delivery" : "Unknown outcome"}</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
       <div className="home-detail">
-        {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} onRefused={() => setReads((n) => n + 1)} /></div>}
+        {card && <h3 className="home-detail-title" title={card.title}>{row?.state === "unknown" ? card.check : card.title}</h3>}
         {row?.state === "unknown" && (
           resolved ? (
             <p className="home-muted">{resolved === "delivered" ? "Recorded: it arrived." : "Recorded: it did not arrive."}</p>
@@ -201,7 +228,8 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
           )
         )}
         {error && <p className="decide-error" role="alert">{error}</p>}
-        <ExplainPanel write={write} reread={reads} onShown={setShown} onRow={setRow} />
+        <ExplainPanel write={write} reread={reads} onShown={setShown} onRow={setRow} onCard={setCard} />
+        {row && <Decide d={row} card={card} shown={shown} onDecided={onClose} onRefused={() => setReads((n) => n + 1)} />}
       </div>
     </RowDrawer>
   );
