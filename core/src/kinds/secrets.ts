@@ -122,8 +122,9 @@ const SYNTAX = String.raw`\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$
 const OWNER_PLACEHOLDER = new RegExp(String.raw`^(?:\$\{[^{}]*\}$|${SYNTAX})`);
 const PLACEHOLDER = new RegExp(String.raw`^(?:(?:\$\{[^{}]*\}|\\[nrt]|[^\w\s${"$"}{}])+$|${SYNTAX})`);
 const PROPERTY = /^[A-Za-z_$][\w$]*(?:\([^()]*\))*(?:\??\.[A-Za-z_$][\w$]*(?:\([^()]*\))*)+(?:\(.*)?$/;
+const COERCED = /^(?:String|Number|Boolean)\([A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*(?:\([^()]*\))*)+\)$/;
 const unquoted = (value: string) => (/^["'`]/.test(value) ? value.slice(1, -1) : value);
-const isReference = (value: string) => PLACEHOLDER.test(unquoted(value)) || (!/^["'`]/.test(value) && PROPERTY.test(value));
+const isReference = (value: string) => PLACEHOLDER.test(unquoted(value)) || (!/^["'`]/.test(value) && (PROPERTY.test(value) || COERCED.test(value)));
 
 // `password=…`, `secret: …`, `api_key = "…"`, and a name that only ends in one (`AWS_SECRET_ACCESS_KEY=…`): an assignment to a
 // name holding a credential word, whose value is `min`+ chars (a quoted one may hold anything but its quote). Found in linear
