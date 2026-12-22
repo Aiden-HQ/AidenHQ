@@ -1010,3 +1010,17 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
 .install-sheet { display: flex; gap: 14px; align-items: flex-start; }
 .install-sheet img { border-radius: 12px; }
 .install-sheet p, .install-how { margin: 0; }
+
+/* Around a chat reply: its files, and a stopped run's line. */
+.reply-files { display: grid; gap: 8px; justify-items: start; margin-top: 8px; }
+.reply-image { margin: 0; max-width: min(420px, 100%); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--surface-2); }
+.reply-image img { display: block; max-width: 100%; max-height: 320px; margin: 0 auto; }
+.reply-image figcaption { padding: 6px 10px; border-top: 1px solid var(--border); font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
+.reply-file { display: grid; gap: 2px; padding: 8px 12px; border: 1px solid var(--border-strong, var(--border)); border-radius: var(--radius-md); color: var(--text); text-decoration: none; overflow-wrap: anywhere; max-width: 100%; }
+.reply-file:hover { border-color: var(--accent); }
+.reply-file span { font-size: var(--text-sm); color: var(--muted); }
+.chat-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.chat-failed p { flex: 1 1 240px; margin: 0; color: var(--danger); }
+.chat-failed-acts { display: flex; gap: 6px; }
+.chat-failed details { flex-basis: 100%; min-width: 0; }
+.chat-failed summary { cursor: pointer; color: var(--muted); font-size: var(--text-sm); }
