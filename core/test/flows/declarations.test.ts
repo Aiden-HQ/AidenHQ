@@ -413,6 +413,43 @@ test("a recipe run is held to its uses on every route", async () => {
 }, 60_000);
 
 
+test("a module publish that edits a standing task never deadlocks with a run ending on another of its routine's tasks", async () => {
+  h = await world({ local: root({ kit, "kit-recipe": join(decl, "kit-recipe") }) });
+  const x = h;
+  const recipe = mod(x, "kit-recipe");
+  const digest = recipe.manifest.routines?.["kit-digest"] ?? fail("no kit-digest routine");
+  const as = (description: string) => ({ ...recipe, manifest: { ...recipe.manifest, routines: { "kit-digest": { ...digest, description, event: { connection: "kit", resource: "*" as const } } } } });
+  expect(await x.host.publish(as("First."))).toEqual({ ok: true });
+  const [s] = await x.q("select id, agent_id from core.schedules where key = 'kit-recipe.kit-digest'");
+  const file = async (n: number, by: Record<string, unknown>) =>
+    TaskId.parse(
+      (await x.q(
+        `insert into core.tasks (workspace_id, number, title, body, assignee_agent_id, created_by, created_authority, status) values ($1, $2, 'Kit digest', 'First.', $3, $4::jsonb, 'owner', 'open') returning id`,
+        [x.ws, n, s?.agent_id, JSON.stringify({ kind: "schedule", schedule: s?.id, ...by })],
+      ))[0]?.id,
+    );
+  const filed = await file(901, {});
+  const standing = await file(902, { standing: true });
+  await x.q("update core.subscriptions set task_id = $1 where routine = 'kit-recipe.kit-digest'", [standing]);
+  const run = await x.db.owner.pool.connect();
+  try {
+    // What a run's end does: its task's lock, then the event head.
+    await run.query("begin");
+    await run.query("select 1 from core.tasks where id = $1 for no key update", [filed]);
+    // Settled at once, so a deadlock here is this test's failure, not an unhandled rejection.
+    const published = x.host.publish(as("Second.")).catch((err: unknown) => ({ failed: String(err) }));
+    await until("the publish waits on the run's task", async () => (await x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%'")).rows.length > 0, 5_000);
+    await run.query("select 1 from events.heads where workspace_id = $1 for update", [x.ws]);
+    await run.query("commit");
+    expect(await published).toEqual({ ok: true });
+    expect((await x.q("select body from core.tasks where id = $1", [standing]))[0]?.body).toContain("Second.");
+  } finally {
+    await run.query("rollback").catch(() => undefined);
+    run.release();
+  }
+}, 60_000);
+
+
 // Third-party module code runs only in the Linux sandbox.
 linuxTest("a third-party agent is seeded as an official one is, coding tools and peer writes included, and a saved grant survives a reload", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer") }) });

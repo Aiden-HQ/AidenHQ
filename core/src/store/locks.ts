@@ -21,6 +21,8 @@
 //     delivery take them, so they never deadlock; one that enqueues to a plain standing subscription: its row, then
 //     the task row, the order delivery takes; a routine's slot: `tryLockRoutine` (so a delivery or batch working the
 //     routine defers the slot, not the scheduler lane), then the filing of its run (`lockNumbering`, then the head);
+//   - a module's publish or settle: `lockDeclarations`, then its routines' rows (`lockRoutines`: schedules, their tasks in id
+//     order, their subscriptions), and only then the event head; a refusal or a module turned off starts at `lockRoutines`;
 //   - an incident: `lockIncident`, then the filing of its task (`lockNumbering`).
 // The others (`lockBlockers`, `lockAppsReconcile`, `lockVolume` ...) guard one check-then-write and are held across none of the above.
 import type { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";

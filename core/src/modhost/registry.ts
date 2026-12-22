@@ -16,7 +16,7 @@ import { resolveConnections, transportStatus, type ResolvedConnection } from "./
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
-import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
+import { loadDeclarations, lockRoutines, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { HANGING_PROBLEM, reportModuleStatus, reportStatus } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
@@ -330,6 +330,7 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
   if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
   const claimed = contested(m, await ownersOf(tx, ws, [m], o.admitted), { running: o.admitted, pass: o.all, rivals: (o.rivals ?? o.all).values() });
   if (claimed) return { refused: claimed };
+  await lockRoutines(tx, ws, [m.name], o.admitted);
   await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
   if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
   // Every row this revision may report on is locked before the first status event takes the event head.
@@ -455,6 +456,7 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 // apps read as unavailable (app_list names them), while only the module leaving or a revision dropping an app disables it.
 export async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
+    await lockRoutines(tx, ws, [name]);
     await upsertModule(tx, ws, name, { tier, version: null, digest, why, services: {} });
     await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
@@ -607,6 +609,7 @@ export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs,
 export async function settleDeclarations(store: Store, ws: WorkspaceId, modules: Map<string, LoadedModule>, seed: DeclOpts["seed"], o?: { offers: boolean }): Promise<void> {
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
+    await lockRoutines(tx, ws, [], modules);
     const settled = { tx, ws, all: modules, admitted: modules, settled: true };
     await seedGrants(settled, seed);
     await settleContributions(settled, o);
@@ -624,6 +627,7 @@ export async function settleServices(store: Store, ws: WorkspaceId): Promise<voi
 
 /** A module turned off keeps nothing that reaches it: no tools, schedules, prompts or agents. */
 export async function retractModule(tx: Tx, ws: WorkspaceId, name: string): Promise<void> {
+  await lockRoutines(tx, ws, [name]);
   await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
   await retractDeclarations(tx, ws, name);
   await dropParked(tx, ws, name);
