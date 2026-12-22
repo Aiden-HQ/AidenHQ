@@ -93,6 +93,71 @@ test("an answer resolves its finding's thread, whether given in the thread, in a
   ]);
 });
 
+test("a review-thread answer then the same code_review_resolve is an idempotent no-op, keeping the thread resolve and verdict", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = await started(h);
+  const first = (f: string) => `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: ${f} -->\nbug`;
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{threads}', $1::jsonb)", [JSON.stringify({ threads: [{ comment: 501, finding: "f1", first: first("f1") }] })]);
+  await setMarkers(h, { comments: [{ run, finding: "f1", comment: 501 }] });
+  await finishCheck(h, run, { findings: [imp("f1", "src/a.ts", 3, "line")] });
+  await postOutcome(h, run);
+  // The review-thread reply closes the finding and queues its thread resolve and the head's success verdict.
+  await deliverPr(h, [event("pull_request_review_comment.created", { in_reply_to: 501, author_kind: "outside" }, { author: "dev", text: "by design: the retry is bounded by the caller" })]);
+  const finding = async () => (await rows(h, `select outcome, outcome_at, outcome_reason, outcome_by from ${T}.findings where id = 'f1'`))[0];
+  const thread = () => rows(h, `select finding, tries, settled, queued_at, ready_at from ${T}.thread_due order by finding`);
+  const verdicts = async () => (await rows(h, `select e from ${T}.deliveries, jsonb_array_elements(effects) e where e->>'tool' = 'github_commit_status' and e->>'ref' = $1`, [`status:${REPO}#9`])).map((r) => r.e);
+  const rest = async () => ({
+    status: await rows(h, `select head, state from ${T}.status_set where repo = $1 and number = 9`, [REPO]),
+    due: await rows(h, `select 1 from ${T}.due where repo = $1 and number = 9`, [REPO]),
+    owed: await rows(h, `select 1 from ${T}.owed_status where repo = $1 and number = 9`, [REPO]),
+    events: await rows(h, "select 1 from events.log where kind = 'code_review.head_changed'"),
+  });
+  expect(await finding()).toMatchObject({ outcome: "dismissed", outcome_reason: "by design: the retry is bounded by the caller", outcome_by: "reply:dev" });
+  expect(await rows(h, `select finding from ${T}.thread_due`)).toEqual([{ finding: "f1" }]);
+  expect(await rows(h, `select head, state from ${T}.status_set where repo = $1 and number = 9`, [REPO])).toEqual([{ head: A, state: "success" }]);
+  expect(await verdicts()).toContainEqual(expect.objectContaining({ args: expect.objectContaining({ state: "success" }) }));
+  const before = { finding: await finding(), thread: await thread(), verdicts: await verdicts(), ...(await rest()) };
+  // The tool records the same normalized answer: it succeeds without touching the finding, its thread queue, or the verdict.
+  const invoke = (args: unknown) => h.host.workers.invoke("code-review", "tool:code_review.code_review_resolve", args, 20_000, { bound: { connection: "code_review", account: "default" } });
+  expect(await invoke({ repo: REPO, number: 9, id: "f1", word: "by design", reason: "by design: the retry is bounded by the caller" })).toMatchObject({ ok: true, value: { resolved: "f1" } });
+  expect({ finding: await finding(), thread: await thread(), verdicts: await verdicts(), ...(await rest()) }).toEqual(before);
+  // A genuinely different outcome, or a different reason, still refuses.
+  expect(await invoke({ repo: REPO, number: 9, id: "f1", word: "fixed", reason: "the retry is bounded by the caller" })).toMatchObject({ error: "refused", why: expect.stringContaining("isn't open") });
+  expect(await invoke({ repo: REPO, number: 9, id: "f1", word: "by design", reason: "the caller bounds the retry" })).toMatchObject({ error: "refused", why: expect.stringContaining("isn't open") });
+  expect(await finding()).toEqual(before.finding);
+});
+
+test("a long review-thread answer and the same code_review_resolve normalize alike", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = await started(h);
+  const reason = "the retry is bounded by the caller".padEnd(1499, "a") + "x";
+  const first = `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug`;
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{threads}', $1::jsonb)", [JSON.stringify({ threads: [{ comment: 501, finding: "f1", first }] })]);
+  await setMarkers(h, { comments: [{ run, finding: "f1", comment: 501 }] });
+  await finishCheck(h, run, { findings: [imp("f1", "src/a.ts", 3, "line")] });
+  await postOutcome(h, run);
+  await deliverPr(h, [event("pull_request_review_comment.created", { in_reply_to: 501, author_kind: "outside" }, { author: "dev", text: `by design: ${reason}` })]);
+  expect(await rows(h, `select outcome, outcome_reason from ${T}.findings where id = 'f1'`)).toEqual([{ outcome: "dismissed", outcome_reason: `by design: ${reason}` }]);
+  const same = await h.host.workers.invoke("code-review", "tool:code_review.code_review_resolve", { repo: REPO, number: 9, id: "f1", word: "by design", reason }, 20_000, { bound: { connection: "code_review", account: "default" } });
+  expect(same).toMatchObject({ ok: true, value: { resolved: "f1" } });
+});
+
+test("a long review-thread answer with repeated answer prefixes normalizes before its cap and matches the tool", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = await started(h);
+  const reason = "the retry is bounded by the caller".padEnd(1499, "a") + "x";
+  const first = `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug`;
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{threads}', $1::jsonb)", [JSON.stringify({ threads: [{ comment: 501, finding: "f1", first }] })]);
+  await setMarkers(h, { comments: [{ run, finding: "f1", comment: 501 }] });
+  await finishCheck(h, run, { findings: [imp("f1", "src/a.ts", 3, "line")] });
+  await postOutcome(h, run);
+  await deliverPr(h, [event("pull_request_review_comment.created", { in_reply_to: 501, author_kind: "outside" }, { author: "dev", text: `fixed: by design: ${reason}` })]);
+  // The inner prefix is normalized before the cap, so the stored claim is the same as the tool answer's full one.
+  expect(await rows(h, `select outcome, outcome_reason from ${T}.findings where id = 'f1'`)).toEqual([{ outcome: "fixed", outcome_reason: `fixed: ${reason}` }]);
+  const same = await h.host.workers.invoke("code-review", "tool:code_review.code_review_resolve", { repo: REPO, number: 9, id: "f1", word: "fixed", reason: `by design: ${reason}` }, 20_000, { bound: { connection: "code_review", account: "default" } });
+  expect(same).toMatchObject({ ok: true, value: { resolved: "f1" } });
+});
+
 test("a failed resolve on one thread survives another thread's success, and only it is sent again", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const run = await reviewed(h, [imp("f1", "src/a.ts", 3, "line")]);

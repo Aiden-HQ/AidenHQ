@@ -66,9 +66,44 @@ test("a disposition closes a finding", async () => {
     { id: "f2", outcome: "dismissed", outcome_reason: "by design: the retry is bounded by the caller" },
     { id: "n1", outcome: null, outcome_reason: null },
   ]);
+  // A repeat of the same normalized answer is an idempotent no-op: the stored outcome and its queued thread stay as they were.
+  await h.db.owner.pool.query(`update ${T}.findings set outcome_at = now() - interval '5 minutes' where repo = $1 and number = 7 and id = 'f1'`, [REPO]);
+  await h.db.owner.pool.query(`update ${T}.thread_due set queued_at = now() - interval '5 minutes', ready_at = now() - interval '5 minutes'`);
+  const kept = await rows(h, `select id, outcome, outcome_at, outcome_reason, outcome_by from ${T}.findings where id = 'f1'`);
+  const queued = await rows(h, `select finding, tries, settled, queued_at, ready_at from ${T}.thread_due order by finding`);
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "fixed", reason: "  fixed: fixed: moved the check before the write " })).toEqual({ ok: { resolved: "f1" } });
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f2", word: "by design", reason: "by design: the retry is bounded by the caller" })).toEqual({ ok: { resolved: "f2" } });
+  expect(await rows(h, `select id, outcome, outcome_at, outcome_reason, outcome_by from ${T}.findings where id = 'f1'`)).toEqual(kept);
+  expect(await rows(h, `select finding, tries, settled, queued_at, ready_at from ${T}.thread_due order by finding`)).toEqual(queued);
+  // A different word or reason still refuses, as does a finding that does not exist.
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f2", word: "disputed", reason: "the retry is bounded by the caller" })).toMatchObject({ error: expect.stringContaining("isn't open") });
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f2", word: "by design", reason: "the retry is bounded by the caller's caller" })).toMatchObject({ error: expect.stringContaining("isn't open") });
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "missing", word: "fixed", reason: "moved the check before the write" })).toMatchObject({ error: expect.stringContaining("isn't open") });
   expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "n1", word: "disputed", reason: "--" })).toMatchObject({ error: expect.stringContaining("reason says") });
   // The owner's dismissal closes one too.
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "n1", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "n1" } });
+});
+
+test("a repeated answer compares the full normalized reason and recognizes pre-change reply truncation", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  await finish(h, t!.markers[0]!.replace("review:", ""), [imp("f1"), imp("f2"), imp("f3")]);
+  const resolve = (id: string, word: string, reason: string) => tool(h, "code_review_resolve", { repo: REPO, number: 7, id, word, reason });
+  // The full 1500-character reason is stored, so two reasons sharing the first 1499 characters never compare equal.
+  const reason = "the check runs before the write".padEnd(1499, "a") + "x";
+  const other = "the check runs before the write".padEnd(1499, "a") + "y";
+  expect(await resolve("f1", "fixed", reason)).toEqual({ ok: { resolved: "f1" } });
+  expect(await rows(h, `select outcome_reason from ${T}.findings where id = 'f1'`)).toEqual([{ outcome_reason: `fixed: ${reason}` }]);
+  expect(await resolve("f1", "fixed", other)).toMatchObject({ error: expect.stringContaining("isn't open") });
+  expect(await resolve("f1", "fixed", reason)).toEqual({ ok: { resolved: "f1" } });
+  // A finding closed by an old review-thread reply stored its reason capped at 1400 before stripping repeated answer words.
+  const long = "the retry is bounded by the caller".padEnd(1499, "a") + "x";
+  const oldReply = `by design: ${long.slice(0, 1400)}`;
+  await h.db.owner.pool.query(`update ${T}.findings set outcome = 'dismissed', outcome_at = now(), outcome_reason = $1, outcome_by = 'reply:dev' where repo = $2 and number = 7 and id = 'f2'`, [oldReply, REPO]);
+  expect(await resolve("f2", "by design", long)).toEqual({ ok: { resolved: "f2" } });
+  // A tool resolve that repeats its answer word normalizes to the same reply before that old cap.
+  await h.db.owner.pool.query(`update ${T}.findings set outcome = 'dismissed', outcome_at = now(), outcome_reason = $1, outcome_by = 'reply:dev' where repo = $2 and number = 7 and id = 'f3'`, [oldReply, REPO]);
+  expect(await resolve("f3", "by design", `by design: ${long}`)).toEqual({ ok: { resolved: "f3" } });
 });
 
 test("bulk off, review still fed", async () => {
