@@ -66,6 +66,19 @@ test("a disposition closes a finding", async () => {
     { id: "f2", outcome: "dismissed", outcome_reason: "by design: the retry is bounded by the caller" },
     { id: "n1", outcome: null, outcome_reason: null },
   ]);
+  // A repeat of the same normalized answer is an idempotent no-op: the stored outcome and its queued thread stay as they were.
+  await h.db.owner.pool.query(`update ${T}.findings set outcome_at = now() - interval '5 minutes' where repo = $1 and number = 7 and id = 'f1'`, [REPO]);
+  await h.db.owner.pool.query(`update ${T}.thread_due set queued_at = now() - interval '5 minutes', ready_at = now() - interval '5 minutes'`);
+  const kept = await rows(h, `select id, outcome, outcome_at, outcome_reason, outcome_by from ${T}.findings where id = 'f1'`);
+  const queued = await rows(h, `select finding, tries, settled, queued_at, ready_at from ${T}.thread_due order by finding`);
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "fixed", reason: "  fixed: fixed: moved the check before the write " })).toEqual({ ok: { resolved: "f1" } });
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f2", word: "by design", reason: "by design: the retry is bounded by the caller" })).toEqual({ ok: { resolved: "f2" } });
+  expect(await rows(h, `select id, outcome, outcome_at, outcome_reason, outcome_by from ${T}.findings where id = 'f1'`)).toEqual(kept);
+  expect(await rows(h, `select finding, tries, settled, queued_at, ready_at from ${T}.thread_due order by finding`)).toEqual(queued);
+  // A different word or reason still refuses, as does a finding that does not exist.
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f2", word: "disputed", reason: "the retry is bounded by the caller" })).toMatchObject({ error: expect.stringContaining("isn't open") });
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f2", word: "by design", reason: "the retry is bounded by the caller's caller" })).toMatchObject({ error: expect.stringContaining("isn't open") });
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "missing", word: "fixed", reason: "moved the check before the write" })).toMatchObject({ error: expect.stringContaining("isn't open") });
   expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "n1", word: "disputed", reason: "--" })).toMatchObject({ error: expect.stringContaining("reason says") });
   // The owner's dismissal closes one too.
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "n1", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "n1" } });

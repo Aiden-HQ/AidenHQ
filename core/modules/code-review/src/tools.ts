@@ -3,7 +3,7 @@
 import { text, type HostApi, isMap, Refused, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { awaitsAdd, comboEfforts, entryOf, label, readConfig, type Entry } from "./config.ts";
-import { answer, dismiss, FINDING_ID } from "./findings.ts";
+import { answer, answeredWith, dismiss, FINDING_ID } from "./findings.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
@@ -98,15 +98,24 @@ export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {
  * A finding's outcome, closed in one transaction with what the PR's current head then owes: its PR marked due and its verdict
  * owed again, so the work pass (its next due event, else the tick) writes the head's status even when the wake below is lost.
  */
-async function close(ctx: HostApi, at: { repo: string; number: number; id: string }, closeIt: (tx: Tx) => Promise<boolean>): Promise<void> {
+async function close(
+  ctx: HostApi,
+  at: { repo: string; number: number; id: string },
+  closeIt: (tx: Tx) => Promise<boolean>,
+  already?: (tx: Tx) => Promise<boolean>,
+): Promise<void> {
   const head = await ctx.db.tx(async (tx) => {
-    if (!(await closeIt(tx))) throw new Refused(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
-    const h = await headOf(tx, at);
-    if (h) {
-      await markDue(tx, at);
-      await owe(tx, { repo: at.repo, number: at.number, head: h }, { verdict: true });
+    if (await closeIt(tx)) {
+      const h = await headOf(tx, at);
+      if (h) {
+        await markDue(tx, at);
+        await owe(tx, { repo: at.repo, number: at.number, head: h }, { verdict: true });
+      }
+      return h;
     }
-    return h;
+    // A repeated resolve of the same answer is a no-op: the first close already queued its thread resolve and owed the head's verdict.
+    if (already && (await already(tx))) return undefined;
+    throw new Refused(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
   });
   // Only the wake: the obligation is already stored, so a lost event delays the status to the next pass, never loses it.
   if (head) await announce(ctx, { repo: at.repo, number: at.number, head }, `finding:${at.id}`).catch((e: unknown) => console.warn(`code-review: ${at.repo}#${at.number}'s status waits for the next pass: ${e instanceof Error ? e.message : String(e)}`));
@@ -115,7 +124,8 @@ async function close(ctx: HostApi, at: { repo: string; number: number; id: strin
 /** An agent's answer to an open finding, stored with no GitHub write. */
 export const codeReviewResolve = async (a: unknown, ctx: HostApi) => {
   const at = { ...ref(a), id: findingId(a) };
-  await close(ctx, at, (tx) => answer(tx, at, { word: isMap(a) ? text(a.word) : "", reason: isMap(a) ? text(a.reason) : "" }, by(ctx)));
+  const w = { word: isMap(a) ? text(a.word) : "", reason: isMap(a) ? text(a.reason) : "" };
+  await close(ctx, at, (tx) => answer(tx, at, w, by(ctx)), (tx) => answeredWith(tx, at, w));
   return { resolved: at.id };
 };
 

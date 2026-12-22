@@ -34,20 +34,34 @@ export function answerOf(body: string): { word: Word; reason: string } | undefin
   return word && REASON.test(reason.replace(/^in\s+[0-9a-f]{7,40}\s*:/i, "")) ? { word, reason } : undefined;
 }
 
-/** The one way an answer closes an open finding: fixed, else dismissed. A repeat answer, or a finding already closed, changes nothing. */
-export async function answer(tx: Tx, at: { repo: string; number: number; id: string }, w: { word: string; reason: string }, by: string): Promise<boolean> {
+/** The normalized outcome and stored reason an answer writes. */
+function answerClaim(w: { word: string; reason: string }): { outcome: "fixed" | "dismissed"; claim: string } {
   const word = wordOf(w.word);
   if (!word) throw new Refused("word is one of fixed, disputed, by design or won't fix");
   // A reason repeating the word ("fixed: …") is read without it, so a thread never shows `fixed: fixed: …`.
   const reason = w.reason.trim().replace(LEADING_WORD, "");
   if (!REASON.test(reason) || reason.length > 1500) throw new Refused("reason says what changed or why (letters, at most 1500 characters)");
-  const claim = `${word}: ${reason}`.slice(0, 1500);
+  return { outcome: word === "fixed" ? "fixed" : "dismissed", claim: `${word}: ${reason}`.slice(0, 1500) };
+}
+
+/** The one way an answer closes an open finding: fixed, else dismissed. A repeat answer, or a finding already closed, changes nothing. */
+export async function answer(tx: Tx, at: { repo: string; number: number; id: string }, w: { word: string; reason: string }, by: string): Promise<boolean> {
+  const { outcome, claim } = answerClaim(w);
   const r = await tx.query(
     "update findings set outcome = $4, outcome_at = now(), outcome_reason = $5, outcome_by = $6 where repo = $1 and number = $2 and id = $3 and outcome is null",
-    [at.repo, at.number, at.id, word === "fixed" ? "fixed" : "dismissed", claim, by.slice(0, 100)],
+    [at.repo, at.number, at.id, outcome, claim, by.slice(0, 100)],
   );
   if (r.rowCount) await threadDue(tx, at);
   return r.rowCount > 0;
+}
+
+/** Whether a finding is already closed with exactly this normalized answer (a repeated resolve is a no-op). */
+export async function answeredWith(tx: Tx, at: { repo: string; number: number; id: string }, w: { word: string; reason: string }): Promise<boolean> {
+  const { outcome, claim } = answerClaim(w);
+  return Boolean((await tx.query(
+    "select 1 from findings where repo = $1 and number = $2 and id = $3 and outcome = $4 and outcome_reason = $5",
+    [at.repo, at.number, at.id, outcome, claim],
+  )).rowCount);
 }
 
 /** An answered or dismissed finding's review thread, queued for the work pass to resolve (`resolveThreads`), however it was answered. */
