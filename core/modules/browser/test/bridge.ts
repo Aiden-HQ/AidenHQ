@@ -46,7 +46,7 @@ export function fakeBridge() {
       stop = undefined;
     }
     if (op.op === "open") url = op.url;
-    const reply = f.noEnter && op.op === "type" && op.submit ? fail("failed", "The text was typed, but Enter was not pressed.") : cut ? { ok: true, state: "unknown", message: "It was stopped before it answered." } : { ok: true, state: "done", result: { url, title: "A page", ...(op.op === "open" || op.op === "snapshot" ? { snapshot: f.snapshot } : {}) } };
+    const reply = f.noEnter && op.op === "type" && op.submit ? { ok: true, state: "unknown", message: "The text was typed, but Enter was not pressed." } : cut ? { ok: true, state: "unknown", message: "It was stopped before it answered." } : { ok: true, state: "done", result: { url, title: "A page", ...(op.op === "open" || op.op === "snapshot" ? { snapshot: f.snapshot } : {}) } };
     outcomes.set(req.id, reply);
     return reply;
   }

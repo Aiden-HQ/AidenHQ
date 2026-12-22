@@ -169,8 +169,6 @@ export async function step(ctx: HostApi, op: Op): Promise<Page> {
     const r = await bridge.command(ctx, { instanceId: s.instanceId, generation: mine.generation, id, command: op });
     if (r.ok && r.state === "done") return (how = "done"), r.result;
     if (r.ok || r.code === "timeout") throw new Error("the browser did not say how this step ended: it may have happened. Take a snapshot before going on");
-    // The text may be in the field although Enter was not pressed.
-    if (r.code === "failed" && op.op === "type" && op.submit) throw new Error(r.message);
     how = "refused";
     if (r.code === "stale_instance") throw new Refused(RESTARTED);
     if (r.code === "stale_generation" || r.code === "wrong_mode") throw new Refused(HANDS);
