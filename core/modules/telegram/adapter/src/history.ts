@@ -39,11 +39,17 @@ export type HistoryPage = { chats?: { id: string; type: string; muted: boolean }
 /** A TDLib answer that means this chat cannot be reached: gone or inaccessible. */
 const unreachable = (err: unknown): boolean => err instanceof TdError && (err.code === 400 || err.code === 403 || err.code === 404);
 
+const LISTS = [{ _: "chatListMain" }, { _: "chatListArchive" }];
+
+async function loadChatLists(td: TdClient): Promise<void> {
+  for (const list of LISTS) await loadChatList(td, list);
+}
+
 /** The chats to read: every member chat of the account (main list and archive) that is not secret or excluded and has a message at or after `since`, newest activity first. */
 async function plan(td: TdClient, since: number, excluded: { has(id: number): boolean }): Promise<number[]> {
   const found = new Map<number, number>();
-  for (const list of [{ _: "chatListMain" }, { _: "chatListArchive" }]) {
-    await loadChatList(td, list);
+  await loadChatLists(td);
+  for (const list of LISTS) {
     for (const id of (await td.invoke<Td.chats>({ _: "getChats", chat_list: list, limit: 100_000 })).chat_ids) {
       let c: Td.chat;
       try {
@@ -72,6 +78,9 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
   // `chats` is the plan call's answer as the storage policy kept it, in the plan's order: listing every chat again would cost the walk a
   // second enumeration before its first page. An excluded chat named there is still skipped.
   const todo = async () => (args.chats === undefined ? plan(td, since, o.excluded) : args.chats.map(Number).filter((id) => Number.isSafeInteger(id) && !o.excluded.has(id)));
+  // TDLib answers getChat only for chats it has loaded, and a fresh process starts with none: a resumed walk, or a `chats` list planned
+  // before a restart, must load the lists first or accessible chats would answer 400 and be retired as unreachable.
+  if (args.page !== undefined || args.chats !== undefined) await loadChatLists(td);
   const w: Walk = args.page === undefined ? { todo: await todo(), parked: [], pend: [] } : Walk.parse(JSON.parse(args.page));
   ingest.apply(w.pend);
   w.pend = [];

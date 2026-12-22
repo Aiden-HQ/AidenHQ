@@ -118,13 +118,24 @@ test("a flood wait on one chat parks it, the others go on, and the walk is never
   expect(later.next_page).toBeUndefined();
 });
 
-test("a crash in the middle of a walk resumes from the page the kernel kept", async () => {
+test("a crash in the middle of a walk resumes from the page the kernel kept, loading the chat lists on a fresh TDLib", async () => {
   const w = world([{ id: 7, history: ids(7, 1, 1000) }]);
   const first = await w.walk(NOW - DAY * 2, NOW);
   expect(first.next_page).toBeDefined();
-  // A fresh adapter (its own ingest) answers the next page from the position alone.
-  const again = world([{ id: 7, history: ids(7, 1, 1000) }]);
+  // A fresh adapter (its own ingest, and a TDLib that has loaded no chat until loadChats runs) answers the next page from the position alone.
+  let loaded = false;
+  const again = world([{ id: 7, history: ids(7, 1, 1000) }], (td) => {
+    td.on("loadChats", () => {
+      loaded = true;
+      throw new TdError(404, "Not Found");
+    });
+    td.on("getChat", (r: { chat_id: number }) => {
+      if (!loaded) throw new TdError(400, "Chat not found");
+      return chatOf({ id: r.chat_id, head: { id: 1000, date: NOW - DAY }, history: ids(7, 1, 1000) });
+    });
+  });
   const rest: HistoryPage = await again.walk(NOW - DAY * 2, NOW, first.next_page);
+  expect(loaded).toBe(true);
   const got = new Set([...first.updates, ...rest.updates].filter((u) => u.kind === "message").map((u) => (u as { message_id: string }).message_id));
   expect(got.size).toBe(1000);
 });
