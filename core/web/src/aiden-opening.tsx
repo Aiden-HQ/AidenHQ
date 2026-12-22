@@ -14,12 +14,14 @@ const FIRST_ASKS = [NEEDS_REPLY, "What can you and your team do for me?", "Help 
 
 /** The opening of `agent`'s empty chat (`chat`: the one shown; none for the main chat); none for any agent but Aiden. */
 export function useAidenOpening(agent: string, chat?: string): Opening | undefined {
-  const model = useHome().data?.getStarted?.model;
+  const home = useHome();
+  const model = home.data?.getStarted?.model;
   if (agent !== AIDEN) return undefined;
   // Back to the chat that holds the words, also from the side panel.
   const connect = `#/settings/model?then=${encodeURIComponent(chat ? `${MAIN}/c/${chat}` : MAIN)}`;
-  // Only a read that says so: while Home loads, nothing asks for a model.
+  // Only a read that says so asks for a model. Until the first read lands the send waits; a failed read lets it go.
   const missing = model?.ready === false;
+  const waiting = !home.data && !home.error;
   return {
     greeting: (
       <>
@@ -33,6 +35,7 @@ export function useAidenOpening(agent: string, chat?: string): Opening | undefin
       </>
     ),
     starters: FIRST_ASKS,
+    waiting,
     ...(missing ? { needsModel: () => go(connect) } : {}),
   };
 }

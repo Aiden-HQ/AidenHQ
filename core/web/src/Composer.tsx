@@ -14,14 +14,14 @@ export type Mate = { key: string; name: string; job?: string; face?: { src?: str
 export const jobOf = (mates: Mate[], key: string) => mates.find((m) => m.key === key)?.job;
 const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
 
-type ComposerProps = { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; /** No model can answer yet: a chosen starter or a send goes here instead, and the words stay in the box. */ needsModel?: () => void; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean };
+type ComposerProps = { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; /** No model can answer yet: a chosen starter or a send goes here instead, and the words stay in the box. */ needsModel?: () => void; /** Whether a model can answer is not known yet: nothing is sent until it is. */ waiting?: boolean; /** The caller takes an "@name" message as a handoff (`onSend` intercepts it). */ handoff?: boolean; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean };
 
 export function Composer(props: ComposerProps) {
   // A draft key names one draft: changing it remounts the box, so its words and files belong to the key it shows.
   return <ComposerBox key={props.draftKey} {...props} />;
 }
 
-function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, crew = [], autoFocus, onSend, starters = [], needsModel, dropZone, locked }: ComposerProps) {
+function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, crew = [], autoFocus, onSend, starters = [], needsModel, waiting, handoff, dropZone, locked }: ComposerProps) {
   const mobile = useMobile();
   // The words taken from `draftFrom`, removed from it once they are saved under this box's own key.
   const migrated = useRef<string | null>(null);
@@ -134,10 +134,11 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
     setCaret(at);
     requestAnimationFrame(() => box.current?.setSelectionRange(at, at));
   }
+  // Where "@name" is a handoff, a teammate's "@Max" alone only opens their chat, so it needs no model.
+  const opensMate = handoff && !files.length && crew.some((a) => `@${handleOf(a)}`.toLowerCase() === text.trim().replace(/[,:;.!?]$/, "").toLowerCase());
   async function send() {
     if ((!text.trim() && !files.length) || busy || locked) return;
-    // A teammate's "@Max" alone only opens their chat, so it needs no model; anything more is a message and does.
-    const opensMate = !files.length && crew.some((a) => `@${handleOf(a)}`.toLowerCase() === text.trim().replace(/[,:;.!?]$/, "").toLowerCase());
+    if (waiting && !opensMate) return;
     if (needsModel && !opensMate) return needsModel();
     const t = text;
     const f = files;
@@ -231,7 +232,7 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
             <ClipIcon />
           </button>
           <span className="muted small composer-hint">{mobile ? "" : "Enter to send · Shift+Enter for a new line · @ to bring in an agent"}</span>
-          <button className="send-btn" aria-label="Send" disabled={(!text.trim() && !files.length) || busy || locked} onClick={() => void send()}>
+          <button className="send-btn" aria-label="Send" disabled={(!text.trim() && !files.length) || busy || locked || (waiting && !opensMate)} onClick={() => void send()}>
             <SendIcon />
           </button>
         </div>

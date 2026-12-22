@@ -20,6 +20,12 @@ type Pick = { model?: string };
 type Picks = Record<string, Partial<Record<string, Pick>>>;
 
 const TONE: Record<string, StatusTone> = { connected: "ok", needs_reconnect: "needs", problem: "failed", not_connected: "idle", needs_setup: "idle", disabled: "idle" };
+/** What each provider asks for, said on its row until one has worked. */
+const NEEDS: Record<string, string> = {
+  openrouter: "Needs an API key; you pay for what you use.",
+  chatgpt: "Sign in with your ChatGPT plan.",
+  claude: "Sign in with your Claude plan.",
+};
 const ROLES = [
   ["default", "Agents", "Day-to-day work."],
   ["chat", "Aiden's chat", "Replies in chat."],
@@ -31,7 +37,7 @@ const ROLES = [
 /** What the sign-in of one provider is doing right now, beside its row. */
 type Flow = { id: string } & ({ kind: "paste"; url: string } | { kind: "device"; code: string; verifyUrl: string; expiresAt?: number } | { kind: "key" });
 
-function ProviderChoice({ value, saved, set, tiles, owner, refresh, back }: { value: string; /** The provider the workspace runs on now: an unsaved pick never frees another for Disconnect. */ saved: string; /** The owner came here from a message waiting for a model. */ back: boolean; set: (v: unknown) => void; tiles: ProviderTile[]; owner: boolean; refresh: () => unknown }) {
+function ProviderChoice({ value, saved, set, tiles, owner, refresh, back, fresh }: { /** No provider has ever worked: each row says what it needs, and nothing reads as chosen. */ fresh: boolean; value: string; /** The provider the workspace runs on now: an unsaved pick never frees another for Disconnect. */ saved: string; /** The owner came here from a message waiting for a model. */ back: boolean; set: (v: unknown) => void; tiles: ProviderTile[]; owner: boolean; refresh: () => unknown }) {
   const [flow, setFlow] = useState<Flow | null>(null);
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
@@ -101,7 +107,7 @@ function ProviderChoice({ value, saved, set, tiles, owner, refresh, back }: { va
   return (
     <>
     {none && (
-      <Banner tone="warn" action={first && owner ? <Button size="sm" variant="primary" disabled={busy || !!flow} onClick={() => void start(first)}>{first.view.action?.label ?? "Connect"}</Button> : undefined}>
+      <Banner tone={fresh && first && owner ? "info" : "warn"} action={first && owner && !fresh ? <Button size="sm" variant="primary" disabled={busy || !!flow} onClick={() => void start(first)}>{first.view.action?.label ?? "Connect"}</Button> : undefined}>
         {!first ? <>No model provider is available on this server yet. <a href="#/connections">Add a provider key in Connections</a>.</> : !owner ? "No model is connected yet. Ask the owner to connect one." : back ? "Connect a model and you go back to your message, ready to send." : "No model is connected yet. Connect one to start."}
       </Banner>
     )}
@@ -110,17 +116,18 @@ function ProviderChoice({ value, saved, set, tiles, owner, refresh, back }: { va
         const connected = t.view.state === "connected";
         const mine = flow?.id === t.id ? flow : null;
         return (
-          <li key={t.id} className={`mp-provider${value === t.id ? " on" : ""}`}>
+          <li key={t.id} className={`mp-provider${value === t.id && !fresh ? " on" : ""}`}>
             <div className="mp-provider-main">
               <span className="mp-name">{t.label}</span>
               <StatusDot tone={TONE[t.view.state] ?? "idle"}>{t.view.label}</StatusDot>
               {t.account && <span className="mp-account">{t.account}</span>}
+              {fresh && NEEDS[t.id] && <span className="mp-terms">{NEEDS[t.id]}</span>}
               <span className="mp-terms">{t.terms}</span>
               {t.view.why && !connected && <span className="mp-why">{t.view.why}</span>}
             </div>
             <div className="mp-provider-act">
-              {value === t.id ? <Tag tone="ok">In use</Tag> : connected && <Button size="sm" disabled={!owner} onClick={() => set(t.id)} aria-label={`Use ${t.label}`}>Use {t.label}</Button>}
-              {!connected && owner && !mine && <Button size="sm" variant={none ? undefined : "primary"} disabled={busy} onClick={() => void start(t)}>{t.view.action?.label ?? "Connect"}</Button>}
+              {value === t.id && !fresh ? <Tag tone="ok">In use</Tag> : connected && <Button size="sm" disabled={!owner} onClick={() => set(t.id)} aria-label={`Use ${t.label}`}>Use {t.label}</Button>}
+              {!connected && owner && !mine && <Button size="sm" variant={fresh ? (t.id === "openrouter" && !flow ? "primary" : undefined) : none ? undefined : "primary"} disabled={busy} onClick={() => void start(t)}>{t.view.action?.label ?? "Connect"}</Button>}
               {connected && owner && t.view.action?.kind === "reconnect" && !mine && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void start(t)}>{t.view.action.label}</Button>}
               {connected && owner && t.id !== "openrouter" && saved !== t.id && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void run(async () => { await connectionsApi.disconnect(t.id); await refresh(); })}>Disconnect</Button>}
               {connected && owner && t.id === "openrouter" && !mine && <Button size="sm" variant="quiet" onClick={() => setFlow({ id: t.id, kind: "key" })}>Change key</Button>}
@@ -197,6 +204,7 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
   const tiles = conns?.model.providers ?? [];
   // `?then=<page>`: a chat sent the owner here to connect a model; once the one in use answers, they go back to it.
   const then = hashQuery(useHash("settings/model")).get("then");
+  const fresh = conns?.model.worked === false;
   const ready = conns?.model.providers.some((t) => t.id === conns.model.active && t.view.state === "connected") === true;
   useEffect(() => void (then && ready && replaceHash(`#/${then}`)), [then, ready]);
   return (
@@ -208,12 +216,12 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
             rows={provider}
             reload={() => Promise.all([reload(), readConns()])}
            
-            opts={{ model_provider: { wide: true, sub: "Only a connected provider can run the agents.", control: (v, set) => <ProviderChoice value={String(v ?? active)} saved={active} set={set} tiles={tiles} owner={owner} back={!!then} refresh={() => Promise.all([reload(), readConns()])} /> } }}
+            opts={{ model_provider: { wide: true, sub: "Only a connected provider can run the agents.", control: (v, set) => <ProviderChoice value={String(v ?? active)} saved={active} set={set} tiles={tiles} owner={owner} back={!!then} fresh={fresh} refresh={() => Promise.all([reload(), readConns()])} /> } }}
           />
         ) : <p className="muted">Loading…</p>}
       </Group>
       {/* Picks are for a provider that can run: none listed, none to pick for. */}
-      {(!conns || tiles.length > 0) && <Group title={`Models on ${providerName(active, tiles)}`}>
+      {(conns ? tiles.length > 0 && !fresh : !!cerr) && <Group title={`Models on ${providerName(active, tiles)}`}>
         {data ? (
           <SettingsCard
             rows={picks}

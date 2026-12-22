@@ -97,6 +97,8 @@ draft and opens Settings › Model and provider (`?then=<chat>`), which returns 
 OpenRouter's key, the ChatGPT plan's device-code sign-in ([chatgpt-codex-backend.md](chatgpt-codex-backend.md)) or the
 Claude plan's login (`core/src/models/signin.ts`). On an install whose chosen provider has never worked, the first one that
 connects becomes the chosen one (`core/src/board/connections.ts`); otherwise the owner chooses with Use and Save.
+Until a provider has ever worked, that page shows only the providers: what each needs, one primary **Connect** (OpenRouter's),
+no "In use" and no model picks.
 **Model ready means a real reply:** one small call to the provider's default model proves the sign-in. A plan at its limit or
 an account with no credit says so, with a retry. A new ChatGPT login is checked in memory and saved only when it works.
 

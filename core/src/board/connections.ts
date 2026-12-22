@@ -348,6 +348,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       },
       model: {
         active,
+        // Whether any provider has ever worked: the model page is simpler until one has.
+        worked: rows.some((x) => isProvider(x.name) && (x.row.status === "connected" || x.row.last_ok_at !== null)),
         providers: d.providers.map((p) => {
           const j = rows.find((x) => x.name === p.id);
           const view = connectionView(j ? viewRow(j.row) : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.key ? "none" : "redirect", route: { via: "none", why: "" } } });

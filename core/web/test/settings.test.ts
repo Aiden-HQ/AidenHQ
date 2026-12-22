@@ -27,7 +27,7 @@ const status = (o: Partial<Status>): Status => ({ running: "core-2026.12.01", av
 const updater: { status: Status } = { status: status({}) };
 
 /** The kernel: settings rows with revisions (stale bases refused, Undo restoring), the session, the board and the connections. */
-function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[] } = {}) {
+function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[]; worked?: boolean } = {}) {
   const rows = new Map(initial.map((r) => [r.key, structuredClone(r)]));
   const history: { id: string; changes: { key: string; before: unknown }[] }[] = [];
   const sent: { path: string; method: string; body: any }[] = [];
@@ -67,7 +67,7 @@ function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[
     if (path === "/api/notify/channels") return body({ channels: [{ module: "slack", up: true }, { module: "channel-telegram", up: false }] });
     if (path === "/api/session") return body({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password" });
     if (path === "/api/board") return body({ assignees: [{ key: "iris", kind: "agent", name: "Iris", model: "deepseek/flash" }], timezone: "UTC", spend: { day: { spent: 3.42, cap: 50 }, month: { spent: 80, cap: 1000 }, task: { cap: 20, tasks: SPEND_TASKS } } });
-    if (path === "/api/connections") return body({ tiles: [], added: [], organisations: [], model: { active: String(rows.get("setting:model_provider")?.value ?? "openrouter"), providers: opts.providers ?? [] } });
+    if (path === "/api/connections") return body({ tiles: [], added: [], organisations: [], model: { active: String(rows.get("setting:model_provider")?.value ?? "openrouter"), worked: opts.worked ?? true, providers: opts.providers ?? [] } });
     return body({ code: "not_found", why: "no route" }, 404);
   });
   return { rows, sent, fetch, touch, posts: () => sent.filter((s) => s.method === "POST" && s.path === "/api/settings") };
@@ -211,6 +211,18 @@ describe("Model and provider", () => {
     expect(el.querySelector("[aria-label='Use Claude']")).toBeNull();
     const claude = [...el.querySelectorAll(".mp-provider")].find((li) => li.textContent?.includes("Claude"))!;
     expect(claude.querySelector("button")?.textContent).toBe("Connect");
+  });
+
+  it("until a provider has worked, shows what each needs, one primary Connect, and no model picks", async () => {
+    const none = PROVIDERS.map((t) => provider(t.id, t.label, "not_connected", t.terms, { kind: "connect", label: "Connect" }));
+    const el = await mount(kernel(MODEL, { providers: none, worked: false }), "model");
+    expect(el.textContent).toContain("Needs an API key; you pay for what you use.");
+    expect(el.textContent).toContain("Sign in with your Claude plan.");
+    expect(el.textContent).not.toContain("In use");
+    expect(el.textContent).not.toContain("Models on");
+    const connects = [...el.querySelectorAll("button")].filter((b) => b.textContent === "Connect");
+    expect(connects).toHaveLength(3);
+    expect(connects.filter((b) => b.className.includes("primary"))).toEqual([connects[0]!]);
   });
 
   it("keeps Disconnect off the provider the workspace still runs on, whatever is picked but unsaved", async () => {
