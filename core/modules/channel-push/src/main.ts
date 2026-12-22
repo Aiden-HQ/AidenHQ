@@ -21,7 +21,9 @@ export default defineModule({
         const buttons = d && str(d.id) && str(d.digest) && text.length <= 2400
           ? { decision: { id: d.id, digest: d.digest } }
           : undefined;
-        return { webpush: { subscription: "all", payload: { title: "Aiden", body: clipText(text, 2400), ...(typeof a.task === "string" ? { task: a.task } : {}), ...card, ...buttons }, urgency: urgent ? "high" : "normal" } };
+        // Without a card, a tap opens the task the notice is about.
+        const task = str(a.task) ? { task: a.task, url: `/#/t/${a.task}` } : {};
+        return { webpush: { subscription: "all", payload: { title: "Aiden", body: clipText(text, 2400), ...task, ...card, ...buttons }, urgency: urgent ? "high" : "normal" } };
       },
     },
   },

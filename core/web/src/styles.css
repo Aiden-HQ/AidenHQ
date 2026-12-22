@@ -1002,3 +1002,11 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
 .approval-fold > summary { padding: 10px 12px; cursor: pointer; font-weight: 600; color: var(--text); }
 .approval-fold > div { display: grid; gap: 12px; padding: 0 12px 12px; min-width: 0; }
 .approval-blocked { flex-basis: 100%; margin: 0; color: var(--muted); font-size: var(--text-sm); }
+
+/* The phone's install prompt: a sheet from the bottom. */
+.ui-dialog:has(.install-sheet) { width: 100%; max-width: 480px; margin: auto auto 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; padding-bottom: env(safe-area-inset-bottom); }
+.ui-dialog:has(.install-sheet) .ui-dialog-actions { display: grid; }
+.ui-dialog:has(.install-sheet) .ui-dialog-actions .ui-btn, .ui-dialog:has(.install-sheet) .ui-dialog-actions .btn { min-height: 44px; justify-content: center; }
+.install-sheet { display: flex; gap: 14px; align-items: flex-start; }
+.install-sheet img { border-radius: 12px; }
+.install-sheet p, .install-how { margin: 0; }
