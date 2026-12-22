@@ -21,7 +21,7 @@ export async function connectRead(tx: Tx, ws: WorkspaceId, task: TaskId, signins
     // The optional groups that give the access asked for, in the module's order: the picker starts with one of them ticked.
     const groups = scopes ? Object.entries(offer.groups).filter(([, list]) => list.some((s) => scopes.some((x) => s === x || s.endsWith(`/${x}`)))).map(([g]) => g) : [];
     const holding = await signins.holds(r.connection, { ...(r.account ? { account: r.account } : {}), ...(scopes ? { scopes } : {}) });
-    options.push({ connection: r.connection, module: offer.module, label: r.label, ...(r.account ? { account: r.account } : {}), groups, ...(access?.before ? { before: access.before } : {}), state: holding === "no_access" ? "no_access" : "open" });
+    options.push({ connection: r.connection, module: offer.module, label: r.label, setup: offer.setup, ...(r.account ? { account: r.account } : {}), groups, ...(access?.before ? { before: access.before } : {}), state: holding === "no_access" ? "no_access" : "open" });
     if (r.failed) failed = { connection: r.connection, why: { text: r.failed, untrusted: true } };
   }
   const view: ConnectView = { since: first.since.toISOString(), mail: first.access === "mail", options, ...(failed ? { failed } : {}) };

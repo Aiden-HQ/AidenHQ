@@ -24,3 +24,22 @@
 .reach-top .ui-status { font-size: var(--text-sm); }
 .reach-detail { font-size: var(--text-sm); line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
 .reach-detail.off { color: var(--faint); }
+
+/* Aiden's first chat (AgentPage.tsx): one centred column, its header, the thread and the composer right under it. */
+.first-chat { display: flex; flex-direction: column; max-width: calc(var(--conv-w) + 2 * var(--gutter)); margin-inline: auto; }
+.first-head { display: flex; align-items: center; gap: 12px; padding: 0 var(--gutter) 12px; border-bottom: 1px solid var(--border); }
+.first-head h1 { margin: 0; font-size: var(--text-lg); }
+.first-head > :last-child { margin-left: auto; }
+.first-chat .agp-saved:not(:has(*)) { display: none; }
+.first-chat .mate-chat { height: calc(100dvh - 170px); max-height: none; }
+.first-chat .conv-head { display: none; }
+.first-chat .ui-sc { border: 0; background: none; box-shadow: none; }
+.first-chat .ws-main { background: none; --conv-w: 46rem; }
+/* No side column beside it: the section's sidebar comes back with the tabs. */
+.app:has(.first-chat) .subnav, .app.mobile:has(.first-chat) .phone-sub { display: none; }
+.first-chat.page.wide { padding-bottom: 0; }
+.first-chat .ws-composer, .first-chat .composer { background: none; }
+@media (min-width: 641px) { .first-chat .conv-scroll { flex: 0 1 auto; } }
+@media (max-width: 640px) { .first-chat .mate-chat { height: calc(100dvh - 215px); } .first-chat .msg-time, .first-chat .msg.owner:not(.pending) .msg-meta { display: none; } }
+/* A first chat is short: drawn at its real height, so the end stays in view. */
+.first-chat .conv-inner > .conv-item { content-visibility: visible; }

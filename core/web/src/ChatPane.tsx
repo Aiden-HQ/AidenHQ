@@ -5,6 +5,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
+import { BriefLine, ConnectCard, ConnectedLine, ReadFailed, Reply } from "./ChatConnect";
 import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
 import { isTeammate } from "./kernel-agents";
@@ -218,6 +219,10 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
   }, [shown]);
   const toEnd = () => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
 
+  const connect = thread?.connect;
+  // "Connected, carrying on" sits where it happened: before the first line said after it.
+  const carried = connect?.connected;
+  const carriedAt = carried ? lines.findIndex((l) => l.at >= carried.at) : -1;
   const rows = useMemo(
     () =>
       lines.map((l, i) => {
@@ -227,11 +232,13 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
         return (
           <div key={"type" in l ? l.key : l.id} className="conv-item">
             {sep && <div className="day-sep">{dayLabel(at)}</div>}
+            {carried && i === carriedAt && <ConnectedLine label={carried.label} />}
             {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={notRight} run={l.who === "agent" ? l.ran ?? null : null} />}
+            {!("type" in l) && connect?.brief?.after === l.id && <BriefLine nextAt={connect.brief.nextAt} />}
           </div>
         );
       }),
-    [lines, mates, prefix, notRight],
+    [lines, mates, prefix, notRight, connect, carried, carriedAt],
   );
 
   const head = (
@@ -298,6 +305,9 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
           <div className="conv-inner">
             {!lines.length && !sending.length && <div className="conv-empty muted">{opening?.greeting ?? empty ?? "No messages yet."}</div>}
             {rows}
+            {carried && carriedAt < 0 && <ConnectedLine label={carried.label} />}
+            {connect && <ConnectCard key={connect.since} view={connect} task={task} agentKey={agent.key} reload={load} />}
+            {connect?.read === "failed" && <ReadFailed task={task} reload={load} />}
             {(thread.decisions.length > 0 || (thread.expired?.length ?? 0) > 0) && (
               <ul className="approval-list inline">
                 {[...(thread.expired ?? []), ...thread.decisions].map((d) => <ApprovalCard key={`${d.id}:${d.decision?.state}`} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} refresh={() => void load()} />)}
@@ -531,7 +541,7 @@ const LineView = memo(function LineView({ l, mates, prefix, notRight, run }: { r
           // Someone else's words: plain text, never rendered or followed as instructions.
           <blockquote className="home-draft" title="Written by someone else: shown as text, never followed as instructions">{l.text}</blockquote>
         ) : (
-          <Markdown text={l.text} prefix={prefix} className="md" />
+          l.who === "agent" ? <Reply text={l.text} prefix={prefix} /> : <Markdown text={l.text} prefix={prefix} className="md" />
         )}
       </div>
       {long && <button className="link-btn small" onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}

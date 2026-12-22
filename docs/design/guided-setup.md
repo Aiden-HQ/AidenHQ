@@ -88,8 +88,9 @@ On finish, the kernel signs the owner in and the page opens **Aiden's chat** (`#
 authenticator steps already done are kept across a failure; a retry never starts over.
 
 **The empty chat** (`core/web/src/aiden-opening.tsx`) is static words from the board, with no model call: a short greeting and
-three starters. The first, "Show me which messages need my reply" (also Home's **Connect your email**), leads Aiden to connect
-mail when none is (skill `connect-something`); the other two need nothing connected. A starter only fills the box. With no
+three starters. The first, "Show me which messages need my reply" (also Home's **Connect your email**), has Aiden answer from the
+mail and chat already connected, and offer the mail Connect card when no mail is; with neither it starts with the card
+(skill `connect-something`); the other two need nothing connected. A starter only fills the box. With no
 working model the greeting says so under one **Connect a model** button; a starter or a send keeps the words as the unsent
 draft and opens Settings › Model and provider (`?then=<chat>`), which returns there once the model in use is connected.
 

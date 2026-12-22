@@ -475,7 +475,8 @@ export { AnswerVerdict, Capability, EligibleOffer, isBound, Principal, RequestPo
 export { AskAudience, Cell, PrincipalFacts, POLICY_KINDS, REQUEST_CODES, Tier } from "./request.ts"; // test seam: Lane 0 contract; the services card (L3) and the decision log (L1, L8) read them; L4 writes ask_audiences and principal_facts, L5 reads them
 
 /** A declared browser sign-in a chat may ask the owner to connect: the scopes each optional group adds, and what the module says about using it for a kind of access. */
-export type ConnectOffer = { connection: string; module: string; label: string; groups: Record<string, readonly string[]>; access?: Record<string, { label: string; scopes?: string[] | undefined; before?: string | undefined }> };
+/** `setup`: the module's own setup flow, and whether Connect still needs it to make its sign-in app first. */
+export type ConnectOffer = { connection: string; module: string; label: string; setup: "needed" | "done" | "none"; groups: Record<string, readonly string[]>; access?: Record<string, { label: string; scopes?: string[] | undefined; before?: string | undefined }> };
 /** Whether a connection holds a usable sign-in for what was asked: `no_access` is signed in without the access. */
 export type Holding = "held" | "no_access" | "none";
 export type ConnectSignins = { offers(): ConnectOffer[]; holds(connection: string, o?: { account?: string; scopes?: readonly string[] }): Promise<Holding> };

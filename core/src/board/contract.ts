@@ -287,7 +287,7 @@ export const ConnectView = z.object({
   /** Asked to read mail: the card words it so, and the read that follows is followed up here. */
   mail: z.boolean(),
   /** What can be connected, while nothing is yet. `groups`: the optional scope groups that give the access asked for. */
-  options: z.array(z.object({ connection: z.string(), module: z.string(), label: z.string(), account: z.string().optional(), groups: z.array(z.string()), before: z.string().optional(), state: z.enum(["open", "no_access"]) })),
+  options: z.array(z.object({ connection: z.string(), module: z.string(), label: z.string(), account: z.string().optional(), groups: z.array(z.string()), before: z.string().optional(), setup: z.enum(["needed", "done", "none"]), state: z.enum(["open", "no_access"]) })),
   connected: z.object({ connection: z.string(), label: z.string(), at: At }).optional(),
   /** The last sign-in a person came back from failed. */
   failed: z.object({ connection: z.string(), why: Fenced }).optional(),

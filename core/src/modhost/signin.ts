@@ -611,7 +611,12 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       [...d.registry.modules.values()].flatMap((m) =>
         (m.manifest.signins ?? []).flatMap((s) => {
           const auth = d.registry.connection(s.connection)?.auth;
-          return auth?.kind === "oauth" ? [{ connection: s.connection, module: m.name, label: m.manifest.title, groups: auth.scopes.optional ?? {}, ...(s.access ? { access: s.access } : {}) }] : [];
+          if (auth?.kind !== "oauth") return [];
+          // A vendor that registers no client by itself needs the app the setup flow makes (or an organisation's) before Connect works.
+          const t = target(s.connection);
+          const bare = !("kind" in t) && t.oauth.register === "preregistered" && !preregistered(t);
+          const setup = !m.manifest.setup_flows?.length ? "none" : bare ? "needed" : "done";
+          return [{ connection: s.connection, module: m.name, label: m.manifest.title, setup, groups: auth.scopes.optional ?? {}, ...(s.access ? { access: s.access } : {}) } satisfies ConnectOffer];
         }),
       ),
 

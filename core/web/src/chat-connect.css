@@ -1,0 +1,25 @@
+/* A chat's Connect card, the line that says it connected, the brief's next run and the answer's messages as rows (ChatConnect.tsx). */
+.connect-card { display: grid; gap: 6px; margin: 10px 0; padding: 18px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--accent-soft) 35%, var(--surface)); min-width: 0; }
+.connect-card.bad { border-color: color-mix(in srgb, var(--danger) 55%, transparent); background: color-mix(in srgb, var(--danger) 5%, var(--surface)); }
+.connect-card h3 { margin: 0; font-size: var(--text-lg); }
+.connect-card p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.connect-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.connect-actions > * { flex: 1 1 14rem; justify-content: center; min-height: 44px; }
+.connect-card summary { color: var(--muted); cursor: pointer; margin-top: 6px; }
+.connect-card .connect-why { margin-top: 4px; font-size: var(--text-sm); }
+.connect-mark { display: inline-grid; place-items: center; width: 22px; height: 22px; flex: none; margin-right: 4px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font-weight: 700; font-size: var(--text-sm); }
+.connect-done { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; color: var(--ok-text); font-weight: 600; }
+.connect-brief { margin: 6px 0 4px var(--indent); color: var(--muted); }
+.connect-brief a { font-weight: 600; }
+.reply-rows { list-style: none; margin: 10px 0 4px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.reply-rows li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 10px 14px; }
+.reply-rows li + li { border-top: 1px solid var(--border); }
+.reply-face { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-md); background: var(--accent-soft); font-weight: 700; font-size: var(--text-sm); }
+.reply-who { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.reply-who span { color: var(--muted); font-size: var(--text-sm); }
+.reply-rows a { font-weight: 600; white-space: nowrap; padding: 6px 0; }
+@media (max-width: 640px) {
+  .connect-brief { margin-left: 0; }
+  .reply-rows li { grid-template-columns: auto minmax(0, 1fr); }
+  .reply-rows a { grid-column: 2; justify-self: start; }
+}

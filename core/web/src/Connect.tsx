@@ -23,6 +23,10 @@ export interface Connectable {
   account?: string;
   /** `account` is a new one being added: the dialog closes once that account is saved, not when the connection's others read connected. */
   adding?: boolean;
+  /** Optional scope groups that give what was asked for: one of them starts ticked. */
+  want?: string[];
+  /** Where the sign-in tab comes back to, instead of Connections. */
+  returnTo?: string;
 }
 
 const abs = (path: string) => new URL(path, location.href).href;
@@ -39,7 +43,7 @@ function launchSignIn(c: Connectable, groups?: string[], paste?: boolean): Launc
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
   // The vendor's tab comes back to the board with `connected=<id>`: that tab says it can be closed (the dialog here closes by itself).
-  const result = connectionsApi.connect(c.id, { returnTo: `/#/connections?connected=${encodeURIComponent(c.id)}`, ...(c.account ? { account: c.account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste } : {}) }).then(
+  const result = connectionsApi.connect(c.id, { returnTo: c.returnTo ?? `/#/connections?connected=${encodeURIComponent(c.id)}`, ...(c.account ? { account: c.account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste } : {}) }).then(
     (r) => {
       if ("url" in r && tab) tab.location.href = abs(r.url);
       else tab?.close();
@@ -56,7 +60,7 @@ function launchSignIn(c: Connectable, groups?: string[], paste?: boolean): Launc
 /** Whether Connect asks the owner what the product may do: a browser sign-in with optional scope groups, and no read-only organisation app in place. */
 const picks = (c: Connectable) => (c.signin?.mode === "redirect" || c.signin?.mode === "device") && !c.signin.readOnly && (c.signin.groups?.length ?? 0) > 0;
 
-export function ConnectButton({ c, variant, size, word, onClose }: { c: Connectable; variant?: ButtonVariant; size?: "sm"; word?: string; onClose?: () => void }) {
+export function ConnectButton({ c, variant, size, word, onClose }: { c: Connectable; variant?: ButtonVariant; size?: "sm"; word?: React.ReactNode; onClose?: () => void }) {
   const [open, setOpen] = useState<{ launch?: Launch; pick?: true } | null>(null);
   const close = () => (setOpen(null), onClose?.());
   return (
@@ -77,7 +81,11 @@ function ScopePicker({ c, onCancel, onContinue }: { c: Connectable; onCancel: ()
   // Reconnecting one account starts from what that account's grant holds (nothing, when its token records no scope); otherwise
   // from the tile's own start, which is the recommended groups for a first connect and the grant's for a saved one.
   const held = c.account ? (c.signin?.granted?.[c.account] ?? []) : undefined;
-  const [on, setOn] = useState(() => new Set(held ?? groups.filter((g) => g.on).map((g) => g.id)));
+  const [on, setOn] = useState(() => {
+    const start = held ?? groups.filter((g) => g.on).map((g) => g.id);
+    const want = c.want?.some((g) => start.includes(g)) ? undefined : c.want?.[0];
+    return new Set(want ? [...start, want] : start);
+  });
   const toggle = (id: string, checked: boolean) => setOn((cur) => new Set(checked ? [...cur, id] : [...cur].filter((x) => x !== id)));
   return (
     <Dialog open onClose={onCancel} title={`Connect ${c.label}`} actions={<><Button onClick={onCancel}>Cancel</Button><Button variant="primary" onClick={() => onContinue(groups.filter((g) => on.has(g.id)).map((g) => g.id))}>Continue</Button></>}>

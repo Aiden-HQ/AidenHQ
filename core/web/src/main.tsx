@@ -16,6 +16,10 @@ import "./styles.css";
 
 watchErrors();
 
+// The tab a chat's Connect card opened for a sign-in is back from the vendor: the chat that asked is still open in the other tab
+// and carries on by itself, so this one closes (where the browser won't, it shows that chat).
+if (/[?&]signin=back\b/.test(location.hash)) window.close();
+
 // A tab still running the build from before a deploy can't load that build's page chunks any more: reload into the new one
 // (once a minute at most, so a genuinely missing chunk can't loop).
 window.addEventListener("vite:preloadError", (e) => {
