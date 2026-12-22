@@ -339,7 +339,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
         <h1>{setup ? `${hello} ${setupHeadline(gs!)}` : hello}</h1>
       </header>
       {notify && !setup && (
-        <Banner action={<span className="home-banner-actions"><LinkButton size="sm" variant="primary" href="#/settings/notifications">Set up</LinkButton><Button size="sm" variant="quiet" onClick={dismissNotify}>Not now</Button></span>}>
+        <Banner action={<span className="home-banner-actions"><LinkButton size="sm" href="#/settings/notifications">Set up</LinkButton><Button size="sm" variant="quiet" onClick={dismissNotify}>Not now</Button></span>}>
           Get a notification on this device when something needs you.
         </Banner>
       )}

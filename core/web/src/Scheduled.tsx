@@ -16,7 +16,7 @@ import { agoLabel, errText, inZone } from "./util";
 import { EmptyState, Section, Switch } from "./ui";
 import { ScheduleField, readSchedule } from "./ScheduleField";
 import { cap } from "./format";
-import { displayName } from "./connection-groups";
+import { andList, productNames } from "./shared/library-title";
 import "./settings.css";
 import "./modules.css";
 import "./library.css";
@@ -26,6 +26,8 @@ const message = (e: unknown) =>
 
 export function ScheduledView() {
   const q = useQuery(QUERIES.board);
+  const conns = useQuery(QUERIES.connections).data;
+  const tiles = conns ? [...conns.tiles, ...conns.added] : [];
   const loading = <div className="sched-rows">{[0, 1, 2].map((i) => <div key={i} className="sched-row"><SkeletonLines lines={2} /></div>)}</div>;
   const more = <a className="quiet-link" href="#/agents/add">Add more</a>;
   return (
@@ -42,7 +44,7 @@ export function ScheduledView() {
         const zone = zones.length === 1 ? zones[0] : undefined;
         const yours = rows.filter((r) => !r.maintenance);
         const upkeep = rows.filter((r) => r.maintenance);
-        const list = (of: ScheduledRow[]) => <div className="sched-rows">{of.map((r) => <ScheduleRow key={r.id} r={r} zone={zone} stale={q.stale} reload={q.reload} />)}</div>;
+        const list = (of: ScheduledRow[]) => <div className="sched-rows">{of.map((r) => <ScheduleRow key={r.id} r={r} waiting={andList(productNames(r.waiting, tiles))} zone={zone} stale={q.stale} reload={q.reload} />)}</div>;
         return (
           <>
             <Section title="Yours" hint={zone ? `Times are ${zone} time.` : "Times are in each routine's time zone."} aside={more}>
@@ -56,7 +58,7 @@ export function ScheduledView() {
   );
 }
 
-function ScheduleRow({ r, zone, stale, reload }: { r: ScheduledRow; zone: string | undefined; stale: boolean; reload: () => Promise<void> }) {
+function ScheduleRow({ r, waiting, zone, stale, reload }: { r: ScheduledRow; waiting: string; zone: string | undefined; stale: boolean; reload: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
@@ -109,7 +111,7 @@ function ScheduleRow({ r, zone, stale, reload }: { r: ScheduledRow; zone: string
           {!r.paused && (r.nextRunAt ? ` · next ${inZone(r.nextRunAt, r.tz)}` : " · no run scheduled")}
         </span>
         {r.paused ? <span className="sched-next">Paused: it won't run until you turn it on.</span>
-        : r.waiting.length > 0 ? <span className="sched-waiting">Waiting for {r.waiting.map(displayName).join(", ")}: it skips each slot until then. <a href="#/connections">Connect</a></span>
+        : r.waiting.length > 0 ? <span className="sched-waiting">Waiting for {waiting}: it skips each slot until then. <a href="#/connections">Connect</a></span>
         : r.last ? (
           <span className={`sched-result${failedLast ? " bad" : ""}`}>
             {failedLast ? WORK_STATE.failed : r.last.state === "done" ? "Worked" : r.last.state}

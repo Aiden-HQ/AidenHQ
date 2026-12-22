@@ -103,7 +103,7 @@
 .home-day-tasks { display: flex; flex-direction: column; min-width: 0; }
 .home-day-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 46px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 .home-day-open, .home-day-more { font-size: var(--text-sm); font-weight: 600; text-decoration: none; }
-.home-day-open { margin-left: auto; }
+.home-day-open { margin-left: auto; display: flex; flex-wrap: wrap; gap: 14px; }
 .home-day-more { padding: 10px 16px; border-top: 1px solid var(--border); }
 .home-day-open:hover, .home-day-more:hover { text-decoration: underline; }
 .home-day-row { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 6px 16px; border-top: 1px solid var(--border); font-size: var(--text-row); transition: background-color var(--fast) var(--ease), opacity 260ms var(--ease-in); }

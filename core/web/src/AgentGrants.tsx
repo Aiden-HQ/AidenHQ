@@ -9,6 +9,7 @@ import type { Change, SettingSubject } from "./kernel-settings";
 import type { useLiveSave } from "./live-save";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
+import { titleOf } from "./shared/library-title";
 import { Button, Dialog, Monogram, RowDrawer, Section, Tag } from "./ui";
 
 type Grant = AgentPage["grants"][number];
@@ -30,8 +31,7 @@ export function verbs(conns: Grant[]): string {
 
 /** A tool by what it does: its name without the connection's, as words. */
 const toolName = (conn: string, tool: string) => {
-  const words = tool.replace(new RegExp(`^${conn.replace(/[^a-z0-9_]/gi, "")}_`), "").replace(/[_.:-]+/g, " ").trim();
-  return `${words[0]?.toUpperCase() ?? ""}${words.slice(1)}`;
+  return titleOf(tool.replace(new RegExp(`^${conn.replace(/[^a-z0-9_]/gi, "")}_`), "").replace(/[_.:-]+/g, " ").trim());
 };
 
 export function AgentGrants({ page, live }: { page: AgentPage; live: Live }) {
