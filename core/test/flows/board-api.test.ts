@@ -1133,7 +1133,7 @@ test("a card carries every argument of a send and says so, and stops saying so f
   expect((await card({ ...mail, account: { id: "other" } })).complete).toBe(false);
   // An event keeps its own layout though its description is the signed text.
   await x.q("update core.tools set sends = $2 where workspace_id = $1 and connection = 'chat' and tool = 'send'", [x.ws, JSON.stringify({ verify: { format: "json", content: { arg: "description", at: "/description" } } })]);
-  expect(await card({ summary: "Planning", start: "2026-01-12T10:00:00+04:00", end: "2026-01-12T11:00:00+04:00", description: "Agenda" })).toMatchObject({ layout: "event", body: "Agenda", complete: true });
+  expect(await card({ summary: "Planning", start: "2026-01-12T10:00:00+04:00", end: "2026-01-12T11:00:00+04:00", description: "Agenda" })).toMatchObject({ layout: "event", body: "Agenda", complete: true, fields: [{ label: "What", value: "Planning" }, { label: "Starts", value: "Mon, 12 Jan 2026, 10:00 (UTC+04:00)" }, { label: "Ends", value: "Mon, 12 Jan 2026, 11:00 (UTC+04:00)" }, { label: "Account", value: "alex@example.com" }] });
   // A plan that changes more than once does more than the arguments on the card say.
   await x.q("update core.writes set rendered = $2 where id = $1", [write, JSON.stringify({ requests: [{ method: "POST", path: "https://api.example.com/a" }, { method: "DELETE", path: "https://api.example.com/b" }] })]);
   expect((await card({ summary: "Planning", start: "2026-01-12T10:00:00+04:00", end: "2026-01-12T11:00:00+04:00" })).complete).toBe(false);

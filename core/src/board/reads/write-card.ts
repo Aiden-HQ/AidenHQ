@@ -37,6 +37,18 @@ const empty = (v: unknown) => v === null || v === undefined || v === "" || (Arra
 const said = (v: string | number | boolean) => (typeof v === "boolean" ? (v ? "Yes" : "No") : String(v));
 const unix = (s: string) => s.replace(/\r\n/g, "\n");
 
+const AT = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2})(?::00(?:\.0+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+/** A start or end in words, keeping its own offset; a shape this can't say without losing something stays as sent. */
+function when(v: string): string {
+  const m = AT.exec(v);
+  if (!m) return v;
+  const [, date, time, zone] = m;
+  const day = new Date(`${date}T00:00:00Z`);
+  if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) return v;
+  const said = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(day);
+  return `${said}${time ? `, ${time}` : ""}${zone ? ` (UTC${zone === "Z" ? "" : zone})` : ""}`;
+}
+
 type Shown = { value: string; whole: boolean };
 /** One argument as the card writes it: `whole` when that is all of it and nothing in it hides. */
 function show(key: string, v: unknown): Shown {
@@ -104,12 +116,11 @@ export function writeCard(w: CardInput): WriteCard {
     const shown = show(key, v);
     // A layout vouches only for the arguments it knows; an attachment's bytes are never on the card.
     if (!shown.whole || (layout !== "action" && key !== "account" && !known.includes(key)) || key === "attachments") complete = false;
-    fields.push({ label: label(key), value: key === "attachments" ? attached(v) : shown.value });
+    fields.push({ label: label(key), value: key === "attachments" ? attached(v) : layout === "event" && (key === "start" || key === "end") ? when(shown.value) : shown.value });
   }
   if (account) {
-    const at = fields.findIndex((f) => ["Cc", "Bcc", "To", "Channel", "Chat"].includes(f.label));
     const last = fields.findLastIndex((f) => ["Cc", "Bcc", "To", "Channel", "Chat"].includes(f.label));
-    fields.splice(at < 0 ? 0 : last + 1, 0, { label: layout === "message" ? "From" : "Account", value: account });
+    fields.splice(last < 0 ? fields.length : last + 1, 0, { label: layout === "message" ? "From" : "Account", value: account });
     if (HIDDEN_CHARS.test(account)) complete = false;
   }
   let body: string | null = null;
