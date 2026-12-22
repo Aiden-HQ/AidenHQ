@@ -77,9 +77,13 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, onStale, failure
   const looked = useRef(0);
   useEffect(() => {
     if (signedIn && looked.current !== def.revision) {
+      // A change made elsewhere starts over from the saved definition.
+      if (looked.current) {
+        setDocs(def.guide ?? "");
+        setReviewAll(def.reviewAll);
+      }
       looked.current = def.revision;
-      // A lookup that already answered for this revision is kept.
-      if (found?.revision !== def.revision) void look();
+      void look();
     }
   }, [signedIn, def.revision]);
 
@@ -193,6 +197,7 @@ export function ConfirmConnection({ tile, launch, onLaunchDone, onStale, failure
         ) : (
           <>
             {lookError && <Banner tone="danger">Couldn't read what it can do: {lookError.replace(/[.\s]*$/, "")}. Try again, or change its address or sign-in.</Banner>}
+            {!looking && found && !tools && <Banner tone="warn" action={<Button size="sm" onClick={onStale}>Reload</Button>}>{title} was changed elsewhere. Reload to see it as it is now.</Banner>}
             {looking ? (
               <section className="lc-step" aria-busy="true"><p className="lc-muted" role="status">Looking up what it can do…</p><SkeletonLines lines={3} /></section>
             ) : tools && tools.length === 0 ? (
