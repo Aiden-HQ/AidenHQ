@@ -214,6 +214,8 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
   const nav = (v: NavView) => go(navOf(v).href);
   // A settings category open on a phone takes the whole screen (back arrow to the list).
   const fullPhone = mobile && view === "settings" && route.kind === "settings" && route.cat !== null;
+  // So does a chat: its own header has back, the agent, search and the rest behind "…".
+  const chatPhone = mobile && page.kind === "teammate";
   return (
     <div className={`app${mobile ? " mobile" : ""}`}>
       {!mobile && (
@@ -230,7 +232,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
       {!mobile && <SubNav view={view} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} />}
       <div className="app-main">
       {mobile && (
-        <header className="topbar" hidden={fullPhone}>
+        <header className="topbar" hidden={fullPhone || chatPhone}>
           <a className="brand" href="#/">
             <img src="/icon.png" alt="" />
           </a>
@@ -242,7 +244,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
           </div>
         </header>
       )}
-      {mobile && !fullPhone && <PhoneSub view={view} onNav={nav} />}
+      {mobile && !fullPhone && !chatPhone && <PhoneSub view={view} onNav={nav} />}
 
       <FreshnessStrip />
       {newBuild && <Banner action={<Button onClick={() => location.reload()}>Reload</Button>}>A new version is ready.</Banner>}
@@ -250,7 +252,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
 
 
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
-      <Suspense fallback={<PageLoading />}>{renderPage(view, { page, front: route.kind === "home", mobile, name: session.name, timezone: board?.timezone ?? browserZone, tasks, creating, created: () => setCreating(false), pages })}</Suspense>
+      <Suspense fallback={<PageLoading />}>{renderPage(view, { page, front: route.kind === "home", mobile, search: () => setPalette(true), name: session.name, timezone: board?.timezone ?? browserZone, tasks, creating, created: () => setCreating(false), pages })}</Suspense>
       </ErrorBoundary>
 
       <ErrorBoundary noun="panel" resetKey={`overlay:${JSON.stringify(route)}`}>

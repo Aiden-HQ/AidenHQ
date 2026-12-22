@@ -87,7 +87,7 @@ export function movedTo(h: string): string | null {
 
 type PageRow = Of<typeof C.PageRow>;
 /** What a page draws from: the page's route, and the frame's own state (the board's inventory, the phone, the pages modules serve). */
-type PageCtx = { page: Route; front: boolean; mobile: boolean; name?: string; timezone: string; tasks: TasksState; creating: boolean; created: () => void; pages: PageRow[] };
+type PageCtx = { page: Route; front: boolean; mobile: boolean; search: () => void; name?: string; timezone: string; tasks: TasksState; creating: boolean; created: () => void; pages: PageRow[] };
 type Row = {
   view?: string;
   /** The route kinds this page shows (default: its own name). */
@@ -194,7 +194,7 @@ const PAGES = [
     chunk: Team.load,
     warm: [QUERIES.roster],
     render: (c) =>
-      c.page.kind === "teammate" ? <AgentPage.View key={c.page.key} agentKey={c.page.key} tab="chat" chat={c.page.chat} text={c.page.text} />
+      c.page.kind === "teammate" ? <AgentPage.View key={c.page.key} agentKey={c.page.key} tab="chat" chat={c.page.chat} text={c.page.text} onSearch={c.mobile ? c.search : undefined} />
       : c.page.kind === "agent" ? <AgentPage.View key={c.page.key} agentKey={c.page.key} tab={c.page.tab} />
       : <Team.View />,
   },

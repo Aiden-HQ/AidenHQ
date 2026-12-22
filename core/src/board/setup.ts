@@ -35,7 +35,7 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       // A pairing step waits on the connection it names in `pending_on`, else on the attesting one; its pairing is read from the attesting one.
       const pending = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps).find((x) => x.kind === "wait" && x.pairs !== undefined && (x.pending_on ?? x.pairs) === name);
       const pairs = pending?.kind === "wait" ? pending.pairs : undefined;
-      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(c.optional ? { optional: true } : {}), ...(pairs ? { pairs } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
+      const base = { name, module: m.name, title: c.title ?? m.manifest.title, ...(c.about ? { about: c.about } : {}), kind: "connection" as const, ...(c.optional ? { optional: true } : {}), ...(pairs ? { pairs } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
       if (!s) {
         const secret = signingSecret(authOf(c));

@@ -243,7 +243,9 @@ teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat he
 
 - **Team** (`#/agents`) is one page: a card per teammate with its state and at most one problem, then "Behind the scenes" with
   every helper. A teammate's chat is the **Chat tab** of its agent page (`#/agents/t/<key>`, with the other tabs under
-  `#/agents/all/<key>`). Pause pauses only the teammate; "Pause every agent" is one save, with Undo.
+  `#/agents/all/<key>`). On a phone a chat is the whole screen under one header (back, face, name and job, search, "…"):
+  the menu holds the agent's other tabs, its chats and reach, New chat, the chat's Details, Last run and Archive, and Pause.
+  Pause pauses only the teammate; "Pause every agent" is one save, with Undo.
 - **Add** (`#/agents/add`) is one page. **Browse** describes a new teammate or finds teammates, add-ons and recipes across
   sources; **Installed** (`?view=installed`) turns add-ons on and off and sets them up, each opening its page. Add and Get
   started run one setup sequence (`TeammateSetup`).

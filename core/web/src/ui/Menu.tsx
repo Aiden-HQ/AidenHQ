@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { nodeOf } from "../util";
 
-interface MenuItem { label: string; onSelect: () => void; danger?: boolean }
+export interface MenuItem { label: string; onSelect: () => void; danger?: boolean }
 
 export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
   const [open, setOpen] = useState(false);

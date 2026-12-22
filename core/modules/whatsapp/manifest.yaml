@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.13.0
+core: ^3.24.0
 name: whatsapp
 title: WhatsApp
 description: "Your own WhatsApp account as a linked device: every chat is stored and triaged for what you owe or are asked, agents read and (reviewed) send as you, and you can chat with Aiden in a WhatsApp group of your own. Unofficial: WhatsApp may restrict accounts that use it."
@@ -8,6 +8,7 @@ requires:
   - board
 connections:
   whatsapp_account:
+    about: Your own chats
     transport:
       kind: adapter
       service: whatsapp-live

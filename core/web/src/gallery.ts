@@ -21,6 +21,7 @@ export const SERVICES: readonly Service[] = [
   own("HubSpot", "Customers and deals", "hubspot", "simple-icons:hubspot"),
   own("Telegram", "Your own chats", "telegram", "logos:telegram"),
   own("WhatsApp", "Your own chats", "whatsapp", "logos:whatsapp-icon"),
+  own("Telegram bot", "Chat with Aiden in Telegram", "channel-telegram", "logos:telegram"),
   own("Glean", "Search across work apps", "glean"),
   own("Grafana", "Dashboards and alerts", "grafana", "logos:grafana"),
   own("ClickHouse", "Query your data", "clickhouse", "simple-icons:clickhouse"),
