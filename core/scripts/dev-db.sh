@@ -9,6 +9,8 @@ if command -v docker >/dev/null 2>&1; then exec docker compose -f compose.dev.ya
 
 port=54318
 dir=/dev/shm/aidenhq-pg
+# One lock regardless of the dir selected below: callers can disagree on the dir when /dev/shm's free space moves.
+lock="${TMPDIR:-/tmp}/aidenhq-pg.lock"
 if [ ! -w /dev/shm ]; then
   dir="${TMPDIR:-/tmp}/aidenhq-pg"
 else
@@ -31,22 +33,22 @@ pg_isready -q -h 127.0.0.1 -p "$port" && exit 0
 # One start at a time: a second caller waits here, then finds the server the first one started. A lock whose holder died is taken over.
 n=0
 missing=0
-until mkdir "$dir.lock" 2>/dev/null; do
-  holder=$(cat "$dir.lock/pid" 2>/dev/null || true)
-  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$dir.lock"; continue; fi
+until mkdir "$lock" 2>/dev/null; do
+  holder=$(cat "$lock/pid" 2>/dev/null || true)
+  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$lock"; continue; fi
   if [ -z "$holder" ]; then
     # The holder writes its pid just after `mkdir`; a lock still without one a few seconds later is stale.
     missing=$((missing + 1))
-    [ "$missing" -le 3 ] || { rm -rf "$dir.lock"; missing=0; continue; }
+    [ "$missing" -le 3 ] || { rm -rf "$lock"; missing=0; continue; }
   else
     missing=0
   fi
   n=$((n + 1))
-  [ "$n" -le 120 ] || { echo "dev-db: $dir.lock is held; remove it if no start is running" >&2; exit 1; }
+  [ "$n" -le 120 ] || { echo "dev-db: $lock is held; remove it if no start is running" >&2; exit 1; }
   sleep 1
 done
-echo $$ >"$dir.lock/pid"
-trap 'rm -rf "$dir.lock"' EXIT
+echo $$ >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
 pg_isready -q -h 127.0.0.1 -p "$port" && exit 0
 # Never remove a data dir under a live postmaster: wait for it, or stop rather than delete when it stays unresponsive.
 if [ -f "$dir/postmaster.pid" ]; then
