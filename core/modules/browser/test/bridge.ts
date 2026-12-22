@@ -16,9 +16,10 @@ export function fakeBridge() {
   const outcomes = new Map<string, Reply>();
   /** Every step that really ran, in order. */
   const ran: { id: string; op: string }[] = [];
-  const f: { snapshot: string; hold?: { release: Promise<void>; entered: () => void } | undefined; loseNext: boolean; down: boolean } = {
+  const f: { snapshot: string; hold?: { release: Promise<void>; entered: () => void } | undefined; loseNext: boolean; noEnter: boolean; down: boolean } = {
     snapshot: "heading Welcome\nbutton Sign in [ref=e1]",
     loseNext: false,
+    noEnter: false,
     down: false,
   };
   let stop: (() => void) | undefined;
@@ -45,7 +46,7 @@ export function fakeBridge() {
       stop = undefined;
     }
     if (op.op === "open") url = op.url;
-    const reply = cut ? { ok: true, state: "unknown", message: "It was stopped before it answered." } : { ok: true, state: "done", result: { url, title: "A page", ...(op.op === "open" || op.op === "snapshot" ? { snapshot: f.snapshot } : {}) } };
+    const reply = f.noEnter && op.op === "type" && op.submit ? fail("failed", "The text was typed, but Enter was not pressed.") : cut ? { ok: true, state: "unknown", message: "It was stopped before it answered." } : { ok: true, state: "done", result: { url, title: "A page", ...(op.op === "open" || op.op === "snapshot" ? { snapshot: f.snapshot } : {}) } };
     outcomes.set(req.id, reply);
     return reply;
   }

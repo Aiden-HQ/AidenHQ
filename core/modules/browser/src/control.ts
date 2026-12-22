@@ -113,11 +113,15 @@ const taskOf = (ctx: HostApi): string => {
 /** The task no longer waits on this question: it was answered in words. */
 const answered = async (ctx: HostApi, h: Handoff) => h.asked && !(await ctx.host("owner.waiting", { key: h.id, task: h.task })).waiting;
 
-/** Takes the browser for the calling task, or waits its turn: refused with why, and the task woken when the browser is free. */
-async function claim(ctx: HostApi, task: string, step?: string): Promise<Control> {
+/** Takes the browser for the calling task, or waits its turn: refused with why, and the task woken when the browser is free. `over`: its question, found answered. */
+async function claim(ctx: HostApi, task: string, step?: string, over?: string): Promise<Control> {
   const got = await ctx.db.tx(async (q) => {
     const c = await lock(q);
-    const h = await openHandoff(q);
+    let h = await openHandoff(q);
+    if (h && h.id === over) {
+      await settle(q, h, "replied");
+      h = undefined;
+    }
     if (h?.task === task) return { asked: h };
     if (h || c.holder === "owner" || (c.holder === "agent" && c.task !== task)) return { turn: c.turn, by: h || c.holder === "owner" ? "the owner" : "another task" };
     if (c.busy) return { why: "your last step in the browser is still running: make one at a time" };
@@ -129,8 +133,7 @@ async function claim(ctx: HostApi, task: string, step?: string): Promise<Control
   if (got.asked) {
     if (!(await answered(ctx, got.asked))) throw new Refused("you asked the owner to act in the browser and have not heard back. End your turn: the answer wakes you");
     // Answered in words, and this run is the one that answer woke: its event may still be on its way here.
-    await settle(ctx.db, got.asked, "replied");
-    return claim(ctx, task, step);
+    return claim(ctx, task, step, got.asked.id);
   }
   if (got.turn === undefined) throw new Refused(got.why);
   const key = turnKey(got.turn);
@@ -166,6 +169,8 @@ export async function step(ctx: HostApi, op: Op): Promise<Page> {
     const r = await bridge.command(ctx, { instanceId: s.instanceId, generation: mine.generation, id, command: op });
     if (r.ok && r.state === "done") return (how = "done"), r.result;
     if (r.ok || r.code === "timeout") throw new Error("the browser did not say how this step ended: it may have happened. Take a snapshot before going on");
+    // The text may be in the field although Enter was not pressed.
+    if (r.code === "failed" && op.op === "type" && op.submit) throw new Error(r.message);
     how = "refused";
     if (r.code === "stale_instance") throw new Refused(RESTARTED);
     if (r.code === "stale_generation" || r.code === "wrong_mode") throw new Refused(HANDS);

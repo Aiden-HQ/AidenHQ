@@ -32,7 +32,7 @@ afterAll(async () => {
 const rows = async (sql: string, params: unknown[] = []) => (await h.db.owner.pool.query(sql.replaceAll("br.", '"mod_browser".'), params)).rows;
 beforeEach(async () => {
   bridge.ran.length = 0;
-  Object.assign(bridge, { down: false, loseNext: false, hold: undefined });
+  Object.assign(bridge, { down: false, loseNext: false, noEnter: false, hold: undefined });
   await rows("delete from br.handoffs");
   await rows("delete from br.ended_turns");
   await rows("update br.control set holder = 'free', task = null, viewer = null, generation = generation + 1, turn = turn + 1, running = null, uncertain = false");
@@ -169,6 +169,9 @@ test("a lost answer is recorded as unknown and the step is not made again", asyn
   expect((await r.call("browser_snapshot")).kind).toBe("ok");
   expect(await state()).not.toHaveProperty("uncertain");
   expect(bridge.ran.map((x) => x.op)).toEqual(["open", "click", "snapshot"]);
+  // Half of a step is not nothing: the field was filled.
+  bridge.noEnter = true;
+  expect((await r.call("browser_type", { ref: "@e1", text: "blue shoes", submit: true })).kind).toBe("unknown");
   r.end();
 });
 
