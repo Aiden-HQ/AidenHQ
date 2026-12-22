@@ -89,6 +89,9 @@ function pinParts(write: { args: unknown; rendered?: unknown }, partMax: number,
       if (best === 0) return undefined;
       let take = best;
       if (take < rest.length) {
+        // Never cut a surrogate pair in half; the reviewer would see a lone surrogate at the part's edge.
+        const last = rest.charCodeAt(take - 1);
+        if (take > 1 && last >= 0xd800 && last <= 0xdbff) take -= 1;
         const nl = rest.lastIndexOf("\n", take - 1);
         if (nl >= 0 && nl + 1 > take / 2) take = nl + 1;
       }

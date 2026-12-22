@@ -128,6 +128,7 @@ export function changeDigest(change: string): string {
 /** A pin change the review can't cover whole, or whose added lines hold what looks like a credential (a commit made straight
  * to main passed no proposal check), is refused, never reviewed in part or sent on. Removed lines already ran in the pinned module. */
 export function changeRefusal(c: { cut: boolean; diff: string; declared: Set<string> }): Refusal | undefined {
+  // Counted serialized, as the reviewer's payload parts are: escaping expands a diff and counts against its part budget.
   if (c.cut || JSON.stringify(c.diff).length > PIN_CHANGE_MAX) return refuse("too_large_to_review", `what this pin changes is over ${PIN_CHANGE_MAX} characters, more than its whole review covers in ${REVIEW_PARTS_MAX} parts: shrink the module in the instance repository first`);
   // `publishes` encodes a binary file as a base85 patch: the added-line scan below sees neither its bytes nor its content.
   if (/^GIT binary patch$/m.test(c.diff)) return refuse("binary_in_review", "what this pin changes holds a binary file, which the review can't read: a local module is text only, so keep the binary outside modules/<name>/ and agents/");
