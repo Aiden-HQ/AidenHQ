@@ -120,7 +120,8 @@ export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: Inc
   if (!got) return;
   const wanted = new Map<string, Omit<IncidentRaise, "episode"> & { key: string }>();
   for (const [name, c] of got) {
-    if (!c.files.length) continue;
+    // A module removed from main while its running pin is gone has no changed files to list, yet it still needs its incident.
+    if (!c.files.length && !c.removed) continue;
     const listed = c.files.slice(0, 10).join(", ") + (c.files.length > 10 ? `, and ${c.files.length - 10} more` : "");
     const from = (c.from ?? "none").slice(0, 12);
     wanted.set(`drift:${name}`, {

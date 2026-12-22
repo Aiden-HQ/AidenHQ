@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import { errText, isMap, literalCredential, refuse, secretIn, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { errText, isMap, literalCredential, refuse, REVIEW_PARTS_MAX, secretIn, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import type { RowsQuery, Store } from "../store/index.ts";
 import type { Executor, ToolCall } from "../writes/index.ts";
@@ -27,10 +28,11 @@ const MANIFEST = "manifest.yaml";
 /** What a module proposal may hold, so a download that cannot go back is refused up front: files, a file's and all files' characters, and text only. */
 export const MODULE_BOUNDS = { files: LIMITS.files, file: LIMITS.file, total: LIMITS.total, isText: (s: string) => TEXT.test(s) };
 const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string() }).strict();
-// `from` and `change`: the pin change the write makes (`pinChange`), bound so the reviewer reads what will run, not only the write's own diff.
+// `from` and `change`: the pin change the write makes (`pinChange`), bound so the reviewer reads what will run, not only the
+// write's own diff; `change_digest` matches `change` and lets the reviewer read a large change in bounded parts.
 // A write stored by an older kernel has neither: optional so it still decodes (its `status` can prove a commit that landed, and
 // `ready` skips the pin-moved check it has no measurement for), instead of leaving the write unknown across the upgrade.
-const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable().optional(), change: z.string().optional(), deletions: z.array(z.string()).optional() }).strict();
+const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable().optional(), change: z.string().optional(), change_digest: z.string().regex(/^[0-9a-f]{64}$/).optional(), deletions: z.array(z.string()).optional() }).strict();
 type ProposePrepared = z.infer<typeof ProposePrepared>;
 /** A prepared write from apply's deletions-only form: no module, no files, at least one rule to retire. */
 const deletionsOnly = (p: ProposePrepared): p is ProposePrepared & { deletions: string[] } => p.deletions !== undefined && p.deletions.length > 0 && p.name === "" && Object.keys(p.files).length === 0;
@@ -49,8 +51,13 @@ async function heldAgentKey(db: RowsQuery, ws: WorkspaceId, keys: string[]): Pro
 // `head`: the commit the caller uploaded; a later upload of the branch in between refuses the call rather than apply that one.
 const ApplyArgs = z.object({ repo: z.string().min(1).max(200), branch: z.string().min(1).max(200), head: z.string().regex(/^[0-9a-f]{40}$/) }).strict();
 type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };
-// The most a pin change's diff may be: what a reviewed push carries, within the reviewer's whole-write budget beside the files.
+// The most a single reviewed change (a rule retirement) reads whole: what a reviewed push carries, within the reviewer's
+// one-call budget.
 const CHANGE_MAX = 150_000;
+// The most serialized characters a pin's whole change may be when the reviewer reads it across bounded parts: a
+// whole-module diff of the 800k-character module bound plus the rules it installs, beside the module's files in the write's
+// arguments. Past it the module must shrink before it can be pinned.
+const PIN_CHANGE_MAX = 2_000_000;
 // An agent key as the loader takes one (modhost/fetch.ts AGENT_KEY).
 const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // A top-level instance rule file an apply may retire.
@@ -91,25 +98,38 @@ const ruleDiff = (path: string, was: string | undefined, now: string | undefined
 
 /**
  * What pinning the local module `name` at `to` changes in what runs: everything its pin installs, from the running pin (null: it
- * never ran, so nothing) to `to`: its folder, and each instance rule it installs on either side, compared as installed. The one
- * measure of a pin: every pinning write binds it for the reviewer, and the drift check reads it against the instance's main.
- * `rules`: the rules part alone; `cut`: past `max` characters; `declared`: the secret names `to`'s manifest declares.
+ * never ran, so nothing) to `to`: its folder, and each instance rule it installs on either side, compared as installed. When
+ * the running pin's commit is unavailable in the instance repository, the comparison is from the empty tree, with a note in
+ * the change, while `from` keeps the real running pin for staleness checks. The one measure of a pin: every pinning write
+ * binds it for the reviewer, and the drift check reads it against the instance's main. `rules`: the rules part alone; `cut`:
+ * past `max` characters; `declared`: the secret names `to`'s manifest declares.
  */
-export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, name, to, max = CHANGE_MAX }: { ws: WorkspaceId; repo: string; name: string; to: string; max?: number }): Promise<{ from: string | null; files: string[]; diff: string; rules: string; cut: boolean; declared: Set<string> }> {
+export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, name, to, max = PIN_CHANGE_MAX }: { ws: WorkspaceId; repo: string; name: string; to: string; max?: number }): Promise<{ from: string | null; files: string[]; diff: string; rules: string; cut: boolean; declared: Set<string> }> {
   const from = await runningPin(d.store, ws, name);
   // A pin the cache lacks (main was rewritten since) is fetched by its sha.
   if (from && !(await d.git.has(repo, from))) await d.git.fetch(repo, from);
+  // The running pin may still be gone from the instance repository (history rewritten or replaced): compare from the empty
+  // tree so the review reads the whole module at `to` plus its rules, and keep `from` as the real pin for staleness checks.
+  const baseline = from !== null && !(await d.git.has(repo, from)) ? null : from;
+  const note = from !== null && baseline === null ? `The running-pin commit ${from} is unavailable in the instance repository; the change is reviewed from the empty tree.\n` : "";
   const now = await pinned(d.git, repo, name, to);
-  const was = from ? (await pinned(d.git, repo, name, from)).rules : new Map<string, string>();
+  const was = baseline ? (await pinned(d.git, repo, name, baseline)).rules : new Map<string, string>();
   const ruled = [...new Set([...was.keys(), ...now.rules.keys()])].sort().filter((p) => was.get(p) !== now.rules.get(p));
   const rules = ruled.map((p) => ruleDiff(p, was.get(p), now.rules.get(p))).join("");
-  const folder = await d.git.publishes(repo, to, [from], Math.max(0, max - rules.length), [`modules/${name}`]);
-  return { from, files: [...folder.files, ...ruled], diff: folder.diff + rules, rules, cut: folder.cut || rules.length > max, declared: now.declared };
+  const folder = await d.git.publishes(repo, to, [baseline], Math.max(0, max - rules.length - note.length), [`modules/${name}`]);
+  const diff = note + folder.diff + rules;
+  return { from, files: [...folder.files, ...ruled], diff, rules, cut: folder.cut || rules.length > max || diff.length > max, declared: now.declared };
 }
-/** A pin change the review can't read whole, or whose added lines hold what looks like a credential (a commit made straight to
- * main passed no proposal check), is refused, never reviewed in part or sent on. Removed lines already ran in the pinned module. */
+/** The digest a pinning write binds beside its change, so the reviewer reads a large change in bounded parts only for the
+ * change its prepare measured. */
+export function changeDigest(change: string): string {
+  return createHash("sha256").update(change).digest("hex");
+}
+/** A pin change the review can't cover whole, or whose added lines hold what looks like a credential (a commit made straight
+ * to main passed no proposal check), is refused, never reviewed in part or sent on. Removed lines already ran in the pinned module. */
 export function changeRefusal(c: { cut: boolean; diff: string; declared: Set<string> }): Refusal | undefined {
-  if (c.cut) return refuse("too_large_to_review", `what this pin changes is over ${CHANGE_MAX} characters, more than its review reads whole: land it in smaller reviewed changes (\`aidenhq apply\`)`);
+  // Counted serialized, as the reviewer's payload parts are: escaping expands a diff and counts against its part budget.
+  if (c.cut || JSON.stringify(c.diff).length > PIN_CHANGE_MAX) return refuse("too_large_to_review", `what this pin changes is over ${PIN_CHANGE_MAX} characters, more than its whole review covers in ${REVIEW_PARTS_MAX} parts: shrink the module in the instance repository first`);
   // `publishes` encodes a binary file as a base85 patch: the added-line scan below sees neither its bytes nor its content.
   if (/^GIT binary patch$/m.test(c.diff)) return refuse("binary_in_review", "what this pin changes holds a binary file, which the review can't read: a local module is text only, so keep the binary outside modules/<name>/ and agents/");
   const added = c.diff.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++ ")).join("\n");
@@ -218,10 +238,10 @@ export function proposeModule(d: ProposeDeps) {
     const change = await pinChange(d, { ws, repo, name: p.name, to: expected });
     // A module that never ran has no earlier folder to compare: its files are the proposal itself (already reviewed as `files`),
     // so only the rules it installs are the change, and the discarded folder diff must not count against its size.
-    const shown = change.from === null ? { ...change, diff: change.rules, cut: change.rules.length > CHANGE_MAX } : change;
+    const shown = change.from === null ? { ...change, diff: change.rules, cut: change.rules.length > PIN_CHANGE_MAX } : change;
     const bad = changeRefusal(shown);
     if (bad) return bad;
-    return { repo, branch, expected, from: change.from, change: shown.diff };
+    return { repo, branch, expected, from: change.from, change: shown.diff, ...(shown.diff ? { change_digest: changeDigest(shown.diff) } : {}) };
   }
 
   // What a deletions-only apply retires: top-level agents/<key>.md files main holds and the branch head has removed, for keys

@@ -4,13 +4,13 @@ import type { Store } from "../store/index.ts";
 import type { Executor, ToolCall } from "../writes/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
-import { changeRefusal, pinChange, runningPin } from "./propose.ts";
+import { changeDigest, changeRefusal, pinChange, runningPin } from "./propose.ts";
 
 // `code.pin_module`: a local module put at the instance main's commit for it, landing nothing: main already holds the files (a
 // commit made straight to main, or an agent's propose_module). `change` is what the pin changes in what runs, for the reviewer.
 // A local module name as the pin loader takes one (modhost/fetch.ts).
 const PinArgs = z.object({ name: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/) }).strict();
-const PinPrepared = z.object({ name: z.string(), repo: z.string(), branch: z.string(), sha: z.string(), from: z.string().nullable(), change: z.string() }).strict();
+const PinPrepared = z.object({ name: z.string(), repo: z.string(), branch: z.string(), sha: z.string(), from: z.string().nullable(), change: z.string(), change_digest: z.string().regex(/^[0-9a-f]{64}$/).optional() }).strict();
 
 // `pin`: puts the instance's local module at a landed commit (its pinned source), answering the problem when it can't.
 export type Pinner = (name: string, sha: string, current?: () => Promise<boolean>) => Promise<string | undefined>;
@@ -54,7 +54,7 @@ export function pinHandler(k: PinKit) {
         if (!(await git.tree(repo, head, `modules/${name}`, 0))) return refuse("module_removed", `the instance's main has no modules/${name}/: a module is removed from the board's Modules page`);
         const change = await pinChange({ store, git }, { ws: c.ws, repo, name, to: head });
         if (!change.files.length) return refuse("nothing_to_pin", `${name} already runs what the instance's main holds for it`);
-        return changeRefusal(change) ?? { args: PinPrepared.parse({ name, repo, branch: defaultBranch, sha: head, from: change.from, change: change.diff }) };
+        return changeRefusal(change) ?? { args: PinPrepared.parse({ name, repo, branch: defaultBranch, sha: head, from: change.from, change: change.diff, ...(change.diff ? { change_digest: changeDigest(change.diff) } : {}) }) };
       } catch (e) {
         return refuse("pin_unavailable", `the pin could not be checked, so nothing changed: ${errText(e).slice(0, 300)}`);
       }
