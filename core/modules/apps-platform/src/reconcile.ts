@@ -104,14 +104,22 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
     if (isPassCut(err)) return true;
     throw err;
   }
+  let after = "";
+  try {
+    after = String((await passRead(ctx, "reading the reconcile sweep's cursor", () => ctx.db.query("select after from reconcile_cursor where id"))).rows[0]?.after ?? "");
+  } catch (err) {
+    if (isPassCut(err)) return true;
+    throw err;
+  }
   let rows: Record<string, unknown>[];
   try {
-    rows = (await passRead(ctx, "reading the deploy asks", () => ctx.db.query("select app from auto_deploys order by app"))).rows;
+    rows = (await passRead(ctx, "reading the deploy asks", () => ctx.db.query("select app from auto_deploys where app > $1 order by app", [after]))).rows;
   } catch (err) {
     if (isPassCut(err)) return true;
     throw err;
   }
   let more = false;
+  let cursor = after;
   for (const r of rows) {
     if (!inPass(ctx)) {
       more = true;
@@ -163,7 +171,10 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
       }
       throw err;
     }
-    if (picked.kind === "none") continue;
+    if (picked.kind === "none") {
+      cursor = app;
+      continue;
+    }
     try {
       await passRead(ctx, `filing ${picked.file.tool} for ${app}`, () => ctx.host("apps.file", picked.file));
     } catch (err) {
@@ -172,6 +183,7 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
         break;
       }
       console.error(`apps: filing ${picked.file.tool} (${picked.file.key}) failed`, err);
+      cursor = app;
       continue;
     }
     if (picked.claim) {
@@ -181,7 +193,10 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
           await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
           return (await q("update auto_deploys set filed_at = now(), filings = $4 where app = $1 and token = $2 and filings = $3 returning app", [app, claim.token, claim.previous, claim.next])).rows.length > 0;
         }, { reserve: WRITE_RESERVE_MS });
-        if (!claimed) more = true;
+        if (!claimed) {
+          more = true;
+          break;
+        }
       } catch (err) {
         if (isPassCut(err)) {
           more = true;
@@ -190,6 +205,14 @@ export async function reconcileTick(ctx: HostApi): Promise<boolean> {
         throw err;
       }
     }
+    cursor = app;
+  }
+  try {
+    if (more) await passTx(ctx, "recording the reconcile sweep's cursor", (q) => q("insert into reconcile_cursor (id, after) values (true, $1) on conflict (id) do update set after = excluded.after", [cursor]), { reserve: WRITE_RESERVE_MS });
+    else await passTx(ctx, "finishing the reconcile sweep", (q) => q("delete from reconcile_cursor where id"), { reserve: WRITE_RESERVE_MS });
+  } catch (err) {
+    if (isPassCut(err)) return true;
+    throw err;
   }
   return more;
 }

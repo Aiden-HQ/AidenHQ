@@ -38,6 +38,8 @@ type World = {
   hostCallsInTx: string[];
   fileCalls: { tool: string; args: Record<string, unknown>; key: string }[];
   previewPuts: number[];
+  reconcileCursor: string | null;
+  pendingSweep: boolean;
   warehouseCalls: { sql: string; params: unknown[] }[];
   incidentReads: string[];
 };
@@ -74,6 +76,8 @@ function world(o: Opts = {}): World {
     hostCallsInTx: [],
     fileCalls: [],
     previewPuts: [],
+    reconcileCursor: null,
+    pendingSweep: false,
     warehouseCalls: [],
     incidentReads: [],
   };
@@ -146,8 +150,26 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
     }
     if (s.startsWith("delete from pending_deploys") || s.startsWith("update pending_deploys") || s.startsWith("select app, req, sha, grace, tries from pending_deploys")) return empty();
     if (s.startsWith("select app, sha, req from pending_deploys")) return empty();
+    if (s.startsWith("insert into pending_sweep")) {
+      w.pendingSweep = true;
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("select started_at from pending_sweep")) return w.pendingSweep ? { rows: [{ started_at: Date.now() }], rowCount: 1 } : empty();
+    if (s.startsWith("delete from pending_sweep")) {
+      w.pendingSweep = false;
+      return { rows: [], rowCount: 1 };
+    }
     if (s.startsWith("select key, body->>'task'")) return empty();
     if (s.startsWith("select after from builds_cursor") || s.startsWith("delete from builds_cursor") || s.startsWith("insert into builds_cursor")) return empty();
+    if (s.startsWith("select after from reconcile_cursor")) return w.reconcileCursor === null ? empty() : { rows: [{ after: w.reconcileCursor }], rowCount: 1 };
+    if (s.startsWith("insert into reconcile_cursor")) {
+      w.reconcileCursor = String(params[0]);
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith("delete from reconcile_cursor")) {
+      w.reconcileCursor = null;
+      return { rows: [], rowCount: 1 };
+    }
     if (s.startsWith("delete from auto_deploys where not (app = any($1::text[]))")) {
       const names = strings(params[0]);
       const autos = strings(params[1]);
@@ -161,8 +183,9 @@ function makeCtx(w: World, o: Opts, deadline: () => number): { ctx: HostApi } {
       }
       return { rows: [], rowCount: 0 };
     }
-    if (s.startsWith("select app from auto_deploys order by app")) {
-      const rows = w.auto.map((r) => ({ app: r.app })).sort((a, b) => a.app.localeCompare(b.app));
+    if (s.startsWith("select app from auto_deploys")) {
+      const after = s.includes("where app > $1") ? String(params[0]) : "";
+      const rows = w.auto.filter((r) => r.app > after).map((r) => ({ app: r.app })).sort((a, b) => a.app.localeCompare(b.app));
       return { rows, rowCount: rows.length };
     }
     if (s.startsWith("select sha, token, tries, filings, filed_at is not null") && s.includes("where app = $1")) {

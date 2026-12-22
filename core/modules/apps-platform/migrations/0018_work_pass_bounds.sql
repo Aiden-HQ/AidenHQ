@@ -10,6 +10,16 @@ create table builds_cursor (
   after text not null default ''
 );
 
+create table reconcile_cursor (
+  id boolean primary key default true check (id),
+  after text not null default ''
+);
+
+create table pending_sweep (
+  id boolean primary key default true check (id),
+  started_at timestamptz not null default now()
+);
+
 alter table health_effects add column more boolean not null default false;
 alter table preview_deliveries add column more boolean not null default false;
 alter table pending_deploys add column rearmed_at timestamptz;

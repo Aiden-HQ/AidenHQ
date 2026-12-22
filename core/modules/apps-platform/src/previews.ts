@@ -188,7 +188,7 @@ export async function onPreviews(input: unknown, ctx: HostApi, by?: number): Pro
 
   let pendingMore = false;
   try {
-    if (await pendingDeploys(ctx, by)) pendingMore = true;
+    if (await pendingDeploys(ctx, by, Boolean(tick))) pendingMore = true;
   } catch (err) {
     if (isPassCut(err)) pendingMore = true;
     else throw err;

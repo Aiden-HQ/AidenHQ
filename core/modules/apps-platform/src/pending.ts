@@ -11,9 +11,25 @@ import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
 
 const isFiled = (v: unknown) => z.object({ filed: z.literal(true) }).safeParse(v).success;
 
-/** Whether more handed deploys remain for the next pass. */
-export async function pendingDeploys(ctx: HostApi, by?: number): Promise<boolean> {
+/** One bounded sweep of handed deploys: a minute tick starts it, a due continuation resumes it, and it finishes once each row is visited. */
+export async function pendingDeploys(ctx: HostApi, by?: number, fresh = false): Promise<boolean> {
   if (!inPass(ctx, by)) return true;
+  if (fresh) {
+    try {
+      await passTx(ctx, "starting the deploy re-arm sweep", (q) => q("insert into pending_sweep (id, started_at) values (true, now()) on conflict (id) do update set started_at = now()"), { reserve: WRITE_RESERVE_MS });
+    } catch (err) {
+      if (isPassCut(err)) return true;
+      throw err;
+    }
+  }
+  let startedAt: unknown;
+  try {
+    startedAt = (await passRead(ctx, "reading the deploy re-arm sweep", () => ctx.db.query("select started_at from pending_sweep where id"))).rows[0]?.started_at;
+  } catch (err) {
+    if (isPassCut(err)) return true;
+    throw err;
+  }
+  if (startedAt === undefined) return false;
   let more = false;
   // Give up expired waits one at a time: the wait ends before its row goes, so a pass cut in between retries the same row.
   for (;;) {
@@ -63,7 +79,7 @@ export async function pendingDeploys(ctx: HostApi, by?: number): Promise<boolean
   }
   let rows: Record<string, unknown>[];
   try {
-    rows = (await passRead(ctx, "reading handed deploys", () => ctx.db.query("select app, req, sha, grace, tries from pending_deploys where handed and sha is not null order by rearmed_at nulls first, since"))).rows;
+    rows = (await passRead(ctx, "reading handed deploys", () => ctx.db.query("select app, req, sha, grace, tries from pending_deploys where handed and sha is not null and (rearmed_at is null or rearmed_at < $1) order by since", [startedAt]))).rows;
   } catch (err) {
     if (isPassCut(err)) return true;
     throw err;
@@ -106,5 +122,12 @@ export async function pendingDeploys(ctx: HostApi, by?: number): Promise<boolean
       console.error(`apps: re-arming the deploy of ${app} at ${sha.slice(0, 12)} failed`, e);
     }
   }
-  return more;
+  if (more) return true;
+  try {
+    await passTx(ctx, "finishing the deploy re-arm sweep", (q) => q("delete from pending_sweep where id"), { reserve: WRITE_RESERVE_MS });
+  } catch (err) {
+    if (isPassCut(err)) return true;
+    throw err;
+  }
+  return false;
 }

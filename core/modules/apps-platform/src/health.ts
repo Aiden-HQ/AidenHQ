@@ -26,6 +26,7 @@ const Look = z.array(
   }),
 );
 type LookRow = z.infer<typeof Look>[number];
+type Observation = { gen: number; restarts: number; state: string; healthy: boolean; door_ok: boolean | null; door_why: string | null; door_fails: number; door_url: string | null };
 
 /** What the tick says of an app's status: well, an outage the app itself shows (kind and a short line made here, never app output), or nothing to judge. */
 export function judge(s: { state: string; healthy: boolean; restarts: number; exitCode: number | null; oom: boolean }, liveness: boolean): { ok: true } | { ok: false; kind: "exited" | "unhealthy"; why: string } {
@@ -111,8 +112,10 @@ export async function healthTick(ctx: HostApi, position: string, now = Date.now(
       more = true;
       break;
     }
+    const appCalls: Effect[] = [];
+    let observation: Observation | undefined;
     try {
-      await lookApp(ctx, l, { position, now, out });
+      observation = await lookApp(ctx, l, { position, now, out: appCalls });
     } catch (err) {
       if (isPassCut(err)) {
         more = true;
@@ -121,7 +124,7 @@ export async function healthTick(ctx: HostApi, position: string, now = Date.now(
       throw err;
     }
     try {
-      await escalateApp(ctx, l, open, now);
+      await escalateApp(ctx, l, { open, now, doorFails: observation?.door_fails });
     } catch (err) {
       if (isPassCut(err)) {
         more = true;
@@ -129,12 +132,22 @@ export async function healthTick(ctx: HostApi, position: string, now = Date.now(
       }
       console.error("apps: the app escalations failed", err);
     }
+    const before = out.length;
+    out.push(...appCalls);
     cursor = l.name;
     try {
       await passTx(
         ctx,
         "recording the health sweep's cursor",
         async (q) => {
+          if (observation) {
+            await q(
+              `insert into health_seen (app, gen, restarts, state, healthy, at, door_ok, door_why, door_fails, door_url) values ($1, $2, $3, $4, $5, now(), $6, $7, $8, $9)
+               on conflict (app) do update set gen = excluded.gen, restarts = excluded.restarts, state = excluded.state, healthy = excluded.healthy, at = now(),
+                 door_ok = excluded.door_ok, door_why = excluded.door_why, door_fails = excluded.door_fails, door_url = excluded.door_url`,
+              [l.name, observation.gen, observation.restarts, observation.state, observation.healthy, observation.door_ok, observation.door_why, observation.door_fails, observation.door_url],
+            );
+          }
           await q("update health_cursor set after = $1 where id", [cursor]);
           await saveEffects(q, true);
         },
@@ -142,6 +155,7 @@ export async function healthTick(ctx: HostApi, position: string, now = Date.now(
       );
     } catch (err) {
       if (isPassCut(err)) {
+        out.length = before;
         more = true;
         break;
       }
@@ -196,30 +210,31 @@ async function escalateLauncher(ctx: HostApi, looks: z.infer<typeof Look>, open:
   if (looks.length && open.has(cause)) await passRead(ctx, "resolving the launcher incident", () => ctx.host("incident.resolve", { cause, episode, evidence: "the launcher answered every app's status" }));
 }
 
-function shown(r: Record<string, unknown> | undefined): string {
+function shown(r: { gen?: unknown; state?: unknown; healthy?: unknown; door_ok?: unknown; door_why?: unknown; door_url?: unknown } | undefined): string {
   return JSON.stringify(r ? [Number(r.gen), String(r.state), r.healthy === true, r.door_ok ?? null, r.door_why ?? null, r.door_url ?? null] : null);
 }
 
-/** One app's look: what the health tick judges and the calls it owes. */
-async function lookApp(ctx: HostApi, l: LookRow, o: { position: string; now: number; out: Effect[] }): Promise<void> {
+/** One app's look: the observation to commit, and the calls it owes. */
+async function lookApp(ctx: HostApi, l: LookRow, o: { position: string; now: number; out: Effect[] }): Promise<Observation | undefined> {
   const { position, now, out } = o;
   // An app an update is holding down keeps the look the Apps page already shows: not judged, no incident, no rollback watch.
-  if (l.held === true) return;
+  if (l.held === true) return undefined;
   // What this look saw, whatever is judged below: the Apps page reads it (no launcher call on the page's path).
   const prev = (await read(ctx, "reading the app's last look", "select gen, restarts, state, healthy, door_ok, door_why, door_fails, door_url from health_seen where app = $1", [l.name])).rows[0];
   // Looks in a row that found this address not opening.
   const doorFails = l.door === undefined || l.door.ok ? 0 : (prev?.door_url === (l.url ?? null) ? Number(prev?.door_fails ?? 0) : 0) + 1;
-  await passRead(ctx, "recording the app's look", () =>
-    ctx.db.query(
-      `insert into health_seen (app, gen, restarts, state, healthy, at, door_ok, door_why, door_fails, door_url) values ($1, $2, $3, $4, $5, now(), $6, $7, $8, $9)
-       on conflict (app) do update set gen = excluded.gen, restarts = excluded.restarts, state = excluded.state, healthy = excluded.healthy, at = now(),
-         door_ok = excluded.door_ok, door_why = excluded.door_why, door_fails = excluded.door_fails, door_url = excluded.door_url`,
-      [l.name, l.status?.gen ?? 0, l.status?.restarts ?? 0, l.fault !== undefined ? "unknown" : (l.status?.state ?? "missing"), !!l.status && judge(l.status, l.liveness).ok, l.door?.ok ?? null, l.door?.ok === false ? (l.door.why ?? "it doesn't open") : null, doorFails, l.door ? (l.url ?? null) : null],
-    ),
-  );
+  const observation: Observation = {
+    gen: l.status?.gen ?? 0,
+    restarts: l.status?.restarts ?? 0,
+    state: l.fault !== undefined ? "unknown" : (l.status?.state ?? "missing"),
+    healthy: !!l.status && judge(l.status, l.liveness).ok,
+    door_ok: l.door?.ok ?? null,
+    door_why: l.door?.ok === false ? (l.door.why ?? "it doesn't open") : null,
+    door_fails: doorFails,
+    door_url: l.door ? (l.url ?? null) : null,
+  };
   // What the Apps page shows of it changed: it reads it again.
-  const after = (await read(ctx, "reading the app's updated look", "select gen, state, healthy, door_ok, door_why, door_url from health_seen where app = $1", [l.name])).rows[0];
-  if (shown(prev) !== shown(after)) out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app: l.name, kind: "changed", seen: position }, ref: `changed:${l.name}:${position}` });
+  if (shown(prev) !== shown(observation)) out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app: l.name, kind: "changed", seen: position }, ref: `changed:${l.name}:${position}` });
   const { rows } = await read(
     ctx,
     "reading the app's newest deploy",
@@ -231,7 +246,7 @@ async function lookApp(ctx: HostApi, l: LookRow, o: { position: string; now: num
     [l.name, CLAIM_STALE_S],
   );
   const last = rows[0];
-  if (!last || last.busy === true) return;
+  if (!last || last.busy === true) return observation;
   // A deploy no live claim holds but still `starting`: a restart cut it off before its outcome was recorded. It is settled under a
   // new claim (routed if it proved itself, else the generation it replaced restored), never deployed again. One filing per
   // REDEPLOY_MS: one that could not run (a host that failed for a while) is filed again.
@@ -242,14 +257,14 @@ async function lookApp(ctx: HostApi, l: LookRow, o: { position: string; now: num
       if (isPassCut(err)) throw err;
       console.error(`apps: filing ${l.name}'s cut-off deploy failed`, err);
     }
-    return;
+    return observation;
   }
-  if ((last.state === "failed" && last.good !== true) || now - Number(last.at) < l.grace_sec * 1000) return;
+  if ((last.state === "failed" && last.good !== true) || now - Number(last.at) < l.grace_sec * 1000) return observation;
   // A platform fault: unknown, no incident, nothing closed (the launcher's own escalation says it).
-  if (l.fault !== undefined) return;
+  if (l.fault !== undefined) return observation;
   // A container of another generation than the newest record or the one serving (a deploy landed between the launcher's answer and this read) says nothing about the app.
   // The one that stays in service after a refused deploy (the newest healthy record, below the failed one) is the generation to judge.
-  if (l.status && l.status.gen !== Number(last.gen) && l.status.gen !== Number(last.served)) return;
+  if (l.status && l.status.gen !== Number(last.gen) && l.status.gen !== Number(last.served)) return observation;
   // Restarted since the last look at the same generation: crash-looping, however its health or state reads right now.
   const crashLooping = !!l.status && prev !== undefined && Number(prev.gen) === l.status.gen && l.status.restarts > Number(prev.restarts);
   // No container at all for an app that was deployed is an outage like any other (the launcher answered: nothing runs).
@@ -266,6 +281,7 @@ async function lookApp(ctx: HostApi, l: LookRow, o: { position: string; now: num
   } else if (last.open !== true) {
     out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app: l.name, kind: seen.kind, detail: seen.why, gen: Number(last.gen) }, ref: `incident:${l.name}:${position}` });
   }
+  return observation;
 }
 
 // The post-deploy watch: a healthy auto-deploy that starts failing within WATCH_MS, with the app's own
@@ -314,7 +330,8 @@ async function watch(ctx: HostApi, l: LookRow, seen: { ok: true } | { ok: false;
 /** One app's escalations, through the kernel's incidents: to the fleet's settler while a module
  * provides one, else the chief of staff (the kernel's routing), never a message to the owner. Each has a cause and an episode, and
  * closes only on what a later look observed. */
-async function escalateApp(ctx: HostApi, l: LookRow, open: Map<string, string>, now: number): Promise<void> {
+async function escalateApp(ctx: HostApi, l: LookRow, o: { open: Map<string, string>; now: number; doorFails?: number | undefined }): Promise<void> {
+  const { open, now } = o;
   const app = l.name;
   const held = l.held === true;
   const since = (cause: string) => open.get(cause) ?? new Date(now).toISOString();
@@ -370,7 +387,7 @@ async function escalateApp(ctx: HostApi, l: LookRow, open: Map<string, string>, 
       else await resolve(`app:${app}:memory`, what);
     }
     if (l.door) {
-      const fails = Number((await read(ctx, "reading the app's door failures", "select door_fails from health_seen where app = $1", [app])).rows[0]?.door_fails ?? 0);
+      const fails = o.doorFails ?? 0;
       if (!l.door.ok && fails >= DOOR_FAILS)
         await raise(`app:${app}:door`, { episode: since(`app:${app}:door`), title: `App address doesn't open: ${app}`, body: `${app}'s address (${l.url ?? "its door"}) didn't open on ${fails} looks in a row from this server: ${l.door.why ?? "no answer"}. People can't reach it there. Check the install's exposure and the app's sharing, then that the address opens.`, to: await owner() });
       else if (l.door.ok) await resolve(`app:${app}:door`, `its address opened (${l.url ?? "its door"})`);
