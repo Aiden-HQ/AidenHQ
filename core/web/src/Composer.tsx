@@ -136,7 +136,8 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
   }
   async function send() {
     if ((!text.trim() && !files.length) || busy || locked) return;
-    if (needsModel) return needsModel();
+    // A bare "@Max" only opens Max's chat, so it needs no model.
+    if (needsModel && !/^@\S+$/.test(text.trim())) return needsModel();
     const t = text;
     const f = files;
     setBusy(true);
