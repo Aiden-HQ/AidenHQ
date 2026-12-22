@@ -130,15 +130,31 @@ test("a review-thread answer then the same code_review_resolve is an idempotent 
 test("a long review-thread answer and the same code_review_resolve normalize alike", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const run = await started(h);
-  const reason = "the retry is bounded by the caller ".repeat(50).slice(0, 1500);
+  const reason = "the retry is bounded by the caller".padEnd(1499, "a") + "x";
   const first = `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug`;
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{threads}', $1::jsonb)", [JSON.stringify({ threads: [{ comment: 501, finding: "f1", first }] })]);
   await setMarkers(h, { comments: [{ run, finding: "f1", comment: 501 }] });
   await finishCheck(h, run, { findings: [imp("f1", "src/a.ts", 3, "line")] });
   await postOutcome(h, run);
   await deliverPr(h, [event("pull_request_review_comment.created", { in_reply_to: 501, author_kind: "outside" }, { author: "dev", text: `by design: ${reason}` })]);
-  expect(await rows(h, `select outcome, outcome_reason from ${T}.findings where id = 'f1'`)).toEqual([{ outcome: "dismissed", outcome_reason: `by design: ${reason}`.slice(0, 1500) }]);
+  expect(await rows(h, `select outcome, outcome_reason from ${T}.findings where id = 'f1'`)).toEqual([{ outcome: "dismissed", outcome_reason: `by design: ${reason}` }]);
   const same = await h.host.workers.invoke("code-review", "tool:code_review.code_review_resolve", { repo: REPO, number: 9, id: "f1", word: "by design", reason }, 20_000, { bound: { connection: "code_review", account: "default" } });
+  expect(same).toMatchObject({ ok: true, value: { resolved: "f1" } });
+});
+
+test("a long review-thread answer with repeated answer prefixes normalizes before its cap and matches the tool", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = await started(h);
+  const reason = "the retry is bounded by the caller".padEnd(1499, "a") + "x";
+  const first = `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug`;
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{threads}', $1::jsonb)", [JSON.stringify({ threads: [{ comment: 501, finding: "f1", first }] })]);
+  await setMarkers(h, { comments: [{ run, finding: "f1", comment: 501 }] });
+  await finishCheck(h, run, { findings: [imp("f1", "src/a.ts", 3, "line")] });
+  await postOutcome(h, run);
+  await deliverPr(h, [event("pull_request_review_comment.created", { in_reply_to: 501, author_kind: "outside" }, { author: "dev", text: `fixed: by design: ${reason}` })]);
+  // The inner prefix is normalized before the cap, so the stored claim is the same as the tool answer's full one.
+  expect(await rows(h, `select outcome, outcome_reason from ${T}.findings where id = 'f1'`)).toEqual([{ outcome: "fixed", outcome_reason: `fixed: ${reason}` }]);
+  const same = await h.host.workers.invoke("code-review", "tool:code_review.code_review_resolve", { repo: REPO, number: 9, id: "f1", word: "fixed", reason: `by design: ${reason}` }, 20_000, { bound: { connection: "code_review", account: "default" } });
   expect(same).toMatchObject({ ok: true, value: { resolved: "f1" } });
 });
 

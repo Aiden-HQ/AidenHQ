@@ -125,7 +125,7 @@ async function close(tx: Tx, entry: Entry, r: { repo: string; number: number; au
 async function closeAll(tx: Tx, r: { repo: string; number: number; author: string }, answers: { id: string; said: { word: string; reason: string } }[]): Promise<boolean> {
   let any = false;
   for (const { id, said } of answers) {
-    any = (await answer(tx, { repo: r.repo, number: r.number, id }, { word: said.word, reason: said.reason.slice(0, 1500) }, `reply:${r.author}`).catch((e: unknown) => { if (e instanceof Refused) return false; throw e; })) || any;
+    any = (await answer(tx, { repo: r.repo, number: r.number, id }, { word: said.word, reason: said.reason, reply: true }, `reply:${r.author}`).catch((e: unknown) => { if (e instanceof Refused) return false; throw e; })) || any;
   }
   return any;
 }
