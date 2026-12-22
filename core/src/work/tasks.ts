@@ -11,6 +11,7 @@ import { cancelForRun, type TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf, type Purpose, type Route } from "./requester.ts";
+import { linkTasks } from "./stale-refs.ts";
 import { type OnlyIf } from "@aidenhq/core-sdk";
 import { issueRefs } from "@aidenhq/core-sdk/official";
 
@@ -1044,7 +1045,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
     await lockNumbering(w.tx, w.ws);
   }
   // A key the owner types or pastes never becomes task or model content.
-  const body = ownerPrincipal ? maskOwnerText(b.body) : b.body;
+  const body = ownerPrincipal ? maskOwnerText(b.body) : b.by.kind === "agent" ? await linkTasks(w.tx, w.ws, b.body) : b.body;
   // Only a person's comment is relayed by their operator.
   const operator = b.operator === true && b.by.kind === "user";
   const { rows } = await w.tx.query(

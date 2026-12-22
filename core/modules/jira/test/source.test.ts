@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { jira as expected } from "../../../test/fixtures/expected-jira.ts";
 import { sourceSuite, withWorld, type SourceSuite } from "../../../test/fixtures/source-suite.ts";
+import { until } from "../../../test/until.ts";
 
 import { jira } from "../src/source.ts";
 import { jiraVendor, T0 } from "./vendor.ts";
@@ -93,8 +94,11 @@ test("a site the account cannot reach fails loudly", () =>
   withWorld({ ...suite, settings: { ...suite.settings, jira_url: "https://nowhere.atlassian.net" } }, async (w) => {
     await w.connect();
     await w.advance(0, { failures: true }).catch(() => undefined);
-    await Bun.sleep(300);
-    expect((await w.scopes()).find((s) => s.scope === "issues")?.last_error).toContain("can't reach https://nowhere.atlassian.net");
+    const error = await until("the issues scope records its failure", async () => {
+      const e = (await w.scopes()).find((s) => s.scope === "issues")?.last_error;
+      return typeof e === "string" && e;
+    });
+    expect(error).toContain("can't reach https://nowhere.atlassian.net");
     expect(await w.rows("issue")).toEqual([]);
   }), 120_000);
 

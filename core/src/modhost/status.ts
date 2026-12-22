@@ -224,7 +224,7 @@ export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, ke
   if ("kind" in r) return r;
   // Once a day at most per need, however often it comes and goes (a public repo's answer clears what a private one raised).
   // A need the owner dismissed stays on the row (the Board hides it) and never tells them again.
-  if (need && !had && !dismissed.includes(key)) await recordNotice(tx, ws, { source: "connections", key: `need:${connection}:${key}:${new Date().toISOString().slice(0, 10)}`, actor: { kind: "system" }, notice: { kind: "info", text: `${need.value}${need.hint ? `: ${need.hint}` : ""}`, subject: needSubject(connection, key) } });
+  if (need && !had && !dismissed.includes(key)) await recordNotice(tx, ws, { source: "connections", key: `need:${connection}:${key}:${new Date().toISOString().slice(0, 10)}`, actor: { kind: "system" }, notice: { kind: "info", text: `${need.value}${need.hint ? `: ${need.hint.startsWith("#/") ? `[${need.label}](${need.hint})` : need.hint}` : ""}`, subject: needSubject(connection, key) } });
   return { keys };
 }
 

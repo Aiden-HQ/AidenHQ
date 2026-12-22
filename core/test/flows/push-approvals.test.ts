@@ -53,6 +53,8 @@ const Payload = z.object({
   actions: z.array(z.object({ action: z.string(), title: z.string() })).optional(),
 });
 
+// The Board's address: a decision's words go to the phone without it, as a tap is checked against them.
+const ORIGIN = "https://board.example";
 async function build() {
   const vendor = await fakeHttp();
   cleanups.push(() => vendor.close());
@@ -86,7 +88,7 @@ settings:
   writeFileSync(join(root, "mail", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ plans: { mail: { send: (a) => ({ requests: [{ method: "POST", path: "/mail", body: { text: a.text } }] }) } } });\n`);
   const h = await hostWorld({
     parts: { board: boardPart },
-    withBoard: true,
+    withBoard: { listen: { port: 0 }, origin: ORIGIN },
     dirs: { official: root },
     // A worker's first answer can be slow on a busy machine; nothing here waits on one to die.
     livenessMs: 60_000,
@@ -105,7 +107,7 @@ settings:
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
   const signed = await fetch(`${base}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
   const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
-  const send = (method: string, path: string, body?: unknown) => fetch(`${base}${path}`, { method, headers: { cookie, origin: base, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const send = (method: string, path: string, body?: unknown) => fetch(`${base}${path}`, { method, headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
   await h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2)", [h.ws, JSON.stringify(["channel-push"])]);
   await h.db.owner.pool.query("select pg_notify('core_settings', $1)", [h.ws]);
@@ -191,13 +193,13 @@ test("an owner channel's Approve all decides every decision it delivered, each o
 test("a phone's Approve decides exactly the revision it showed, once, and the card says so", async () => {
   const b = await setup();
   const mine = await b.phone("pixel");
-  const dec = await b.ask();
+  const dec = await b.ask("hello [#1](#/t/T-1)");
   const push = await b.pushed(dec);
   expect(push.state).toBe("delivered");
   const [p] = push.requests.map((r) => r.webpush.payload);
   expect(p).toMatchObject({ title: "Approval needed", url: `/#/approvals/${dec.write_id}`, decision: { id: dec.id, digest: dec.digest } });
   // The whole request is beside the buttons, and nothing in the stored push is a credential.
-  expect(p?.body).toContain('Request: {"text":"hello"}');
+  expect(p?.body).toContain('Request: {"text":"hello [#1](#/t/T-1)"}');
   // Notice history (which agents read) holds only who asks for what: the reason and the request go to the channel.
   expect(p?.body).toContain("Why it needs you: it deletes data");
   expect((await b.h.q("select text from core.notices where decision_id = $1", [dec.id]))[0]?.text).toBe(`${p?.body.split(" wants")[0]} wants to send on mail.`);
