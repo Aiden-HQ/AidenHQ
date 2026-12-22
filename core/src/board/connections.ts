@@ -221,6 +221,8 @@ export type ConnectionDeps = {
   added: Added;
   /** Which of a source's scopes have lost their own rows (the question Resync asks); absent, the whole source is asked. */
   scopesEmpty?: (tx: Tx, ws: WorkspaceId, source: string, scopes: readonly string[]) => Promise<Map<string, boolean>>;
+  /** The connection a loaded source reads, so its saved copy shows with it. */
+  sourceConnection?: (source: string) => string | undefined;
   /** The loaded sources' module-owned coverage settings, for the Connections page's "nothing to copy yet" note. */
   sourceCoverage?: () => SourceCoverageHint[];
   /** The code part's reading of the GitHub App (its vault and the github row), run before the door's tiles are read. */
@@ -449,7 +451,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
         const isEmpty = running && empty.get(`${row.source}\0${row.account}\0${row.scope}`) === true;
         // An empty source is flagged on every row, but Resync is offered only on a scope that walks history: a feed scope
         // with none writes no warehouse rows, so resyncing it would report success without repairing the empty tables.
-        return { source: row.source, account: row.account, scope: row.scope, state: row.state, coveredTo: row.covered_to?.toISOString() ?? null, baselineFrom: row.baseline_from?.toISOString() ?? null, historyAll: row.history_days === HISTORY_ALL_DAYS, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days !== 0) };
+        return { source: row.source, connection: d.sourceConnection?.(row.source) ?? null, account: row.account, scope: row.scope, state: row.state, coveredTo: row.covered_to?.toISOString() ?? null, baselineFrom: row.baseline_from?.toISOString() ?? null, historyAll: row.history_days === HISTORY_ALL_DAYS, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days !== 0) };
       });
       // A connected source that declares warehouse coverage settings and has no scope that walks history yet has nothing
       // to copy: the page says so and links its module's settings, even when the scope list is empty.

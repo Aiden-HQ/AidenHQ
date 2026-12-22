@@ -7,7 +7,7 @@
 .connect-actions > * { flex: 1 1 14rem; justify-content: center; min-height: 44px; }
 .connect-card summary { color: var(--muted); cursor: pointer; margin-top: 6px; }
 .connect-card .connect-why { margin-top: 4px; font-size: var(--text-sm); }
-.connect-mark { display: inline-grid; place-items: center; width: 22px; height: 22px; flex: none; margin-right: 4px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font-weight: 700; font-size: var(--text-sm); }
+.connect-actions .svc-logo { width: 26px; height: 26px; margin-right: 6px; }
 .connect-done { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; color: var(--ok-text); font-weight: 600; }
 .connect-brief { margin: 6px 0 4px var(--indent); color: var(--muted); }
 .connect-brief a { font-weight: 600; }

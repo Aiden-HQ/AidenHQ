@@ -2,6 +2,7 @@
 // channel chat is `chat_task`. A message is a comment from the owner and the reply streams in as it is written, then the
 // journaled reply replaces it. A chat is settled out of the active list and comes back when anything is said on it. Shown on a
 // agent page's Chat tab (AgentChat.tsx), in Ask Aiden (AskAiden.tsx) and as a task's side chat (Drawer.tsx).
+import { ReadAloud } from "./ReadAloud";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
@@ -546,15 +547,18 @@ const LineView = memo(function LineView({ l, mates, prefix, notRight, run }: { r
       </div>
       {long && <button className="link-btn small" onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
       {run && <a className="run-line muted small" href={`#/r/${run.id}`} title="Open this run's steps">Ran for {ranFor(run.seconds)} ›</a>}
+      {l.who === "agent" && (
+        <div className="msg-actions">
+          <ReadAloud id={l.id} text={l.text} />
+          {notRight && !l.corrected && (told ? (
+            <span className="muted small" role="status">Noted: {l.name} has your correction.</span>
+          ) : (
+            <button className="link-btn small" aria-expanded={fixing} onClick={() => setFixing(!fixing)} title="Tell the agent this reply was wrong (recorded as a correction)">Not right</button>
+          ))}
+        </div>
+      )}
       {l.who === "agent" && notRight && !l.corrected && (
         <>
-          <div className="msg-actions">
-            {told ? (
-              <span className="muted small" role="status">Noted: {l.name} has your correction.</span>
-            ) : (
-              <button className="link-btn small" aria-expanded={fixing} onClick={() => setFixing(!fixing)} title="Tell the agent this reply was wrong (recorded as a correction)">Not right</button>
-            )}
-          </div>
           {fixing && (
             <>
             <div className="not-right">

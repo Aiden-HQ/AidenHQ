@@ -39,11 +39,13 @@ export interface Launch {
   /** The scope groups this sign-in asked for, kept so the paste way restarts it with the same ones. */
   groups?: string[];
 }
-function launchSignIn(c: Connectable, groups?: string[], paste?: boolean): Launch {
+/** `after`: a save the sign-in waits for; the tab still opens in the press's own task. */
+export function launchSignIn(c: Connectable, groups?: string[], paste?: boolean, after?: Promise<unknown>): Launch {
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
   // The vendor's tab comes back to the board with `connected=<id>`: that tab says it can be closed (the dialog here closes by itself).
-  const result = connectionsApi.connect(c.id, { returnTo: c.returnTo ?? `/#/connections?connected=${encodeURIComponent(c.id)}`, ...(c.account ? { account: c.account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste } : {}) }).then(
+  const start = () => connectionsApi.connect(c.id, { returnTo: c.returnTo ?? `/#/connections?connected=${encodeURIComponent(c.id)}`, ...(c.account ? { account: c.account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste } : {}) });
+  const result = (after ? after.then(start) : start()).then(
     (r) => {
       if ("url" in r && tab) tab.location.href = abs(r.url);
       else tab?.close();
@@ -101,7 +103,7 @@ function ScopePicker({ c, onCancel, onContinue }: { c: Connectable; onCancel: ()
 }
 
 /** Shows what the person does next for the sign-in the press started (`launch`), and closes itself once the connection is in. */
-function ConnectDialog({ c, launch, onClose }: { c: Connectable; launch?: Launch; onClose: () => void }) {
+export function ConnectDialog({ c, launch, onClose }: { c: Connectable; launch?: Launch; onClose: () => void }) {
   return c.signin?.mode === "qr" || !launch ? <DeviceSignIn c={c} label={c.label} phone={c.signin?.mode === "qr" ? c.signin.phone : false} onClose={onClose} /> : <BrowserConnect c={c} launch={launch} onClose={onClose} />;
 }
 

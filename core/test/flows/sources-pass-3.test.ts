@@ -247,9 +247,9 @@ test("a resync on an absent scope names the missing bulk or coverage state, and 
       const off = await s.api.resync(s.w.ws, "test", "acct", "org:acme");
       const offWhy = off && "why" in off ? off.why : "";
       expect(off).toMatchObject({ kind: "refused", code: "unknown_scope" });
-      expect(offWhy).toContain('"Ingest everything"');
+      expect(offWhy).toContain('"Keep a saved copy"');
       expect(offWhy).toContain("#/agents/modules/test/settings");
-      // Ingest everything is on, but the source still declares no such scope under its current settings.
+      // Keep a saved copy is on, but the source still declares no such scope under its current settings.
       s.needs.bulk = true;
       await s.w.q("update core.connections set bulk_ingest = true where name = 'test'");
       const absent = await s.api.resync(s.w.ws, "test", "acct", "org:acme");

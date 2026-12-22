@@ -1,3 +1,5 @@
+import type { SpeechVendor } from "../models/index.ts";
+import { speechRoutes } from "./speech.ts";
 import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort } from "./pages.ts";
 import { appAccessRoutes } from "./app-access.ts";
 import { accessRoutes } from "./access.ts";
@@ -55,6 +57,8 @@ export type BoardOpts = {
   library: { root: string; fetch: FetchOpts };
   // The models' catalog (`models.catalog`) for the role picker.
   models: ModelsPort;
+  // The speech vendor; absent, speech through OpenRouter reads as having no key.
+  speech?: SpeechVendor;
   pingMs?: number;
   // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
   routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
@@ -81,7 +85,7 @@ type Parts = {
   vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   notices: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
   // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
-  sources: { resync: SourcesPort["resync"]; scopesEmpty: NonNullable<ConnectionDeps["scopesEmpty"]>; replay: SourcesPort["replay"]; coverage: () => SourceCoverageHint[] };
+  sources: { resync: SourcesPort["resync"]; scopesEmpty: NonNullable<ConnectionDeps["scopesEmpty"]>; replay: SourcesPort["replay"]; coverage: () => SourceCoverageHint[]; connectionOf: (source: string) => string | undefined };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
   appSessions: AppSessionsPort;
   // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.
@@ -206,6 +210,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       appState: (ws: WorkspaceId) => appState(store, ws, p.vault),
       scopesEmpty: p.sources.scopesEmpty,
       sourceCoverage: p.sources.coverage,
+      sourceConnection: p.sources.connectionOf,
       signin: m.signin,
       pairing: m.pairing,
       connections: { decls: connectionDecls, organisations: () => m.organisations() },
@@ -216,6 +221,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       secrets,
     }),
     ...setupTripRoutes({ setup }),
+    ...speechRoutes({ store, setting: async (ws) => (await settings.read(ws, [{ kind: "setting", key: "speech" }]))[0]?.value, billing: p.billing, modules: m, vendor: o.speech }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...moduleRoutes({ store, settings, modules: { registry: () => m.registry, catalogue: () => m.catalogue(), consent: (dir, tier) => m.consent(dir, tier), marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root, share: sharePort(m, p.writes) }),
   ];

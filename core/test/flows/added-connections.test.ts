@@ -103,6 +103,18 @@ test("an owner-added MCP server: try, save its tools, serve them, refresh, and r
   expect(await w.host.tools.read(ref, { connection: "notes", tool: "search", args: {} })).toMatchObject({ kind: "refused" });
 }, 60_000);
 
+test("saved with no tool on, as the Board's first step saves it: nothing is served, and Refresh right away lists what the server offers", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] });
+  closers.push(() => vendor.close());
+  const { w, call } = await setup([`127.0.0.1:${vendor.port}`], {}, { kernelCredentials: true });
+  for (const [name, auth, value] of [["open_notes", { mode: "none" }, undefined], ["key_notes", { mode: "header", header: "Authorization" }, KEY]] as const) {
+    expect((await call("POST", "/api/connections/added", { input: { name, kind: "mcp", url: vendor.url, auth, tools: [], ...(value ? { value } : {}) } })).status).toBe(200);
+    const refreshed = await call("POST", "/api/connections/added/:name/refresh", { params: { name } });
+    expect(refreshed.body).toMatchObject({ tools: [{ name: "search", proposed: "read", known: false }] });
+  }
+  expect(await w.q("select tool from core.tools where connection in ('open_notes', 'key_notes')")).toEqual([]);
+}, 60_000);
+
 test("a name another connection holds is refused and leaves nothing behind; the owner's connections load again on restart", async () => {
   const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" } }] });
   closers.push(() => vendor.close());

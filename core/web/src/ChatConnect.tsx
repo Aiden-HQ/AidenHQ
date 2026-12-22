@@ -5,12 +5,14 @@ import { useState, type ReactNode } from "react";
 import { ConnectButton } from "./Connect";
 import { tasksApi } from "./kernel-tasks";
 import type { Thread } from "./kernel-chat";
+import { Logo } from "./Logo";
 import { Markdown } from "./markdown";
 import { QUERIES, chatsQuery } from "./queries";
 import { useQuery } from "./cache";
 import { Button, LinkButton } from "./ui";
 import { clockTime, errText } from "./util";
 import { toast } from "./toast";
+import "./connections.css";
 import "./chat-connect.css";
 
 type ChatConnectView = NonNullable<Thread["connect"]>;
@@ -45,7 +47,7 @@ export function ConnectCard({ view, task, agentKey, reload }: { view: ChatConnec
     const setup = o.setup === "needed";
     const text = word ?? `${setup ? "Set up" : "Connect"} ${o.label}`;
     const variant = primary ? ("primary" as const) : undefined;
-    const face = <><Mark label={o.label} />{text}</>;
+    const face = <><Logo name={o.label} logo={`logos:${o.module}-icon`} />{text}</>;
     if (!tile) return <Button key={o.connection} disabled>{face}</Button>;
     if (o.before && !confirmed)
       return <Button key={o.connection} variant={variant} onClick={() => setPicked(o.connection)}>{face}</Button>;
@@ -110,9 +112,6 @@ export function ConnectCard({ view, task, agentKey, reload }: { view: ChatConnec
     view.options.map((o) => action(o, view.options.length === 1)),
   );
 }
-
-/** A letter tile for a connection that has no logo here. */
-const Mark = ({ label }: { label: string }) => <span className="connect-mark" aria-hidden>{label.slice(0, 1)}</span>;
 
 export const ConnectedLine = ({ label }: { label: string }) => (
   <p className="connect-done" role="status">
