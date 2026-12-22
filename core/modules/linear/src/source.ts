@@ -2,7 +2,7 @@
 // connector's OAuth token is bound to the MCP address. Issues updated since the cursor are re-read with a two-hour overlap (an unchanged
 // row is a no-op). News is only what involves the owner: an issue newly assigned to them and comments by others on issues they own or
 // created. The host decides news from the vendor time and the scope's connect time, so the overlap never posts a comment twice.
-import { authNeedOf, callNow, CursorInvalid, readOwn, readTool, retryAtOf, ShapeError, toolObject, USERS, z, clip, HOUR_MS, DAY_MS, type Cursor, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table } from "@aidenhq/core-sdk";
+import { authNeedOf, callNow, CursorInvalid, obj, readOwn, readTool, retryAtOf, ShapeError, str, toolObject, USERS, z, clip, HOUR_MS, DAY_MS, type Cursor, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table } from "@aidenhq/core-sdk";
 import { comment, cycle, issue, page, parseMe, project, teamKey, user, type Issue, type Page as ListPage, type Person } from "./map.ts";
 
 const CONNECTION = "linear";
@@ -77,32 +77,223 @@ function commentEvent(i: Issue, c: ReturnType<typeof comment>, me: Person) {
 }
 
 type Call = (tool: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+type Entity = Record<string, unknown>;
+type Hydrate = (type: string, select: Record<string, unknown>, list: Entity[]) => Promise<Entity[]>;
+type Attempt = {
+  tool: string;
+  args?: (args: Record<string, unknown>) => Record<string, unknown>;
+  // `undefined`: the answer is valid but this tool did not carry the capability, so the next alternate is tried.
+  map?: (j: Record<string, unknown>, args: Record<string, unknown>, hydrate: Hydrate, owner?: Person) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>;
+};
 
-// Linear's hosted MCP serves some sessions the snake_case tools and others a PascalCase set. A read refused because the
-// old name is unavailable (drift, unknown tool, not offered) is tried under the PascalCase name; an auth failure, rate
-// limit or unreadable answer is not availability and still throws.
+// Linear's hosted MCP serves some sessions the snake_case tools, others PascalCase names and some its generic entity
+// tools. A read refused because the name is unavailable (drift, unknown tool, not offered) is tried under the other
+// names; an auth failure, rate limit or unreadable answer is not availability and still throws.
 const CURSOR_REFUSED = /(invalid|expired|unknown|malformed)[^.]{0,30}cursor|cursor[^.]{0,30}(invalid|expired|not found|malformed)/i;
 const UNAVAILABLE = /gone upstream|is not offered|unknown tool|no such tool|not found|not granted/i;
 const RESOURCE_MISSING = /\b(issue|user|team|project|cycle|comment|label|document|milestone|attachment|view|release)\b[^.]{0,40}\bnot found\b/i;
-const PASCAL: Record<string, { tool: string; args?: () => Record<string, unknown> }[]> = {
-  get_user: [{ tool: "GetUser" }, { tool: "GetCurrentUser", args: () => ({}) }],
-  list_issues: [{ tool: "ListIssues" }],
-  list_comments: [{ tool: "ListComments" }],
-  list_users: [{ tool: "ListUsers" }],
-  list_teams: [{ tool: "ListTeams" }],
-  list_cycles: [{ tool: "ListCycles" }],
-  list_projects: [{ tool: "ListProjects" }],
+
+const entityList = (v: unknown): Entity[] | undefined => {
+  if (!Array.isArray(v)) return undefined;
+  return v.map((x) => {
+    const o = obj(x);
+    if (!o) throw new ShapeError(`an entity answer entry is not an object (${String(x).slice(0, 80)})`);
+    return o;
+  });
+};
+const entitiesOf = (j: Entity): Entity[] | undefined => {
+  for (const k of ["entities", "items"]) {
+    const list = entityList(j[k]);
+    if (list) return list;
+  }
+  return undefined;
+};
+const entityType = (x: Entity): string | undefined => str(x.entityName) ?? str(x.type) ?? str(x.__typename);
+const idOf = (x: Entity): string | undefined => str(x.id) ?? str(x.uuid);
+const ofType = (xs: Entity[], type: string): Entity[] => xs.filter((x) => {
+  const t = entityType(x);
+  return t === undefined || t.toLowerCase() === type.toLowerCase();
+});
+const withKey = (j: Record<string, unknown>, key: string, list: unknown[]): Record<string, unknown> => ({ ...j, [key]: list });
+const fields = (...names: string[]): Record<string, unknown> => Object.fromEntries(names.map((n) => [n, true]));
+
+const ISSUE_SELECT = fields(...ISSUE_FIELDS, "identifier");
+const COMMENT_SELECT = fields("id", "body", "createdAt", "url", "user", "author", "issueId");
+const USER_SELECT = fields("id", "name", "email", "displayName", "isBot", "app");
+const TEAM_SELECT = fields("id", "key", "name");
+const CYCLE_SELECT = fields("id", "team", "number", "name", "startsAt", "endsAt");
+const PROJECT_SELECT = fields("id", "name", "state", "lead", "targetDate", "url", "updatedAt");
+
+const issueRefOf = (x: Entity): string | undefined =>
+  str(x.issueId) ?? str(obj(x.issue)?.id) ?? str(obj(x.issue)?.identifier) ?? str(x.issue);
+
+const complete: Record<string, (x: Entity) => boolean> = {
+  User: (x) => idOf(x) !== undefined && x.name !== undefined && x.email !== undefined && x.displayName !== undefined,
+  Issue: (x) =>
+    idOf(x) !== undefined && x.identifier !== undefined && x.updatedAt !== undefined && x.title !== undefined &&
+    x.description !== undefined && x.priority !== undefined && x.project !== undefined &&
+    (x.status !== undefined || x.state !== undefined) && x.assignee !== undefined && (x.createdBy !== undefined || x.creator !== undefined) &&
+    x.team !== undefined && x.labels !== undefined && x.createdAt !== undefined && x.url !== undefined,
+  Team: (x) => idOf(x) !== undefined && x.key !== undefined && x.name !== undefined,
+  Cycle: (x) => idOf(x) !== undefined && x.number !== undefined && x.name !== undefined && x.startsAt !== undefined && x.endsAt !== undefined && (x.team !== undefined || x.teamId !== undefined),
+  Project: (x) => idOf(x) !== undefined && x.name !== undefined && x.state !== undefined && x.lead !== undefined && x.targetDate !== undefined && x.url !== undefined && x.updatedAt !== undefined,
+  Comment: (x) => idOf(x) !== undefined && x.body !== undefined && x.createdAt !== undefined && x.url !== undefined && (x.user !== undefined || x.author !== undefined) && issueRefOf(x) !== undefined,
+};
+
+const assigneeOf = (x: Entity) => {
+  const a = obj(x.assignee);
+  return { id: str(x.assigneeId) ?? str(a?.id) ?? null, name: typeof x.assignee === "string" ? x.assignee : (str(a?.name) ?? null) };
+};
+const filterIssues = (list: Entity[], args: Record<string, unknown>, owner?: Person): Entity[] => {
+  let out = list;
+  if (typeof args.updatedAt === "string") {
+    const since = Date.parse(args.updatedAt);
+    if (Number.isFinite(since)) out = out.filter((x) => {
+      const at = Date.parse(str(x.updatedAt) ?? "");
+      return !Number.isFinite(at) || at >= since;
+    });
+  }
+  if (typeof args.assignee === "string") {
+    const want = args.assignee;
+    out = out.filter((x) => {
+      const who = assigneeOf(x);
+      if (want === "me") return owner === undefined || who.id === owner.id || (owner.name !== null && who.name === owner.name);
+      return who.id === want || who.name === want;
+    });
+  } else if (args.assignee === null) out = out.filter((x) => assigneeOf(x).id === null && assigneeOf(x).name === null);
+  return out;
+};
+const filterCycles = (list: Entity[], args: Record<string, unknown>): Entity[] => {
+  const teamId = typeof args.teamId === "string" ? args.teamId : undefined;
+  if (!teamId) return list;
+  return list.filter((x) => {
+    const team = obj(x.team);
+    const id = str(x.teamId) ?? str(team?.id);
+    const key = str(x.teamKey) ?? str(team?.key) ?? (typeof x.team === "string" ? x.team : undefined);
+    return id === teamId || key === teamId;
+  });
+};
+const filterComments = (list: Entity[], args: Record<string, unknown>, strict = false): Entity[] => {
+  const want = typeof args.issueId === "string" ? args.issueId : undefined;
+  if (!want) return list;
+  return list.filter((x) => {
+    const id = issueRefOf(x);
+    if (id === undefined) {
+      if (strict) throw new ShapeError(`SearchEntities: comment ${idOf(x) ?? "?"} has no issue reference`);
+      return true;
+    }
+    return id === want || id.toUpperCase() === want.toUpperCase();
+  });
+};
+
+const search = (type: string, key: string, select: Record<string, unknown>, filter?: (list: Entity[], args: Record<string, unknown>, owner?: Person) => Entity[]): Attempt => ({
+  tool: "SearchEntities",
+  args: (a) => ({
+    queries: [typeof a.query === "string" ? a.query : ""],
+    type,
+    ...(typeof a.limit === "number" ? { limit: a.limit } : {}),
+    ...(typeof a.cursor === "string" ? { cursor: a.cursor } : {}),
+  }),
+  map: async (j, a, hydrate, owner) => {
+    const list = entitiesOf(j);
+    if (!list) throw new ShapeError(`SearchEntities: no entities list in the answer (keys: ${Object.keys(j).join(", ")})`);
+    const hydrated = await hydrate(type, select, ofType(list, type));
+    return withKey(j, key, filter ? filter(hydrated, a, owner) : hydrated);
+  },
+});
+const listed = (primary: string, type: string, key: string, select: Record<string, unknown>, filter?: (list: Entity[], args: Record<string, unknown>, owner?: Person) => Entity[]): Attempt[] => [
+  { tool: primary },
+  search(type, key, select, filter),
+];
+
+const one = (type: string, key: string): NonNullable<Attempt["map"]> => (j) => {
+  const list = entitiesOf(j);
+  if (!list) throw new ShapeError(`RetrieveEntities: no entities list in the answer (keys: ${Object.keys(j).join(", ")})`);
+  const entity = ofType(list, type)[0] ?? list[0];
+  if (!entity) throw new ShapeError(`RetrieveEntities: no ${type} entity in the answer`);
+  return { ...j, ...entity, [key]: entity };
+};
+
+type CommentsAnswer = { list: Entity[]; page?: Entity };
+const commentsOfIssue = (j: Entity): CommentsAnswer | undefined => {
+  const list = entitiesOf(j) ?? [];
+  for (const issue of list) {
+    if (!("comments" in issue)) continue;
+    const c = issue.comments;
+    if (Array.isArray(c)) return { list: entityList(c) ?? [] };
+    const o = obj(c);
+    if (o) return { list: entityList(o.nodes) ?? entityList(o.items) ?? [], page: o };
+    return { list: [] };
+  }
+  return undefined;
+};
+const withPage = (j: Entity, page?: Entity): Entity => {
+  if (!page) return j;
+  const keys = ["pageInfo", "cursor", "nextCursor", "endCursor", "hasNextPage", "hasMore"] as const;
+  return { ...j, ...Object.fromEntries(keys.flatMap((k) => (page[k] === undefined ? [] : [[k, page[k]]]))) };
+};
+
+// Keep these tool names in step with manifest.yaml's tools.alternates: the catalog offers the family from that file.
+const ALTERNATES: Record<string, Attempt[]> = {
+  get_user: [
+    { tool: "GetUser" },
+    { tool: "GetCurrentUser", args: () => ({}) },
+    { tool: "RetrieveEntities", args: () => ({ entities: [{ type: "User", id: "me" }], selectByType: { User: USER_SELECT } }), map: one("User", "user") },
+  ],
+  get_issue: [
+    { tool: "RetrieveEntities", args: (a) => ({ entities: [{ type: "Issue", id: String(a.id ?? a.identifier ?? a.query ?? "") }], selectByType: { Issue: ISSUE_SELECT } }), map: one("Issue", "issue") },
+  ],
+  list_issues: listed("ListIssues", "Issue", "issues", ISSUE_SELECT, filterIssues),
+  list_comments: [
+    { tool: "ListComments" },
+    {
+      tool: "RetrieveEntities",
+      args: (a) => ({
+        entities: [{ type: "Issue", id: String(a.issueId ?? a.id ?? "") }],
+        selectByType: { Issue: { comments: { nodes: COMMENT_SELECT, ...(typeof a.cursor === "string" ? { after: a.cursor } : {}) } } },
+      }),
+      map: (j, a) => {
+        if (entitiesOf(j) === undefined) throw new ShapeError(`RetrieveEntities: no entities list in the answer (keys: ${Object.keys(j).join(", ")})`);
+        const answer = commentsOfIssue(j);
+        if (answer === undefined) return undefined;
+        return withPage(withKey(j, "comments", filterComments(answer.list, a)), answer.page);
+      },
+    },
+    search("Comment", "comments", COMMENT_SELECT, (list, a) => filterComments(list, a, true)),
+  ],
+  list_users: listed("ListUsers", "User", "users", USER_SELECT),
+  list_teams: listed("ListTeams", "Team", "teams", TEAM_SELECT),
+  list_cycles: listed("ListCycles", "Cycle", "cycles", CYCLE_SELECT, filterCycles),
+  list_projects: listed("ListProjects", "Project", "projects", PROJECT_SELECT),
 };
 
 const unavailable = (err: unknown): boolean =>
   err instanceof Error && !(err instanceof ShapeError) && authNeedOf(err) === undefined && retryAtOf(err) === undefined && !CURSOR_REFUSED.test(err.message) && !RESOURCE_MISSING.test(err.message) && UNAVAILABLE.test(err.message);
 
-const caller = (ctx: HostApi): Call => async (tool, args) => {
-  const attempts = [{ tool, args }, ...(PASCAL[tool] ?? []).map((x) => ({ tool: x.tool, args: x.args ? x.args() : args }))];
+const caller = (ctx: HostApi, owner: () => Person | undefined = () => undefined): Call => async (tool, args) => {
+  const read = (name: string, a: Record<string, unknown>) => readTool(ctx, CONNECTION, name, a);
+  const hydrate: Hydrate = async (type, select, list) => {
+    const done = complete[type];
+    const need = done ? list.filter((x) => !done(x) && idOf(x)) : [];
+    if (!need.length) return list;
+    const got = toolObject(
+      "RetrieveEntities",
+      await read("RetrieveEntities", {
+        entities: need.map((x) => ({ type: entityType(x) ?? type, id: idOf(x) ?? "" })),
+        selectByType: { [type]: select },
+      }),
+    );
+    const full = ofType(entitiesOf(got) ?? [], type);
+    const byId = new Map(full.map((x) => [idOf(x) ?? "", x]));
+    return list.map((x) => byId.get(idOf(x) ?? "") ?? x);
+  };
+  const attempts: Attempt[] = [{ tool }, ...(ALTERNATES[tool] ?? [])];
   let last: unknown;
   for (const a of attempts) {
     try {
-      return toolObject(a.tool, await readTool(ctx, CONNECTION, a.tool, a.args));
+      const j = toolObject(a.tool, await read(a.tool, a.args ? a.args(args) : args));
+      const mapped = a.map ? await a.map(j, args, hydrate, owner()) : j;
+      if (mapped !== undefined) return mapped;
     } catch (err) {
       last = err;
       if (!unavailable(err)) throw err;
@@ -146,7 +337,9 @@ async function reference(call: Call, at: string): Promise<Item[]> {
   });
   await bestEffort(async () => {
     const out: Item[] = [];
-    for (const t of teams) for (const c of page("list_cycles", await call("list_cycles", { teamId: t.id }), "cycles", (x, i) => cycle("list_cycles", t.key, x, i)).items) out.push({ at, table: "cycle", row: c });
+    for (const t of teams) {
+      for (const c of await all(async (cursor) => page("list_cycles", await call("list_cycles", { teamId: t.id, ...cursorArg(cursor) }), "cycles", (x, i) => cycle("list_cycles", t.key, x, i)))) out.push({ at, table: "cycle", row: c });
+    }
     return out;
   });
   await bestEffort(async () => {
@@ -183,7 +376,8 @@ export function linear(now: () => Date = callNow): SourceImpl {
     },
     async fetch(_at, from, mode, state, ctx): Promise<Page> {
       if (!("since" in from)) throw new Error("a time source reads from a time");
-      const call = caller(ctx);
+      let currentOwner: Person | undefined;
+      const call = caller(ctx, () => currentOwner);
       const stamp = now().toISOString();
       const set: Record<string, Json> = {};
       const del: string[] = [];
@@ -195,6 +389,7 @@ export function linear(now: () => Date = callNow): SourceImpl {
         set.me = me;
       }
       const owner = me;
+      currentOwner = owner;
       // `updatedAt` is "updated after": an absolute time, the overlap behind where this walk reads from.
       const window = new Date(Date.parse(from.since) - (mode === "history" ? OVERLAP_MS : 0)).toISOString();
       const live = mode === "live";

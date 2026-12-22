@@ -2121,6 +2121,40 @@
           },
           "phone": {
             "type": "boolean"
+          },
+          "access": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                "scopes": {
+                  "maxItems": 12,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "before": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "label"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -2190,6 +2224,10 @@
                     "secret": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "client_file": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9_-]*$"
                     },
                     "if_unsaved": {
                       "type": "boolean",
@@ -4535,5 +4573,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.20.0)"
+  "title": "AidenHQ module manifest (module API 3.21.0)"
 }

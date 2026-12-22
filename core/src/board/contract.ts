@@ -286,11 +286,30 @@ export const Lineage = z.object({
 });
 export type Lineage = z.infer<typeof Lineage>;
 
+/** A chat's request that the owner connect something (`connect_request`), as its Connect card shows it. */
+export const ConnectView = z.object({
+  /** When it was asked. */
+  since: At,
+  /** Asked to read mail: the card words it so, and the read that follows is followed up here. */
+  mail: z.boolean(),
+  /** What can be connected, while nothing is yet. `groups`: the optional scope groups that give the access asked for. */
+  options: z.array(z.object({ connection: z.string(), module: z.string(), label: z.string(), account: z.string().optional(), groups: z.array(z.string()), before: z.string().optional(), setup: z.enum(["needed", "done", "none"]), state: z.enum(["open", "no_access"]) })),
+  connected: z.object({ connection: z.string(), label: z.string(), at: At }).optional(),
+  /** The last sign-in a person came back from failed. */
+  failed: z.object({ connection: z.string(), why: Fenced }).optional(),
+  /** The work handed on once connected: still going, or it could not be done. */
+  read: z.enum(["reading", "failed"]).optional(),
+  /** Said once under the answer (`after`: that comment): the daily brief's next run, or null while it is paused. */
+  brief: z.object({ after: z.string(), nextAt: At.nullable() }).optional(),
+});
+export type ConnectView = z.infer<typeof ConnectView>;
+
 /** Why a chat's latest run stopped and the one action that fixes it; `connection` names the one to open. */
 export const RunFailure = z.object({ says: z.string(), fix: z.enum(["retry", "signin", "credit", "limit", "connection"]), connection: z.string().nullable() });
 export type RunFailure = z.infer<typeof RunFailure>;
 
 export const IssueView = Card.extend({
+  connect: ConnectView.optional(),
   description: z.string(),
   bucket: Bucket.nullable(),
   lane: Lane.nullable(),
@@ -1312,7 +1331,7 @@ const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "chec
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait", "redirect"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait", "redirect"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), client_file: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
@@ -1485,7 +1504,7 @@ export const ROUTES = {
   "POST /api/connections/setup/:module/skip": { auth: "session", input: SetupSkip, output: Ok, boardOnly: true },
 
   // First run
-  "GET /v1/firstrun/state": { auth: "none", input: FirstRunQuery, output: FirstRunState, door: "password", statuses: { busy: 409, "*": 410 } },
+  "GET /v1/firstrun/state": { auth: "none", input: FirstRunQuery, output: FirstRunState, door: "password", statuses: { busy: 409, setup_starting: 503, "*": 410 } },
   "POST /v1/firstrun/account": { auth: "none", input: FirstRunAccount, output: FirstRunAccountMade, door: "password", statuses: { ...SETUP_LINK_STATUSES, email_bound: 403 } },
   "POST /v1/firstrun/totp": { auth: "none", input: FirstRunTotp, output: FirstRunTotpAnswer, door: "password", statuses: SETUP_LINK_STATUSES },
   // OpenRouter's own key check (10 s) and the provider's test call (90 s) before the setup token closes.
