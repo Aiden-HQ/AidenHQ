@@ -61,6 +61,7 @@ function pinParts(write: { args: unknown; rendered?: unknown }, partMax: number,
     if (Object.keys(partFiles).length) part.files = partFiles;
     return payloadOf(part, write.rendered);
   };
+  // `partMax` counts the serialized payload, the same units `changeRefusal` bounds a pin's change in.
   if (partPayload([]).length >= partMax) return undefined;
   const parts: Slice[][] = [[]];
   for (const unit of units) {
@@ -91,7 +92,10 @@ function pinParts(write: { args: unknown; rendered?: unknown }, partMax: number,
       if (take < rest.length) {
         // Never cut a surrogate pair in half; the reviewer would see a lone surrogate at the part's edge.
         const last = rest.charCodeAt(take - 1);
-        if (take > 1 && last >= 0xd800 && last <= 0xdbff) take -= 1;
+        if (last >= 0xd800 && last <= 0xdbff) {
+          if (take === 1) return undefined;
+          take -= 1;
+        }
         const nl = rest.lastIndexOf("\n", take - 1);
         if (nl >= 0 && nl + 1 > take / 2) take = nl + 1;
       }
