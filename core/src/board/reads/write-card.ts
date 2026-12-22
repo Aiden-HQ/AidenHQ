@@ -29,7 +29,7 @@ const NAMES: Record<string, string> = {
 };
 function label(key: string): string {
   const words = key.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_.-]+/g, " ").toLowerCase();
-  return NAMES[key] ?? words.replace(/^./, (c) => c.toUpperCase());
+  return Object.hasOwn(NAMES, key) ? NAMES[key]! : words.replace(/^./, (c) => c.toUpperCase());
 }
 
 const scalar = (v: unknown): v is string | number | boolean => typeof v === "string" || typeof v === "number" || typeof v === "boolean";

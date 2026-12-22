@@ -1119,7 +1119,7 @@ describe("roster faces in the Chat tab", () => {
 
     await act(async () => streamOf("t-chat").emit("step", { attempt: "run-1", step: { connection: "web", tool: "web_search", access: "read" } }));
     expect(el.querySelector("#ask-aiden .live-row")?.textContent).toContain("Searching the web");
-    await act(async () => streamOf("t-chat").emit("step", { attempt: "run-1", step: null }));
+    await act(async () => streamOf("t-chat").emit("open", {}));
     expect(el.querySelector("#ask-aiden .live-row")?.textContent).toContain("is working");
 
     state.thread = thread({ comments: [comment("c1", "me", "Check the others.")], attempts: [{ ...running, state: "failed", endedAt: "2026-12-06T08:01:00Z", why: "402 insufficient credits" }], failure: { says: "the model account is out of credit", fix: "credit", connection: null } });

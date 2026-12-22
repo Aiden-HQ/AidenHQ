@@ -121,6 +121,8 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
       // ignore: a frame that isn't JSON carries no text
       } catch {}
     });
+    // A reconnect may have missed a call's end: the stream sends what is running now, and nothing when nothing is.
+    es.addEventListener("open", () => setStep(null));
     es.addEventListener("step", (e) => {
       try {
         setStep(JSON.parse(frameOf(e)));
