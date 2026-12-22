@@ -9,6 +9,7 @@ import { clearCache, load, readAgain } from "../src/cache";
 import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
 import { stubGlobal } from "./stubs";
+import { readFileSync } from "node:fs";
 import { mountNode, settle, toastAction, toastTexts, typeInto, unmount } from "./render";
 
 const task = (n: number, title: string) => ({ id: `t${n}`, identifier: `WOR-${n}`, title });
@@ -97,6 +98,17 @@ describe("Home", () => {
       await key("e");
       expect(post(sent, "/api/tasks/t1/close")[0]?.body).toEqual({ as: "done" });
     });
+
+  it("answers a person waiting with Reply, which leads to its task; Done is in the drawer", async () => {
+    const { el } = await mount();
+    const row = el.querySelector("#need-open-t1")!;
+    const reply = [...row.querySelectorAll("button")].find((b) => b.textContent === "Reply")!;
+    expect([...row.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Done");
+    await act(async () => reply.click());
+    await settle();
+    expect(document.querySelector("a.btn.primary")?.textContent).toBe("Reply");
+    expect([...document.querySelectorAll("button")].map((b) => b.textContent)).toContain("Done");
+  });
 
   it("closes an open task as done on J, E", async () => {
     const { el, sent } = await mount();
@@ -263,6 +275,9 @@ describe("Home", () => {
     // Day one: the whole roster, and no Ask box before there is a model, no team line, Today or Tips.
     expect(el.querySelector(".home-roster a[href='#/agents/t/iris']")?.textContent).toContain("App builder");
     expect(el.querySelector(".gs-ask, .home-team.line, [aria-label=Tips], [aria-label='Your day']")).toBeNull();
+    expect(el.querySelector(".gs-now .gs-actions")?.innerHTML).toContain("Connect a model");
+    // The step's button stays on a phone: there is no layout here, so this holds the rule that collapsed the card at 390.
+    expect(readFileSync(new URL("../src/get-started.css", import.meta.url), "utf8")).not.toMatch(/\.gs-hero[^}]*overflow: hidden/);
     await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-card button")].find((b) => b.textContent === "Finish setup")!.click());
     expect(post(sent, "/api/get-started")).toHaveLength(1);
   });

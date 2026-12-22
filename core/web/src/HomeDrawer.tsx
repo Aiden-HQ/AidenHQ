@@ -14,7 +14,7 @@ import { LaterMenu } from "./LaterMenu";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
 import { agoLabel, errText } from "./util";
-import { Button, Facts, Monogram, RowDrawer, TeammateChip } from "./ui";
+import { Button, LinkButton, Facts, Monogram, RowDrawer, TeammateChip } from "./ui";
 
 /** What a row's buttons do: each reports a receipt or says why it could not. */
 export type Acts = {
@@ -96,7 +96,8 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
     </>
   ) : row.kind === "open" ? (
     <>
-      <Button variant="primary" disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
+      <LinkButton variant="primary" href={`#/t/${row.task.identifier}`}>Reply</LinkButton>
+      <Button disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
       {later}
       <Button variant="quiet" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>
     </>
@@ -112,7 +113,8 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
       {later}
     </>
   );
-  const open = row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>;
+  // A person waiting already has Reply, which is the way into its task.
+  const open = row.task && row.kind !== "open" && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>;
   const facts = row.task ? <TaskFacts task={row.task} issue={task} /> : <Facts items={[["Task", "Not tied to a task"]]} />;
   const drawer = (body: React.ReactNode, foot: React.ReactNode, heading = row.title) => (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={foot}>

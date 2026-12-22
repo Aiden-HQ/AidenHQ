@@ -448,7 +448,7 @@ function NeedLine({ row, i, lead, active, pick, receipt, onOpen, timezone, acts 
 }
 
 /**
- * A row's one button: Review for a card (decided in its drawer), Try again for failed work, Done for a person waiting, else
+ * A row's one button: Review for a card (decided in its drawer), Try again for failed work, Reply for a person waiting, else
  * Answer or Check. Later (and Dismiss) show on hover or focus and in the drawer. The first row's question, when it has one
  * single choice, shows its first three options (the first is the agent's recommendation).
  */
@@ -475,7 +475,7 @@ function RowActions({ row, lead, timezone, acts, onOpen }: { row: NeedRow; lead:
         {later}
         {row.kind === "open" && <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={run(() => acts.dismiss(row))}>Dismiss</Button>}
       </span>
-      {row.kind === "approval" ? main("Review", onOpen) : row.kind === "open" ? main("Done", run(() => acts.done(row))) : row.kind === "failed" ? main("Try again", run(() => acts.retry(row))) : main(row.kind === "answer" ? "Answer" : "Check", onOpen)}
+      {row.kind === "approval" ? main("Review", onOpen) : row.kind === "open" ? main("Reply", onOpen) : row.kind === "failed" ? main("Try again", run(() => acts.retry(row))) : main(row.kind === "answer" ? "Answer" : "Check", onOpen)}
     </>
   );
 }
