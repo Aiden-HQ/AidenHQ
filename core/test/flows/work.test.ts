@@ -4,7 +4,7 @@ import { z } from "zod";
 import { disposition } from "../../src/models/index.ts";
 import { AgentId, AttemptId, TaskId, type Actor } from "../../src/kinds/index.ts";
 import { NEVER_RUNS } from "../../src/schedule/index.ts";
-import { assign, block, close, comment, reopen, createTask, enqueue, merge, resumeWait, stop, unblock, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
+import { assign, block, close, comment, reopen, createTask, enqueue, merge, resumeWait, stop, tellRequester, unblock, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
 import { recordPolicy } from "../../src/policy/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -323,6 +323,25 @@ test("a child the Board closes wakes its requester once, with nothing it said; a
   await w.tx((x) => close(x, kid, "done", w.owner));
   await w.settled(f.ptask, 3);
   expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind === "child.done")).toHaveLength(2);
+});
+
+test("a child under its own agent's parent still delivers answer, failure and notice to the parent task", async () => {
+  w = await shared();
+  const a = await w.agent("a");
+  w.bodies.set(a, async () => ({}));
+  const parent = await w.task(a, { title: "parent" });
+  await w.settled(parent);
+  const child = await w.tx((x) => createTask(x, { title: "child", assignee: { agent: a }, parent, by: as(a), authority: "owner" }));
+  await w.settled(child);
+  await w.tx((x) => close(x, child, "done", w.owner));
+  await w.settled(parent, 2);
+  const failed = await w.tx((x) => tellRequester(x, child, "failure", { key: "failed:1", item: "i", title: "Failed", body: { kind: "child.failed", child, number: 1, why: "boom" }, notice: { kind: "alert", text: "boom" }, by: w.owner, authority: "owner" }));
+  const told = await w.tx((x) => tellRequester(x, child, "notice", { key: "notice:1", item: "i", title: "No request", body: { kind: "no_request", child, number: 1, text: "empty" }, notice: { kind: "decision", text: "empty" }, by: as(a), authority: "owner" }));
+  expect(failed).toEqual({ kind: "agent", agent: a, task: parent });
+  expect(told).toEqual({ kind: "agent", agent: a, task: parent });
+  const onParent = (await inputsOf(a, parent)).map((i) => i.body.kind);
+  expect(onParent).toEqual(expect.arrayContaining(["child.done", "child.failed", "no_request"]));
+  expect((await inputsOf(a, child)).filter((i) => ["child.done", "child.failed", "no_request"].includes(i.body.kind))).toEqual([]);
 });
 
 test("a child that closes silently still tells its requester, and a run closing its own child is not woken by it", async () => {

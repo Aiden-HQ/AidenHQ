@@ -398,6 +398,122 @@ test("an ask on a Steward-filed owner-decision task reaches the owner and its an
   expect((await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [run]))?.length).toBe(1);
 }, 30_000);
 
+// An agent that files a child under its own open task is that child's parent: a question on it must not wait on itself.
+// It falls through to the settler, while a question on a child of another agent's task still goes to that agent.
+test("a question on an agent's child under its own task goes to the settler, while a child of another agent's task still reaches that agent", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const a = await l.agent("a");
+  const b = await l.agent("b");
+  l.replyAs(
+    a,
+    { events: calls(call("f1", "core__task_create", { title: "child under own task", body: "Do it.", assignee: { agent: "a" } })) },
+    { events: answer("Filed.") },
+    { events: calls(call("q1", "core__ask", { question: "Which option for the child?" })) },
+    { events: answer("Asked.") },
+  );
+  const own = await l.task(a, { title: "standing task" });
+  await l.settled(own);
+  const child = TaskId.parse(await until("the child under the agent's own task", async () => (await l?.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [own, a]))?.[0]?.id));
+  await l.settled(child);
+  await until("the child's question waits", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [child]))?.[0]?.waiting_on?.requester != null);
+  // Not back to a: the settler's own task carries the question, and the child's wait names it.
+  const settle = (await l.q("select id from core.tasks where assignee_agent_id = $1", [steward]))[0];
+  expect(settle).toBeDefined();
+  const requester = (await l.q("select waiting_on from core.tasks where id = $1", [child]))[0].waiting_on.requester;
+  expect(requester).toEqual({ kind: "agent", agent: steward, task: settle.id });
+  expect(requester.agent).not.toBe(a);
+  expect(await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [own])).toEqual([]);
+  const needs = await l.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [settle.id]);
+  expect(needs.map((n) => n.body.child)).toEqual([child]);
+  expect(await l.events("notice.owner")).toEqual([]);
+
+  // b files a child for a under b's own open task: a's question on it goes to b (the parent's agent), not the settler.
+  l.replyAs(
+    b,
+    { events: calls(call("f2", "core__task_create", { title: "delegated part", body: "Do the part.", assignee: { agent: "a" } })) },
+    { events: answer("Delegated.") },
+  );
+  l.replyAs(a, { events: calls(call("q2", "core__ask", { question: "Which variant?" })) }, { events: answer("Asked.") });
+  const delegator = await l.task(b, { title: "delegator task" });
+  await l.settled(delegator);
+  const delegated = TaskId.parse(await until("the delegated child", async () => (await l?.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [delegator, a]))?.[0]?.id));
+  await l.settled(delegated);
+  await until("the delegated question waits", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [delegated]))?.[0]?.waiting_on?.requester != null);
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [delegated]))[0].waiting_on.requester).toEqual({ kind: "agent", agent: b, task: delegator });
+  expect(await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [delegator])).not.toEqual([]);
+  expect(await l.events("notice.owner")).toEqual([]);
+}, 30_000);
+
+test("a checked owner call on a child reaches the owner, never its parent or the settler", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const a = await l.agent("a");
+  const b = await l.agent("b");
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q(
+    `insert into core.connections (workspace_id, name, module, transport, status, lines) values
+       ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'mail', 'conn', '{}', 'needs_connect', null)`,
+    [l.ws],
+  );
+  l.replyAs(
+    a,
+    { events: calls(call("f1", "core__task_create", { title: "child under own task", body: "Do it.", assignee: { agent: "a" } })) },
+    { events: answer("Filed.") },
+    { events: calls(call("q1", "core__ask", { question: "Reconnect mail?", owner: { class: "access", connection: "mail" } })) },
+    { events: answer("Asked.") },
+    { events: calls(call("q2", "core__ask", { question: "Reconnect slack?", owner: { class: "access", connection: "slack" } })) },
+    { events: answer("Asked.") },
+  );
+  l.replyAs(
+    b,
+    { events: calls(call("f2", "core__task_create", { title: "delegated part", body: "Do the part.", assignee: { agent: "a" } })) },
+    { events: answer("Delegated.") },
+  );
+  const own = await l.task(a, { title: "own parent" });
+  await l.settled(own);
+  const child = TaskId.parse(await until("the child under the agent's own task", async () => (await l?.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [own, a]))?.[0]?.id));
+  await l.settled(child);
+  await until("the mail ask waits on the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [child]))?.[0]?.waiting_on?.requester?.kind === "owner");
+  const other = await l.task(b, { title: "other parent" });
+  await l.settled(other);
+  const delegated = TaskId.parse(await until("the child under another agent's task", async () => (await l?.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [other, a]))?.[0]?.id));
+  await l.settled(delegated);
+  await until("the slack ask waits on the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [delegated]))?.[0]?.waiting_on?.requester?.kind === "owner");
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [child]))[0].waiting_on.requester).toEqual({ kind: "owner" });
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [delegated]))[0].waiting_on.requester).toEqual({ kind: "owner" });
+  expect(l.calls(a).filter((c) => c.name === "core__ask").map((c) => c.isError)).toEqual([false, false]);
+  const notices = (await l.events("notice.owner")).map((e) => ({ task: e.task_id, subject: e.body.subject, text: e.body.text }));
+  expect(notices).toEqual([
+    { task: child, subject: "connection:mail", text: "Reconnect mail?" },
+    { task: delegated, subject: "connection:slack", text: "Reconnect slack?" },
+  ]);
+  expect(await l.q("select 1 from core.tasks where assignee_agent_id = $1", [steward])).toEqual([]);
+  expect(await l.q("select 1 from core.inputs where task_id in ($1, $2) and body->>'kind' = 'child.needs'", [own, other])).toEqual([]);
+}, 30_000);
+
+test("a question under the same agent's task with no settler reaches the owner and records the ask notice", async () => {
+  l = await loopWorld();
+  const a = await l.agent("a");
+  l.replyAs(
+    a,
+    { events: calls(call("f1", "core__task_create", { title: "child under own task", body: "Do it.", assignee: { agent: "a" } })) },
+    { events: answer("Filed.") },
+    { events: calls(call("q1", "core__ask", { question: "Which way with no settler?" })) },
+    { events: answer("Asked.") },
+  );
+  const parent = await l.task(a, { title: "standing task" });
+  await l.settled(parent);
+  const child = TaskId.parse(await until("the child under the agent's own task", async () => (await l?.q("select id from core.tasks where parent_id = $1", [parent]))?.[0]?.id));
+  await l.settled(child);
+  await until("the question waits on the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [child]))?.[0]?.waiting_on?.requester?.kind === "owner");
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [child]))[0].waiting_on.requester).toEqual({ kind: "owner" });
+  const notices = await l.events("notice.owner");
+  expect(notices.map((n) => n.task_id)).toEqual([child]);
+  expect(notices[0].body).toMatchObject({ kind: "decision", text: "Which way with no settler?" });
+  expect(await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [parent])).toEqual([]);
+}, 30_000);
+
 test("an owner call reaches the owner only while live state backs it", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
