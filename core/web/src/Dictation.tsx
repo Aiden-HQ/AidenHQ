@@ -83,7 +83,7 @@ export function Dictation({ disabled, onText }: { disabled: boolean; onText: (wo
 
   async function start() {
     const engine = speech.data?.engine;
-    if (!engine) return setState({ at: "problem", why: "Speech couldn't be checked. Reload the page and try again." });
+    if (!engine) return void speech.reload(), setState({ at: "problem", why: "Speech couldn't be checked. Try again in a moment." });
     if (speech.data?.needs) return setState({ at: "needs" });
     if (!window.isSecureContext) return setState({ at: "problem", why: "The microphone only works on a secure address. Open the board at its https:// address, or on localhost." });
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return setState({ at: "problem", why: "This browser can't record audio." });
@@ -130,7 +130,7 @@ export function Dictation({ disabled, onText }: { disabled: boolean; onText: (wo
   const busy = state.at === "writing" || state.at === "asking";
   return (
     <>
-      <button type="button" className={`icon-btn mic-btn${recording ? " on" : ""}`} title={recording ? "Stop and write it out" : "Dictate"} aria-label={recording ? "Stop recording" : "Dictate"} aria-pressed={recording} disabled={!recording && (disabled || busy)} onClick={() => (recording ? stop() : void start())}>
+      <button type="button" className={`icon-btn mic-btn${recording ? " on" : ""}`} title={recording ? "Stop and write it out" : "Dictate"} aria-label={recording ? "Stop recording" : "Dictate"} aria-pressed={recording} disabled={!recording && (disabled || busy || (!speech.data && !speech.error))} onClick={() => (recording ? stop() : void start())}>
         {recording ? <StopIcon /> : <MicIcon />}
       </button>
       {state.at !== "idle" && (
