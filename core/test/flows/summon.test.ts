@@ -903,6 +903,17 @@ test("with summons off, the owner's `cc <name>` goes to triage and the router re
     expect((await s.dispositions()).filter((d) => d.outcome === "refused").map((d) => d.why)).toEqual([expect.stringContaining("summons are off")]);
   }));
 
+test("with summons off, an unaddressed owner message to the bot still records the refusal", () =>
+  run({}, async (s) => {
+    await s.w.q("update core.agents set reports_to = $1 where id = $2", [s.ada, s.intake]);
+    await summonOff(s);
+    await s.post({ id: "D0BOT:1.1", resource: "D0BOT", text: "Are you live?", owner: true, to_agent: "*", entry: "slack:bot" });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.intakeInputs()).toHaveLength(1);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused").map((d) => d.why)).toEqual([expect.stringContaining("summons are off")]);
+  }));
+
 test("with summons off, a line that names another teammate in an open summons still says no new one opened", () =>
   run({}, async (s) => {
     const bea = await s.agent("bea", "Bea");

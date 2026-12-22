@@ -392,7 +392,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const effective = roster.filter((t) => !reached.includes(t.key));
   const on = await d.summonsOn(tx, ws);
   // The owner's unaddressed message to the bot defaults to the team's sole lead; resolved here so `route` stays pure.
-  const leadId = on && summonable && !echo && owner && f.to_agent === "*" ? await leadAgent(tx, ws) : undefined;
+  const leadId = summonable && !echo && owner && f.to_agent === "*" ? await leadAgent(tx, ws) : undefined;
   const lead = leadId === undefined ? undefined : effective.find((t) => t.id === String(leadId))?.key;
   const r: Route = route({ released: false, attests, owner, summonable, on, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: effective, ...(lead === undefined ? {} : { lead }) });
   if (r.route === "released") return;
