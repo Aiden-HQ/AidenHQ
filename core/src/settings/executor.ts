@@ -10,7 +10,7 @@ import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { lastRevision, ownerSet, rate, validateSettings } from "./authority.ts";
 import { Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
 import { kindOf, type KindCtx, type SettingsPorts } from "./kinds.ts";
-import { ctxOf, read, save } from "./revisions.ts";
+import { ctxOf, parseChanges, read, save } from "./revisions.ts";
 
 // The `core` connection: settings changes an agent makes through the write record, so they share its review, its
 // owner decisions and its effect keys with every other write.
@@ -383,7 +383,10 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
 
   // What each change's base no longer matches: the subject's current revision and value, in words.
   async function staleOf(tx: Tx, ws: WorkspaceId, changes: Changes["changes"], ctx: KindCtx, resetAware = false): Promise<Stale[]> {
-    const now = new Map((await read(tx, ws, changes.map((x) => x.subject), ctx)).map((r) => [r.key, r]));
+    // Compare the value the save would store (grant tools sort, repository settings canonicalise), not the caller's spelling.
+    const parsed = parseChanges(changes, ctx);
+    const wanted = "kind" in parsed ? changes : parsed.changes;
+    const now = new Map((await read(tx, ws, wanted.map((x) => x.subject), ctx)).map((r) => [r.key, r]));
     const overrides =
       resetAware && changes.some((x) => x.value === null)
         ? new Map(
@@ -394,7 +397,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
               .map((r) => [r.subject_key, r.overridden]),
           )
         : undefined;
-    return changes.flatMap((x) => {
+    return wanted.flatMap((x) => {
       const key = subjectKey(x.subject);
       const r = now.get(key);
       if (!r || r.rev === x.base) return [];

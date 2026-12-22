@@ -469,6 +469,51 @@ test("an execute-time stale reset of an explicitly saved home blank still retrie
   expect(await x.q("select 1 from events.log where workspace_id = $1 and task_id = $2 and kind = 'notice.owner' and body->>'kind' = 'alert'", [x.ws, task])).toEqual([]);
 });
 
+test("an execute-time stale batch compares parsed values, so equivalent grant and repository requests already hold", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const target = await x.agent("bob");
+  await x.tool("chat", "read");
+  await x.tool("chat", "send");
+  const pattern = "^[\\w.-]+/[\\w.-]+$";
+  await x.addModule(moduleFacts("repos", { settings: { repos_plain: { title: "Repos", default: "", pattern, repo: true } } }), true);
+  const grant = { kind: "grant" as const, agent: target, connection: "chat" };
+  const repo = { kind: "setting" as const, key: "repos_plain" };
+  const results: unknown[] = [];
+  x.bodies.set(agent, async (ctx) => {
+    box.onReview = async () =>
+      void (await x.s.save(x.ws, {
+        changes: [
+          { subject: grant, value: ["read", "send"], base: 0 },
+          { subject: repo, value: "acme/api", base: 0 },
+        ],
+        by: { kind: "agent", agent, attempt: ctx.attempt },
+        authority: "external",
+        via: "agent",
+      }));
+    results.push(await ctx.tool("change", {
+      connection: "core",
+      tool: "change_authority",
+      args: {
+        changes: [
+          { subject: grant, value: ["send", "read"], base: 0 },
+          { subject: repo, value: "https://github.com/acme/api", base: 0 },
+        ],
+      },
+    }));
+    return {};
+  });
+  const task = await x.task(agent);
+  await x.settled(task);
+  const said = JSON.stringify(results[0]);
+  expect(said).toContain(`stale_base: grant:${target}:chat is at revision 1 now, not 0`);
+  expect(said).toContain("setting:repos_plain is at revision 1 now, not 0");
+  expect(said).toContain("already holds the value you asked for: nothing to change");
+  expect(said).not.toContain("send base");
+  expect(await x.q("select 1 from events.log where workspace_id = $1 and task_id = $2 and kind = 'notice.owner' and body->>'kind' = 'alert'", [x.ws, task])).toHaveLength(1);
+  expect((await x.q("select write_failure_notified from core.attempts where task_id = $1", [task]))[0]?.write_failure_notified).toBe(true);
+});
+
 test("a changed rating refuses at execute", async () => {
   const { x, box } = await open();
   const agent = await agentWith(x);
