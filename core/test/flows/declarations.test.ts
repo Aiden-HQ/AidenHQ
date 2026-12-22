@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { z } from "zod";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { consentOf, type LoadedModule, type ModuleHostOpts } from "../../src/modhost/index.ts";
 import { lockDeclarations, tryLockRoutine, type Tx } from "../../src/store/index.ts";
@@ -436,10 +437,11 @@ test("a module publish never deadlocks with a run ending on its routine's task, 
     const other = await x.db.owner.pool.connect();
     try {
       await other.query("begin");
+      const pid = z.number().parse((await other.query("select pg_backend_pid() as pid")).rows[0]?.pid);
       await hold(other);
       // Settled at once, so a deadlock here is this test's failure, not an unhandled rejection.
       const published = x.host.publish(as(text)).catch((err: unknown) => ({ failed: String(err) }));
-      await until("the publish waits", async () => (await other.query("select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid where a.datname = current_database() and not l.granted and pg_backend_pid() = any(pg_blocking_pids(l.pid))")).rows.length > 0, 5_000);
+      await until("the publish waits", async () => (await x.db.owner.pool.query("select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid))", [pid])).rows.length > 0, 5_000);
       await then?.(other);
       await other.query("select 1 from events.heads where workspace_id = $1 for update", [x.ws]);
       await other.query("commit");
