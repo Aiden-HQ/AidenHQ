@@ -8,7 +8,7 @@ const fail = (code: string, message: string): Reply => ({ ok: false, code, messa
 
 export function fakeBridge() {
   let starts = 0;
-  type Started = Pick<z.output<typeof State>, "instanceId" | "generation" | "mode" | "controllerId"> & { control: string };
+  type Started = Pick<z.output<typeof State>, "instanceId" | "generation" | "mode" | "controllerId"> & { control: string; changed?: Reply };
   const fresh = (): Started => ({ instanceId: `instance-${++starts}`, generation: 0, mode: "none", controllerId: null, control: "" });
   let b = fresh();
   let url = "about:blank";
@@ -16,9 +16,10 @@ export function fakeBridge() {
   const outcomes = new Map<string, Reply>();
   /** Every step that really ran, in order. */
   const ran: { id: string; op: string }[] = [];
-  const f: { snapshot: string; hold?: { release: Promise<void>; entered: () => void } | undefined; loseNext: boolean; noEnter: boolean; down: boolean } = {
+  const f: { snapshot: string; hold?: { release: Promise<void>; entered: () => void } | undefined; loseNext: boolean; loseControl: boolean; noEnter: boolean; down: boolean } = {
     snapshot: "heading Welcome\nbutton Sign in [ref=e1]",
     loseNext: false,
+    loseControl: false,
     noEnter: false,
     down: false,
   };
@@ -54,13 +55,14 @@ export function fakeBridge() {
     const req = ControlRequest.parse(raw);
     const key = JSON.stringify([req.generation, req.mode, req.controllerId ?? null]);
     if (req.instanceId !== b.instanceId) return fail("stale_instance", "The browser started again.");
+    if (key === b.control && b.changed) return b.changed;
     if (key !== b.control) {
       if (req.expectedGeneration !== b.generation || req.generation <= b.generation) return fail("stale_generation", "Control has changed since.");
       b = { ...b, generation: req.generation, mode: req.mode, controllerId: req.controllerId ?? null, control: key };
     }
     const interrupted = stop !== undefined;
     stop?.();
-    return { ok: true, generation: b.generation, mode: b.mode, interrupted };
+    return (b.changed = { ok: true, generation: b.generation, mode: b.mode, interrupted });
   }
   function reset(raw: unknown): Reply {
     const req = ResetRequest.parse(raw);
@@ -83,6 +85,7 @@ export function fakeBridge() {
       if (path === "/state") return Response.json({ contract: 1, instanceId: b.instanceId, browser, profile: "ok", generation: b.generation, mode: b.mode, controllerId: b.controllerId, page: { url, title: "A page" } } satisfies z.output<typeof State>);
       const body: unknown = await req.json();
       const reply = path === "/command" ? await command(body) : path === "/control" ? control(body) : reset(body);
+      if (path === "/control" && f.loseControl) return new Response("the connection broke", { status: 502 });
       if (path === "/command" && f.loseNext) {
         f.loseNext = false;
         return new Response("the connection broke", { status: 502 });

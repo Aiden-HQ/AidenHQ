@@ -32,7 +32,7 @@ afterAll(async () => {
 const rows = async (sql: string, params: unknown[] = []) => (await h.db.owner.pool.query(sql.replaceAll("br.", '"mod_browser".'), params)).rows;
 beforeEach(async () => {
   bridge.ran.length = 0;
-  Object.assign(bridge, { down: false, loseNext: false, noEnter: false, hold: undefined });
+  Object.assign(bridge, { down: false, loseNext: false, loseControl: false, noEnter: false, hold: undefined });
   await rows("delete from br.handoffs");
   await rows("delete from br.ended_turns");
   await rows("update br.control set holder = 'free', task = null, viewer = null, generation = generation + 1, turn = turn + 1, running = null, uncertain = false");
@@ -137,8 +137,14 @@ test("the owner takes control during a step: it stops, is never made again, and 
   const held = bridge.holdNext();
   const step = r.call("browser_click", { ref: "@e1" });
   await held.entered;
-  const took = await press("browser_take", { generation: before.generation, viewer: VIEWER });
-  expect(took).toMatchObject({ applied: true, state: { holder: "owner", controllerId: VIEWER, uncertain: true } });
+  // The service's word that the step has ended is lost: the page keeps saying it is taking control until the service has said so.
+  bridge.loseControl = true;
+  expect(await press("browser_take", { generation: before.generation, viewer: VIEWER })).toMatchObject({ applied: true, state: { holder: "owner", taking: true } });
+  bridge.loseControl = false;
+  await pass();
+  const took = { state: await state(VIEWER) };
+  expect(took.state).toMatchObject({ holder: "owner", controllerId: VIEWER, uncertain: true });
+  expect(took.state).not.toHaveProperty("taking");
   expect((await step).kind).toBe("unknown");
   expect([bridge.mode(), bridge.controller()]).toEqual(["owner", VIEWER]);
   expect(await h.q("select state from core.writes where task_id = $1 and tool = 'browser_click'", [w.task])).toEqual([{ state: "unknown" }]);

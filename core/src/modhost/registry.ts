@@ -440,7 +440,9 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
       rows.map((t) => t.grants),
     ],
   );
-  // A tool that comes to need the owner's own grant starts ungranted: a grant made on other terms is not one.
+  // A tool that comes to need the owner's own grant starts ungranted: a grant made on other terms is not one, nor is the owner's
+  // own from before the tool last left the list.
+  await tx.query("update core.grants set by_owner = false where workspace_id = $1 and connection = $2 and by_owner and tool = any($3)", [ws, connection, rows.filter((t) => t.grants === "any").map((t) => t.tool)]);
   await retractGrants(tx, ws, connection, rows.filter((t) => t.grants === "none").map((t) => t.tool));
   await retractGrants(tx, ws, connection, rows.filter((t) => t.grants === "owner").map((t) => t.tool), { byOwner: "stay" });
 }

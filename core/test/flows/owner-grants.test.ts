@@ -164,6 +164,17 @@ test("only the owner's own save grants one: no manifest, no stray row, no agent'
   expect(await grants(mina)).toEqual(["press"]);
 }, 60_000);
 
+test("a tool that leaves the list and comes back needs the owner's grant again", async () => {
+  const agent = await granted("returning", ["look", "press"]);
+  const m = h.host.registry.modules.get("desk")!;
+  const desk = m.manifest.connections!.desk!;
+  const without = { ...m, manifest: { ...m.manifest, connections: { desk: { ...desk, tools: { ...desk.tools, owner_granted: ["look", "wipe"] } } } } };
+  expect(await h.host.publish(without)).toEqual({ ok: true });
+  expect(await grants(agent)).toEqual(["look", "press"]);
+  expect(await h.host.publish(m)).toEqual({ ok: true });
+  expect(await grants(agent)).toEqual(["look"]);
+}, 60_000);
+
 test("a grant taken away between a write's record and its sending stops it", async () => {
   const agent = await granted("revoked", ["press"]);
   // The owner's save commits right after the intent does: a trigger takes the grant as the write is recorded.

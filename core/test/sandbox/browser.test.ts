@@ -130,7 +130,9 @@ test("the agent reads and acts on a real page, and a repeated command id never r
   const typed: z.infer<typeof Op> = { op: "type", ref: words, text: "--help is not a flag", submit: true };
   const first = await command(typed, { id: effect });
   expect(first).toMatchObject({ ok: true, state: "done" });
-  await until("the form to be sent", async () => (await state()).page?.title === "sent 1");
+  await until("the form to be sent", async () => (await state()).page?.title === "sent 1").catch(async (e: unknown) => {
+    throw new Error(`${String(e)}: ${JSON.stringify({ first, now: await state(), page: await command({ op: "snapshot" }) })}`);
+  });
   expect(await command(typed, { id: effect })).toEqual(first);
   expect(await command({ op: "scroll", direction: "down" }, { id: effect })).toMatchObject({ ok: false, code: "id_reused" });
   const sent = snapshotOf(await command({ op: "snapshot" }));

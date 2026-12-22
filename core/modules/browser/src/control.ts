@@ -54,10 +54,9 @@ async function sync(ctx: HostApi, seen?: ServiceState): Promise<void> {
   for (let i = 0; i < 5; i++) {
     const c = await read(ctx.db);
     if (s.generation > c.generation) await ctx.db.query("update control set generation = $1 where generation = $2", [s.generation + 1, c.generation]);
-    else if (s.instanceId === c.instance && s.generation === c.generation) {
-      await ctx.db.query("update control set acked = generation where generation = $1", [c.generation]);
-      return;
-    } else if (s.instanceId === c.instance) {
+    else if (s.instanceId === c.instance && s.generation === c.generation && c.acked === c.generation) return;
+    else if (s.instanceId === c.instance) {
+      // Also when it has this generation already: it changes hands only once the step in flight has ended, which its answer says (repeat-safe).
       const r = await bridge.control(ctx, { instanceId: s.instanceId, expectedGeneration: s.generation, generation: c.generation, mode: c.holder === "free" ? "none" : c.holder, ...(c.viewer ? { controllerId: c.viewer } : {}) });
       if (r.ok) {
         await ctx.db.query("update control set acked = $1, uncertain = uncertain or $2 where generation = $1", [r.generation, r.interrupted]);
