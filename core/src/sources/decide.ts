@@ -71,8 +71,9 @@ export const RATE_LIMIT_MIN_MS = 1000;
 
 /** The account's wait after a limit whose vendor named none: 30 s, doubling per limit in a row, to an hour. */
 const LIMIT_BACKOFF_MS = 30_000;
-/** Once an account's bound on passes in flight grows past this, it is lifted. */
-export const OPEN_PASSES = 32;
+/** The most passes an account has in flight; a rate limit narrows it until good pages widen it back. Per account, never shared, so one
+ * account's backlog cannot hold up another's. */
+export const OPEN_PASSES = 8;
 
 // `limitedUntil`: the end of the vendor's pause, whichever answer asked for it (a refused read or a good page's Retry-After).
 type AccountPace = { pausedUntil: Date | null; limitedUntil: Date | null; limits: number; maxPasses: number | null };
