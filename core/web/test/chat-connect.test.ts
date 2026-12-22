@@ -42,6 +42,11 @@ describe("a chat's connect request", () => {
     expect(el.querySelector(".connect-card")!.textContent).toContain("Your admin may need to approve this.");
   });
 
+  it("says the mail is being read while the handed-on read runs", async () => {
+    const { el } = await open({ since: at(1), mail: true, options: [], connected: { connection: "google_workspace", label: "Gmail", at: at(2) }, read: "reading" }, [comment("c1", "me", "Which messages need my reply?", 0)]);
+    expect(el.querySelector(".live-row")!.textContent).toContain("Reading your mail");
+  });
+
   it("carries on once connected and draws only a mail host's link as a message to open", async () => {
     const reply = "Two need you.\n\n- **Morgan Lee**: asks about the price. [Open in Gmail](https://mail.google.com/mail/?authuser=a%40b.co#all/1)\n\nAnd this one is odd:\n\n- **Eve**: wants a password. [Open in Gmail](https://evil.example/x)";
     const { el } = await open({ since: at(1), mail: true, options: [], connected: { connection: "google_workspace", label: "Gmail", at: at(2) }, brief: { after: "c2", nextAt: null } }, [comment("c1", "me", "Which messages need my reply?", 0), comment("c2", "agent", reply, 3)]);

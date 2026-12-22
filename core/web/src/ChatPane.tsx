@@ -341,7 +341,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
           </div>
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
-        <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} step={step?.step} why={thread.attempts[0]?.why} failure={thread.failure} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} />
+        <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} step={step?.step} why={thread.attempts[0]?.why} failure={thread.failure} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} reading={connect?.read === "reading"} />
         <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={opening && !lines.length && !sending.length ? opening.starters : starters} needsModel={!lines.length && !sending.length ? opening?.needsModel : undefined} waiting={!lines.length && !sending.length && opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
@@ -622,7 +622,7 @@ function NoteFold({ lines, from, until, prefix }: { lines: Line[]; from: string;
 }
 
 /** One live row above the composer: what the agent is doing, or why it stopped. */
-function LiveRow({ state, name, since, step, why, failure, streaming, retry, stop, decisions, paused }: { state: ReturnType<typeof liveOf>; name: string; since?: string; step: Step | null | undefined; why?: string | null; failure: Thread["failure"]; streaming: boolean; retry: () => void; /** Resolves with what to tell the owner ("" when it went). */ stop: () => Promise<string>; decisions: number; /** A live run sleeping off a provider plan limit or a lost sign-in. */ paused: Thread["modelPaused"] }) {
+function LiveRow({ state, name, since, step, why, failure, streaming, retry, stop, decisions, paused, reading }: { state: ReturnType<typeof liveOf>; name: string; since?: string; step: Step | null | undefined; why?: string | null; failure: Thread["failure"]; streaming: boolean; retry: () => void; /** Resolves with what to tell the owner ("" when it went). */ stop: () => Promise<string>; decisions: number; /** A live run sleeping off a provider plan limit or a lost sign-in. */ paused: Thread["modelPaused"]; /** The mail read handed on after a connect is still going. */ reading: boolean }) {
   const [, tick] = useState(0);
   const [stopping, setStopping] = useState(false);
   const [stopNote, setStopNote] = useState("");
@@ -662,6 +662,14 @@ function LiveRow({ state, name, since, step, why, failure, streaming, retry, sto
     return (
       <div className="live-row failed">
         <FailedRun name={name} failure={failure} why={why} retry={retry} />
+      </div>
+    );
+  if (reading)
+    return (
+      <div className="live-row working">
+        <div className="live-line">
+          <span className="pulse" /> <span className="shimmer" role="status">Reading your mail</span>
+        </div>
       </div>
     );
   return null;
