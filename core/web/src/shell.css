@@ -195,3 +195,5 @@
 }
 .error-boundary-actions { display: flex; gap: 8px; }
 a.ask-row { text-decoration: none; }
+/* The sidebar's quiet last entry (More features). */
+.sn-item.quiet:not(.on) { color: var(--muted); }

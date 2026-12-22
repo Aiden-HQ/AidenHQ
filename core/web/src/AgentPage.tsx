@@ -5,8 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { AgentActivity } from "./AgentActivity";
 import { AgentChatTab, ChatCard } from "./AgentChat";
 import { AgentHandbook } from "./AgentHandbook";
-import { AgentServices } from "./AgentServices";
 import { AgentSettings } from "./AgentSettings";
+import { NEEDS_YOU, WORK_STATE } from "../../sdk/src/state-names";
 import { usdFine as usd } from "./format";
 import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage as AgentView, type BehindRow, type Scorecard } from "./kernel-agents";
 import type { NeedRow } from "./kernel-home";
@@ -50,7 +50,7 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
   if (!page || (mayBeFirst && !chats.data && !chats.error))
     return (
       <main className="page wide agp" aria-busy={!error}>
-        {error ? <EmptyState action={<a className="btn" href="#/agents/all">Back to All agents</a>}>{/not found|no such/i.test(error) ? `No agent called ${agentKey}.` : `Couldn't load this agent: ${error}`}</EmptyState> : <SkeletonLines lines={6} />}
+        {error ? <EmptyState action={<a className="btn" href="#/agents">Back to your team</a>}>{/not found|no such/i.test(error) ? `No agent called ${agentKey}.` : `Couldn't load this agent: ${error}`}</EmptyState> : <SkeletonLines lines={6} />}
       </main>
     );
   const p = page.profile;
@@ -66,11 +66,11 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
   const waiting = tasks.filter((t) => t.status === "waiting_owner");
   const finished = tasks.filter((t) => t.status === "done" || t.status === "cancelled");
   const status =
-    paused ? <StatusDot tone="idle">Paused</StatusDot>
-    : needTotal ? <><StatusDot tone="needs">Needs you</StatusDot><span className="agp-ctx">{needTotal === 1 ? "1 thing is waiting on you" : `${needTotal} things are waiting on you`}</span></>
-    : p.state === "working" ? <><StatusDot tone="hue">Working</StatusDot>{p.now[0] && <span className="agp-ctx">on <a href={`#/t/${p.now[0].id}`} title={p.now[0].title}>{p.now[0].identifier} {p.now[0].title}</a></span>}</>
-    : p.state === "failing" ? <><StatusDot tone="failed">Failing</StatusDot>{p.stateNote && <span className="agp-ctx">{p.stateNote}</span>}</>
-    : <><StatusDot tone="idle">Idle</StatusDot>{p.lastRunAt && <span className="agp-ctx">last ran {ago(p.lastRunAt)}</span>}</>;
+    paused ? <StatusDot tone="idle">{WORK_STATE.paused}</StatusDot>
+    : needTotal ? <StatusDot tone="needs">{NEEDS_YOU}</StatusDot>
+    : p.state === "working" ? <><StatusDot tone="hue">{WORK_STATE.working}</StatusDot>{p.now[0] && <span className="agp-ctx">on <a href={`#/t/${p.now[0].id}`} title={p.now[0].title}>{p.now[0].identifier} {p.now[0].title}</a></span>}</>
+    : p.state === "failing" ? <><StatusDot tone="failed">{WORK_STATE.failed}</StatusDot>{p.stateNote && <span className="agp-ctx">{p.stateNote}</span>}</>
+    : <><StatusDot tone="idle">{WORK_STATE.ready}</StatusDot>{p.lastRunAt && <span className="agp-ctx">last ran {ago(p.lastRunAt)}</span>}</>;
   const pause = () => void live.save([agentChange(p.id, "enabled", paused, agentRev(page, "enabled"))]).catch(live.fail);
   // Pause and stop now: the pause is a save on what this page showed (Undo resumes), then every running attempt stops.
   const stop = async () => {
@@ -102,7 +102,7 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
   return (
     <main className={`page wide agp ${hueClass(p.name)}`}>
       <PageHeader
-        crumb={tab === "chat" ? <><a href="#/agents">Teammates</a> / {p.name}</> : <><a href="#/agents/all">All agents</a> / {p.name}</>}
+        crumb={<><a href="#/agents">Your team</a> / {p.name}</>}
         face={<Face seed={p.key} {...faceProps(teammateOf(p)?.face)} state={faceStateOf(p)} size={56} label={p.name} />}
         title={p.name}
         sub={teammateOf(p)?.job}
@@ -120,10 +120,9 @@ export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab
         <div className="agp-grid">
         <div className="agp-main">
           {page.behind.length > 0 && <Behind rows={page.behind} onDone={reload} />}
-          {page.services && <AgentServices key={`${page.services.rev}:${JSON.stringify(page.services.rows)}`} agentKey={agentKey} name={p.name} card={page.services} live={live} />}
           {needs.length > 0 && <Section title="Needs you" count={needTotal}><NeedRows rows={needs} /></Section>}
           {open.length > 0 && <Section title="Open tasks" count={open.length}><Rows rows={open} /></Section>}
-          {waiting.length > 0 && <Section title="Waiting" count={waiting.length}><Rows rows={waiting} /></Section>}
+          {waiting.length > 0 && <Section title="Also needs you" count={waiting.length}><Rows rows={waiting} /></Section>}
           <Section title="Finished tasks" count={finished.length || undefined}>
             {finished.length ? <Rows rows={finished} /> : <EmptyState>{needTotal + open.length + waiting.length ? "No finished tasks yet." : `No tasks yet. Give ${p.name} something to do and it shows up here.`}</EmptyState>}
           </Section>
@@ -144,7 +143,7 @@ const Rows = ({ rows }: { rows: AgentView["tasks"] }) => (
   </ListRows>
 );
 
-const NEED_WORD: Record<NeedRow["kind"], string> = { approval: "Approval", answer: "Answer", open: "Waiting", failed: "Failed", delivery: "Delivery" };
+const NEED_WORD: Record<NeedRow["kind"], string> = { approval: "Approval", answer: "Answer", open: NEEDS_YOU, failed: "Failed", delivery: "Delivery" };
 const NEED_TONE: Record<NeedRow["kind"], "needs" | "failed"> = { approval: "needs", answer: "needs", open: "needs", failed: "failed", delivery: "needs" };
 
 const NeedRows = ({ rows }: { rows: NeedRow[] }) => (

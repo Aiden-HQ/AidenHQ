@@ -60,6 +60,8 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   Module API 3.20 adds a sign-in's `access` (what it gives a chat that asks, such as `mail`: its word, the scopes that give it,
   what to say before leaving) and a paste setup step's `client_file` (the step's value and the secret named are read from a
   dropped OAuth client JSON).
+  Module API 3.21 adds a teammate's `does` (the one plain line its card shows) and an optional `maintenance` boolean to a routine: upkeep AidenHQ runs to look after itself, which the
+  Board's Scheduled page lists under Maintenance, after the owner's own routines.
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

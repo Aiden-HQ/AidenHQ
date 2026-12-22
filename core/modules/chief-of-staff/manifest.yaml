@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.20.0
+core: ^3.21.0
 name: chief-of-staff
 title: Aiden and the daily brief
 description: Aiden (the chief of staff the owner talks to, who delegates and follows up), the Researcher (long research, drafts, task replies and recurring reports) and the daily brief.
@@ -144,6 +144,7 @@ agents:
     max_parallel: 2
     teammate:
       job: Chief of staff
+      does: Takes your asks, hands them to the team and tells you what needs you.
       sample: Four things need you. The rest is handled.
       staff:
         - inbox-agent?
@@ -315,6 +316,7 @@ agents:
     max_parallel: 3
     teammate:
       job: Researcher
+      does: Researches a question and reports back with sources.
       sample: Weekly metrics digest, every Monday.
       face:
         hair: long

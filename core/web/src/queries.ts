@@ -57,7 +57,7 @@ export const QUERIES = {
   pages: q("pages", () => modulesApi.pages().catch((e: unknown) => {
     if (e instanceof HttpStatusError && e.status === 404) return { pages: [] };
     throw e;
-  }), { persist: true, on: ["settings", "fleet"] }),
+  }), { persist: true, on: ["settings", "fleet", "connections"] }),
 };
 
 /** One teammate's ways to reach it (its own Slack app, an address). Memory only. */

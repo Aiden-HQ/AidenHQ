@@ -176,7 +176,7 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
     loads.current += 1;
     if (loads.current > 1) return setBroken("The page left its own view, so the board stopped it.");
     const at = frame.current;
-    setTimeout(() => frame.current === at && !started.current && setBroken("The page didn't start: its module may be restarting or off."), 8_000);
+    setTimeout(() => frame.current === at && !started.current && setBroken("The page didn't start: its add-on may be restarting or off."), 8_000);
   }
 
   useEffect(() => {
@@ -303,7 +303,7 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
   if (!page)
     return (
       <Page>
-        <PageHeader title="No such page" sub="The module that declared it is off or removed." />
+        <PageHeader title="No such page" sub="The add-on that declared it is off or removed." />
       </Page>
     );
   /** Ask the view to settle its own draft (ui/flush): its debounced edits run and every proposal they queue is answered, so the bar

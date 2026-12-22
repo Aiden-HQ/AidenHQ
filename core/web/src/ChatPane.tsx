@@ -2,6 +2,7 @@
 // channel chat is `chat_task`. A message is a comment from the owner and the reply streams in as it is written, then the
 // journaled reply replaces it. A chat is settled out of the active list and comes back when anything is said on it. Shown on a
 // agent page's Chat tab (AgentChat.tsx), in Ask Aiden (AskAiden.tsx) and as a task's side chat (Drawer.tsx).
+import { CHAT_WORD } from "../../sdk/src/state-names";
 import { CopyReply, FailedRun, ReplyFiles, stepWords, type Step } from "./ChatReply";
 import { ReadAloud } from "./ReadAloud";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -52,8 +53,8 @@ type Chat = { agent: { key: string; name: string }; mates: Mate[]; /** The page 
 /** A chat nothing has been said in yet: its greeting, its example asks, and what choosing one does beyond filling the box. */
 export type Opening = { greeting: React.ReactNode; starters: string[]; needsModel?: () => void; waiting?: boolean };
 
-/** What a conversation says and shows by where it sits: a teammate's page settles chats; Ask Aiden's sheet archives them, without a face or the attempts strip. */
-const WORDS = { page: { settle: "Settle", settled: "Settled", face: true, attempts: true }, sheet: { settle: "Archive", settled: "Archived", face: false, attempts: false } } as const;
+/** What a conversation shows by where it sits: Ask Aiden's sheet has no face or attempts strip. */
+const SHOWS = { page: { face: true, attempts: true }, sheet: { face: false, attempts: false } } as const;
 
 /** A message as it is sent: shown at once, then "Not sent" with Retry when the kernel refused it. `attached` counts the
  * files the kernel already took, so a retry never uploads one twice; `landed` says the words themselves are in the chat. */
@@ -86,9 +87,9 @@ export function PendingBubble({ text, files, state, error, failedLabel = "Not se
   );
 }
 
-/** One chat's thread, with its composer, live reply text and the Settle / Bring back button. */
+/** One chat's thread, with its composer, live reply text and the Archive / Unarchive button. */
 export function Conversation({ agent: asked, task, mates, variant = "page", intercept, seed, onSeeded, starters, empty, opening, draftFrom }: Chat & { task: string }) {
-  const words = WORDS[variant];
+  const shows = SHOWS[variant];
   const mobile = useMobile();
   const query = useQuery(threadQuery(task));
   const thread = query.data ?? null;
@@ -167,7 +168,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
     return answerTask(task, text, wait).then(() => load(), (e) => (e instanceof StaleAnswer && void load(), Promise.reject(e)));
   };
   const retry = () => tasksApi.retry(task).then(() => load(), (e: Error) => toast(`Couldn't retry: ${e.message}`));
-  // Settle only at rest: the kernel says so when the agent is working or waits on the owner, and that is shown as it is said.
+  // Archive only at rest: the kernel says so when the agent is working or waits on the owner, and that is shown as it is said.
   const [settling, setSettling] = useState(false);
   const settle = async (settled: boolean) => {
     setSettling(true);
@@ -175,7 +176,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
       await chatApi.settle(task, settled);
       await Promise.resolve(load());
     } catch (e) {
-      toast(`Couldn't ${settled ? words.settle.toLowerCase() : "bring back"} this chat: ${errText(e)}`);
+      toast(`Couldn't ${(settled ? CHAT_WORD.archive : CHAT_WORD.unarchive).toLowerCase()} this chat: ${errText(e)}`);
     } finally {
       setSettling(false);
     }
@@ -204,7 +205,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
   );
 
   const lines = useMemo(() => foldNotes((thread?.comments ?? []).map(lineOf)), [thread?.comments]);
-  // A finished chat has no Settle: it is listed as settled already, and a message sent in it opens it again.
+  // A finished chat has no Archive button: it is listed as archived already, and a message sent in it opens it again.
   const closed = thread?.status === "done" || thread?.status === "cancelled";
   const lastAgentComment = useMemo(() => thread?.comments.findLast((c) => c.author.kind === "agent" && c.kind === "comment"), [thread?.comments]);
   const lastAgent = lastAgentComment?.id;
@@ -256,17 +257,17 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
 
   const head = (
     <header className="conv-head">
-      {words.face && <Speaker name={agent.name} agentKey={agent.key} size={32} mates={mates} />}
+      {shows.face && <Speaker name={agent.name} agentKey={agent.key} size={32} mates={mates} />}
       <span className="conv-who">
         <span className="conv-name" title={thread?.title}>{thread ? shortTitle(thread.title) : agent.name}</span>
-        <span className="conv-title">{agent.name}{jobOf(mates, agent.key) && ` · ${jobOf(mates, agent.key)}`}{(thread?.chat?.settled || closed) && <Tag tone="neutral">{words.settled}</Tag>}</span>
+        <span className="conv-title">{agent.name}{jobOf(mates, agent.key) && ` · ${jobOf(mates, agent.key)}`}{(thread?.chat?.settled || closed) && <Tag tone="neutral">{CHAT_WORD.archived}</Tag>}</span>
       </span>
       {thread?.chat && !thread.asideOf && !closed && (
         <button className="btn" disabled={settling} onClick={() => void settle(!thread.chat!.settled)} title={thread.chat.settled ? "Back to the active chats" : "Out of the active chats until something is said on it"}>
-          {thread.chat.settled ? "Bring back" : words.settle}
+          {thread.chat.settled ? CHAT_WORD.unarchive : CHAT_WORD.archive}
         </button>
       )}
-      {thread && thread.attempts.length > 0 && words.attempts && (
+      {thread && thread.attempts.length > 0 && shows.attempts && (
         <a className="btn last-run-btn" href={`#/r/${thread.attempts[0]!.id}`} title="The trace of this chat's latest run">Last run</a>
       )}
       {thread && (

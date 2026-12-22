@@ -46,7 +46,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.20.0";
+export const MODULE_API = "3.21.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -796,11 +796,12 @@ const Agent = z.strictObject({
   enabled: z.boolean().optional(),
   // A module's own identity (its `calls.as`): enabled so its calls run, but never listed or assigned as a work target.
   internal: z.boolean().optional(),
-  // What the owner meets the agent as (the Board's teammate card): a one-line job, a sample of its work, a face-kit spec,
+  // What the owner meets the agent as (the Board's teammate card): a one-line job, what it does in one plain line, a sample of its work, a face-kit spec,
   // the agents it brings along (`key?` when optional) and its place in the hiring list. Hidden staff have none.
   teammate: z
     .strictObject({
       job: text,
+      does: z.string().max(200).optional(),
       sample: z.string().optional(),
       face: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
       staff: z.array(z.string()).optional(),
@@ -860,6 +861,8 @@ export const Routine = z.strictObject({
   after_connect: name.optional(),
   after_setup: z.boolean().optional(),
   trial: z.boolean().optional(),
+  // Upkeep AidenHQ runs to look after itself: the Board lists it under Maintenance, after the owner's own routines.
+  maintenance: z.boolean().optional(),
   model: text.optional(),
   // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
   // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.

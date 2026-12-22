@@ -1,6 +1,4 @@
-/* The Library (Library.tsx) and the Scheduled page (Scheduled.tsx): layout only; the parts come from ui/ui.css. Fluid: the tile
-   grid adds columns as the screen grows, and the dialog and rows fit a phone. */
-.lib .ui-tiles { grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
+/* The install dialog and the sources (InstallDialog.tsx, Marketplaces.tsx); Scheduled's rows too: layout only; the parts come from ui/ui.css. */
 .lib-sample { margin: 0; padding: 8px 11px; border-left: 3px solid color-mix(in srgb, var(--hue, var(--accent)) 55%, var(--border)); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--surface-2); color: var(--muted); font-size: var(--text-sm); line-height: 1.5; white-space: pre-line; }
 
 /* Sources: where modules come from, at the foot of the page. */
@@ -31,25 +29,22 @@
 
 /* Scheduled */
 .sched-rows { display: grid; gap: 8px; }
-.sched-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 8px 18px; align-items: center; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.sched-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
 .sched-row.failed { border-color: color-mix(in srgb, var(--urgent) 38%, var(--border)); }
 .sched-main { min-width: 0; display: grid; gap: 3px; }
 .sched-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: var(--text-body); font-weight: 650; letter-spacing: -0.01em; }
 .sched-when { font-size: var(--text-base); color: var(--muted); }
 .sched-waiting { font-size: var(--text-sm); color: var(--text); }
-.sched-next { font-size: var(--text-sm); color: var(--faint); font-variant-numeric: tabular-nums; }
-.sched-last { min-width: 0; display: grid; gap: 3px; font-size: var(--text-base); }
-.sched-last .ok { color: var(--ok-text); }
-.sched-last .bad { color: var(--bad-text); }
-.sched-last .none { color: var(--faint); }
-.sched-last-at { font-size: var(--text-sm); color: var(--faint); }
+.sched-next { font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.sched-result { font-size: var(--text-sm); color: var(--muted); }
+.sched-result.bad { color: var(--bad-text); }
 .sched-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .sched-change { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: start; padding-top: 4px; }
 .sched-change .ui-field { min-width: 0; }
 .sched-change-actions { display: flex; gap: 6px; padding-top: 1px; }
 @media (max-width: 900px) {
-  .sched-row { grid-template-columns: minmax(0, 1fr); }
-  .sched-actions { justify-content: flex-start; }
+  .sched-row { grid-template-columns: auto minmax(0, 1fr); }
+  .sched-actions { grid-column: 2; justify-content: flex-start; }
   .sched-change { grid-template-columns: minmax(0, 1fr); }
 }
 .sched-note { grid-column: 1 / -1; margin: 0; }

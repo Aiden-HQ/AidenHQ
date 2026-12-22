@@ -51,7 +51,7 @@ export function pinHandler(k: PinKit) {
         const repo = k.instanceRepo();
         if (!repo || !(await k.codeHost.reachable(repo))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
         const { head, defaultBranch } = await git.fetch(repo);
-        if (!(await git.tree(repo, head, `modules/${name}`, 0))) return refuse("module_removed", `the instance's main has no modules/${name}/: a module is removed from the board's Modules page`);
+        if (!(await git.tree(repo, head, `modules/${name}`, 0))) return refuse("module_removed", `the instance's main has no modules/${name}/: a module is turned off on the board's Add page, under Installed`);
         const change = await pinChange({ store, git }, { ws: c.ws, repo, name, to: head });
         if (!change.files.length) return refuse("nothing_to_pin", `${name} already runs what the instance's main holds for it`);
         return changeRefusal(change) ?? { args: PinPrepared.parse({ name, repo, branch: defaultBranch, sha: head, from: change.from, change: change.diff, ...(change.diff ? { change_digest: changeDigest(change.diff) } : {}) }) };

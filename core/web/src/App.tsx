@@ -301,7 +301,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
 
 function Help({ onClose }: { onClose: () => void }) {
   const rows: [string, string][] = [
-    ["⌘K", "Search and jump to any page, agent or module"],
+    ["⌘K", "Search and jump to any page, agent or add-on"],
     ["b", "Today's brief"],
     ["⌘J", "Ask Aiden"],
     ["j / k  ↓ ↑", "Tasks (Mine, Delegated, All): select next / previous"],

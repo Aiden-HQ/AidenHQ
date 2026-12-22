@@ -22,6 +22,7 @@ const row: ScheduledRow = {
   model: null,
   modelDefault: null,
   revs: { paused: 3, cron: 0, tz: 0, model: 0 },
+  maintenance: false,
 };
 const board = { buckets: { triage: [], today: [], tomorrow: [], later: [], backlog: [] }, work: [], done: [], schedules: [row], assignees: [], labels: [], projects: [], asOf: "2026-12-07T08:00:00Z", timezone: "UTC", timeFormat: "24h", appHosts: {}, agentsActive: 0, spend: null };
 const reply = (status: number, body: unknown) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
@@ -86,7 +87,7 @@ describe("Scheduled", () => {
   it("Change time on a task's schedule saves the cron field on the revision the row showed", async () => {
     const tasked = { ...row, task: "22222222-2222-4222-8222-222222222222", revs: { ...row.revs, cron: 7 } };
     const { el, posts } = await mount(() => reply(200, { revision: "r2", rev: { [`schedule:${row.id}:cron`]: 8 } }), [tasked]);
-    await act(async () => button(el, "Change time").click());
+    await act(async () => button(el, "Change").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input, .sched-change textarea")!;
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "0 9 * * *");
     await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
@@ -100,7 +101,7 @@ describe("Scheduled", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const { el } = await mount(() => gate.then(() => reply(200, { revision: "r2", rev: {} })) as never);
-    await act(async () => button(el, "Change time").click());
+    await act(async () => button(el, "Change").click());
     const box = () => el.querySelector<HTMLInputElement>(".sched-change input")!;
     await typeInto(box(), "every day at 9am");
     await act(async () => button(el, "Save").click());
@@ -111,7 +112,7 @@ describe("Scheduled", () => {
 
   it("reads plain English into the one cron line it saves, and refuses what it can't read with examples that work", async () => {
     const { el, posts } = await mount(() => reply(400, { code: "invalid", why: "not a cron expression" }));
-    await act(async () => button(el, "Change time").click());
+    await act(async () => button(el, "Change").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
     expect(box.value).toBe(row.cron);
     await typeInto(box, "blorp o'clock");

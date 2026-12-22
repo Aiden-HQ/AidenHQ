@@ -33,7 +33,7 @@ export type CodeHost = {
 };
 type OwnerCommit = { branch: string; expected: string; create: boolean; message: string; files: Record<string, Buffer>; deletions: string[] };
 // The one way a caller asks for a credential: an access kind, mapped here to the installation token's `permissions` (the
-// local arm needs none). A new caller (the GitHub module's issue, PR and actions writes) adds its kind to this map; there
+// local arm needs none). A new caller (the GitHub add-on's issue, PR and actions writes) adds its kind to this map; there
 // is no second token path. `workflows`: a push that changes `.github/workflows/` (GitHub refuses it with contents alone);
 // `pulls`: reading PRs; `pulls_write`: opening and closing them.
 export type OpenPull = { number: number; repo: string };
@@ -481,7 +481,7 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
 /** `gap`: the App itself is what fails (GitHub refuses its key), which only the owner fixes. */
 type ScopeRefusal = { code: "out_of_scope" | "no_access" | "unavailable"; why: string; gap?: AppGapKind };
 /** Where the owner lists the repositories agents work on, as words with the Board link to it. */
-const SCOPE_SETTING = "the GitHub module's settings (Fleet's GitHub org, or the Maintainer's or Ship's repositories) at #/agents/modules/github";
+const SCOPE_SETTING = "the GitHub add-on's settings (Fleet's GitHub org, or the Maintainer's or Ship's repositories) at #/agents/modules/github";
 export async function scopeRefusal(repo: string, d: { codeHost: CodeHost; listed(repo: string): boolean }, o: { write?: boolean } = {}): Promise<ScopeRefusal | undefined> {
   try {
     repoParts(repo);

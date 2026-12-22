@@ -1148,7 +1148,7 @@ const WHO = { team: "your team", anyone: "anyone" } as const;
 
 /**
  * The boot's last pass: the first start with at least one offer opens them all with their module defaults (they already stand
- * so: no owner narrowing) and says so once; from then on a new offer starts off (writeOffers). With no offer nothing is marked,
+ * so: no owner narrowing) and, on an install already set up, says so once; from then on a new offer starts off (writeOffers). With no offer nothing is marked,
  * so the release that ships the first offers is the one that opens them.
  */
 export async function settleOffers(tx: Tx, ws: WorkspaceId): Promise<void> {
@@ -1158,6 +1158,8 @@ export async function settleOffers(tx: Tx, ws: WorkspaceId): Promise<void> {
   for (const r of rows) for (const s of await offerStates(tx, ws, AgentId.parse(r.id))) lines.push(`${String(r.name)}: ${s.name.replace(/_/g, " ")} (${WHO[s.now.to]})`);
   if (!lines.length) return;
   const text = `Your agents now offer services to people outside your team, each to the audience shown: ${lines.join("; ")}. Open an agent's page to narrow or switch one off.`;
-  await recordNotice(tx, ws, { source: "core", key: "services:introduced", actor: { kind: "system" }, notice: { kind: "info", text } });
+  // The notice is news to an install that existed before services did. On a new one they are just how it is.
+  const onboarded = (await tx.query("select 1 from core.workspaces where id = $1 and onboarded_at is not null", [ws])).rows.length > 0;
+  if (onboarded) await recordNotice(tx, ws, { source: "core", key: "services:introduced", actor: { kind: "system" }, notice: { kind: "info", text } });
   await markIntroduced(tx, ws);
 }

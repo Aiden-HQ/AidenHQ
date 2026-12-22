@@ -112,6 +112,12 @@ test("Today is read by the board's own pass, kept with its age, and a request ne
   at += 60_000;
   await port.tick();
   expect((await port.today(x.ws, user))?.read.at).toBe(new Date(at).toISOString());
+  // A lost connection still has its card (it says why); one that never worked has none, so an empty install shows no error.
+  const set = (connectedAt: string | null) => x.db.owner.pool.query("update core.connections set status = 'needs_connect', connected_at = $2 where workspace_id = $1 and name = 'agenda'", [x.ws, connectedAt]);
+  await set("2026-12-01T00:00:00Z");
+  expect(await port.today(x.ws, user)).toBeDefined();
+  await set(null);
+  expect(await port.today(x.ws, user)).toBeUndefined();
 }, 120_000);
 
 test("a calendar that answers after the board gave up replaces the error with its answer", async () => {
