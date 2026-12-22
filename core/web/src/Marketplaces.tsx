@@ -31,7 +31,7 @@ export function Marketplaces({ rows, error, live }: { rows: MarketplaceRow[] | u
   const turn = useRef(0);
   const cancel = (close: () => void) => (turn.current++, setLooking(false), close());
   // The commit comes from the kernel: a branch or tag (blank: the default branch) resolved at the moment of the save.
-  const pin = async (url: string, ref: string, then: (sha: string, rev: number) => Promise<boolean>, name?: string) => {
+  const pin = async (url: string, ref: string, then: (sha: string, rev: number) => Promise<string | false>, name?: string) => {
     const mine = ++turn.current;
     setLooking(true);
     setProblem("");

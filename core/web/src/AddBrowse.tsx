@@ -55,9 +55,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   const [managing, setManaging] = useState(false);
   const [gone, setGone] = useState<string | null>(null);
   // The add just made: its receipt says what comes next (Connect, name the teammate).
-  const [joined, setJoined] = useState<{ module: string; title: string; had: string[]; revision?: string } | null>(null);
-  // It speaks for the add's own revision: a later save (a rename, say) has its own receipt and Undo.
-  useEffect(() => setJoined((j) => (j && !j.revision && sw.live.receipt ? { ...j, revision: sw.live.receipt.revision } : j)), [joined, sw.live.receipt]);
+  const [joined, setJoined] = useState<{ module: string; title: string; had: string[]; revision: string } | null>(null);
   const [naming, setNaming] = useState<string | null>(null);
   const tiles = conns.data ? [...conns.data.tiles, ...conns.data.added] : [];
   const modules = q.data?.modules;
@@ -72,7 +70,8 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   const clearEntry = () => (setOpen(null), location.hash.includes("entry=") && location.replace("#/agents/add"));
   const add = async (m: ModuleRow) => {
     const had = (mates ?? []).filter((r) => r.module === m.name && r.onTeam).map((r) => r.ref);
-    if (await sw.live.save([{ subject: { kind: "module", module: m.name }, value: { on: true, ...(m.source ? { source: m.source } : {}) }, base: m.rev }])) setJoined({ module: m.name, title: m.title, had });
+    const revision = await sw.live.save([{ subject: { kind: "module", module: m.name }, value: { on: true, ...(m.source ? { source: m.source } : {}) }, base: m.rev }]);
+    if (revision) setJoined({ module: m.name, title: m.title, had, revision });
   };
   const needle = search.trim().toLowerCase();
   const cards = useMemo(() => {
@@ -97,7 +96,8 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   if (!q.data || !mates)
     return q.error ? <EmptyState action={<Button variant="primary" onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load what you can add.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />;
   const building = openBuilds((roster.data?.roster ?? []).map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
-  const added = joined && sw.live.receipt && (!joined.revision || joined.revision === sw.live.receipt.revision) ? joined : null;
+  // The add's banner speaks for its own revision: a later save (a rename, another add) has its own receipt and Undo.
+  const added = joined && sw.live.receipt?.revision === joined.revision ? joined : null;
   const mate = added ? mates.find((r) => r.module === added.module && r.onTeam && !added.had.includes(r.ref)) : undefined;
   const person = mate && roster.data?.roster.find((a) => a.key === mate.key);
   const first = (mate?.connections ?? []).map((n) => tiles.find((t) => t.name === n)).find(Boolean);

@@ -2,7 +2,7 @@
 // from the kernel's `Home.getStarted`; each item opens the page that does it (Connections, Agents), so a thing is set
 // up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
 import { useRef, useState, type ReactNode } from "react";
-import { NEEDS_REPLY } from "./aiden-opening";
+import { NEEDS_REPLY } from "../../sdk/src/state-names";
 import { openAsk } from "./AskAiden";
 import { channelName } from "./channel-names";
 import { chatApi, sendRequests } from "./kernel-chat";

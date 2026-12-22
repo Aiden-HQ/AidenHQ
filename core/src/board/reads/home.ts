@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NEEDS_REPLY } from "../../../sdk/src/state-names.ts";
 import { type UserId, type WorkspaceId, CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
@@ -64,13 +65,12 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
 }
 
 async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts, order: string[] | undefined, staff: ReadonlyMap<string, string[]> | undefined): Promise<GetStarted> {
-  // Its step is done once the recommended teammate has run, or once a chat the owner started was answered with a source
-  // connected (the job step asks in a chat).
+  // Its step is done once the recommended teammate has run, or once the first job's chat was answered with a source connected.
   const t = await recommended(tx, ws, f.connected, order, staff);
   const mine = (await tx.query("select skipped, tips_hidden, tips_dismissed from core.get_started where workspace_id = $1 and user_id = $2", [ws, user])).rows[0];
   const skipped = new Set(z.array(z.string()).catch([]).parse(mine?.skipped));
   const state = (done: boolean, id: string) => (done ? ("done" as const) : skipped.has(id) ? ("skipped" as const) : ("todo" as const));
-  const asked = t !== undefined && (await tx.query("select 1 from core.tasks k join core.attempts a on a.workspace_id = k.workspace_id and a.task_id = k.id where k.workspace_id = $1 and k.chat_agent is not null and k.created_by->>'kind' in ('user', 'connector') and a.state = 'done' limit 1", [ws])).rows.length > 0;
+  const asked = t !== undefined && (await tx.query("select 1 from core.tasks k join core.attempts a on a.workspace_id = k.workspace_id and a.task_id = k.id where k.workspace_id = $1 and k.chat_agent is not null and k.title = $2 and k.created_by->>'kind' in ('user', 'connector') and a.state = 'done' limit 1", [ws, NEEDS_REPLY])).rows.length > 0;
   const steps = [
     { id: "model" as const, state: f.model.ready ? ("done" as const) : ("todo" as const) },
     { id: "teammate" as const, state: state(t?.ran === true || asked, "teammate") },
