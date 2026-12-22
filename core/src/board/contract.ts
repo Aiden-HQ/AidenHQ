@@ -1114,7 +1114,7 @@ export const ConnectionTile = z.object({
   setup: z.object({ flow: z.string(), done: z.boolean(), skipped: z.boolean() }).nullable(),
   /** Present when the connection works but a setup step still pairs the owner's own account on it: whether that pairing has landed on `connection`, the attesting one. */
   pairing: z.object({ paired: z.boolean(), connection: z.string() }).optional(),
-  /** The "Ingest everything" toggle. */
+  /** The "Keep a saved copy" toggle. */
   bulkIngest: z.boolean(),
   /** How many tools it offers: reads, and the ones that write (destructive ones included). */
   tools: z.object({ read: z.number(), write: z.number() }),
@@ -1133,6 +1133,8 @@ export type ConnectionTile = z.infer<typeof ConnectionTile>;
  */
 export const SourceRow = z.object({
   source: z.string(),
+  /** The connection the source reads, for its details; null when the source names none that is loaded. */
+  connection: z.string().nullable(),
   account: z.string(),
   scope: z.string(),
   state: z.enum(["starting", "history", "live", "needs_authorization", "retired"]),
@@ -1152,7 +1154,7 @@ export type SourceRow = z.infer<typeof SourceRow>;
 /**
  * A connected source whose module declares warehouse coverage settings and has no scope that walks history yet: there is
  * nothing for its warehouse tables to copy. `settings`: the module's settings (key and title) that set what it copies;
- * `bulkIngest`: whether "Ingest everything" is on for the connection.
+ * `bulkIngest`: whether "Keep a saved copy" is on for the connection.
  */
 export const SourceCoverage = z.object({
   source: z.string(),

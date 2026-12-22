@@ -1,23 +1,28 @@
-// The Connections door (#/connections): outside systems only, grouped by what needs the owner. A tile that stopped working
-// shows the reconnect state itself (there is no banner on this door) and holds the screen's one primary action. A tile
-// opens its detail: health, accounts, Test, Disconnect and the "Ingest everything" switch.
+// The Connections door (#/connections): outside systems only. What needs the owner comes first with its fix (one primary
+// action on the screen), then what is connected, then services to add. A row opens its connection's details: health,
+// accounts, its saved copy, its tools, Test, Disconnect. Adding one is two steps (#/connections/add).
 import { useEffect, useState } from "react";
 import { hashQuery, pathOf, replaceHash, useHash } from "./route";
 import { AddConnection } from "./AddConnection";
-import { ConnectButton } from "./Connect";
+import { ConfirmConnection } from "./ConfirmConnection";
+import type { Started } from "./add-connection";
+import { ConnectButton, type Launch } from "./Connect";
 import { HttpStatusError } from "./kernel";
 import { connectionsApi, type ConnectionTile } from "./kernel-connections";
 import { displayName, groupTiles, tileLine, tonesFor, canSignIn } from "./connection-groups";
 import type { AddedTile } from "./kernel-added";
 import { ConnectionTools } from "./ConnectionTools";
+import { serviceFor } from "./gallery";
 import { ListedPanel } from "./ListedConnections";
 import { OrganisationPicker } from "./Organisation";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
+import { ServiceGallery } from "./ServiceGallery";
+import { ServiceRow } from "./ServiceRow";
 import { SkeletonLines } from "./Skeleton";
-import { SourcesSection } from "./SourcesSection";
+import { resyncWord, SourceList, troubleOf, useSources, type Sources } from "./SourcesSection";
 import { Suggestions } from "./Suggestions";
-import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, Field, FieldRow, Input, LinkButton, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
+import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, Field, FieldRow, Input, LinkButton, PageHeader, Section, StatusDot, Switch } from "./ui";
 import { when, errText } from "./util";
 import "./connections.css";
 
@@ -36,21 +41,13 @@ export function actionOf(t: ConnectionTile, primary?: boolean) {
   return second ? <span className="conn-fail-acts">{one(a, primary === true)}{second}</span> : one(a, primary === true);
 }
 
-/** A tile's facts: who uses it, what needs fixing in its sign-in lines, and a problem's detail. */
-function factsOf(t: ConnectionTile) {
-  const fix = (t.lines ?? []).filter((l) => l.state !== "ok").length;
-  const who = t.kind === "service" ? "Engineer jobs" : t.view.label === "Built in" ? null : t.usedBy.length ? `${t.usedBy.length} agent${t.usedBy.length === 1 ? "" : "s"}` : "No agents yet";
-  const problem = t.view.state === "problem" && t.view.why ? <Disclosure summary="Details">{t.view.why}</Disclosure> : null;
-  const tools = t.kind === "connection" && t.view.label !== "Built in" && t.tools.read + t.tools.write > 0 ? `${t.tools.read} read, ${t.tools.write} write tools` : null;
-  if (!who && !fix && !problem && !tools) return undefined;
-  return (
-    <>
-      {who && <span>{who}</span>}
-      {fix > 0 && <span> · {fix} to fix</span>}
-      {tools && <span>{who ? " · " : ""}{tools}</span>}
-      {problem}
-    </>
-  );
+/** Who holds a connection's tools, in words: "Used by Max and Sam". */
+function usedBy(t: ConnectionTile) {
+  if (t.kind === "service") return "Used by Engineer jobs";
+  const names = t.usedBy.map((u) => u.agent.name);
+  if (!names.length) return "No agents use it yet";
+  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names;
+  return `Used by ${shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0]}`;
 }
 
 /** A sign-in the vendor's tab could not finish (the kernel's callback returns here with `error=`): the reason, and where to redo it. */
@@ -75,6 +72,7 @@ function SignInFailed({ why, t, onDismiss }: { why: string; t?: ConnectionTile; 
 
 export function ConnectionsView({ add }: { add?: boolean }) {
   const q = useQuery(QUERIES.connections);
+  const sources = useSources();
   // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog,
   // including when the owner follows a second one while this page is already open (the route's `connect` changes).
   const hash = useHash("connections");
@@ -100,104 +98,194 @@ export function ConnectionsView({ add }: { add?: boolean }) {
     if (done) window.close();
   }, [done]);
   const [saved, setSaved] = useState<string | null>(null);
+  // The sign-in step 1 (or a gallery Connect) opened, shown by step 2.
+  const [signingIn, setSigningIn] = useState<{ name: string; launch: Launch } | null>(null);
   const d = q.data;
   const all = d ? [...d.tiles, ...d.added] : [];
-  const g = groupTiles(all);
-  // A connection not connected yet, one line each: its name opens it, its reason, its one action.
-  const compact = (tiles: ConnectionTile[]) => (
-    <ul className="conn-compact">
-      {tiles.map((t) => (
-        <li key={t.name}>
-          <button type="button" className="conn-name" onClick={() => setOpen(t.name)}>{t.title}</button>
-          <span className="conn-why">{t.setup?.skipped ? "Skipped for now: set it up whenever you like." : (t.view.why ?? "")}</span>
-          {actionOf(t)}
-        </li>
-      ))}
-    </ul>
-  );
-  const added = new Set(d?.added.map((t) => t.name));
-  // A healthy connection needs nothing; one that stopped working offers its fix, else a fresh check.
-  const check = (t: ConnectionTile, primary?: boolean) => <Button size="sm" variant={primary ? "primary" : undefined} onClick={(e) => (e.stopPropagation(), void connectionsApi.test(t.name).finally(() => void q.reload()))}>Check again</Button>;
-  // An added connection that is signed in but lists no tools yet: its tools are the next step.
-  const addTools = (t: ConnectionTile) => (added.has(t.name) && t.view.state === "connected" && d?.added.find((x) => x.name === t.name)?.def.tools.length === 0 ? <Button size="sm" onClick={(e) => (e.stopPropagation(), setOpen(t.name))}>Add its tools</Button> : undefined);
-  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? addTools(t) : actionOf(t, primary) ?? (t.view.state === "problem" || t.view.state === "retrying" ? check(t, primary && t.view.state === "problem") : undefined));
-  const tileOf = (t: ConnectionTile, primary?: boolean) => {
-    // A need a connected connection raised (the GitHub App, a repository outside the list) shows on the tile itself; its hint is
-    // the tile's action. One that stopped working keeps its own explanation and action: a line left from when it worked must not
-    // hide why the owner is needed now.
-    const need = t.view.state === "connected" ? (t.lines ?? []).find((l) => l.state !== "ok") : undefined;
-    return (
-      <Tile
-        key={t.name}
-        name={t.title}
-        title={t.title}
-        onOpen={() => setOpen(t.name)}
-        tone={t.view.state === "problem" ? "failed" : t.view.state === "needs_reconnect" || t.view.state === "needs_setup" ? "needs" : undefined}
-        status={t.view.state === "connected" ? undefined : <StatusDot tone={tonesFor(t.view.state)}>{t.view.label}</StatusDot>}
-        foot={added.has(t.name) ? <Tag>Added by you</Tag> : undefined}
-        action={tileAction(t, primary) ?? (need?.hint ? <a className="btn sm" href={need.hint}>{need.label}</a> : undefined)}
-        facts={factsOf(t)}
-      >
-        {need ? need.value : tileLine(t)}
-      </Tile>
-    );
+  const addedByName = new Map(d?.added.map((t) => [t.name, t]));
+  const rowsOf = (t: ConnectionTile) => sources.rows.filter((r) => r.connection === t.name);
+  // Added, saved and never confirmed: step 2 is still to do.
+  const unfinished = (t: ConnectionTile) => addedByName.get(t.name)?.def.tools.length === 0;
+  const trouble = (t: ConnectionTile) => (t.view.state === "connected" || t.view.state === "retrying" ? troubleOf(rowsOf(t)) : undefined);
+  const grouped = groupTiles(all.filter((t) => !unfinished(t)));
+  const g = {
+    ...grouped,
+    needs: [...grouped.needs, ...grouped.connected.filter(trouble), ...all.filter(unfinished)],
+    connected: grouped.connected.filter((t) => !trouble(t)),
+  };
+  const confirmHref = (name: string) => `#/connections/add?saved=${encodeURIComponent(name)}`;
+  // Its name (or an old `?connect=` link) opens an unfinished one at the step it is on.
+  const openOne = (name: string) => {
+    const t = all.find((x) => x.name === name);
+    if (t && unfinished(t)) location.hash = confirmHref(name);
+    else setOpen(name);
   };
   // An old link names a module (#/connect/<module>): its first tile opens.
   const sel = all.find((t) => t.name === open) ?? all.find((t) => t.module === open);
-  // The page's one primary action is the thing that matters most: a model for Aiden, else a connection that stopped working; with neither,
-  // adding a connection. Optional ones that were never set up are quiet rows.
+  useEffect(() => {
+    if (!add && sel && unfinished(sel)) {
+      setOpen(null);
+      location.hash = confirmHref(sel.name);
+    }
+  }, [add, sel?.name, d]);
+  const started = (s: Started) =>
+    void q.reload().then(() => {
+      setSigningIn(s.launch ? { name: s.name, launch: s.launch } : null);
+      location.hash = confirmHref(s.name);
+    });
+  const finished = (name: string) => void q.reload().then(() => ((location.hash = "#/connections"), setSaved(name)));
+  const toList = () => (location.hash = "#/connections");
+
+  // A healthy connection needs nothing; one that stopped working offers its fix, else a fresh check.
+  const check = (t: ConnectionTile, primary?: boolean) => <Button size="sm" variant={primary ? "primary" : undefined} onClick={() => void connectionsApi.test(t.name).finally(() => void q.reload())}>Check again</Button>;
+  // A need a connected connection raised (the GitHub App, a repository outside the list) shows on its row; its hint is the action.
+  const needOf = (t: ConnectionTile) => (t.view.state === "connected" ? (t.lines ?? []).find((l) => l.state !== "ok") : undefined);
+  const resyncButton = (t: ConnectionTile, primary?: boolean) => {
+    const rows = rowsOf(t).filter((r) => r.resync);
+    return rows.length ? <Button size="sm" variant={primary ? "primary" : undefined} disabled={sources.busy !== null} onClick={() => void sources.resync(rows)}>{sources.busy !== null ? "Resyncing…" : resyncWord(rows)}</Button> : undefined;
+  };
+  const needAction = (t: ConnectionTile, primary: boolean) => {
+    if (unfinished(t)) return <a className={`btn sm${primary ? " primary" : ""}`} href={confirmHref(t.name)}>Finish setting up</a>;
+    if (trouble(t)) return resyncButton(t, primary);
+    return actionOf(t, primary) ?? (t.view.state === "problem" || t.view.state === "retrying" ? check(t, primary && t.view.state === "problem") : undefined);
+  };
+  const logoOf = (t: ConnectionTile) => serviceFor(t.module, addedByName.get(t.name)?.def.url)?.logo;
   const activeModel = d?.model.providers.find((p) => p.id === d.model.active);
   // A selected provider this install does not offer (Claude without its box) cannot take a call either.
   const modelOff = !!d && d.model.providers.length > 0 && activeModel?.view.state !== "connected";
+  // The page's one primary action is the thing that matters most: a model for Aiden, else the first thing that needs the owner.
   const fixFirst = !modelOff && g.needs.length > 0;
+  // A source with no row on this page (the server's own) is listed only when it needs a look.
+  const names = new Set(all.map((t) => t.name));
+  const loose = d ? sources.rows.filter((r) => (!r.connection || !names.has(r.connection)) && (r.resync || troubleOf([r]))) : [];
+
+  if (add) {
+    const name = params.get("saved") ?? params.get("edit");
+    const tile = name ? addedByName.get(name) : undefined;
+    if (name && !tile) {
+      return (
+        <main className="ui-page conn-page">
+          {!d ? <SkeletonLines lines={4} /> : <EmptyState action={<LinkButton href="#/connections">Back to Connections</LinkButton>}><strong>There's no connection to finish here.</strong> It may have been removed.</EmptyState>}
+        </main>
+      );
+    }
+    // Its first tools are confirmed once; after that its details are where they change.
+    if (params.get("saved") && tile && tile.def.tools.length > 0) {
+      return (
+        <main className="ui-page conn-page">
+          <EmptyState action={<LinkButton href={`#/connections?connect=${encodeURIComponent(tile.name)}`}>Manage {tile.title}</LinkButton>}><strong>{tile.title} is already on.</strong></EmptyState>
+        </main>
+      );
+    }
+    return params.get("saved") && tile ? (
+      <ConfirmConnection
+        key={tile.name}
+        tile={tile}
+        launch={signingIn?.name === tile.name ? signingIn.launch : undefined}
+        onLaunchDone={() => (setSigningIn(null), void q.reload())}
+        failure={failed && failed.connection === tile.name ? <SignInFailed why={failed.why} t={tile} onDismiss={dismissFailed} /> : undefined}
+        onDone={() => finished(tile.name)}
+        onChange={() => (location.hash = `#/connections/add?edit=${encodeURIComponent(tile.name)}`)}
+        onRemoved={() => void q.reload().then(toList)}
+        onLater={toList}
+      />
+    ) : (
+      <AddConnection key={tile?.name ?? ""} prefill={params} editing={tile} onSaved={started} onCancel={toList} />
+    );
+  }
+
   return (
     <main className="ui-page conn-page">
-      <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className={`btn${d && !modelOff && !fixFirst ? " primary" : ""}`} href="#/connections/add">Add connection</a></>} />
+      <PageHeader title="Connections" sub="The apps your team can read and act in. Connect each one once." actions={<><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className="btn" href="#/connections/add">Add a custom connection</a></>} />
       {failed && failed.connection !== sel?.name && <SignInFailed why={failed.why} onDismiss={dismissFailed} />}
-      {add ? (
-        <AddConnection prefill={params} onDone={(name, signIn) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name), setSaved(signIn ? null : name)))} onCancel={() => (location.hash = "#/connections")} />
-      ) : !d ? (
+      {!d ? (
         q.error ? (
-          <EmptyState action={<Button onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load your connections.</strong> {q.error}</EmptyState>
+          <EmptyState action={<Button variant="primary" onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load connections.</strong> The board didn't answer. Your team keeps working.</EmptyState>
         ) : (
-          <SkeletonLines lines={4} />
+          <div role="status" aria-label="Loading connections"><SkeletonLines lines={6} /></div>
         )
       ) : (
         <>
           {done && <Banner>{displayName(done)} is connected. You can close this tab.</Banner>}
-          {saved && <Banner action={<Button size="sm" onClick={() => setSaved(null)}>Dismiss</Button>}>{displayName(saved)} is saved. Agents get its tools on their next job.</Banner>}
+          {saved && <Banner action={<Button size="sm" onClick={() => setSaved(null)}>Dismiss</Button>}>{addedByName.get(saved)?.title ?? displayName(saved)} is on. Agents get its tools on their next job.</Banner>}
           {modelOff && <Banner tone="warn" action={<LinkButton variant="primary" href="#/settings/model">Connect a model</LinkButton>}>Aiden needs a model to think with. Connect one first; the rest can wait.</Banner>}
+          {sources.error && <Banner tone="danger">{sources.error}</Banner>}
           {g.needs.length > 0 && (
-            <Section title="Needs you" count={g.needs.length}>
-              <TileGrid>{g.needs.map((t, i) => tileOf(t, fixFirst && i === 0))}</TileGrid>
+            <Section title="Needs you">
+              <ul className="svc-grid needs">
+                {g.needs.map((t, i) => {
+                  const why = unfinished(t) ? "Saved, not finished: confirm what agents can do." : trouble(t) ?? (tileLine(t) || needOf(t)?.value);
+                  return (
+                    <li key={t.name} className="svc-card">
+                      <ul>
+                        <ServiceRow name={t.title} logo={logoOf(t)} onOpen={() => openOne(t.name)} sub={<StatusDot tone={unfinished(t) || trouble(t) ? "needs" : tonesFor(t.view.state)}>{unfinished(t) ? "Not finished" : trouble(t) ? "Needs a fix" : t.view.label}</StatusDot>} />
+                      </ul>
+                      <p className="svc-why">{why}</p>
+                      {t.view.state === "problem" && t.view.why && <Disclosure summary="Details">{t.view.why}</Disclosure>}
+                      <div className="svc-foot">
+                        <span className="svc-sub">{usedBy(t)}</span>
+                        <span className="svc-acts">{needAction(t, fixFirst && i === 0)}</span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             </Section>
           )}
           {g.connected.length > 0 && (
-            <Section title="Connected" count={g.connected.length}>
-              <TileGrid>{g.connected.map((t) => tileOf(t))}</TileGrid>
+            <Section title="Connected">
+              <ul className="svc-grid">
+                {g.connected.map((t) => {
+                  const need = needOf(t);
+                  const toFix = (t.lines ?? []).filter((l) => l.state !== "ok").length;
+                  return (
+                    <ServiceRow
+                      key={t.name}
+                      name={t.title}
+                      logo={logoOf(t)}
+                      onOpen={() => openOne(t.name)}
+                      sub={need ? `${need.value}${toFix > 1 ? ` · ${toFix} to fix` : ""}` : t.view.state === "retrying" ? <StatusDot tone="idle">{tileLine(t)}</StatusDot> : `${addedByName.has(t.name) ? "Added by you · " : ""}${usedBy(t)}`}
+                    >
+                      {need?.hint && <a className="btn sm" href={need.hint}>{need.label}</a>}
+                      {t.view.state === "retrying" && check(t)}
+                      {resyncButton(t)}
+                      <Button size="sm" aria-label={`Manage ${t.title}`} onClick={() => openOne(t.name)}>Manage</Button>
+                    </ServiceRow>
+                  );
+                })}
+              </ul>
             </Section>
           )}
           <Suggestions />
-          {g.notConnected.length > 0 && (
-            <Section title="Not connected yet" count={g.notConnected.length}>
-              {compact(g.notConnected)}
+          <ServiceGallery waiting={g.notConnected} all={all} added={d.added} onOpen={openOne} action={(t) => actionOf(t)} onStarted={started} />
+          {(loose.length > 0) && (
+            <Section title="Other saved copies">
+              <SourceList sources={sources} rows={loose} coverage={[]} />
             </Section>
           )}
           {g.extras.length > 0 && (
             <Disclosure summary={`Optional extras (${g.extras.length})`}>
-              {compact(g.extras)}
+              <ul className="svc-grid">
+                {g.extras.map((t) => (
+                  <ServiceRow key={t.name} name={t.title} logo={logoOf(t)} onOpen={() => openOne(t.name)} sub={t.setup?.skipped ? "Skipped for now: set it up whenever you like." : t.view.why}>
+                    {actionOf(t)}
+                  </ServiceRow>
+                ))}
+              </ul>
             </Disclosure>
           )}
-          <SourcesSection />
-          {all.length === 0 && <EmptyState><strong>No connections yet.</strong> Modules that talk to an outside system list it here.</EmptyState>}
           {g.builtIn.length > 0 && (
             <Disclosure summary={`Built in (${g.builtIn.length})`}>
-              <TileGrid>{g.builtIn.map((t) => tileOf(t))}</TileGrid>
+              <ul className="svc-grid">
+                {g.builtIn.map((t) => (
+                  <ServiceRow key={t.name} name={t.title} logo={logoOf(t)} onOpen={() => openOne(t.name)} sub={t.view.why ?? (t.kind === "service" ? usedBy(t) : undefined)} />
+                ))}
+              </ul>
             </Disclosure>
           )}
         </>
       )}
-      {d && !add && d.organisations.length > 0 && (
+      {d && d.organisations.length > 0 && (
         <p className="setup-hint conn-org">
           {d.organisations.find((o) => o.id === d.organisation.chosen) ? `Signing in with ${d.organisations.find((o) => o.id === d.organisation.chosen)?.name}'s apps` : "Your organisation can supply the sign-in apps"} · <button type="button" className="conn-name" onClick={() => setOrg(true)}>{d.organisation.chosen ? "Change organisation" : "Choose organisation"}</button>
         </p>
@@ -207,12 +295,12 @@ export function ConnectionsView({ add }: { add?: boolean }) {
           <OrganisationPicker choices={d.organisations} chosen={d.organisation.chosen} suggested={d.organisation.suggested} onApplied={() => { setOrg(false); void q.reload(); }} compact />
         </Dialog>
       )}
-      {sel && <Detail t={sel} failure={failed && failed.connection === sel.name ? <SignInFailed why={failed.why} t={sel} onDismiss={dismissFailed} /> : undefined} addedTile={d?.added.find((x) => x.name === sel.name)} onClose={() => setOpen(null)} reload={q.reload} />}
+      {sel && !unfinished(sel) && <Detail t={sel} sources={sources} failure={failed && failed.connection === sel.name ? <SignInFailed why={failed.why} t={sel} onDismiss={dismissFailed} /> : undefined} addedTile={addedByName.get(sel.name)} onClose={() => setOpen(null)} reload={q.reload} />}
     </main>
   );
 }
 
-function Detail({ t, failure, addedTile, onClose, reload }: { t: ConnectionTile; failure?: React.ReactNode; addedTile: AddedTile | undefined; onClose: () => void; reload: () => Promise<void> }) {
+function Detail({ t, sources, failure, addedTile, onClose, reload }: { t: ConnectionTile; sources: Sources; failure?: React.ReactNode; addedTile: AddedTile | undefined; onClose: () => void; reload: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
@@ -313,12 +401,14 @@ function Detail({ t, failure, addedTile, onClose, reload }: { t: ConnectionTile;
             )}
           </div>
         )}
-        <FieldRow title="Ingest everything" help={`Agents always read ${t.title} live through its tools. Turn this on to also keep a full copy in your warehouse; a feature that needs the copy turns it on itself and says so.`}>
-          <Switch on={t.bulkIngest} label="Ingest everything" onChange={(on) => void act(() => connectionsApi.ingest(t.name, on))} disabled={busy} />
-        </FieldRow>
+        <Section title="Saved copy for search">
+          <FieldRow title="Keep a saved copy" help={`Copied to your own server. Agents read ${t.title} live either way; a feature that needs the copy turns it on itself and says so.`}>
+            <Switch on={t.bulkIngest} label="Keep a saved copy" onChange={(on) => void act(() => connectionsApi.ingest(t.name, on))} disabled={busy} />
+          </FieldRow>
+          <SourceList sources={sources} rows={sources.rows.filter((r) => r.connection === t.name)} coverage={sources.coverage.filter((c) => c.connection === t.name)} />
+        </Section>
         {!addedTile && t.tools.read + t.tools.write > 0 && <ConnectionTools connection={t.name} title={t.title} />}
         {addedTile && <ListedPanel tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} />}
-        <Facts items={[["Connected", t.connectedAt ? when(t.connectedAt) : null], ["Last worked", t.lastOkAt ? when(t.lastOkAt) : null], ["Account", t.account]]} />
         {ways.length > 0 && (
           <p className="setup-hint">
             <a href={`#/connections/setup/${t.module}?flow=${encodeURIComponent(ways[0]!.id)}`}>{ways[0]!.label} setup</a>
@@ -327,11 +417,9 @@ function Detail({ t, failure, addedTile, onClose, reload }: { t: ConnectionTile;
             ))}
           </p>
         )}
-        {t.module && (
-          <Disclosure summary="Details">
-            <Facts items={[["Module", t.module], ["Name", t.name]]} />
-          </Disclosure>
-        )}
+        <Disclosure summary="Technical details">
+          <Facts items={[["Connected", t.connectedAt ? when(t.connectedAt) : null], ["Last worked", t.lastOkAt ? when(t.lastOkAt) : null], ["Account", t.account], ["Module", t.module || null], ["Name", t.name]]} />
+        </Disclosure>
       </div>
     </Dialog>
   );

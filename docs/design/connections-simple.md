@@ -58,39 +58,45 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
 A fresh install shows each vendor with its honest path: "Sign in" where possible, else "Create a small app" with the
 manifest link, with the organisation pre-selected from the email domain when listed. Nothing is required to reach Aiden.
 
-## Add connection: any MCP server or web API, from a form
+## The Connections page
 
-For a system no module covers, Connections, **Add connection** (`#/connections/add`,
-`core/web/src/AddConnection.tsx`) is one screen; the kernel keeps the list. Top to bottom:
+`#/connections` (`core/web/src/Connections.tsx`) reads top to bottom: **Needs you** (broken sign-ins, a saved copy that fails,
+and additions not finished yet, the first one holding the page's primary action), **Connected** (who uses each, **Manage**),
+**Fits what you've connected**, **Add a service**, then **Optional extras** and **Built in** folded. A row opens the
+connection's details: state, Test, accounts, **Saved copy for search** (the "Keep a saved copy" switch and each warehouse
+source with its state and Resync), its tools, setup ways and technical details.
 
-1. **What it is.** A name (2 to 31 lower-case letters, digits and underscores, free of every module's name) and a kind: an MCP server
-   address or a web API's base address.
-2. **How it signs in.** Sign in with the service (OAuth; "Bring your own client" fields only when the service asks for one),
-   a key or token (header name and value, kept in the vault and never shown again), or none.
-3. **Test it.** An MCP server lists its tools. A web API calls a path the owner gives (a harmless read) and shows the status
-   and the start of the answer. An OAuth service that needs sign-in first says so: save, press Connect, and its tools appear.
-4. **Tools** (MCP). Each tool with the class the kernel proposed (read, write reviewed, destructive) that the owner can change
-   or switch off. Over 20 tools the form says that every agent carries all of them and suggests switching some off.
-5. **What agents should know** (web API). A one-line "what it's for" and pasted docs (together the connection's guide), and a
-   "review every call" switch for an API whose GETs change things; otherwise GET reads freely and everything else is reviewed.
-6. **Who uses it.** Aiden (reads) and the Researcher (reads and reviewed writes) start ticked, from the kernel's defaults by
-   role; any other agent is picked with read or read and reviewed writes. A destructive tool reaches an agent only when that
-   agent is given it by name.
-7. **Save**, the one primary action; it says what is missing while it can't be pressed. A save is the owner's own task and
-   record; OAuth connections save first, then open their dialog to Connect, Refresh and confirm the tools (save again).
+**Add a service** holds what is installed and not connected, then the listed services of `core/web/src/gallery.ts`, with
+search. A row there is data: name, one line, address, sign-in type and logo. Adding a service is adding a row (run
+`bun scripts/logos.ts` when it names a new logo; marks come from the pinned `@iconify-json/logos` and `simple-icons` sets, and
+a letter tile stands in). A service an official module covers leads to that module. A server is listed only when its public
+metadata (protected-resource and authorization-server documents) shows it registers a public client at sign-in, and its docs
+name no allowlist of clients: an install has any address, and nobody registers it first.
 
-The address takes prefill parameters `name`, `kind` (`mcp` or `http`), `url`, `header` and `guide`, and never a secret:
-Aiden answers "connect our Notion MCP" with that link (chief-of-staff skill `connect-something`), and the owner MCP's
+## Adding one: two steps
+
+For a listed service, or any MCP server or web API (**Add a custom connection**, `#/connections/add`):
+
+1. **Save and sign in** (`AddConnection.tsx`): kind, address, name (filled in from the address) and how it signs in (the
+   service's own sign-in, a key or token, or none). One press tries a key or open server first, saves the connection **with no
+   tool on**, and opens the sign-in. A listed service's **Connect** does the same in one press.
+2. **Confirm what agents can do** (`ConfirmConnection.tsx`, `?saved=<name>`): the tools are looked up by themselves and shown
+   as Reads, Changes or Can't be undone (from what the server says about itself, so a person checks them; only the last is
+   reviewed, and it starts off). The chief of staff (reads) and the researcher (reads and changes) start picked, with any other
+   agent a choice away; a destructive tool reaches an agent only by name. A web API also says what it is for, takes its docs
+   and offers "Review every call". **Turn on** saves the tools, then the grants.
+
+A connection with no tool saved is unfinished: it sits under Needs you with **Finish setting up**, so closing the page loses
+nothing. The address takes prefill parameters `name`, `kind` (`mcp` or `http`), `url`, `header` and `guide`, and never a
+secret: Aiden answers "connect our Notion MCP" with that link (chief-of-staff skill `connect-something`), and the owner MCP's
 `connect` tool returns the bare form address as `add_connection`.
 
-Each connection added here is a tile under **Added by you** (state, agents, tools on). Its dialog holds the tools (with "N new
-tools" after **Refresh tools**: a tool the owner hasn't confirmed arrives off), who uses it, **Reconnect** for OAuth and
-**Remove**. A connection a module ships (Glean, Lightdash) shows the same dialog read-only, from its own tile's "See its
-tools", with Refresh only: its tools and grants change in git.
+An added connection's dialog holds its tools (with "N new tools" after **Refresh tools**: a tool the owner hasn't confirmed
+arrives off), who uses it, its notes and **Remove**. A connection a module ships shows its tools read-only ("See its tools");
+its tools and grants change in git.
 
 A listed OAuth connection signs in through the one sign-in mechanism, on `/api/connections/:id/connect`
 (`core/src/board/connections.ts`). The redirect is `register` without an own client and `preregistered` with one.
-
 
 ## Fits what you've connected (owner, 2026-12-08)
 
