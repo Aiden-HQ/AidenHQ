@@ -172,7 +172,7 @@ describe("Add: browse", () => {
     const el = await mount(createElement(AddView, { entry: "sales" }));
     const dialog = document.querySelector("dialog[open]");
     expect(dialog?.textContent).toContain("Cleo · Closes deals");
-    expect(dialog?.textContent).toContain("Needs crm turned on too");
+    expect(dialog?.textContent).toContain("Needs CRM turned on too");
     expect([...dialog!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Add Cleo");
     expect(el.textContent).toContain("Advanced");
   });
