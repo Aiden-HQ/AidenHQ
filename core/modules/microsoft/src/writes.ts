@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { defineWrite, SEND_HEADER, z, type PlanResult, type WriteTool } from "@aidenhq/core-sdk";
+import { defineWrite, SEND_HEADER, SEND_PROVENANCE, z, type PlanResult, type WriteTool } from "@aidenhq/core-sdk";
 import { Refused, request, type Graph } from "./graph.ts";
 import { DESCRIPTION_MAX } from "./reads.ts";
 
@@ -34,7 +33,7 @@ const message = (a: Compose, header: boolean) => ({
   body: { contentType: "Text", content: a.body },
   toRecipients: recipients(a.to),
   ccRecipients: recipients(a.cc),
-  ...(header ? { internetMessageHeaders: [{ name: SEND_HEADER, value: createHash("sha256").update(JSON.stringify([a.reply_to, a.to, a.cc, a.subject, a.body])).digest("hex").slice(0, 32) }] } : {}),
+  ...(header ? { internetMessageHeaders: [{ name: SEND_HEADER, value: SEND_PROVENANCE }] } : {}),
 });
 
 export type Write = WriteTool<Graph>;

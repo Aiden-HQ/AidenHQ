@@ -1,4 +1,4 @@
-import { callingAgent, readSetting, SEND_HEADER, z, type PlanRequest, type PlanResult } from "@aidenhq/core-sdk";
+import { callingAgent, readSetting, SEND_HEADER, SEND_PROVENANCE, z, type PlanRequest, type PlanResult } from "@aidenhq/core-sdk";
 import { GoogleApiError, gmailRoot, request, Refused, unlessGone, type Google } from "./client.ts";
 import { threadMessageIds } from "./gmail.ts";
 import { GmailMessage, header } from "./mail.ts";
@@ -434,7 +434,7 @@ export const gmailWrites: Record<string, Write> = {
       const raw = mimeMessage({
         ...(at.address ? { from: fromHeader(name, at.address) } : {}),
         // The mark the mail feed reads as an agent's own send, so a reply too long to keep its signature never returns as the owner's words.
-        agentToken: createHash("sha256").update(`${a.conversation}\0${a.message}\0${a.text}`).digest("hex").slice(0, 32),
+        agentToken: SEND_PROVENANCE,
         to: a.to, cc: a.cc, subject: /^re:/i.test(subject) ? subject : `Re: ${subject || "(no subject)"}`, body: a.text,
         ...(msgId ? { inReplyTo: msgId } : {}), references: [header(m, "References"), msgId].filter(Boolean).join(" ") || undefined,
       });
