@@ -58,17 +58,22 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
 const post = (sent: Sent[], path: string) => sent.filter((s) => s.path === path && s.method === "POST");
 
 describe("Home", () => {
-  it("lists each teammate as its name with its job beneath, and the state in words", async () => {
-    const { el } = await mount(undefined, () => ({ ...base, team: [{ agent, job: "App builder", face: null, state: "working" as const }, { agent: { key: "max", name: "Max" }, job: "PR reviewer", face: null, state: "idle" as const }] }));
-    const tiles = [...el.querySelectorAll(".home-team .ui-tile")].map((t) => t.textContent);
-    expect(tiles.slice(0, 2)).toEqual(["IrisApp builder · Working now", "MaxPR reviewer"]);
+  it("shows the team as one line of faces after setup, each opening its teammate, with what they are doing in words", async () => {
+    const { el } = await mount(undefined, () => ({ ...base, team: [{ agent, job: "App builder", face: null, state: "working" as const }, { agent: { key: "max", name: "Max" }, job: "PR reviewer", face: null, state: "waiting" as const }] }));
+    const line = el.querySelector(".home-team.line")!;
+    expect([...line.querySelectorAll("a.home-face")].map((a) => [a.getAttribute("href"), a.getAttribute("aria-label")])).toEqual([["#/agents/t/iris", "Iris, App builder: Working"], ["#/agents/t/max", "Max, PR reviewer: Needs you"]]);
+    expect(line.textContent).toContain("Iris is working. Max needs you.");
+    expect(line.querySelector("a[href='#/agents']")?.textContent).toBe("See your team");
   });
 
-  it("greets with the count of what needs the owner and leaves out an empty Today", async () => {
+  it("greets the owner and leaves out an empty Today; each Needs you row has its question, who asks and one button", async () => {
     const { el } = await mount();
-    expect(el.querySelector("h1")?.textContent).toContain("Three things need you; the rest is handled.");
-    expect(el.querySelector("h1")?.textContent).toContain("Alex");
+    expect(el.querySelector("h1")?.textContent).toMatch(/^Good \w+, Alex\.$/);
     expect(el.textContent).not.toContain("Today");
+    const row = el.querySelector("#need-answer-t2")!;
+    expect(row.querySelector(".home-line b")?.textContent).toBe("Which week?");
+    expect(row.querySelector(".home-line span")?.textContent).toBe("Rhea");
+    expect([...el.querySelectorAll(".home-needs button.primary")]).toHaveLength(1);
   });
 
   for (const [what, html] of [["a dialog", "<dialog open><button>OK</button></dialog>"], ["the palette", '<div class="palette-backdrop"><div class="palette"></div></div>']] as const)
@@ -245,8 +250,12 @@ describe("Home", () => {
   it("shows Get started while setup is open, with Finish setup posting once", async () => {
     const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "todo" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: false, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } };
     const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
-    expect([...el.querySelectorAll(".gs-title")].map((t) => t.textContent)).toEqual(["Connect a model", "Connect your mail and calendar", "Choose where we reach you"]);
-    expect(el.querySelector(".gs-count")?.textContent).toBe("0 of 3 done");
+    expect([...el.querySelectorAll(".gs-title")].map((t) => t.textContent)).toEqual(["Connect a model", "See what needs your reply", "Choose where Aiden reaches you"]);
+    expect(el.querySelector(".gs-count")?.textContent).toBe("Step 1 of 3");
+    expect(el.querySelector("h1")?.textContent).toContain("First, give your team a model to think with.");
+    // Day one: the whole roster, and no Ask box before there is a model, no team line, Today or Tips.
+    expect(el.querySelector(".home-roster a[href='#/agents/t/iris']")?.textContent).toContain("App builder");
+    expect(el.querySelector(".gs-ask, .home-team.line, [aria-label=Tips], [aria-label='Your day']")).toBeNull();
     await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-card button")].find((b) => b.textContent === "Finish setup")!.click());
     expect(post(sent, "/api/get-started")).toHaveLength(1);
   });
@@ -339,24 +348,24 @@ describe("Home", () => {
     const gs = (ready: boolean) => ({ phase: "open" as const, steps, model: { ready, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } });
     const waiting = await mount(undefined, () => ({ ...base, getStarted: gs(false) }));
     expect(waiting.el.textContent).toContain("Connect a model first");
-    expect([...waiting.el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")?.disabled).toBe(true);
+    expect([...waiting.el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Show me which messages need my reply")?.disabled).toBe(true);
     unmount();
     const opened: unknown[] = [];
     const onAsk = (e: Event) => opened.push((e as CustomEvent).detail);
     window.addEventListener("aidenhq:ask", onAsk);
     const { el, sent } = await mount((path, method) => (path === "/api/chats" && method === "POST" ? answer({ identifier: "WOR-77", task: "task-77", comment: "c-1" }) : undefined), () => ({ ...base, getStarted: gs(true) }));
     expect(el.querySelectorAll(".gs-body button.primary")).toHaveLength(1);
-    await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")!.click());
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Show me which messages need my reply")!.click());
     await settle();
     window.removeEventListener("aidenhq:ask", onAsk);
-    expect(post(sent, "/api/chats")[0]?.body).toMatchObject({ agent: "chief-of-staff", text: "Help me connect my email." });
+    expect(post(sent, "/api/chats")[0]?.body).toMatchObject({ agent: "chief-of-staff", text: "Show me which messages need my reply" });
     expect(opened).toEqual([{ chat: "task-77" }]);
   });
 
   it("when Aiden's chat can't start, the error shows and Open Connections becomes the one primary action", async () => {
     const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } };
     const { el } = await mount((path, method) => (path === "/api/chats" && method === "POST" ? answer({ code: "not_found", why: "no such teammate" }, 404) : undefined), () => ({ ...base, getStarted: gs }));
-    await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")!.click());
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Show me which messages need my reply")!.click());
     await settle();
     expect(el.querySelector(".gs-error")?.textContent).toContain("no such teammate");
     expect([...el.querySelectorAll(".gs-body:not([hidden]) .primary")].map((b) => b.textContent)).toEqual(["Open Connections"]);
@@ -372,7 +381,7 @@ describe("Home", () => {
     expect(card.textContent).toContain("1:1 Priya");
     const prep = [...card.querySelectorAll("a")].filter((a) => a.textContent === "Prep ready");
     expect(prep.map((a) => a.getAttribute("href"))).toEqual(["#/t/WOR-70"]);
-    expect(card.closest(".home-pair")?.textContent).toContain("Since you last looked");
+    expect(card.closest(".home-col")?.textContent).toContain("Since you last looked");
   });
 
   describe("Today's calendar read", () => {
@@ -412,7 +421,7 @@ describe("Home", () => {
     // The kept entry is what the device holds before the first read.
     await load({ ...QUERIES.home, fetch: async () => kept, persist: false });
     const { el } = await mount((path) => (path === "/api/home" ? gate.then(() => answer(base)) : undefined));
-    expect(el.querySelector("h1")?.textContent).toContain("Three things need you");
+    expect(el.querySelector("h1")?.textContent).toContain("Alex");
     expect(el.textContent).toContain("Showing what this device last saw");
     expect(el.querySelector(".home-needs")).toBeNull();
     expect(el.querySelector(".approval-actions, .approval-decide")).toBeNull();
@@ -547,7 +556,7 @@ describe("Home", () => {
       it("opens the whole list from the paged route, and Show more reads the next page", async () => {
         const { el, sent } = await mount(route, bigHome);
         expect(el.textContent).not.toContain("Newest 3 of");
-        const link = buttons(el).find((b) => b.textContent === `View all ${total}`)!;
+        const link = buttons(el).find((b) => b.textContent === "Show all")!;
         await act(async () => link.click());
         await settle();
         expect(sent.filter((s) => s.path.startsWith("/api/home/needs")).map((s) => s.path)).toEqual(["/api/home/needs?offset=0&limit=100"]);
@@ -560,7 +569,7 @@ describe("Home", () => {
         expect(sent.some((s) => s.path === "/api/home/needs?offset=100&limit=100")).toBe(true);
         expect(el.querySelector("#need-open-p129")).not.toBeNull();
         expect(buttons(el).some((b) => b.textContent?.startsWith("Show more"))).toBe(false);
-        await act(async () => buttons(el).find((b) => b.textContent === "Newest only")!.click());
+        await act(async () => buttons(el).find((b) => b.textContent === "Show fewer")!.click());
         expect(el.querySelector("#need-open-p0")).toBeNull();
       });
 
@@ -580,8 +589,10 @@ describe("Home", () => {
         await settle();
         const items = [...el.querySelectorAll(".gs-item")];
         expect(items[1]!.querySelector(".gs-state")?.textContent).toBe("Skipped");
-        expect(el.querySelector(".gs-count")?.textContent).toBe("1 of 3 done");
-        await act(async () => buttons(items[1]!).find((b) => b.textContent === "Set it up")!.click());
+        // The next step is on screen now; the skipped one opens from the list.
+        expect(el.querySelector(".gs-count")?.textContent).toBe("Step 3 of 3");
+        await act(async () => items[1]!.querySelector("button")!.click());
+        await act(async () => buttons(el.querySelector(".gs-card")!).find((b) => b.textContent === "Set it up")!.click());
         await settle();
         expect(post(sent, "/api/get-started/skip")[1]?.body).toEqual({ step: "teammate", skipped: false });
       });
@@ -592,7 +603,7 @@ describe("Home", () => {
         ["failed", "first look didn't finish"],
       ] as const)("says where the teammate's first look is: %s", async (look, words) => {
         const { el } = await mount(undefined, () => ({ ...base, getStarted: gs({ teammate: { key: "rhea", name: "Rhea", look } }) }));
-        expect(el.querySelectorAll(".gs-item")[1]!.querySelector(".gs-body")?.textContent).toContain(words);
+        expect(el.querySelector(".gs-body")?.textContent).toContain(words);
       });
     });
   });
