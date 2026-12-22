@@ -33,8 +33,9 @@ const PRLIMIT = "/usr/bin/prlimit";
 export const GIB = 1024 ** 3;
 
 // The one implementation: bubblewrap with every namespace unshared (no network), a cleared environment, a fresh /tmp
-// and its own /proc, so neither the vault, the kernel's data directory nor the kernel's /proc is in view. The limits
-// are set inside the new user namespace, where the host user's other processes don't count against them.
+// and its own /proc, so neither the vault, the kernel's data directory nor the kernel's /proc is in view. A new user
+// namespace isolates RLIMIT_NPROC on Linux, but gVisor counts every task of the uid across the box, so the cap must
+// leave headroom above the box's own threads.
 export function bwrapSandbox(o: { bwrap?: string; probe?: (argv: string[]) => string | null } = {}): Sandbox & { choice(): { form: BwrapForm } | { error: string } } {
   const bwrap = o.bwrap ?? "/usr/bin/bwrap";
   const probe = o.probe ?? ((argv: string[]) => {
@@ -52,7 +53,7 @@ export function bwrapSandbox(o: { bwrap?: string; probe?: (argv: string[]) => st
         ...(form === "gvisor" ? [UNSHARE, "-Urn", bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts"] : [bwrap, "--unshare-all"]),
         "--die-with-parent", "--new-session", "--clearenv", ...env, ...system, ...binds,
         "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--chdir", "/tmp",
-        PRLIMIT, "--nproc=64", "--nofile=256", `--as=${r.memoryBytes}`, "--", ...r.argv,
+        PRLIMIT, "--nproc=512", "--nofile=256", `--as=${r.memoryBytes}`, "--", ...r.argv,
       ];
   };
   // The form is probed once, on the first spawn, and every later spawn uses it.
