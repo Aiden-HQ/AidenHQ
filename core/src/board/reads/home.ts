@@ -29,8 +29,9 @@ async function waiting(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promis
 const DIGEST = { "task.done": "done", "task.cancelled": "closed", "notice.owner": "fyi" } as const;
 
 // "Since you last looked": the digest events after the user's seen position. A window that starts before what the log
-// still holds is clamped to the retention watermark, and no count is claimed for it.
-async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since"]> {
+// still holds is clamped to the retention watermark, and no count is claimed for it. The notice of what outsiders may ask
+// (`services:introduced`) is left out while no channel is connected (`channels`): nobody can ask anything yet.
+async function since(tx: Tx, ws: WorkspaceId, user: UserId, channels: boolean): Promise<Home["since"]> {
   const kinds = Object.keys(DIGEST);
   const seen = await tx.query("select position from core.user_seen where workspace_id = $1 and user_id = $2", [ws, user]);
   const head = await tx.query("select position, pruned_through from events.heads where workspace_id = $1", [ws]);
@@ -47,8 +48,9 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
        left join core.agents g on g.workspace_id = l.workspace_id and g.id::text = l.actor->>'agent'
      where l.workspace_id = $1 and l.position > $2 and l.kind = any($3)
        and not exists (select 1 from core.agents ia where ia.workspace_id = t.workspace_id and ia.id = t.assignee_agent_id and ia.internal)
+       and ($4 or not (l.source = 'core' and l.source_id = 'services:introduced'))
      order by l.position desc limit 30`,
-    [ws, from, kinds],
+    [ws, from, kinds, channels],
   );
   let total = 0;
   const items: SinceItem[] = [];
@@ -101,7 +103,7 @@ export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
     needs: n,
     ...(b ? { brief: b } : {}),
     waiting: await waiting(tx, i.ws, i.user, i.now),
-    since: await since(tx, i.ws, i.user),
+    since: await since(tx, i.ws, i.user, !i.status || i.status.reach.channels.length > 0),
     ...(i.today ? { today: i.today } : {}),
     ...(i.todayRead ? { todayRead: i.todayRead } : {}),
     ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status, i.order, i.staff) } : {}),
