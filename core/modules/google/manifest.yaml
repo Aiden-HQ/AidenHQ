@@ -640,6 +640,12 @@ setup_flows:
         text: |
           **What happens next.** Press **Connect** on the Google connection (Connections). Google opens in a new tab and asks you to allow access. If it says **Google hasn't verified this app** (your own app, so expected), press **Advanced**, then **Go to AidenHQ (unsafe)**. When you have allowed access, {callback_note}
 
+          > **Example** of that warning, so you know it when you see it:
+          >
+          > Google hasn't verified this app. You've been given access to an app that's currently being tested or isn't verified.
+          >
+          > Advanced · Go to AidenHQ (unsafe)
+
           **If Google shows an error instead:** *access_denied* or *This app is blocked*: [redo the audience step](#/connections/setup/google?step=audience). *redirect_uri_mismatch* or *invalid_client*: [redo the client step](#/connections/setup/google?step=client). *API not enabled*: [redo the enable step](#/connections/setup/google?step=enable).
   - id: create
     label: Create one (Google Workspace)

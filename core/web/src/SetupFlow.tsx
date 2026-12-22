@@ -9,6 +9,7 @@ import { uuid } from "./kernel-chat";
 import { subscribe } from "./events";
 import { ConnectButton, type Connectable } from "./Connect";
 import { QrCode } from "./qr";
+import { ClientFileDrop } from "./ClientFileDrop";
 import { Markdown } from "./markdown";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
@@ -37,6 +38,8 @@ const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : err
 export function SetupFlow({ module, inline, onDone }: { module: string; inline?: boolean; onDone: () => void }) {
   const [flows, setFlows] = useState<Flow[] | null | undefined>(undefined);
   const [error, setError] = useState("");
+  // The address this board's sign-in returns to: a dropped client file must list it.
+  const [redirect, setRedirect] = useState<string>();
   // A press may save a later step's secret (Slack's Create saves the client id): each finished press reads the steps again.
   const [pressed, setPressed] = useState(0);
   const tiles = useQuery(QUERIES.connections);
@@ -50,7 +53,7 @@ export function SetupFlow({ module, inline, onDone }: { module: string; inline?:
     let live = true;
     const load = () =>
       connectionsApi.flows(module).then(
-        (r) => live && setFlows(r.flows),
+        (r) => live && (setFlows(r.flows), setRedirect(r.redirect?.url)),
         (e) => live && (e instanceof HttpStatusError && e.code === "unknown_module" ? setFlows(null) : setError(message(e))),
       );
     void load();
@@ -61,7 +64,7 @@ export function SetupFlow({ module, inline, onDone }: { module: string; inline?:
   const body = !flows || !tile ? (
     <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
   ) : (
-    <Ways module={module} flows={flows} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onPressed={() => setPressed((n) => n + 1)} onDone={onDone} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
+    <Ways module={module} flows={flows} redirect={redirect} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onPressed={() => setPressed((n) => n + 1)} onDone={onDone} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
   );
   if (inline) return body;
   return (
@@ -75,7 +78,7 @@ export function SetupFlow({ module, inline, onDone }: { module: string; inline?:
   );
 }
 
-function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDone }: { module: string; flows: Flow[]; connect?: Connectable; onPressed: () => void; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void }) {
+function Ways({ module, flows, redirect, connect, onPressed, done, pairings, inline, onDone }: { module: string; flows: Flow[]; redirect?: string; connect?: Connectable; onPressed: () => void; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void }) {
   // `?pair=<connection>` ("Pair again", "Finish pairing") names the pairing to open; the module's only unpaired one stands in for it.
   const hash = useHash();
   const asked = hashQuery(hash).get("pair");
@@ -145,6 +148,8 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
       setSkipping(false);
     }
   };
+  // Done steps fold to one line, so only the current one asks for anything.
+  const [showDone, setShownDone] = useState(false);
   if (!flow) return <p className="setup-hint">This module has no setup.</p>;
   const complete = done || n >= flow.steps.length;
   return (
@@ -153,8 +158,14 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
       {saveWarning && <Banner tone="danger">{saveWarning}</Banner>}
       {vendorError && <Banner tone="danger">{vendorError}</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
-      {flow.steps.map((s, i) => (
-        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} onUnsaved={warn} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onDone={() => pass(s.id, i)} />
+      {n > 1 && !complete && (
+        <p className="setup-card setup-done-fold"><span>{n} steps done</span> <Button size="sm" variant="quiet" onClick={() => setShownDone((v) => !v)}>{showDone ? "Hide" : "Show"}</Button></p>
+      )}
+      {flow.steps.map((s, i) => (i < n && n > 1 && !complete && !showDone && !names(s, requestedStep()) ? null :
+        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} onUnsaved={warn} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onDone={() => pass(s.id, i)} redirect={redirect} secretStep={flow.steps.find((x) => x.secret !== undefined && x.secret === s.client_file)} onFile={() => {
+          const at = flow.steps.findIndex((x) => x.secret === s.client_file);
+          pass(flow.steps[at]?.id ?? s.id, Math.max(at, i));
+        }} />
       ))}
       {complete && !inline && (
         <footer className="setup-foot">
@@ -187,7 +198,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
   );
 }
 
-function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state, onDone }: { module: string; flow: string; step: StepDecl; connect?: Connectable; onPressed: () => void; onUnsaved: (unsaved: { secret: string; why: string }[]) => void; n: number; state: "open" | "done" | "wait"; onDone: () => void }) {
+function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state, onDone, redirect, secretStep, onFile }: { redirect?: string; secretStep?: StepDecl; onFile: () => void; module: string; flow: string; step: StepDecl; connect?: Connectable; onPressed: () => void; onUnsaved: (unsaved: { secret: string; why: string }[]) => void; n: number; state: "open" | "done" | "wait"; onDone: () => void }) {
   const [value, setValue] = useState("");
   const [asked, setAsked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -236,17 +247,36 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
       void connectionsApi.list().then((c) => c.tiles.some((t) => (connection !== undefined ? t.name === connection : t.module === module && t.signin) && t.view.state === "connected") && finish.current(), () => {});
     });
   }, [step.kind, step.pairs, step.confirm, state, module, connect?.id]);
+  // The file's two values go to their own steps: the id to this one, the secret to the step that takes it. A half that fails says
+  // which was saved; adding the file again saves both.
+  const saveFile = async (id: string, secret: string) => {
+    if (!secretStep) return;
+    await connectionsApi.step(module, flow, step.id, { value: id }).catch((e) => Promise.reject(new Error(message(e))));
+    await connectionsApi.step(module, flow, secretStep.id, { value: secret }).catch((e) => Promise.reject(new Error(`The client ID was saved, but the secret was not: ${message(e)}. Add the file again.`)));
+    onPressed();
+    onFile();
+  };
+  const typed = (
+    <>
+      <Field label={words(step.secret ?? step.id)} error={error}>
+        {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} />}
+      </Field>
+      <Button variant="primary" disabled={!value || busy} onClick={() => void run({ value })}>Save</Button>
+    </>
+  );
   return (
     <Step n={n} title={step.title ?? words(step.id)} state={state}>
       {step.text && (state === "open" || names(step, requestedStep())) && <Steps text={step.text} />}
-      {state === "open" && step.kind === "paste" && (
+      {state === "open" && step.kind === "paste" && secretStep && (
         <>
-          <Field label={words(step.secret ?? step.id)} error={error}>
-            {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} />}
-          </Field>
-          <Button variant="primary" disabled={!value || busy} onClick={() => void run({ value })}>Save</Button>
+          <ClientFileDrop redirect={redirect} save={saveFile} />
+          <details className="setup-typed">
+            <summary>Type the client ID and secret instead</summary>
+            {typed}
+          </details>
         </>
       )}
+      {state === "open" && step.kind === "paste" && !secretStep && typed}
       {state === "open" && step.kind === "choose" && (
         <div className="setup-actions">
           {(step.values ?? []).map((v) => (

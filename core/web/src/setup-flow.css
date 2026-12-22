@@ -79,3 +79,11 @@
 .org-mark { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-md); font-weight: 700; color: var(--accent-text); background: var(--accent); }
 .org-compact { padding: 0; border: 0; box-shadow: none; background: none; }
 .org-compact .org-head h2 { display: none; }
+
+/* The downloaded client file, dropped, pasted or chosen. */
+.setup-drop { display: grid; justify-items: center; gap: 10px; padding: 24px 16px; border-radius: var(--radius); border: 2px dashed var(--border-strong); background: var(--surface-2); text-align: center; }
+.setup-drop p { margin: 0; }
+.setup-drop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.setup-typed > summary { cursor: pointer; font-weight: 600; }
+.setup-typed > :not(summary) { margin-top: 12px; }
+.setup-done-fold { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
