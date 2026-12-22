@@ -9,6 +9,8 @@ export type RouteInput = {
   attests: boolean;
   // The event's source declares a summon reaction and the event is a person's message.
   summonable: boolean;
+  // Whether an owner message opening with the agent's name summons it (mail turns this off: a salutation never summons).
+  vocative: boolean;
   // The owner's `summon` setting, read in the router's transaction: off opens no new claim (existing ones still hold their lines).
   on: boolean;
   // The agent's own reply coming back (a sent message's id, or the owner's text ending with the signature).
@@ -73,13 +75,14 @@ export function route(i: RouteInput): Route {
   const close = i.claims.filter((c) => c.state === "filed" && !c.taskOpen).map((c) => c.id);
   const open = i.claims.filter((c) => !close.includes(c.id));
   const busy = new Set(open.map((c) => c.agent));
-  const summons = owner && !reach ? matchSummons(f.text ?? "", i.roster, { vocative: true }) : reach === "*" ? matchSummons(f.text ?? "", i.roster, { vocative: owner }) : [];
+  const vocative = owner && i.vocative;
+  const summons = owner && !reach ? matchSummons(f.text ?? "", i.roster, { vocative }) : reach === "*" ? matchSummons(f.text ?? "", i.roster, { vocative }) : [];
   // The owner's message to the bot naming no agent is for the team's sole lead, as an unnamed Board chat is, only while no
   // open claim already holds the conversation.
   const named = reach === "*" && owner && !summons.length && i.lead !== undefined && open.length === 0 ? [i.lead] : summons;
   const all = reach && reach !== "*" ? [reach] : named;
   // Someone other than the owner who names several teammates is answered by the first one named in the text.
-  const at = summonAt(f.text ?? "", i.roster, { vocative: owner });
+  const at = summonAt(f.text ?? "", i.roster, { vocative });
   const first = all.length > 1 && !owner ? [...all].sort((a, b) => (at.get(a) ?? Infinity) - (at.get(b) ?? Infinity)).slice(0, 1) : all;
   const others = all.filter((k) => !first.includes(k));
   const keys = first;

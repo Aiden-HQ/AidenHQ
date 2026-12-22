@@ -220,8 +220,8 @@ const setRoute = (tx: Tx, ws: WorkspaceId, position: bigint, r: "held" | "pendin
 
 // Whether an owner's line in a conversation that came in without an entry point addresses this agent: by its name, or by the
 // source's own mention (`to_agent` on an attested connection). A bot mention in an MPIM has no entry point but still names its agent.
-const addressesAgent = (agent: string, text: string, reach: string | undefined, roster: readonly Teammate[]): boolean =>
-  roster.some((t) => t.id === agent && t.key === reach) || matchSummons(text, roster.filter((t) => t.id === agent), { vocative: true }).length > 0;
+const addressesAgent = (agent: string, text: string, reach: string | undefined, roster: readonly Teammate[], vocative: boolean): boolean =>
+  roster.some((t) => t.id === agent && t.key === reach) || matchSummons(text, roster.filter((t) => t.id === agent), { vocative }).length > 0;
 
 // What a held or attached line says on its task: the owner's words as theirs; anyone else's labelled and fenced as data.
 function lineOf(f: Fields, owner: boolean): string {
@@ -245,9 +245,9 @@ function asideOf(f: Fields): string {
 
 // Whether an owner line in a conversation that came in without an entry point is context for the people there rather than
 // an instruction to the agent: the message also carries no entry and does not name this agent.
-type AsideContext = { owner: boolean; entry: string | undefined; agent: string; conversation: string; text: string; reach: string | undefined; roster: readonly Teammate[] };
+type AsideContext = { owner: boolean; entry: string | undefined; agent: string; conversation: string; text: string; reach: string | undefined; roster: readonly Teammate[]; vocative: boolean };
 const isAside = (i: AsideContext): boolean =>
-  i.owner && !i.entry && (i.conversation.split("|")[4] ?? "") === "" && !addressesAgent(i.agent, i.text, i.reach, i.roster);
+  i.owner && !i.entry && (i.conversation.split("|")[4] ?? "") === "" && !addressesAgent(i.agent, i.text, i.reach, i.roster, i.vocative);
 
 // A release copy may take a `released` route, and a saved sign-in or link change may clear an account's backoff.
 const releaseCopy = (e: Pick<Logged, "source">): boolean => e.source.startsWith(RELEASE);
@@ -340,7 +340,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const message = e.kind === "message" && f.bot !== true;
   const roster = await rosterOf(tx, ws);
   // Day 0 history (read back from before the account was connected) is context for Intake, never a summons.
-  const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined && f.day0 !== true;
+  const summ = d.summonOf(connection);
+  const summonable = message && summ !== undefined && f.id !== undefined && f.day0 !== true;
+  const vocative = summ?.src.summon?.vocative !== false;
   const echo = message && (await echoed(d, tx, ws, connection, f, owner, roster));
   type ClaimWithLines = OpenClaim & { conversation: string; task: string | null; lines: string[]; principal: string | null; opener: Actor | null };
   let claims: ClaimWithLines[] = [];
@@ -398,7 +400,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // The owner's unaddressed message to the bot defaults to the team's sole lead; resolved here so `route` stays pure.
   const leadId = summonable && !echo && owner && f.to_agent === "*" ? await leadAgent(tx, ws) : undefined;
   const lead = leadId === undefined ? undefined : effective.find((t) => t.id === String(leadId))?.key;
-  const r: Route = route({ released: false, attests, owner, summonable, on, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: effective, ...(lead === undefined ? {} : { lead }) });
+  const r: Route = route({ released: false, attests, owner, summonable, vocative, on, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: effective, ...(lead === undefined ? {} : { lead }) });
   if (r.route === "released") return;
   if (r.strip) await eventDisposition(tx, ws, e, "refused", "unattested: owner fields from a connection that does not attest were dropped", { connection });
   if (r.route === "echo") {
@@ -440,7 +442,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // owner's own reply in a thread under a claim opened on its timeline (a DM's top-level message) is that thread's chat, so
   // it lands there and its answer goes back in the thread rather than onto the timeline the claim was opened on.
   const tasks: TaskId[] = [];
-  const chatty = d.summonOf(connection)?.src.chats === true;
+  const chatty = summ?.src.chats === true;
   const filed = r.filed.flatMap((id) => {
     const claim = claims.find((c) => c.id === id);
     const task = claim?.task;
@@ -453,7 +455,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     // The owner's later line that lands on the claim's task, in a conversation they summoned from their own account (no entry
     // point), is for the people there unless it addresses this agent: it stays on the task as context and wakes nobody. A reply
     // that opens the owner's own thread chat is that chat's.
-    const aside = where === undefined && isAside({ owner, entry, agent: claim.agent, conversation: claim.conversation, text: f.text ?? "", reach: addressed, roster });
+    const aside = where === undefined && isAside({ owner, entry, agent: claim.agent, conversation: claim.conversation, text: f.text ?? "", reach: addressed, roster, vocative });
     return [{ id, claim, task, where, aside }];
   });
   // A comment locks its task before the event head, so every task the lines land on is locked before the first comment takes the
@@ -1161,6 +1163,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   // that thread's chat even though the claim's conversation stays the DM's.
   const sum = d.summonOf(c.connection);
   const chatty = sum?.src.chats === true;
+  const vocative = sum?.src.summon?.vocative !== false;
   const opened = chatty && first?.actor.kind === "connector" && first.actor.attestedOwner === true ? eventConversation(c.connection, first.body) : undefined;
   // The conversation's open task is one an earlier summons of this agent filed (its claim names it), never a task that merely
   // carries the marker: an agent may set any marker, and the task a claim names is the one whose answer goes back there.
@@ -1209,7 +1212,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     const reach = f.success && attests && typeof f.data.to_agent === "string" ? f.data.to_agent : undefined;
     const entry = f.success && attests && typeof f.data.entry === "string" ? f.data.entry : undefined;
     const owner = attests && e.actor.kind === "connector" && e.actor.attestedOwner === true;
-    return events.slice(0, events.indexOf(e)).some((p) => JSON.stringify(p.actor) !== JSON.stringify(first?.actor)) && to === undefined && isAside({ owner, entry, agent: c.agent_id, conversation: c.conversation, text: f.success ? (f.data.text ?? "") : "", reach, roster });
+    return events.slice(0, events.indexOf(e)).some((p) => JSON.stringify(p.actor) !== JSON.stringify(first?.actor)) && to === undefined && isAside({ owner, entry, agent: c.agent_id, conversation: c.conversation, text: f.success ? (f.data.text ?? "") : "", reach, roster, vocative });
   };
   const groups: { to: Conversation | undefined; aside: boolean; lines: Logged[] }[] = [];
   // A person's later asks on their own claim are admitted one by one once it is filed (as a follow-up after filing is), never

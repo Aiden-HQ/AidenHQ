@@ -65,9 +65,9 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
     executor,
     sources: {
       loaded: [
-        o.plain ? { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] } : { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], ...(o.reaction === false ? {} : { chats: true }), summon: o.reaction === false ? {} : { react: "react", by_entry: { "bot:entry": "other.react_bot" } } },
+        o.plain ? { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] } : { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], ...(o.reaction === false ? {} : { chats: true }), summon: o.reaction === false ? { vocative: false } : { react: "react", by_entry: { "bot:entry": "other.react_bot" } } },
         // A reaction-less source on a connection that does not attest: its to_agent field must still be stripped.
-        ...(o.reaction === false ? [{ module: "plainmail", connection: "plain", decl: testDecl({ name: "plainmail", views: [], reads: {} }), reads: [], summon: {} }] : []),
+        ...(o.reaction === false ? [{ module: "plainmail", connection: "plain", decl: testDecl({ name: "plainmail", views: [], reads: {} }), reads: [], summon: { vocative: false } }] : []),
       ],
       calls,
       vault: memVault(),
@@ -611,6 +611,21 @@ test("the owner calling a teammate by name summons it; the same words from someo
     await claimIs(s, "filed");
     const [task] = await s.tasksOf(s.ada);
     expect((await s.comments(task.id)).map((c) => c.body)).toEqual(["Ada, keep track of this"]);
+  }));
+
+test("a salutation in the owner's mail never summons; an explicit cc on that source still does", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "w1", text: "Hi Ada, the invoice is due Friday", owner: true, author: "owner@corp.test", resource: "acct", thread: "t1" });
+    await s.post({ id: "w2", text: "Ada: please send the report", owner: true, author: "owner@corp.test", resource: "acct", thread: "t2" });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+    expect(await s.intakeInputs()).toHaveLength(2);
+    await s.post({ id: "w3", text: "cc Ada the invoice is due Friday", owner: true, author: "owner@corp.test", resource: "acct", thread: "t3" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect(await s.claims()).toHaveLength(1);
+    expect(await s.tasksOf(s.ada)).toHaveLength(1);
   }));
 
 test("a mention of a longer name summons only its owner, and a name of any script is never cut at its accent", () =>

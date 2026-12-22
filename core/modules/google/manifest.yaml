@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.10.0
+core: ^3.17.0
 name: google
 title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox.
@@ -738,8 +738,9 @@ sources:
       - gmail_read_thread
     # A summons by email is answered in its thread: from the agent's own address for mail that reached one, from the owner's
     # account for the owner's own `cc <agent>`.
+    # A salutation ("Hi <name>,") is ordinary mail, never a summons: only an explicit `cc`, `@` or agent address names an agent.
     # Who a summoned mail conversation's reply goes to (the audience a reply to someone else is checked against).
-    summon: { reply: gmail_summon_reply, audience: google_workspace.gmail_summon_audience }
+    summon: { reply: gmail_summon_reply, audience: google_workspace.gmail_summon_audience, vocative: false }
   docs:
     connection: google_workspace
     reads:
