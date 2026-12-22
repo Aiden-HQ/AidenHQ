@@ -3560,6 +3560,9 @@
               "audience": {
                 "type": "string",
                 "minLength": 1
+              },
+              "vocative": {
+                "type": "boolean"
               }
             },
             "additionalProperties": false
@@ -4504,5 +4507,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.16.0)"
+  "title": "AidenHQ module manifest (module API 3.17.0)"
 }

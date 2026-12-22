@@ -46,7 +46,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.16.0";
+export const MODULE_API = "3.17.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -707,7 +707,9 @@ const SourceEntry = z.strictObject({
   // `check` (default true): the source answers `summon_check` (whether the summoned conversation is one the owner excluded), asked before
   // the reaction. A source that never stores an excluded chat (Telegram, WhatsApp) declares `check: false`: its 👀 goes out at once, and a
   // summons whose 👀 did not land is still filed (the chat's eligibility was settled at ingest).
-  summon: z.strictObject({ react: text.optional(), check: z.boolean().optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional(), audience: text.optional() }).optional(),
+  // `vocative` (default true): whether the owner's message opening with the agent's name (`<Name>, …` or `Hi <Name>, …`) summons it.
+  // Mail declares `vocative: false`: a salutation never summons, and an agent is named only by `cc <Name>`, `@<Name>` or `<Name>@AidenHQ`.
+  summon: z.strictObject({ react: text.optional(), check: z.boolean().optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional(), audience: text.optional(), vocative: z.boolean().optional() }).optional(),
   // `audience`: the read tool that answers who is in the summoned conversation (`<connection>.<tool>` or the source's own).
   // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
   // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
