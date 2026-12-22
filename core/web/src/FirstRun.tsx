@@ -92,14 +92,17 @@ export function FirstRun({ token }: { token: string }) {
             await new Promise((r) => setTimeout(r, 1_000));
             return ask(tries - 1);
           }
+          // A read this effect has left behind says nothing about the page now.
+          if (left) return;
           // The kernel answers a used, expired or unknown link 410: anything else is a failed read, and the link may be fine.
           if (status === 410) return setStep("gone");
-          waiting.current = body.code === "setup_starting";
-          if (waiting.current) {
+          if (body.code === "setup_starting") {
+            waiting.current = true;
             setStep("starting");
             return later();
           }
           if (!ok) return failed();
+          waiting.current = false;
           if (body.email) {
             setEmail(body.email);
             setBound(true);
@@ -109,7 +112,7 @@ export function FirstRun({ token }: { token: string }) {
           setEnrolled(body.step === "finish");
           setStep(body.step === "account" ? 0 : 1);
         });
-    void ask(5).catch(failed);
+    void ask(5).catch(() => left || failed());
     return () => {
       left = true;
       clearTimeout(again);
