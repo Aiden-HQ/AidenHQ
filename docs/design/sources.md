@@ -179,7 +179,8 @@ where someone else spoke last and the message is direct to the owner, names them
 direct messages and mentions first, then threads, newest first, 20 unless `limit` says (at most 30). Each has its source, name,
 kind, `since` (the oldest unanswered message), the last three unanswered messages cut short, and a link where the app has one.
 An owner's message or recorded reaction answers what came before it: anywhere in a direct conversation; in a group, the same
-thread (the main line counts as one) or a thread under the message. Bots, muted and archived chats are left out. Mail is not
+thread (the main line counts as one) or a thread under the message. Bots, muted and archived chats are left out; the
+Slack warehouse holds no mutes, archives or reactions, so those are not honoured there. Mail is not
 held in the warehouse, so it is not covered. A source holding no message is not listed in `checked`, and with none the tool
 says so rather than "nothing is waiting".
 

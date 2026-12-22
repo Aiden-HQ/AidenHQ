@@ -81,7 +81,11 @@ const VIEWS = [
     m.source_ts AS sent_at, COALESCE(m.user_id = o.user_id, false) AS from_owner, COALESCE(NULLIF(u.display_name, ''), u.handle, m.user_id) AS sender, m.text,
     m.permalink || CASE WHEN m.thread_ts <> m.ts THEN '?thread_ts=' || m.thread_ts || '&cid=' || m.channel_id ELSE '' END AS url,
     COALESCE(m.text ~ ('<@' || o.user_id || '[>|]'), false) AS to_owner, false AS owner_reacted,
-    (m.bot_id IS NOT NULL OR m.user_id IS NULL OR m.user_id = 'USLACKBOT' OR COALESCE(u.is_bot, false)) AS ignore
+    (m.bot_id IS NOT NULL OR m.user_id IS NULL OR m.user_id = 'USLACKBOT' OR COALESCE(u.is_bot, false)
+      OR (COALESCE(m.channel_type, c.channel_type) = 'im' AND (m.team_id, m.channel_id) IN (
+        SELECT b.team_id, b.channel_id FROM src_slack.message b JOIN src_slack.owner w ON w.workspace_id = b.workspace_id AND w.team_id = b.team_id
+        WHERE b.channel_type = 'im' GROUP BY b.team_id, b.channel_id, w.user_id HAVING bool_or(b.bot_id IS NOT NULL) AND NOT bool_or(COALESCE(b.user_id = w.user_id, false))
+      ))) AS ignore
   FROM src_slack.message m
   JOIN src_slack.owner o ON o.workspace_id = m.workspace_id AND o.team_id = m.team_id
   LEFT JOIN src_slack.channel c ON c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id

@@ -13,7 +13,9 @@ import { sharedWorld } from "../shared-world.ts";
 
 const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
 const HOUR = 3_600_000;
-const ago = (hours: number) => new Date(Date.now() - hours * HOUR);
+// One instant for every fixture time, so a thread's replies name the root's exact id.
+const NOW = Date.now();
+const ago = (hours: number) => new Date(NOW - hours * HOUR);
 const ts = (hours: number) => (ago(hours).getTime() / 1000).toFixed(6);
 
 type Waiting = { source: string; name: string; kind: string; messages: number; since: string; excerpt: string[]; link?: string };
@@ -55,8 +57,8 @@ const slackMessage = (w: World, channel: string, hours: number, user: string, te
   });
 };
 const telegramChat = (w: World, chat_id: string, type: string, title: string, o: { muted?: boolean } = {}) => w.insert("src_telegram.chat", { chat_id, type, title, muted: o.muted ?? false, archived: false });
-const telegramMessage = (w: World, chat_id: string, message_id: string, hours: number, text: string, o: { outgoing?: boolean; mentions?: boolean; thread?: string } = {}) =>
-  w.insert("src_telegram.message", { chat_id, message_id, sender_id: o.outgoing ? "1" : "20", outgoing: o.outgoing ?? false, sent_at: ago(hours), text, mentions_me: o.mentions ?? false, replies_to_me: false, thread_root_id: o.thread ?? null, deleted: false });
+const telegramMessage = (w: World, chat_id: string, message_id: string, hours: number, text: string, o: { outgoing?: boolean; mentions?: boolean; topic?: string } = {}) =>
+  w.insert("src_telegram.message", { chat_id, message_id, sender_id: o.outgoing ? "1" : "20", outgoing: o.outgoing ?? false, sent_at: ago(hours), text, mentions_me: o.mentions ?? false, replies_to_me: false, topic_id: o.topic ?? null, deleted: false });
 
 test("an owner with no source connected is told nothing was checked", async () => {
   const w = await world();
@@ -87,6 +89,10 @@ test("across two sources, only what is unanswered and addressed to the owner is 
   const answered = ts(28);
   await slackMessage(w, "C2", 28, "U1", "<@U0> ok?");
   await slackMessage(w, "C2", 27, "U0", "yes", { thread: answered });
+  // A colleague's DM with the instance's bot, which the owner is not in.
+  await w.insert("src_slack.channel", { team_id: "T1", channel_id: "D9", name: "U1", channel_type: "im" });
+  await slackMessage(w, "D9", 6, "U1", "hey bot, status?");
+  await slackMessage(w, "D9", 5.9, "UB", "all good", { bot: true, subtype: "bot_message" });
   // Telegram: an unanswered DM, one answered by the owner's reaction, a muted group's mention and a group mention.
   await telegramChat(w, "7", "dm", "Sam");
   await telegramMessage(w, "7", "1048576", 8, "lunch?");
@@ -98,6 +104,10 @@ test("across two sources, only what is unanswered and addressed to the owner is 
   await telegramChat(w, "-10042", "group", "Founders");
   await telegramMessage(w, "-10042", "5242880", 12, "@owner your call", { mentions: true });
   await telegramMessage(w, "-10042", "6291456", 11, "background noise");
+  // A forum: what the owner writes in one topic answers nothing in another.
+  await telegramChat(w, "-10077", "group", "Forum");
+  await telegramMessage(w, "-10077", "7340032", 14, "@owner budget?", { mentions: true, topic: "1" });
+  await telegramMessage(w, "-10077", "8388608", 13, "on the other topic", { outgoing: true, topic: "2" });
 
   const got = await w.ask();
   expect(got.checked).toEqual(["slack", "telegram"]);
@@ -106,12 +116,13 @@ test("across two sources, only what is unanswered and addressed to the owner is 
     ["telegram", "Sam", "direct", 1],
     ["slack", "Lee", "direct", 2],
     ["telegram", "Founders", "mention", 1],
+    ["telegram", "Forum", "mention", 1],
     ["slack", "#random", "thread", 1],
   ]);
   const lee = got.waiting[2]!;
   expect(lee.excerpt).toEqual(["Lee: are you free Friday?", "Lee: or Monday"]);
   expect(lee.link).toStartWith("https://acme.slack.com/archives/D2/p");
-  expect(got.waiting[4]!.link).toContain(`?thread_ts=${mine}&cid=C2`);
+  expect(got.waiting[5]!.link).toContain(`?thread_ts=${mine}&cid=C2`);
   expect(got.waiting[3]!.link).toBe("https://t.me/c/42/5");
   // A shorter window and a smaller limit.
   expect((await w.ask({ days: 1, limit: 1 })).waiting).toHaveLength(1);
@@ -124,6 +135,8 @@ test("a WhatsApp reaction by the owner answers a message", async () => {
   const send = (id: string, hours: number) => w.insert("src_whatsapp.message", { chat_jid: chat, message_id: id, sender_jid: chat, outgoing: false, sent_at: ago(hours), text: `hello ${id}`, mentions_me: false, replies_to_me: false, deleted: false });
   await send("a", 3);
   expect((await w.ask()).waiting).toMatchObject([{ source: "whatsapp", name: "Ari", link: "https://wa.me/15550001" }]);
+  // The owner is known by any address they have sent from, though they never wrote here.
+  await w.insert("src_whatsapp.message", { chat_jid: "other@g.us", message_id: "z", sender_jid: "999@s.whatsapp.net", outgoing: true, sent_at: ago(100), text: "hi", deleted: false });
   await w.insert("src_whatsapp.reaction", { chat_jid: chat, message_id: "a", reactor: "999@s.whatsapp.net", emoji: "👍" });
   expect((await w.ask()).waiting).toEqual([]);
 }, 120_000);

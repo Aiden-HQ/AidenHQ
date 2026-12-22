@@ -9,7 +9,7 @@ const VIEW = "chat_messages";
 const PAGE_CHARS = 14_000;
 const Args = z.strictObject({ days: z.number().int().min(1).max(90).optional(), limit: z.number().int().min(1).max(30).optional() });
 
-// An owner's message or reaction answers what came before it: anything in a direct conversation; in a group, the same
+// A tie answers nothing (some apps keep whole seconds). An owner's message or reaction answers what came before it: anything in a direct conversation; in a group, the same
 // thread (the main line counts as one) or a thread under the message. A thread the owner wrote in, however long ago, is theirs.
 const sql = (view: string) => `
 WITH recent AS MATERIALIZED (SELECT * FROM ${view} WHERE sent_at > $1::timestamptz),
@@ -21,7 +21,7 @@ open AS MATERIALIZED (
   LEFT JOIN in_conversation c ON m.kind = 'direct' AND c.conversation = m.conversation
   LEFT JOIN in_thread t ON m.kind <> 'direct' AND t.conversation = m.conversation AND t.thread = COALESCE(m.thread, '')
   LEFT JOIN in_thread under ON m.kind <> 'direct' AND under.conversation = m.conversation AND under.thread = m.id
-  WHERE NOT m.from_owner AND NOT m.ignore AND NOT m.owner_reacted AND m.sent_at > GREATEST(COALESCE(c.at, t.at, '-infinity'), COALESCE(under.at, '-infinity'))
+  WHERE NOT m.from_owner AND NOT m.ignore AND NOT m.owner_reacted AND m.sent_at >= GREATEST(COALESCE(c.at, t.at, '-infinity'), COALESCE(under.at, '-infinity'))
 ),
 asked AS (SELECT DISTINCT conversation, thread FROM open WHERE kind <> 'direct' AND NOT to_owner AND thread IS NOT NULL),
 -- One pass over every reply of the owner's, rather than a lookup per asked thread (which a large history turns into seconds).
