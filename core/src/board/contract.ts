@@ -192,7 +192,7 @@ export const SpendNow = z.object({
   task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: TaskRef, spent: z.number() })) }),
 });
 export type SpendNow = z.infer<typeof SpendNow>;
-export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), /** The connections it needs that are not connected: while any is, each due slot passes quietly. */ waiting: z.array(z.string()), task: Id.nullable(), /** The model its runs use in place of the agent's (null: the agent's), and the one its module declares; they differ once the owner picked one. */ model: z.string().nullable(), modelDefault: z.string().nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
+export const ScheduledRow = z.object({ /** Upkeep its module declares (`maintenance`); a routine the owner made is never one. */ maintenance: z.boolean(), id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), /** The connections it needs that are not connected: while any is, each due slot passes quietly. */ waiting: z.array(z.string()), task: Id.nullable(), /** The model its runs use in place of the agent's (null: the agent's), and the one its module declares; they differ once the owner picked one. */ model: z.string().nullable(), modelDefault: z.string().nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
 export type ScheduledRow = z.infer<typeof ScheduledRow>;
 export const Board = z.object({
   buckets: z.record(Bucket, z.array(Card)),
@@ -932,8 +932,9 @@ const NotifyTestResult = z.object({ sent: z.boolean(), off: z.literal(true).opti
 const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknown()).default({}), request: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
 // `proposal`: the tool's settings change, shown on the bar outside the frame and saved only by the owner's click.
 const PageToolAnswer = z.object({ result: z.unknown(), proposal: z.array(z.unknown()).optional() });
-// The Agents sidebar's module pages: one row per page an enabled module declares.
-export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string() });
+// The Agents sidebar's module pages: one row per page an enabled module declares. `ready`: set up, so it shows in the sidebar
+// (every connection its module and the modules it requires declare as needed is connected).
+export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string(), ready: z.boolean() });
 const PagesList = z.object({ pages: z.array(PageRow) });
 const SecretField = z.object({ name: z.string(), label: z.string(), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
 export const SecretMaps = z.object({
@@ -1009,6 +1010,8 @@ export const ModuleRow = z.object({
   on: z.boolean(),
   running: z.boolean(),
   why: z.string().nullable(),
+  /** It adds a page of its own (a feature of the sidebar once set up). */
+  feature: z.boolean(),
   source: ModuleSource.nullable(),
   rev: z.number(),
   /** The modules it needs on, and the enabled ones that need it (turning it off stops them). */

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.12.0
+core: ^3.19.0
 name: library-hub
 title: Module library
 description: Shares the instance's own modules, scanned in the kernel before anything leaves, and watches the saved marketplaces for advisories against the installed modules.
@@ -18,6 +18,7 @@ connections:
       advisories_check: { none: "records the open advisories in the library's own table and tells the owner once per new one" }
 routines:
   advisories-daily:
+    maintenance: true
     title: Marketplace advisories
     agent: chief-of-staff
     catch_up: latest

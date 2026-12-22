@@ -2938,6 +2938,9 @@
           "trial": {
             "type": "boolean"
           },
+          "maintenance": {
+            "type": "boolean"
+          },
           "model": {
             "type": "string",
             "minLength": 1
@@ -4507,5 +4510,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.18.0)"
+  "title": "AidenHQ module manifest (module API 3.19.0)"
 }

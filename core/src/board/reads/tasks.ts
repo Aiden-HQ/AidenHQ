@@ -223,7 +223,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   const projects = await tx.query("select id, name from core.projects where workspace_id = $1 order by name", [i.ws]);
   const sched = await tx.query(
     // One-off routines (trial, after_setup) have no cron: they are not recurring.
-    `select s.id, s.task_template->>'title' as title, s.cron, s.tz, s.next_at, s.last_slot, s.paused, s.model, g.key, g.name,
+    `select s.id, s.module, s.key as routine, s.task_template->>'title' as title, s.cron, s.tz, s.next_at, s.last_slot, s.paused, s.model, g.key, g.name,
             (select r.seeded #>> '{}' from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || s.id || ':model') as model_default,
             (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id order by ${DEFINES} desc, t.number limit 1) as task,
             (select to_jsonb(x) from (select a.id as run, a.state, a.why from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
@@ -248,8 +248,11 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     work: cards.map((c) => (attention.has(c.id) ? { ...c, attention: attention.get(c.id)! } : c)),
     done: done.map((r) => cardOf(r, c)),
     schedules: sched.rows.map((r) => {
-      const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), model: z.string().nullable(), model_default: z.string().nullable(), key: z.string(), name: z.string(), task: z.string().nullable(), last: z.object({ run: z.string(), state: z.string(), why: z.string().nullable() }).nullable(), waiting: z.array(z.string()), revs: ScheduleRevs }).parse(r);
-      return { id: s.id, agent: agentRef(s), title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), last: s.last ? { run: s.last.run, state: s.last.state, why: s.last.why ? { text: s.last.why, untrusted: true } : null } : null, paused: s.paused, waiting: s.paused ? [] : s.waiting, task: s.task, model: s.model, modelDefault: s.model_default, revs: s.revs };
+      const s = z.object({ id: z.string(), module: z.string().nullable(), routine: z.string().nullable(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), model: z.string().nullable(), model_default: z.string().nullable(), key: z.string(), name: z.string(), task: z.string().nullable(), last: z.object({ run: z.string(), state: z.string(), why: z.string().nullable() }).nullable(), waiting: z.array(z.string()), revs: ScheduleRevs }).parse(r);
+      // A routine with several schedule lines is `<name>#<n>`, or `<module>.<name>#<n>`: the manifest is keyed by its name.
+      const name = s.module && s.routine?.slice(s.module.length + 1).split("#")[0];
+      const maintenance = !!(s.module && name && i.reg?.modules.get(s.module)?.manifest.routines?.[name]?.maintenance);
+      return { maintenance, id: s.id, agent: agentRef(s), title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), last: s.last ? { run: s.last.run, state: s.last.state, why: s.last.why ? { text: s.last.why, untrusted: true } : null } : null, paused: s.paused, waiting: s.paused ? [] : s.waiting, task: s.task, model: s.model, modelDefault: s.model_default, revs: s.revs };
     }),
     assignees,
     labels,

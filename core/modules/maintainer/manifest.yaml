@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.13.0
+core: ^3.19.0
 name: maintainer
 title: Maintainer
 description: "Looks after the GitHub repositories you list: checks each issue labelled for a fix, hands it to an engineer and follows it to a merged pull request. Only what needs your authority waits for your answer."
@@ -105,6 +105,7 @@ agents:
     effort: high
 routines:
   maintainer-improve:
+    maintenance: true
     title: Improve Maintainer
     agent: maintainer
     catch_up: latest
