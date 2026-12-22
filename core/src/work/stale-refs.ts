@@ -11,9 +11,10 @@ const REF = /(?<![\w/&-])(?:T-|#)(\d{1,9})\b( \((?:done|cancelled)\))?/g;
 const OTHER = /\b(?:prs?|pull requests?|issues?|releases?|versions?|v)\s*$/i;
 
 // A link to another system's page: the number in its label is that page's.
-const ELSEWHERE = /\[[^\]\n]*\]\((?!#\/)[^)\s]*\)/g;
-// An address with a task's route on it, whatever host the agent gave it (it is never told the Board's), or the route alone.
-const TASK_LINK = /\]\((?:https?:\/\/[^\s()/]+\/(?:#\/(?:t|tasks)|tasks)|#\/(?:t|tasks))\/(?:T-)?(\d{1,9})\)/g;
+const ELSEWHERE = /\[[^\]\n]*\]\((?!#\/)(?:[^\s()]|\([^\s()]*\))*\)/g;
+// A task's route, alone or on whatever host an agent gave it; and a plain `/tasks/12` only on the product's own domain, since
+// another tracker's task may have the same number.
+const TASK_LINK = /\]\((?:(?:https?:\/\/[^\s()/]+\/)?#\/(?:t|tasks)|https?:\/\/(?:[\w-]+\.)*aidenhq\.(?:ai|com)\/tasks)\/(?:T-)?(\d{1,9})\)/g;
 
 /** `text` with every link to one of the workspace's tasks written as the Board's own route, `[label](#/t/T-12)`. */
 export async function linkTasks(tx: Tx, ws: WorkspaceId, text: string): Promise<string> {

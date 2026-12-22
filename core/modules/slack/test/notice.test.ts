@@ -102,9 +102,9 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
 
   // A DM thread that came in through an agent's own Slack app: the reply goes out as that app, whose bot is in the DM.
   const posted = posts.length;
-  await notice(x, { kind: "reply", text: "**Answered** here.", via: "slack", channel: "D0ADA123", thread: "1712345678.999999", entry: "slack:app:A0ADA" });
+  await notice(x, { kind: "reply", text: "**Answered** here, not <!here>.", via: "slack", channel: "D0ADA123", thread: "1712345678.999999", entry: "slack:app:A0ADA" });
   await until("the app's threaded reply is sent", async () => (await pass(x), posts.length === posted + 1));
-  expect(body()).toMatchObject({ channel: "D0ADA123", thread_ts: "1712345678.999999", text: "Answered here.", blocks: [{ type: "markdown", text: "**Answered** here." }] });
+  expect(body()).toMatchObject({ channel: "D0ADA123", thread_ts: "1712345678.999999", text: "Answered here, not < !here>.", blocks: [{ type: "markdown", text: "**Answered** here, not < !here>." }] });
   expect(posts.at(-1)?.authorization).toBe("Bearer xoxb-ada");
 
   // A summoned reply through the bot (someone reached Ada there): in the summons' thread, under Ada's name, signed for her.

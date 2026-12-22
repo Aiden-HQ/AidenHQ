@@ -367,9 +367,6 @@ connections:
           recipient:
             arg: channel
             at: /channel
-          content:
-            arg: text
-            at: /blocks/0/text
           fixed:
             /unfurl_links: false
             /unfurl_media: false

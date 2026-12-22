@@ -509,17 +509,18 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   expect(paths()).toEqual(["/ch-b", "/ch-b"]);
 });
 
-test("a digest line too long is cut outside its links and opens its task on the Board", async () => {
+test("a digest line too long is cut with its link whole and opens its task on the Board", async () => {
   const { x } = await world();
   await digestSent(x);
   const task = await x.task(await x.agent("digester"), { title: "Weekly" });
   const number = Number((await x.q("select number from core.tasks where id = $1", [task]))[0]?.number);
-  await notice(x, { kind: "info", text: `**Weekly** ${"x".repeat(270)} [the report](https://example.com/a/long/address) and more` }, task);
+  await notice(x, { kind: "info", text: `**Weekly** ${"x".repeat(270)} [the report](https://example.com/Guide_(SDK)/address) and more` }, task);
   await notice(x, { kind: "info", text: "Short: [settings](#/agents/modules/github)" }, task);
+  await pass(x);
   nextMorning(x);
   await pass(x);
   const digest = (await notices(x)).find((r) => r.kind === "report");
-  expect(String(digest?.text)).toBe(`Digest: 2 updates\n\n- **Weekly** ${"x".repeat(270)}… [Open](https://203.0.113.9/#/t/T-${number})\n- Short: [settings](https://203.0.113.9/#/agents/modules/github)`);
+  expect(String(digest?.text)).toBe(`Digest: 2 updates\n\n- **Weekly** ${"x".repeat(270)} [the report](https://example.com/Guide_(SDK)/address)… [Open](https://203.0.113.9/#/t/T-${number})\n- Short: [settings](https://203.0.113.9/#/agents/modules/github)`);
 });
 
 test("with FYI muted, an info notice is muted and a done notice still goes in the 9:00 digest", async () => {

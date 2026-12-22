@@ -162,8 +162,8 @@ async function appArgs(input: unknown, ctx: HostApi) {
   return { args: i.recheck === true ? args : { ...args, as_bot: proven }, account: agent };
 }
 
-// The words Slack shows in a notification, which renders no Markdown: links down to their labels, without the marks.
-const preview = (md: string) => md.replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, "$1").replace(/\*\*|`/g, "");
+// The words Slack shows in a notification and gives a screen reader, which render no Markdown: links down to their labels, without the marks.
+const preview = (md: string) => md.replace(/\[([^\]\n]*)\]\((?:[^\s()]|\([^\s()]*\))*\)/g, "$1").replace(/\*\*|`/g, "");
 const markdown = (text: string) => ({ type: "markdown", text });
 
 // One-tap answers on a notice about a task: its options as buttons, each carrying its label, the task and (for an ask) the wait,
@@ -214,13 +214,14 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   if (!POST_CHANNEL.test(channel)) throw new Refused("the notice's channel is not a Slack channel id");
   if (thread !== undefined && !TS.test(thread)) throw new Refused("the notice's thread is not a Slack message timestamp");
   const taps = tapBlock(questions, a.task, a.wait);
+  const options = questions.map((q, i) => `${i + 1}. ${q}`).join("\n");
   const blocks = [
     ...(a.kind === "alert" ? [{ type: "header", text: { type: "plain_text", text: "🚨 Needs you now" } }] : []),
     markdown(words),
-    ...(questions.length ? [markdown(questions.map((q, i) => `${i + 1}. ${q}`).join("\n"))] : []),
+    ...(options ? [markdown(options)] : []),
     ...(taps ? [taps] : []),
   ];
-  return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, text: preview(words), blocks, unfurl_links: false, unfurl_media: false, ...(thread === undefined ? {} : { thread_ts: thread }) } }] };
+  return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, text: preview(options ? `${words}\n${options}` : words), blocks, unfurl_links: false, unfurl_media: false, ...(thread === undefined ? {} : { thread_ts: thread }) } }] };
 }
 
 // The owner's Slack user id (the account paired with the bot, else the one signed in to the bot's workspace; null until either) and each
