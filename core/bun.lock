@@ -78,7 +78,7 @@
     },
     "sdk": {
       "name": "@aidenhq/core-sdk",
-      "version": "3.13.0",
+      "version": "3.22.0",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.2",
         "canonicalize": "5.1.0",
@@ -126,13 +126,13 @@
 
     "@prebuilt-tdlib/darwin-x64": ["@prebuilt-tdlib/darwin-x64@0.1008071.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-MKDwIYJvuXE+Bnah7uhNx5Lf5p8d1BmisMhl0xBuwm87BTftR9AmhllFCuwcaMPcdUjj86WrwvcH/FfSF++52A=="],
 
-    "@prebuilt-tdlib/linux-arm64-glibc": ["@prebuilt-tdlib/linux-arm64-glibc@0.1008071.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-t9IxxJswmNeHyFfDTKwCEXXAkCvosIaecDT1Wpx0aPAOqIkPVJ56PIUEGHALgEaGuRUUGyVkRqpDEYpHDe3BlQ=="],
+    "@prebuilt-tdlib/linux-arm64-glibc": ["@prebuilt-tdlib/linux-arm64-glibc@0.1008071.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-t9IxxJswmNeHyFfDTKwCEXXAkCvosIaecDT1Wpx0aPAOqIkPVJ56PIUEGHALgEaGuRUUGyVkRqpDEYpHDe3BlQ=="],
 
-    "@prebuilt-tdlib/linux-arm64-musl": ["@prebuilt-tdlib/linux-arm64-musl@0.1008071.0", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-KgL7uXX7kG835TO24ehkTyf2pJoj44p7mYn8GW9E9mAZGZH846+KKMU4k8Mw1xk5VB9CCT6scN6uoutyc8yIkQ=="],
+    "@prebuilt-tdlib/linux-arm64-musl": ["@prebuilt-tdlib/linux-arm64-musl@0.1008071.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-KgL7uXX7kG835TO24ehkTyf2pJoj44p7mYn8GW9E9mAZGZH846+KKMU4k8Mw1xk5VB9CCT6scN6uoutyc8yIkQ=="],
 
-    "@prebuilt-tdlib/linux-x64-glibc": ["@prebuilt-tdlib/linux-x64-glibc@0.1008071.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-SqoVrsqzwcduK1+dmDP6B51wfp5gzHdOXy8Ehw2eAkspm/KiimVXxCi4Uc9uHqXp2BcSGPAYusoF07vuIYOOJQ=="],
+    "@prebuilt-tdlib/linux-x64-glibc": ["@prebuilt-tdlib/linux-x64-glibc@0.1008071.0", "", { "os": "linux", "cpu": "x64" }, "sha512-SqoVrsqzwcduK1+dmDP6B51wfp5gzHdOXy8Ehw2eAkspm/KiimVXxCi4Uc9uHqXp2BcSGPAYusoF07vuIYOOJQ=="],
 
-    "@prebuilt-tdlib/linux-x64-musl": ["@prebuilt-tdlib/linux-x64-musl@0.1008071.0", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-dzQYO+Mfhe9FWBx7bMTb1jKbzNRxuh3noaBYvfq3d1JcZqhbDvMaeo+m2Do63miYmxxg9TjW8ureena1MqPPJQ=="],
+    "@prebuilt-tdlib/linux-x64-musl": ["@prebuilt-tdlib/linux-x64-musl@0.1008071.0", "", { "os": "linux", "cpu": "x64" }, "sha512-dzQYO+Mfhe9FWBx7bMTb1jKbzNRxuh3noaBYvfq3d1JcZqhbDvMaeo+m2Do63miYmxxg9TjW8ureena1MqPPJQ=="],
 
     "@prebuilt-tdlib/types": ["@prebuilt-tdlib/types@0.1008071.0", "", {}, "sha512-vv0aqr0qOfRBs56Tr5btQv9HvqTG0p3M8wQphT50A+MSZ7C+xoeYohTnLG7IO/emEY296JgVewbcgUhM3VMf7Q=="],
 
@@ -150,7 +150,7 @@
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
-    "@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
+    "@types/node": ["@types/node@26.6.12", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg=="],
 
     "@types/pg": ["@types/pg@8.23.1", "", { "dependencies": { "@types/node": "*", "pg-protocol": "*", "pg-types": "^2.2.0" } }, "sha512-fKVHpikPdg4GKks3JuLEhvwSyvwzF23hnabPy6DD8ljVbC7+6J5dQzdv4arV6jqq57djnMgs1HKBxX4P8aBI3A=="],
 
@@ -450,7 +450,7 @@
 
     "statuses": ["statuses@2.0.2", "", {}, "sha512-DvEy55V3DB7uknRo+4iOGT5fP1slR8wQohVdknigZPMpMstaKJQWhwiYBACJE3Ul2pTnATihhBYnRhZQHGBiRw=="],
 
-    "tdl": ["tdl@8.1.0", "", { "dependencies": { "debug": "^4.4.3", "node-addon-api": "^7.1.1", "node-gyp-build": "^4.8.4" }, "hasInstallScript": true }, "sha512-idpw60gjJdiJALQg0+6UbxtJTMxVhzZAgCO6QzL81gqBYCkEFjm9zM9HwTTQGeOaAavw4yRHymR68yUUiCoKrA=="],
+    "tdl": ["tdl@8.1.0", "", { "dependencies": { "debug": "^4.4.3", "node-addon-api": "^7.1.1", "node-gyp-build": "^4.8.4" } }, "sha512-idpw60gjJdiJALQg0+6UbxtJTMxVhzZAgCO6QzL81gqBYCkEFjm9zM9HwTTQGeOaAavw4yRHymR68yUUiCoKrA=="],
 
     "telegram-adapter": ["telegram-adapter@workspace:modules/telegram/adapter"],
 
