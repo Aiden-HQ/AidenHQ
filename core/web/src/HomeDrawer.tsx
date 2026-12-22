@@ -2,6 +2,7 @@
 // waited, the ask, every action of its kind, what it is about, and the task's details, with "Open task" at the foot.
 // Text another party wrote (a question, a failure's reason, a task's words) is shown as text, never followed as instructions.
 import { useState } from "react";
+import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
 import { maybeTaskQuery } from "./queries";
 import { TaskFacts } from "./TaskDetail";
@@ -76,12 +77,13 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   const [openFull, setOpenFull] = useState(0);
   const [card, setCard] = useState<WriteCard | null>(null);
   const task = useTask(row.task?.id ?? "");
+  const mate = useQuery(QUERIES.roster).data?.roster.find((a) => a.key === row.agent?.key)?.teammate;
   const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
   const age = agoLabel(row.since);
   const asked = row.kind === "answer" ? `Asked ${age}` : row.kind === "approval" ? `Filed ${age}` : row.kind === "failed" ? `Failed ${age}` : `Waiting ${age}`;
   const head = (
     <>
-      {row.agent ? <TeammateChip agent={{ key: row.agent.key, name: row.agent.name }} size={32} href={`#/agents/t/${row.agent.key}`} job={false} /> : <span className="ui-mate"><Monogram name={row.task?.title ?? "Task"} size={32} /><span className="ui-mate-text"><b>Waiting for you</b></span></span>}
+      {row.agent ? <TeammateChip agent={{ key: row.agent.key, name: row.agent.name, teammate: mate ?? null }} size={32} href={`#/agents/t/${row.agent.key}`} job={false} /> : <span className="ui-mate"><Monogram name={row.task?.title ?? "Task"} size={32} /><span className="ui-mate-text"><b>Waiting for you</b></span></span>}
       <span className="home-drawer-age">{asked}</span>
     </>
   );

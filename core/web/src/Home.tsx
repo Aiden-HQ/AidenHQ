@@ -12,9 +12,9 @@ import { doneAction, needDom, needKey, needText, laterRef, oneTap, useNeedsKeys 
 import { useHome } from "./queries";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, setupHeadline, Tips } from "./GettingStarted";
-import { Roster, TeamLine } from "./HomeTeam";
+import { MateFace, Roster, TeamLine } from "./HomeTeam";
 import { Bone } from "./Skeleton";
-import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestItem, Face, Kbd, Monogram, Page, SectionCard, type FaceState } from "./ui";
+import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestItem, Kbd, Monogram, Page, SectionCard, type FaceState } from "./ui";
 import { addDays, ago, clockOpts, todayIn, untilLabel, useMobile, errText, cssVars } from "./util";
 import "./home.css";
 import { toast } from "./toast";
@@ -33,7 +33,7 @@ type Pane = { kind: "row"; key: string } | { kind: "waiting"; id: string } | { k
 const hiddenUntil = (today: string, date: string) => (date === addDays(today, 1) ? "Hidden until tomorrow" : `Hidden until ${untilLabel(today, date)}`);
 const hourIn = (tz: string | undefined, d = new Date()) => Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(d));
 const timeIn = (tz: string | undefined, d: Date) => new Intl.DateTimeFormat(undefined, { ...clockOpts(), timeZone: tz }).format(d);
-const face = (t: FaceRef, size: number, state: FaceState = "idle") => <Face seed={t.key} state={state} size={size} label={t.name} />;
+const face = (t: FaceRef, size: number, state: FaceState = "idle") => <MateFace agent={t} state={state} size={size} />;
 /** The owner's own tasks as Tasks counts them: today's, and the sizes of New and Upcoming. */
 export type Day = { today: { id: string; identifier: string; title: string; chip?: string; carried?: number }[]; triage: number; week: number; /** Opens Tasks on Mine (the list these counts come from). */ open: () => void };
 
@@ -415,7 +415,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
           )}
         </div>
       )}
-      {setup ? <Roster team={data.team} asking={askingOf(data.needs.rows)} /> : <><TeamLine team={data.team} asking={askingOf(data.needs.rows)} />{gs && <Tips gs={gs} reload={reload} />}</>}
+      {setup ? <Roster team={data.team} asking={askingOf(data.needs.rows)} /> : <><TeamLine team={data.team} asking={askingOf(data.needs.rows)} noModel={gs?.model.ready === false} />{gs && <Tips gs={gs} reload={reload} />}</>}
       {detail}
       {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} />}
     </Page>
@@ -708,7 +708,7 @@ function HomeSkeleton({ error, retry, painted, name }: { error: string; retry: (
           <Bone h={130} className="home-bone" />
         </div>
       </div>
-      {painted && painted.team.length > 0 && <TeamLine team={painted.team} asking={new Set()} />}
+      {painted && painted.team.length > 0 && <TeamLine team={painted.team} asking={new Set()} pending />}
     </Page>
   );
 }

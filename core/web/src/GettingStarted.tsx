@@ -46,15 +46,8 @@ const keepDismissed = () => {
   } catch {}
 };
 
-/** What setup came to, in a line. */
-function summary(gs: GetStarted): string {
-  const bits: string[] = [];
-  for (const s of gs.steps) {
-    if (s.id === "teammate") bits.push(`${gs.teammate?.name ?? "Teammate"} ${s.state === "done" ? "started" : "skipped"}`);
-    else if (s.id === "reach") bits.push(s.state === "done" ? (gs.reach.transports.length ? `${channelName(gs.reach.transports[0]!)} connected` : "Board only") : "Channel skipped");
-  }
-  return `${bits.join(", ")}.`;
-}
+/** A finished setup with a step left, said as what that step gets the owner. */
+const LEFT: Record<StepId, string> = { model: "Connect a model to start your team", teammate: "See which messages need your reply", reach: "Choose where Aiden reaches you" };
 
 /** The teammate's first look, in a line: what its latest run did. */
 const LOOK: Record<NonNullable<GetStarted["teammate"]>["look"], (name: string) => string> = {
@@ -187,20 +180,18 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
   };
   if (gs.phase === "done" && !reopened) {
     if (dismissed) return null;
-    const skipped = steps.filter((x) => x.state !== "done");
+    // Only a finished setup gets the tick: one with steps left says the first of them, with its one button.
+    const left = steps.find((x) => x.state !== "done");
+    const dismiss = () => (setDismissed(true), keepDismissed());
+    const take = (x: typeof left & object) => void (x.state === "skipped" && x.id !== "model" ? skip(x.id, false) : Promise.resolve()).then(() => (setOpen({ id: x.id, was: x.state === "skipped" ? "todo" : x.state }), setReopened(true)));
     return (
-      <section className="gs-card gs-done enter" aria-label="Get started">
-        <span className="gs-done-mark" aria-hidden><Check /></span>
+      <section className={`gs-card gs-done enter${left ? " gs-left" : ""}`} aria-label="Get started">
+        {!left && <span className="gs-done-mark" aria-hidden><Check /></span>}
         <div className="gs-done-text">
-          <b>You're set up</b>
-          <span>{summary(gs)}</span>
-          {skipped.length > 0 && (
-            <span className="gs-done-skipped">
-              {skipped.map((x) => <Button key={x.id} variant="quiet" size="sm" disabled={busy} onClick={() => void (x.state === "skipped" && x.id !== "model" ? skip(x.id, false) : Promise.resolve()).then(() => (setOpen({ id: x.id, was: x.state === "skipped" ? "todo" : x.state }), setReopened(true)))}>Set up: {titleOf(x.id)}</Button>)}
-            </span>
-          )}
+          <b>{left ? LEFT[left.id] : "You're set up"}</b>
+          {left && <span className="gs-done-act">{left.id === "model" ? <LinkButton variant="primary" size="sm" href="#/settings/model">Connect a model</LinkButton> : <Button size="sm" disabled={busy} onClick={() => take(left)}>Set it up</Button>}</span>}
         </div>
-        <Button variant="quiet" onClick={() => (setDismissed(true), keepDismissed())}>Dismiss</Button>
+        {left ? <button type="button" className="gs-x" aria-label="Dismiss" onClick={dismiss}>×</button> : <Button variant="quiet" onClick={dismiss}>Dismiss</Button>}
       </section>
     );
   }

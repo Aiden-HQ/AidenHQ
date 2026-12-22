@@ -338,16 +338,34 @@ describe("Home", () => {
     expect(ready.el.querySelector(".gs-card")).toBeNull();
   });
 
-  it("the finished summary names what was skipped, and Set up takes the skip back and opens the step", async () => {
+  it("setup with a step left says which, with no tick and one button that takes the skip back", async () => {
     localStorage.removeItem("aidenhq.gs-dismissed");
     const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "skipped" as const }, { id: "reach" as const, state: "done" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: true, transports: [] as string[], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } };
     const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
-    expect(el.querySelector(".gs-done")?.textContent).toContain("Board only");
-    await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-done button")].find((b) => b.textContent?.startsWith("Set up:"))!.click());
+    expect(el.querySelector(".gs-done b")?.textContent).toBe("See which messages need your reply");
+    expect(el.querySelector(".gs-done-mark")).toBeNull();
+    expect(el.querySelectorAll(".gs-done-act button")).toHaveLength(1);
+    await act(async () => el.querySelector<HTMLButtonElement>(".gs-done-act button")!.click());
     await settle();
     expect(post(sent, "/api/get-started/skip").at(-1)?.body).toEqual({ step: "teammate", skipped: false });
     expect(el.querySelector(".gs-done")).toBeNull();
     expect(el.querySelector(".gs-items")).not.toBeNull();
+  });
+
+  it("never calls the team ready without a model, and counts who is still to set up", async () => {
+    const team = [{ agent, job: "App builder", face: null, state: "idle" as const }, { agent: { key: "rhea", name: "Rhea" }, job: "Researcher", face: null, state: "idle" as const }];
+    const gs = (ready: boolean) => ({ phase: "done" as const, steps: [{ id: "model" as const, state: ready ? ("done" as const) : ("todo" as const) }], model: { ready, state: "ready" as const }, teammate: null, reach: { set: true, transports: [] as string[], channels: [] }, represent: true, tips: { hidden: true, dismissed: [] as string[] } });
+    const line = async (ready: boolean, rows: unknown[] = []) => {
+      clearCache();
+      const { el } = await mount((path) => (path === "/api/teammates" ? answer({ rows, first: null }) : undefined), () => ({ ...base, needs: { total: 0, rows: [] }, team, getStarted: gs(ready) }));
+      return el;
+    };
+    const off = await line(false);
+    expect(off.querySelector(".home-team p")?.textContent).toBe("Nobody is ready until a model is connected.");
+    expect(off.querySelector(".gs-done b")?.textContent).toBe("Connect a model to start your team");
+    unmount();
+    const some = await line(true, [{ ref: "r:rhea", key: "rhea", name: "Rhea", job: "Researcher", does: "", sample: "", module: "r", onTeam: true, connections: ["gmail"], face: null, staff: [] }]);
+    expect(some.querySelector(".home-team p")?.textContent).toBe("1 ready, 1 to set up.");
   });
 
   it("clears the phone's delivered notifications and badge when Home is open, and asks about notifications until chosen", async () => {

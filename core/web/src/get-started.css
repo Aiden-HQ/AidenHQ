@@ -63,9 +63,11 @@
 .gs-done-text { display: grid; gap: 2px; min-width: 0; }
 .gs-done-text b { font-size: var(--text-lg); }
 .gs-done-text span { font-size: var(--text-body); color: var(--muted); }
-.gs-done-skipped { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; }
+.gs-card.gs-done.gs-left { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.gs-done-act { justify-self: start; margin-top: 8px; }
 @media (max-width: 640px) {
   .gs-card.gs-done { grid-template-columns: auto minmax(0, 1fr); }
   .gs-card.gs-done > .btn { grid-column: 1 / -1; justify-self: start; }
+  .gs-card.gs-done.gs-left { grid-template-columns: minmax(0, 1fr) auto; }
 }
 .gs-look button { margin-left: 8px; vertical-align: middle; }

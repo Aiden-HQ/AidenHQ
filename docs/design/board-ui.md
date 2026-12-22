@@ -189,7 +189,8 @@ or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-cl
 `Home.tsx`, one read (`GET /api/home`). While setup is left: the greeting with what is next, **Get started**, and the roster
 (every teammate's face, opening that teammate). After it: the greeting, then two columns (one on a phone): **Needs you** and
 **Your day** beside **You're waiting on**, **Today** and **Since you last looked**, then the team in one line (`HomeTeam.tsx`;
-hidden staff never appear). A block with no data is left out, never shown empty. A source that was never connected shows no
+hidden staff never appear). Home and Team never call a teammate ready that
+can't work: with no model nobody is, and one whose connections are missing is counted as still to set up. A block with no data is left out, never shown empty. A source that was never connected shows no
 error; a lost one does.
 
 - **One row component** (`DigestRow`, `ui/DigestList.tsx`) draws every list: one line, ~40px; the whole row is the click

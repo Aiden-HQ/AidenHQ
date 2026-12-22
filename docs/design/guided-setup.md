@@ -120,8 +120,8 @@ Agents), so a thing is set up in one place only; all but the first can be skippe
 
 Finishing setup runs each routine that declares `after_setup` once ([featureful-start.md](featureful-start.md)). Under the
 card: **Ask Aiden** once a model is connected, then the roster. Tips (each dismissable, Hide tips, kept per owner) and
-Your day wait until setup is done. Once nothing is left the card
-is one line with Dismiss.
+Your day wait until setup is done. Only a finished setup gets the tick: one
+finished with steps skipped says the first of them as the card's title, with its one button and a dismiss.
 
 **Through the owner MCP** (the install prompt finishes setup this way), each step is a tool on the same routes: `teammates`
 (the list and the one to start with), `change_settings` (turn its module on, rename it, `channels`), `connect` (its

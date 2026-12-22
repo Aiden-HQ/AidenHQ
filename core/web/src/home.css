@@ -160,6 +160,11 @@
   .home-needs .ui-digest-row .home-more-acts > * { opacity: 0; }
   .home-needs .ui-digest-row:hover .home-more-acts > *, .home-needs .ui-digest-row:focus-within .home-more-acts > * { opacity: 1; }
 }
+/* Fixed columns, so the times line up whatever each row's buttons are. */
+@media (min-width: 861px) and (max-width: 1099px), (min-width: 1400px) {
+  .home-needs .ui-digest-row { grid-template-columns: auto minmax(0, 1fr) 7rem 16rem; }
+  .home-needs .ui-digest-row:has(.home-pick) { grid-template-columns: auto auto minmax(0, 1fr) 7rem 16rem; }
+}
 @media (hover: none) { .home-needs .home-more-acts { display: none; } .home-needs .ui-digest-actions { display: flex; } }
 @media (max-width: 640px) {
   .home-needs .ui-digest-row { grid-template-columns: auto minmax(0, 1fr) auto; }

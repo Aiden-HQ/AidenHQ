@@ -18,7 +18,7 @@ import { BuildCard } from "./modules/apps-platform/BuildCard";
 import { APP_QUERIES } from "./modules/apps-platform/hooks";
 import { needsYou, openBuilds } from "./modules/apps-platform/apps-model";
 import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
-import { Button, Dialog, EmptyState, Face, Field, Input, LinkButton, Menu, Page, PageHeader, StatusDot, faceProps, faceStateOf, hueClass, type StatusTone } from "./ui";
+import { Banner, Button, Dialog, EmptyState, Face, Field, Input, LinkButton, Menu, Page, PageHeader, StatusDot, faceProps, faceStateOf, hueClass, type StatusTone } from "./ui";
 import { cssVars, errText, runAt } from "./util";
 import "./team.css";
 
@@ -96,7 +96,7 @@ type Tile = { tone: StatusTone; state: string; detail?: string; problem?: { text
 type Press = { busy: boolean; run: (f: () => Promise<unknown>) => void };
 
 /** What a teammate is doing and what is wrong with it, most pressing first: not set up, waiting on you, failed, behind, quiet, routines paused. */
-function tileOf(a: RosterAgent, mate: TeammateRow | undefined, o: { needs: { text: string; href: string } | undefined; needCount: number; attention: Attention; connections: ConnectionTile[]; press: Press; live: ReturnType<typeof useLiveSave> }): Tile {
+function tileOf(a: RosterAgent, mate: TeammateRow | undefined, o: { needs: { text: string; href: string } | undefined; needCount: number; attention: Attention; connections: ConnectionTile[]; noModel: boolean; press: Press; live: ReturnType<typeof useLiveSave> }): Tile {
   const { attention, press } = o;
   const failed = attention.failed.find((r) => r.agent.key === a.key);
   const behind = attention.behind.find((r) => r.agent.key === a.key);
@@ -106,7 +106,7 @@ function tileOf(a: RosterAgent, mate: TeammateRow | undefined, o: { needs: { tex
   const state: Pick<Tile, "tone" | "state" | "detail"> =
     a.state === "paused" ? { tone: "needs", state: WORK_STATE.paused }
     : o.needCount ? { tone: "needs", state: NEEDS_YOU, detail: o.needs?.text }
-    : notSetUp ? { tone: "idle", state: WORK_STATE.notSetUp }
+    : o.noModel || notSetUp ? { tone: "idle", state: WORK_STATE.notSetUp }
     : a.state === "working" ? { tone: "working", state: WORK_STATE.working, detail: a.now[0]?.title }
     : a.state === "queued" ? { tone: "idle", state: WORK_STATE.queued }
     : a.state === "failing" || failed ? { tone: "failed", state: WORK_STATE.failed }
@@ -177,10 +177,13 @@ export function TeamView() {
   // Hires under way: a teammate being designed or just built that is not yet on the team.
   const building = openBuilds(mates.map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
   const connections = conns ? [...conns.tiles, ...conns.added] : [];
+  // Nothing runs without a model: said once, above the cards.
+  const noModel = home?.getStarted?.model.ready === false;
   return (
     <Page className="team" label="Team">
       {header}
       <div className="team-bar"><SavedReceipt live={live} /></div>
+      {noModel && <Banner action={<LinkButton size="sm" href="#/settings/model">Connect a model</LinkButton>}>Nobody is ready until a model is connected.</Banner>}
       {claude.panel}
       {error && <p className="offline" role="alert">{error}</p>}
       {building.length > 0 && (
@@ -195,7 +198,7 @@ export function TeamView() {
             const first = rows[0];
             const mate = mates_?.find((r) => r.key === a.key);
             const job = teammateOf(a)?.job;
-            const t = tileOf(a, mate, { needs: first && { text: needText(first), href: needHref(first) }, needCount: rows.length, attention: data.attention, connections, press: { busy, run: (f) => void run(f) }, live });
+            const t = tileOf(a, mate, { needs: first && { text: needText(first), href: needHref(first) }, needCount: rows.length, attention: data.attention, connections, noModel, press: { busy, run: (f) => void run(f) }, live });
             return (
               <div key={a.key} className="enter" style={cssVars({ "--i": i })}>
                 <article className={`ui-tile mate-tile ${hueClass(a.key)}${t.tone === "needs" && rows.length ? " ui-tile-needs" : t.tone === "failed" ? " ui-tile-failed" : ""}`}>
