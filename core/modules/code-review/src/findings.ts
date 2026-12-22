@@ -34,12 +34,14 @@ export function answerOf(body: string): { word: Word; reason: string } | undefin
   return word && REASON.test(reason.replace(/^in\s+[0-9a-f]{7,40}\s*:/i, "")) ? { word, reason } : undefined;
 }
 
+const normalizeReason = (reason: string): string => reason.trim().replace(LEADING_WORD, "");
+
 /** The normalized outcome and stored reason an answer writes. A `reply` caps a long reason after prefix normalization instead of refusing it. */
 function answerClaim(w: { word: string; reason: string; reply?: boolean }): { word: Word; outcome: "fixed" | "dismissed"; claim: string } {
   const word = wordOf(w.word);
   if (!word) throw new Refused("word is one of fixed, disputed, by design or won't fix");
   // A reason repeating the word ("fixed: …") is read without it, so a thread never shows `fixed: fixed: …`.
-  const reason = w.reason.trim().replace(LEADING_WORD, "");
+  const reason = normalizeReason(w.reason);
   if (!w.reply && reason.length > 1500) throw new Refused("reason says what changed or why (letters, at most 1500 characters)");
   // A reply is capped after its repeated prefixes are normalized, so it trims to the same answer as a tool resolve of the same text.
   const capped = w.reply ? reason.slice(0, 1500) : reason;
@@ -62,20 +64,15 @@ export async function answer(tx: Tx, at: { repo: string; number: number; id: str
 /** The stored outcome_reason values that mean this answer: the full claim, its 1500-character cap, and a reply's 1400-character raw cap. */
 function storedClaims(w: { word: string; reason: string }): { outcome: "fixed" | "dismissed"; claims: string[] } {
   const { word, outcome, claim } = answerClaim(w);
-  const normalized = w.reason.trim().replace(LEADING_WORD, "");
+  const normalized = normalizeReason(w.reason);
   // A stored reply holds its raw reason capped at 1400 before repeated answer words are stripped.
   const replyClaim = (raw: string) => {
-    const reason = raw.trim().slice(0, 1400).trim().replace(LEADING_WORD, "");
+    const reason = normalizeReason(raw.trim().slice(0, 1400));
     return `${word}: ${reason}`.slice(0, 1500);
   };
   return {
     outcome,
-    claims: [...new Set([
-      claim,
-      claim.slice(0, 1500),
-      replyClaim(w.reason),
-      replyClaim(normalized),
-    ])],
+    claims: [...new Set([claim, claim.slice(0, 1500), ...[w.reason, normalized].map(replyClaim)])],
   };
 }
 
