@@ -470,7 +470,11 @@ const Connection = z
       if (new Set(alts).size !== alts.length) fail(["tools", "alternates", primary], `alternate family ${primary} repeats an alternate: keep each name once`);
       for (const t of alts) where.set(t, [...(where.get(t) ?? []), `alternates.${primary}`]);
     }
-    for (const [t, accesses] of where) if (accesses.length > 1) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
+    for (const [t, accesses] of where) {
+      // One alternate name may serve several read families (a vendor's generic entity read); any other reuse is a conflict.
+      const onlyAlternates = accesses.every((a) => a.startsWith("alternates."));
+      if (accesses.length > 1 && !onlyAlternates) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
+    }
     for (const t of c.tools.sweep ?? []) if (!read.includes(t)) fail(["tools", "sweep"], `sweep tool ${t} must be a read tool: a write acts as exactly one account`);
     for (const t of c.tools.answer ?? []) if (!read.includes(t)) fail(["tools", "answer"], `answer tool ${t} must be a read tool: a write is sent as signed`);
     if (c.tools.sweep?.length && c.accounts !== "many") fail(["tools", "sweep"], "sweep runs across several accounts: set accounts: many");
@@ -1487,9 +1491,17 @@ export function toolsOf(c: Connection): { tool: string; access: Access; signs: s
     review: access === "destructive" && c.tools.review && Object.hasOwn(c.tools.review, tool) ? (c.tools.review[tool] ?? "ai") : "ai",
     named: named.has(tool),
   });
+  const seen = new Set(c.tools.read);
+  const alternates = Object.values(c.tools.alternates ?? {}).flatMap((names) =>
+    names.flatMap((t) => {
+      if (seen.has(t)) return [];
+      seen.add(t);
+      return [row(t, "read")];
+    }),
+  );
   return [
     ...c.tools.read.map((t) => row(t, "read")),
-    ...Object.values(c.tools.alternates ?? {}).flatMap((names) => names.map((t) => row(t, "read"))),
+    ...alternates,
     ...c.tools.write.map((t) => row(t, "write")),
     ...c.tools.destructive.map((t) => row(t, "destructive")),
   ];
