@@ -252,6 +252,43 @@ test("after a limit the account's passes in flight stay within its bound", () =>
     expect((await account(s)).limits).toBe(0);
   }), 30_000);
 
+// The kernel's passes are shared by every account: a backlog of long passes in one never keeps another's due scope waiting.
+test("an account with a backlog leaves room for the others", () =>
+  run({ scopes: Array.from({ length: 20 }, (_, i) => ({ scope: `c${i}`, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
+    const accounts = ["busy", "second", "quiet"];
+    for (const a of accounts) await s.api.connect(s.w.ws, "test", a);
+    await until("every scope has been read", async () => {
+      await s.api.due();
+      return (await s.w.q("select count(*)::int as n from core.source_scopes where live_run is null and covered_to is not null"))[0].n === 60 || undefined;
+    });
+    const fetch = v.calls.fetch;
+    const reading: string[] = [];
+    const count = (a: string) => reading.filter((x) => x === a).length;
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    v.calls.fetch = async (...args) => {
+      reading.push(args[1]);
+      await gate;
+      return fetch(...args);
+    };
+    const ago = (minutes: number) => new Date(s.now().getTime() - minutes * MIN);
+    await s.w.q("update core.source_scopes set next_at = $1", [new Date(s.now().getTime() + DAY)]);
+    try {
+      // One account's backlog alone never takes every pass.
+      await s.w.q("update core.source_scopes set next_at = $1 where account = 'busy'", [ago(30)]);
+      await s.api.due();
+      await until("the backlog is read", async () => count("busy") > 0 || undefined);
+      // One statement, so no scheduler tick runs between the two coming due.
+      await s.w.q("update core.source_scopes set next_at = case account when 'second' then $1::timestamptz else $2::timestamptz end where account = 'second' or (account = 'quiet' and scope = 'c0')", [ago(20), ago(0)]);
+      await s.api.due();
+      // Between two backlogs, the account with the fewest passes running goes first, though its scope came due last.
+      await until("the quiet account is read", async () => count("quiet") === 1 || undefined);
+      expect(count("second")).toBeGreaterThan(0);
+    } finally {
+      release();
+    }
+  }), 30_000);
+
 test("an account's wait: a backoff per limit in a row, the vendor's Retry-After when it names one, and a pause asked on a good page is not a limit", () =>
   run({}, async (s, v) => {
     await s.connect();
