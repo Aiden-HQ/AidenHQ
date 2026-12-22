@@ -1,10 +1,11 @@
 import type { Connection } from "@aidenhq/core-sdk";
 import type { PairStarted, PairStatus } from "@aidenhq/core-sdk/adapter";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { append } from "../events/index.ts";
 import { z } from "zod";
 import { readJson, type Handler, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
-import { errText, type Refusal, refuse, type WorkspaceId, log } from "../kinds/index.ts";
+import { errText, type ConnectOffer, type Holding, type Refusal, refuse, type WorkspaceId, log } from "../kinds/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
@@ -46,7 +47,7 @@ export type Signin = {
   cancel(connection: string): Promise<{ ok: true } | Refusal>;
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
   // A refusal after the state was found names its `connection`, so the tab can return to that connection's Connect with the reason.
-  callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | (Refusal & { connection?: string })>;
+  callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | (Refusal & { connection?: string; returnTo?: string })>;
   // `outage`: the vendor's token endpoint is down; the grant is fine, so no reconnect is asked for. `selfOnly` writes this
   // row alone (a problem recheck proves nothing about borrowers); `timeoutMs` bounds the probe and cuts it off at the deadline.
   check(connection: string, o?: { selfOnly?: true; timeoutMs?: number }): Promise<SigninCheck>;
@@ -60,6 +61,10 @@ export type Signin = {
   primary(connection: string, account: string): Promise<{ ok: true } | Refusal>;
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
   callbackPaths(): string[];
+  /** Every declared browser sign-in, as a chat may ask the owner to connect one (`connect_request`). */
+  offers(): ConnectOffer[];
+  /** Whether the connection holds a usable sign-in now (the named account, when one was asked for) with any of `scopes` among its grant; a vendor that records no scopes is taken at its word. */
+  holds(connection: string, o?: { account?: string; scopes?: readonly string[] }): Promise<Holding>;
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
   // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
   access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; /** The saved accounts: what the tile lists when no module reported its own. */ accounts?: string[] }>;
@@ -305,6 +310,93 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return { device: { code: s.userCode, verifyUrl: s.verifyUrl } };
   };
 
+  const redeem: Signin["callback"] = async (path, query, expected) => {
+    const state = query.get("state");
+    if (!state) return refuse("bad_callback", "the sign-in answer carries no state");
+    // Spent before anything else, whatever the answer says: a state never redeems twice. The row stays until the
+    // grant is saved, so a disconnect meanwhile (which deletes it) stops the save.
+    const { rows } = await d.store.pool.query(
+      `update core.signin_states set used_at = now() where workspace_id = $1 and state_hash = $2 and used_at is null and ($3::text is null or connection = $3)
+       returning connection, account, callback_path, redirect_uri, verifier, client_id, token_endpoint, issuer, binding, return_to, (expires_at > now()) as live`,
+      [d.ws, sha256(state), expected ?? null],
+    );
+    const row = rows[0] === undefined ? undefined : StateRow.parse(rows[0]);
+    const spend = (tx?: Tx) => (tx ?? d.store.pool).query("delete from core.signin_states where workspace_id = $1 and state_hash = $2", [d.ws, sha256(state)]);
+    if (row && (!row.live || row.callback_path !== path)) await spend();
+    if (!row) return refuse("expired", "this sign-in link expired or was already used; start again from the board");
+    const lost = (code: string, why: string) => ({ ...refuse(code, why), connection: row.connection, ...(row.return_to ? { returnTo: row.return_to } : {}) });
+    if (!row.live || row.callback_path !== path) return lost("expired", "this sign-in link expired or was already used; start again from the board");
+    const vendorError = query.get("error");
+    if (vendorError || !query.get("code")) await spend();
+    if (vendorError) return lost("denied", `the vendor refused the sign-in: ${vendorError.slice(0, 100)}`);
+    const code = query.get("code");
+    if (!code) return lost("bad_callback", "the sign-in answer carries no code");
+    const t = target(row.connection);
+    if ("kind" in t) {
+      await spend();
+      return { ...t, connection: row.connection };
+    }
+    // RFC 9207: an `iss` the vendor returns names the server that answered; another one is a mix-up and spends the state.
+    // Only a discovered issuer is compared: fixed endpoints carry a synthetic one (their origin).
+    const iss = query.get("iss");
+    if (iss !== null && !t.oauth.endpoints && !sameIssuer(iss, row.issuer)) {
+      await spend();
+      return lost("bad_callback", "the sign-in answer came from another server than the one it started with; start again from the board");
+    }
+    // The grant is for the destination the sign-in started with: one that changed since is refused, never relabelled.
+    if (!d.creds.bindingMatches(row.connection, row.binding)) {
+      await spend();
+      return lost("changed", `${row.connection}'s address changed since this sign-in started; start again from the board`);
+    }
+    const pre = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
+    // A client-bound grant is for the app configured now: a tab opened for the app the owner has since replaced never saves over the new one.
+    // Checked again as the grant is saved: the owner may have replaced the app while the token exchange was in flight.
+    const replaced = () => {
+      const now = t.oauth.client_bound === true && t.oauth.register === "preregistered" ? preregistered(t) : undefined;
+      return now !== undefined && now.id !== row.client_id;
+    };
+    if (replaced()) {
+      await spend();
+      return lost("changed", `${row.connection}'s sign-in app changed since this sign-in started; start again from the board`);
+    }
+    const dyn = savedClient(row.connection, row.redirect_uri, row.issuer);
+    const secret = pre?.id === row.client_id ? pre.secret : dyn?.client_id === row.client_id ? dyn.client_secret : undefined;
+    const client: Client = { id: row.client_id, ...(secret ? { secret } : {}) };
+    if (!secretMayGo(t, client, row.token_endpoint)) {
+      await spend();
+      return lost("token_host", `${row.connection}'s token endpoint is not one of its hosts`);
+    }
+    const resource = d.creds.binding(row.connection).resource;
+    let pair: Pair;
+    let answer: Record<string, unknown> = {};
+    try {
+      pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}), ...(t.oauth.token_in ? { tokenIn: t.oauth.token_in } : {}), answer: (raw) => (answer = raw) });
+    } catch (err) {
+      await spend();
+      return lost("vendor", `the vendor refused the sign-in: ${words(err)}`);
+    }
+    const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => d.creds.bindingMatches(row.connection, row.binding) && !replaced() && (await spend(tx)).rowCount === 1);
+    if (!saved) return lost("disconnected", `${row.connection} was disconnected or its address changed while this sign-in finished; connect again from the board`);
+    await d.store.pool.query(
+      `insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4)
+       on conflict (workspace_id, connection, client_id) do update set origin = excluded.origin, landed_at = now()`,
+      [d.ws, row.connection, row.client_id, new URL(row.redirect_uri).origin],
+    );
+    // What the install added (Slack's bot token) belongs to the default account only: a second workspace never replaces it.
+    const installed = (await isDefaultAccount(row.connection, row.account, false)) && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
+    for (const [at, secret] of installed ? Object.entries(t.oauth.install?.save ?? {}) : []) {
+      const value = pointerGet(answer, at);
+      if (typeof value !== "string" || !value) continue;
+      try {
+        const r = await d.saveSecret?.(t.m.name, secret, value);
+        if (r && "kind" in r) log("error", "signin", `${row.connection} could not save ${secret}: ${r.why}`);
+      } catch (err) {
+        log("error", "signin", `${row.connection} could not save ${secret}: ${errText(err)}`);
+      }
+    }
+    return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
+  };
+
   const pairStatus: Signin["pairStatus"] = async (connection) => {
     const a = adapterPair(connection);
     if ("kind" in a) return a;
@@ -508,90 +600,31 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     },
 
     async callback(path, query, expected) {
-      const state = query.get("state");
-      if (!state) return refuse("bad_callback", "the sign-in answer carries no state");
-      // Spent before anything else, whatever the answer says: a state never redeems twice. The row stays until the
-      // grant is saved, so a disconnect meanwhile (which deletes it) stops the save.
-      const { rows } = await d.store.pool.query(
-        `update core.signin_states set used_at = now() where workspace_id = $1 and state_hash = $2 and used_at is null and ($3::text is null or connection = $3)
-         returning connection, account, callback_path, redirect_uri, verifier, client_id, token_endpoint, issuer, binding, return_to, (expires_at > now()) as live`,
-        [d.ws, sha256(state), expected ?? null],
-      );
-      const row = rows[0] === undefined ? undefined : StateRow.parse(rows[0]);
-      const spend = (tx?: Tx) => (tx ?? d.store.pool).query("delete from core.signin_states where workspace_id = $1 and state_hash = $2", [d.ws, sha256(state)]);
-      if (row && (!row.live || row.callback_path !== path)) await spend();
-      if (!row) return refuse("expired", "this sign-in link expired or was already used; start again from the board");
-      const lost = (code: string, why: string) => ({ ...refuse(code, why), connection: row.connection });
-      if (!row.live || row.callback_path !== path) return lost("expired", "this sign-in link expired or was already used; start again from the board");
-      const vendorError = query.get("error");
-      if (vendorError || !query.get("code")) await spend();
-      if (vendorError) return lost("denied", `the vendor refused the sign-in: ${vendorError.slice(0, 100)}`);
-      const code = query.get("code");
-      if (!code) return lost("bad_callback", "the sign-in answer carries no code");
-      const t = target(row.connection);
-      if ("kind" in t) {
-        await spend();
-        return { ...t, connection: row.connection };
+      const r = await redeem(path, query, expected);
+      // Said as a fact once the state named its connection: a chat waiting on this sign-in shows why it did not finish.
+      const connection = "kind" in r ? r.connection : undefined;
+      if ("kind" in r && connection) await d.store.tx((tx) => append(tx, d.ws, { source: "connections", sourceId: `${connection}:signin_failed:${randomUUID()}`, kind: "connection.signin_failed", actor: { kind: "system" }, body: { connection, why: r.why.slice(0, 400) } }));
+      return r;
+    },
+
+    offers: () =>
+      [...d.registry.modules.values()].flatMap((m) =>
+        (m.manifest.signins ?? []).flatMap((s) => {
+          const auth = d.registry.connection(s.connection)?.auth;
+          return auth?.kind === "oauth" ? [{ connection: s.connection, module: m.name, label: m.manifest.title, groups: auth.scopes.optional ?? {}, ...(s.access ? { access: s.access } : {}) }] : [];
+        }),
+      ),
+
+    async holds(connection, o = {}) {
+      if (o.account !== undefined) {
+        if (!(await d.creds.accounts(connection)).some((a) => a.account === o.account)) return "none";
+      } else {
+        const { rows } = await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected'", [d.ws, connection]);
+        if (!rows.length) return "none";
       }
-      // RFC 9207: an `iss` the vendor returns names the server that answered; another one is a mix-up and spends the state.
-      // Only a discovered issuer is compared: fixed endpoints carry a synthetic one (their origin).
-      const iss = query.get("iss");
-      if (iss !== null && !t.oauth.endpoints && !sameIssuer(iss, row.issuer)) {
-        await spend();
-        return lost("bad_callback", "the sign-in answer came from another server than the one it started with; start again from the board");
-      }
-      // The grant is for the destination the sign-in started with: one that changed since is refused, never relabelled.
-      if (!d.creds.bindingMatches(row.connection, row.binding)) {
-        await spend();
-        return lost("changed", `${row.connection}'s address changed since this sign-in started; start again from the board`);
-      }
-      const pre = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
-      // A client-bound grant is for the app configured now: a tab opened for the app the owner has since replaced never saves over the new one.
-      // Checked again as the grant is saved: the owner may have replaced the app while the token exchange was in flight.
-      const replaced = () => {
-        const now = t.oauth.client_bound === true && t.oauth.register === "preregistered" ? preregistered(t) : undefined;
-        return now !== undefined && now.id !== row.client_id;
-      };
-      if (replaced()) {
-        await spend();
-        return lost("changed", `${row.connection}'s sign-in app changed since this sign-in started; start again from the board`);
-      }
-      const dyn = savedClient(row.connection, row.redirect_uri, row.issuer);
-      const secret = pre?.id === row.client_id ? pre.secret : dyn?.client_id === row.client_id ? dyn.client_secret : undefined;
-      const client: Client = { id: row.client_id, ...(secret ? { secret } : {}) };
-      if (!secretMayGo(t, client, row.token_endpoint)) {
-        await spend();
-        return lost("token_host", `${row.connection}'s token endpoint is not one of its hosts`);
-      }
-      const resource = d.creds.binding(row.connection).resource;
-      let pair: Pair;
-      let answer: Record<string, unknown> = {};
-      try {
-        pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}), ...(t.oauth.token_in ? { tokenIn: t.oauth.token_in } : {}), answer: (raw) => (answer = raw) });
-      } catch (err) {
-        await spend();
-        return lost("vendor", `the vendor refused the sign-in: ${words(err)}`);
-      }
-      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => d.creds.bindingMatches(row.connection, row.binding) && !replaced() && (await spend(tx)).rowCount === 1);
-      if (!saved) return lost("disconnected", `${row.connection} was disconnected or its address changed while this sign-in finished; connect again from the board`);
-      await d.store.pool.query(
-        `insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4)
-         on conflict (workspace_id, connection, client_id) do update set origin = excluded.origin, landed_at = now()`,
-        [d.ws, row.connection, row.client_id, new URL(row.redirect_uri).origin],
-      );
-      // What the install added (Slack's bot token) belongs to the default account only: a second workspace never replaces it.
-      const installed = (await isDefaultAccount(row.connection, row.account, false)) && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
-      for (const [at, secret] of installed ? Object.entries(t.oauth.install?.save ?? {}) : []) {
-        const value = pointerGet(answer, at);
-        if (typeof value !== "string" || !value) continue;
-        try {
-          const r = await d.saveSecret?.(t.m.name, secret, value);
-          if (r && "kind" in r) log("error", "signin", `${row.connection} could not save ${secret}: ${r.why}`);
-        } catch (err) {
-          log("error", "signin", `${row.connection} could not save ${secret}: ${errText(err)}`);
-        }
-      }
-      return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
+      const granted = o.scopes?.length ? await d.creds.grantedScopes(connection, o.account) : undefined;
+      const has = (x: string) => granted?.some((s) => s === x || s.endsWith(`/${x}`));
+      return granted && !o.scopes?.some(has) ? "no_access" : "held";
     },
 
     pairStatus,
@@ -811,9 +844,11 @@ export function probeAuthorized(req: Request, key: string | undefined): boolean 
 // A vendor's tab that failed to sign in: when it carries a state (a person came back from the vendor), it returns to the Board's
 // Connections with the reason, opening that connection's Connect when it is known; with none (the updater's probe), plain text, never HTML.
 const WHY_MAX = 400;
-function signInFailed(r: Refusal & { connection?: string }, returning: boolean, origin = ""): Response {
+function signInFailed(r: Refusal & { connection?: string; returnTo?: string }, returning: boolean, origin = ""): Response {
   const headers = { "cache-control": "no-store" };
   if (!returning) return new Response(`Sign-in failed: ${r.why}`, { status: 400, headers: { ...headers, "content-type": "text/plain; charset=utf-8" } });
+  // A sign-in a chat started returns to that chat, which says why; any other to Connections.
+  if (r.returnTo?.startsWith("/#/") && !r.returnTo.startsWith("/#/connections")) return new Response(null, { status: 303, headers: { ...headers, location: `${origin}${r.returnTo}` } });
   const why = r.why.length > WHY_MAX ? `${r.why.slice(0, WHY_MAX - 1)}…` : r.why;
   const query = new URLSearchParams({ ...(r.connection ? { connect: r.connection } : {}), error: why });
   return new Response(null, { status: 303, headers: { ...headers, location: `${origin}/#/connections?${query}` } });

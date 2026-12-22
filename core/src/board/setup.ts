@@ -83,7 +83,7 @@ export function setupFlows(m: ModuleHost, module: string, setting?: (module: str
     const base = { id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: fill(s.text) } : {}) };
     switch (s.kind) {
       case "paste":
-        return { ...base, ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.secret && m.secrets.saved(module, s.secret) ? { saved: true } : {}) };
+        return { ...base, ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.client_file ? { client_file: s.client_file } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.secret && m.secrets.saved(module, s.secret) ? { saved: true } : {}) };
       case "choose":
         return { ...base, ...(s.values ? { values: s.values } : {}) };
       case "action":

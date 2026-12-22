@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.18.0
+core: ^3.19.0
 name: google
 title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox.
@@ -623,6 +623,7 @@ setup_flows:
       - id: google_client_id
         kind: paste
         secret: google_client_id
+        client_file: google_client_secret
         title: Get the client from whoever made it
         text: |
           1. {#client} Ask your colleague (or your Workspace admin) for the Google app's **Client ID** and **Client secret**. They find both in the [Google Cloud console, Clients](https://console.cloud.google.com/auth/clients): open the client and copy them. Its type must be **Web application**, with this redirect address listed under **Authorized redirect URIs**: `{redirect_url}`
@@ -646,6 +647,7 @@ setup_flows:
       - id: google_client_id
         kind: paste
         secret: google_client_id
+        client_file: google_client_secret
         title: Make a Google app
         text: |
           A Google Workspace address (you@company.com). About 5 minutes in the Google Cloud console.
@@ -669,6 +671,7 @@ setup_flows:
       - id: google_client_id
         kind: paste
         secret: google_client_id
+        client_file: google_client_secret
         title: Make a Google app
         text: |
           A gmail.com address. One extra step so sign-in does not expire every 7 days.
@@ -727,6 +730,10 @@ signins:
   - id: google
     label: Google
     connection: google_workspace
+    access:
+      mail:
+        label: Gmail
+        scopes: [https://www.googleapis.com/auth/gmail.modify, https://www.googleapis.com/auth/gmail.readonly, https://mail.google.com/]
     route:
       named_host: true
     missing: The agents can't reach your Google account until it is connected.

@@ -30,7 +30,7 @@ function signinModule(base: string): string {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.19.0
 name: sgnvendor
 title: Sign-in vendor
 description: Connections that sign in to the test vendor.
@@ -53,7 +53,7 @@ connections:
 signins:
   - { id: sgn-install, label: Install, connection: sgn-install, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
-  - { id: sgn-dyn, label: Dyn, connection: sgn-dyn, route: {}, missing: not connected, stopped: stopped }
+  - { id: sgn-dyn, label: Dyn, connection: sgn-dyn, route: {}, missing: not connected, stopped: stopped, access: { mail: { label: Dyn mail, scopes: [read] }, files: { label: Dyn files, scopes: [files] } } }
   - { id: sgn-loop, label: Loop, connection: sgn-loop, route: { loopback_only: true }, callback_path: /loop/callback, missing: not connected, stopped: stopped }
   - { id: sgn-plat, label: Platform, connection: sgn-plat, route: { loopback_only: true, callback_under: plat_domain }, callback_path: /plat/callback, missing: not connected, stopped: stopped }
   - { id: glean, label: Glean, connection: sgn-glean, route: {}, callback_path: /callback, missing: not connected, stopped: stopped }

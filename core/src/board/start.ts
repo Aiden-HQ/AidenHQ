@@ -145,6 +145,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
             await runAfterSetup({ ...p.work, tx, ws });
           },
         },
+        connects: m.signin,
         taskLines: taskLinesPort(store, m),
         flowChurn: flowChurnPort(store, m),
         pages: {
