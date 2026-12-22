@@ -282,8 +282,7 @@ test("an account with a backlog leaves room for the others", () =>
       await s.w.q("update core.source_scopes set next_at = case account when 'second' then $1::timestamptz else $2::timestamptz end where account = 'second' or (account = 'quiet' and scope = 'c0')", [ago(20), ago(0)]);
       await s.api.due();
       // Between two backlogs, the account with the fewest passes running goes first, though its scope came due last.
-      await until("the quiet account is read", async () => count("quiet") === 1 || undefined);
-      expect(count("second")).toBeGreaterThan(0);
+      await until("both other accounts are read", async () => (count("quiet") === 1 && count("second") > 0) || undefined);
     } finally {
       release();
     }
