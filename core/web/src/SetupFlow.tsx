@@ -432,9 +432,10 @@ function OwnerPairing({ connection, check, onDone }: { connection: string; check
 
 /** Copy `text`; on a plain-http address (no clipboard API) select it so the person can copy it themselves. */
 function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
+  const label = button.classList.contains("setup-copy-all") ? "Copy all" : "Copy";
   const done = () => {
     button.textContent = "Copied";
-    setTimeout(() => (button.textContent = "Copy"), 1500);
+    setTimeout(() => (button.textContent = label), 1500);
   };
   const select = () => {
     const range = document.createRange();
