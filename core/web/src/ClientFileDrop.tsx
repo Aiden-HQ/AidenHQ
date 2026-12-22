@@ -8,6 +8,8 @@ export function ClientFileDrop({ redirect, save }: { redirect: string | undefine
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const take = async (text: string) => {
+    // One file at a time: two saves would leave one client's ID beside another's secret.
+    if (busy) return;
     const read = readClientFile(text, redirect);
     if ("wrong" in read) return setWrong(read.wrong);
     setWrong("");

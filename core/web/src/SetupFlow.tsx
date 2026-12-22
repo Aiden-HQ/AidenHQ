@@ -251,10 +251,16 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
   // which was saved; adding the file again saves both.
   const saveFile = async (id: string, secret: string) => {
     if (!secretStep) return;
-    await connectionsApi.step(module, flow, step.id, { value: id }).catch((e) => Promise.reject(new Error(message(e))));
-    await connectionsApi.step(module, flow, secretStep.id, { value: secret }).catch((e) => Promise.reject(new Error(`The client ID was saved, but the secret was not: ${message(e)}. Add the file again.`)));
-    onPressed();
-    onFile();
+    // Held like a press, so the typed fields can't save over half of the pair meanwhile.
+    setBusy(true);
+    try {
+      await connectionsApi.step(module, flow, step.id, { value: id }).catch((e) => Promise.reject(new Error(message(e))));
+      await connectionsApi.step(module, flow, secretStep.id, { value: secret }).catch((e) => Promise.reject(new Error(`The client ID was saved, but the secret was not: ${message(e)}. Add the file again.`)));
+      onPressed();
+      onFile();
+    } finally {
+      setBusy(false);
+    }
   };
   const typed = (
     <>
