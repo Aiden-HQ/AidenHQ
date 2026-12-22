@@ -36,8 +36,8 @@ const ROW_FILTER: Record<string, string> = { "src_meta.ingest_run": "status is d
 // of type json, carried as their text (through jsonb a document would lose its spacing and duplicate keys, and its hash).
 type Table = { schema: string; name: string; key: string[]; cols: string[]; json: string[]; plain: string[]; seq: boolean };
 // `ws`: a core-scoped table (a `src_*` one), whose `workspace_id` and `baseline` the copy fills; an app's own columns of
-// those names are its data.
-type Target = { cols: Set<string>; key: string[]; ws: boolean; baseline: boolean };
+// those names are its data. `bare`: its key columns with no default, which an inserted row must name.
+type Target = { cols: Set<string>; key: string[]; bare: string[]; ws: boolean; baseline: boolean };
 type Diff = { table: string; missing: number; changed: number; extra: number };
 
 const ident = (s: string) => pg.escapeIdentifier(s);
@@ -77,10 +77,10 @@ async function legacyTables(wh: ReadOnlyPg): Promise<Table[]> {
   return rows.map((r) => ({ schema: r.schema, name: r.name, key: r.key ?? [], cols: r.cols, json: r.json, plain: r.plain, seq: r.cols.includes("seq") }));
 }
 
-const Col = z.object({ name: z.string(), key: z.boolean() });
+const Col = z.object({ name: z.string(), key: z.boolean(), def: z.boolean() });
 async function targetOf(tx: Tx, t: { schema: string; name: string }): Promise<Target | undefined> {
   const { rows } = await tx.query(
-    `select a.attname as name, coalesce(a.attnum = any(p.conkey), false) as key
+    `select a.attname as name, coalesce(a.attnum = any(p.conkey), false) as key, (a.atthasdef or a.attidentity <> '') as def
      from pg_class c join pg_namespace n on n.oid = c.relnamespace
      join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
      left join pg_constraint p on p.conrelid = c.oid and p.contype = 'p'
@@ -91,8 +91,13 @@ async function targetOf(tx: Tx, t: { schema: string; name: string }): Promise<Ta
   const cols = rows.map((r) => Col.parse(r));
   const names = new Set(cols.map((c) => c.name));
   const core = SRC.test(t.schema);
-  return { cols: names, key: cols.filter((c) => c.key).map((c) => c.name), ws: core && names.has("workspace_id"), baseline: core && names.has("baseline") };
+  return { cols: names, key: cols.filter((c) => c.key).map((c) => c.name), bare: cols.filter((c) => c.key && !c.def).map((c) => c.name), ws: core && names.has("workspace_id"), baseline: core && names.has("baseline") };
 }
+
+// The key columns of a source table the new core re-keyed on a column legacy never had (Drive's `src_docs.doc` gained
+// `account`: AidenHQ #4882). Its legacy rows have no value for them, so they are not carried: the source's table stays empty and
+// its scopes start over in history (cursors.ts importSourceState), as on a fresh install.
+const unkeyed = (t: Table, n: Target) => (SRC.test(t.schema) ? n.bare.filter((c) => !t.cols.includes(c) && !(n.ws && c === "workspace_id")) : []);
 
 // The columns both sides hold; a core-scoped table's `workspace_id` is the copy's own.
 const sharedCols = (t: Table, n: Target) => t.cols.filter((c) => n.cols.has(c) && !(n.ws && c === "workspace_id"));
@@ -248,6 +253,8 @@ export async function warehousePre(ctx: StepCtx, dump: DumpSchema): Promise<Coun
         if (rows > 0) throw new Error(`warehouse: ${ref} holds ${rows} row${rows === 1 ? "" : "s"} and module ${owner} serves ${t.schema}, but the new core has no table ${t.name}: its rows would be lost (apply the module's source schema and run pre again)`);
         continue;
       }
+      // Listed at `tail`.
+      if (unkeyed(t, n).length) continue;
       const [where, params] = t.seq && SRC.test(t.schema) ? ["seq <= $1", [mark.toString()]] : ["true", []];
       for await (const page of pages(wh, t, { where, params, select: rowJson(t, "x"), size: BATCH })) {
         legacy += page.length;
@@ -383,6 +390,7 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     // The source schemas the new core's modules serve, by schema: their legacy tables are those modules' data.
     const served = new Map((await ctx.owner.pool.query("select schema, module from core.source_schemas where workspace_id = $1", [ctx.ws])).rows.map((r) => [String(r.schema), String(r.module)]));
     let missing = 0;
+    let rekeyed = 0;
     // Each table the new core has no table of, in rows: left out for a reason, or lost (verification fails on it).
     const kinds: Record<string, Counts> = {};
     for (const t of tables) {
@@ -407,6 +415,17 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
         await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref, why: `${rows} row${rows === 1 ? "" : "s"}: ${why}` }));
         continue;
       }
+      const lacks = unkeyed(t, n);
+      if (lacks.length) {
+        rekeyed++;
+        const ref = `${t.schema}.${t.name}`;
+        const [count] = await wh.rows(z.object({ n: z.coerce.number() }), `select count(*) as n from ${qual(t)}`);
+        const rows = count?.n ?? 0;
+        const why = `the new core keys it by ${lacks.join(", ")}, which legacy never recorded: its rows are not carried, and the source reads its history again`;
+        kinds[ref] = { legacy: rows, imported: 0, dropped: rows ? { [why]: rows } : {} };
+        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref, why: `${rows} row${rows === 1 ? "" : "s"}: ${why}` }));
+        continue;
+      }
       // An app's DDL came from `pre`; a column it added since would be left behind, so the cutover stops instead.
       const drift = APP.test(t.schema) ? t.cols.filter((c) => !n.cols.has(c)) : [];
       if (drift.length) throw new Error(`warehouse: ${t.schema}.${t.name} gained ${drift.join(", ")} after the pre-copy; drop the new core's ${t.schema} and run pre again`);
@@ -416,7 +435,7 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     await restoreForeignKeys(ctx.owner, ctx.ws);
     await sequences(ctx.owner, wh);
     await refreshViews(ctx.owner, wh);
-    return { legacy: tables.length, imported: tables.length - missing, dropped: missing ? { no_table: missing } : {}, kinds };
+    return { legacy: tables.length, imported: tables.length - missing - rekeyed, dropped: { ...(missing ? { no_table: missing } : {}), ...(rekeyed ? { "not carried": rekeyed } : {}) }, kinds };
   } finally {
     await wh.end();
   }
@@ -439,6 +458,8 @@ export async function warehouseDiff(owner: Store, ws: WorkspaceId, warehouseUrl:
         await session(tx);
         const n = await targetOf(tx, t);
         if (!n) return APP.test(t.schema) || !listedMissing.has(`${t.schema}.${t.name}`) ? { table: `${t.schema}.${t.name}`, missing: -1, changed: 0, extra: 0 } : undefined;
+        // Listed at `tail`: its rows are not carried.
+        if (unkeyed(t, n).length) return undefined;
         if (!t.key.length) return (await keylessDiffers(tx, wh, ws, t, n)) ? { table: `${t.schema}.${t.name}`, missing: 0, changed: 1, extra: 0 } : undefined;
         return stageKeys(tx, wh, ws, t, n);
       });

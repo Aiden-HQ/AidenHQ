@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { docsDecl } from "../../modules/google/src/source.ts";
 import { ImportRequest, importLegacy, pgDumpSchema, verifyImport, warehouseDiff, type DumpSchema, type ModuleImports } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { appLogin } from "../../src/modhost/index.ts";
@@ -76,6 +77,46 @@ describe("warehouse", () => {
     await importLegacy(next.store, next.owner, src, "pre", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules: moduleHost(schemas), only: ["warehouse"] });
     expect(await rowsOf({ store: next.owner }, "select id, body from src_tst.item order by id")).toEqual([{ id: "a", body: "one" }, { id: "b", body: "two" }]);
     expect((await rowsOf({ store: next.owner }, "select bool_and(baseline) b from src_tst.item"))[0]).toEqual({ b: true });
+  });
+
+  test("a populated legacy Drive index with no account is not carried: the cutover goes on and the source reads its history again", async () => {
+    const { legacy, next, ws, src, stage } = await sides();
+    // Legacy's single-account Drive index (no `account`) with rows, its change log and its writer's per-scope state.
+    await legacy.store.tx((tx) =>
+      tx.query(`create schema src_meta; create sequence src_meta.seq;
+        create schema src_docs;
+        create table src_docs.doc (source text not null, doc_id text not null, title text, revision text, trashed boolean, baseline boolean not null default false,
+          first_seen_at timestamptz not null default now(), ingested_at timestamptz not null default now(), seq bigint not null default nextval('src_meta.seq'), primary key (source, doc_id));
+        create table src_docs.change (seq bigint primary key default nextval('src_meta.seq'), entity text not null, entity_id text not null, scope text, field text not null,
+          old_value text, new_value text, url text, observed_at timestamptz not null default now());
+        create table src_docs.scope (scope text primary key, cursor text);
+        insert into src_docs.doc (source, doc_id, title, revision, trashed) values ('drive', 'f1', 'Roadmap', '7', false), ('drive', 'f2', 'Budget', '3', false);
+        insert into src_docs.change (entity, entity_id, field, old_value, new_value) values ('doc', 'drive/f1', 'title', 'Plan', 'Roadmap');
+        insert into src_docs.scope values ('drive', 'token-1')`),
+    );
+    // The new core's Drive declaration, keyed by account.
+    await next.owner.tx(async (tx) => {
+      await tx.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'docs', 'google', 'src_docs', now())", [ws]);
+      await tx.query(`create schema src_docs; create table src_docs.change (seq bigint primary key default nextval('src_meta.seq'), workspace_id uuid not null, entity text not null,
+        entity_id text not null, scope text, field text not null, old_value text, new_value text, url text, observed_at timestamptz not null default now())`);
+      const doc = docsDecl.tables[0]!;
+      for (const sql of tableDdl("src_docs", { ...doc, tracked: doc.tracked ?? [] })) await tx.query(sql);
+    });
+
+    await stage("pre");
+    await legacy.store.pool.query("insert into src_docs.doc (source, doc_id, title) values ('drive', 'f3', 'Late')");
+    const tail = await stage("tail");
+
+    expect(await rowsOf({ store: next.owner }, "select count(*)::int n from src_docs.doc")).toEqual([{ n: 0 }]);
+    // The change log keeps its shape and is carried as before.
+    expect(await rowsOf({ store: next.owner }, "select entity_id, new_value from src_docs.change")).toEqual([{ entity_id: "drive/f1", new_value: "Roadmap" }]);
+    const why = "the new core keys it by account, which legacy never recorded: its rows are not carried, and the source reads its history again";
+    expect(tail.listed.filter((l) => l.ref === "src_docs.doc")).toEqual([{ kind: "warehouse_table", ref: "src_docs.doc", why: `3 rows: ${why}` }]);
+    expect(tail.counts.warehouse).toMatchObject({ dropped: { no_table: 1, "not carried": 1 }, kinds: { "src_docs.doc": { legacy: 3, imported: 0, dropped: { [why]: 3 } } } });
+    // An empty source is one whose scopes start over in history, not from a carried cursor.
+    expect(await sourceEmpty(next.owner.pool, ws, "docs")).toEqual({ applied: true, empty: true });
+    // Verification counts nothing lost.
+    expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([]);
   });
 
   test("a served source's legacy table with rows and no new-core table refuses the copy instead of dropping it", async () => {
