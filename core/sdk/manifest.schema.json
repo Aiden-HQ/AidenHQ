@@ -2788,6 +2788,10 @@
                 "type": "string",
                 "minLength": 1
               },
+              "does": {
+                "type": "string",
+                "maxLength": 200
+              },
               "sample": {
                 "type": "string"
               },
@@ -2982,6 +2986,9 @@
             "type": "boolean"
           },
           "trial": {
+            "type": "boolean"
+          },
+          "maintenance": {
             "type": "boolean"
           },
           "model": {
@@ -4573,5 +4580,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.21.0)"
+  "title": "AidenHQ module manifest (module API 3.22.0)"
 }

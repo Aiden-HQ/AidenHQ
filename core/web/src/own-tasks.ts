@@ -1,5 +1,6 @@
 // What Tasks (Mine, Delegated, All) and Home's "Your day" read from the board: the owner's own tasks by section, the
 // delegated lanes, and the words a row shows. One place counts them, so Home's tiles and the Tasks page never disagree.
+import { NEEDS_YOU, WAITING_ON_SOMEONE } from "../../sdk/src/state-names";
 import { BUCKETS, type Assignee, type Board, type Bucket, type Card, type Lane, type WorkCard } from "./kernel-tasks";
 import { SOURCE_NAMES, addDays, ago } from "./util";
 
@@ -65,7 +66,7 @@ export function waitingOf(c: Pick<Card, "labels" | "title" | "createdAt">, now =
   const owed = c.labels.some((l) => l.name === "waiting-on");
   if (!named && !owed) return undefined;
   const person = named ? /^Reply to (.+?):/i.exec(c.title)?.[1] : undefined;
-  return `${named ? (person ? `${person} is waiting for you` : "Waiting for your reply") : "Waiting on a reply"} · ${ago(c.createdAt, now)}`;
+  return `${named ? (person ? `${person} is waiting for you` : NEEDS_YOU) : WAITING_ON_SOMEONE} · ${ago(c.createdAt, now)}`;
 }
 
 /** A task's one chip: its project, else its first label. */
@@ -77,7 +78,7 @@ function chipOf(card: Card, projects: Board["projects"]): string | undefined {
 
 export const DELEGATED: readonly { id: Lane; name: string }[] = [
   { id: "working", name: "Working" },
-  { id: "needs_you", name: "Waiting on you" },
+  { id: "needs_you", name: NEEDS_YOU },
   { id: "blocked", name: "Blocked" },
   { id: "queued", name: "Queued" },
   { id: "done_today", name: "Done today" },
@@ -96,7 +97,7 @@ export const delegatedCount = (g: Record<Lane, WorkCard[]>) => g.working.length 
 export function progressOf(c: WorkCard): string {
   if (c.failed && c.lane !== "done_today") return "Stopped on an error";
   if (c.lane === "working") return c.working?.since ? `Working · ${ago(c.working.since)}` : "Working";
-  if (c.lane === "needs_you") return "Waiting on you";
+  if (c.lane === "needs_you") return NEEDS_YOU;
   if (c.lane === "blocked") return c.openChildren > 0 ? `Waiting on ${c.openChildren} sub-task${c.openChildren === 1 ? "" : "s"}` : "Blocked";
   if (c.lane === "queued") return c.working?.queued ? "Queued to run" : "Queued";
   return c.status === "cancelled" ? "Stopped" : "Done";

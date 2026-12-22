@@ -5,7 +5,7 @@ import { dayIn, zoneOr } from "../../schedule/index.ts";
 import { cap, head, stripHidden } from "../fence.ts";
 import { error, ok, type Handlers, LIST_MAX } from "../core-kit.ts";
 import { LIST_LIMIT_MAX } from "../../tool-rows/index.ts";
-import { CLOSED_TASK, OPEN_TASK, OWNER_AUTHOR_SQL } from "../../kinds/index.ts";
+import { CLOSED_TASK, OPEN_TASK, OWNER_AUTHOR_SQL, taskIdentifier } from "../../kinds/index.ts";
 import { BUCKETS, PRIORITIES, taskBucketSql } from "../../work/index.ts";
 import { searchMessages } from "../../search/index.ts";
 
@@ -251,7 +251,8 @@ export const TASK_READS = {
       // The step keeps the finished text: a replay reads it back as JSON, where a date is no longer one.
       const found = await read(async (tx) => {
         const { hits, more } = await searchMessages(tx, ws, a.agent, q, p.limit ?? 10);
-        const lines = hits.map((h) => `#${h.number}${h.chat ? " (chat)" : ""} "${cap(h.title, 80)}" comment ${h.id}, ${dayIn(zone, h.at)}, ${who(h.author, h.authority, h.agent, a.agent, "you")}: ${h.snippet}`);
+        // The link is what a reply shows; the comment id is only task_get's argument, for a message the snippet cuts.
+        const lines = hits.map((h) => `[${h.chat ? "Chat" : "Task"} "${cap(h.title, 80).replace(/[[\]]/g, "")}"](#/t/${taskIdentifier(h.number)}), ${dayIn(zone, h.at)}, ${who(h.author, h.authority, h.agent, a.agent, "you")}: ${h.snippet} (in full: task_get task ${h.number} comment ${h.id})`);
         return `${lines.join("\n")}${more ? "\n\nOlder matches are not shown: add words to narrow the search." : ""}`;
       });
       return ok(found || "No message matches those words.");

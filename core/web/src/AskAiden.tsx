@@ -154,7 +154,7 @@ function AskPanel() {
               <b>Chats with {agent.name}</b>
               <Button size="sm" onClick={() => show("new")}>New chat</Button>
             </div>
-            {chats.data ? <ChatList archive agent={agent.key} chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
+            {chats.data ? <ChatList agent={agent.key} chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
           </div>
         ) : store.chat === "new" ? (
           <ChatFrame><FirstMessage key={`new:${agent.key}`} agent={agent} mates={mates} intercept={intercept} opening={opening} draftKey={`draft:new:${agent.key}`} fresh started={(task) => show(task)} /></ChatFrame>

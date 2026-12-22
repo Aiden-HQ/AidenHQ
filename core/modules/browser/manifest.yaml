@@ -1,6 +1,6 @@
 protocol: 2
 version: 0.1.0
-core: ^3.21.0
+core: ^3.22.0
 name: browser
 title: Browser
 description: "A real browser on this server, with your logins kept, that your agents use and you can take over."

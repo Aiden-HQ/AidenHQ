@@ -6,7 +6,7 @@ import { decl as telegramDecl, telegram } from "../../modules/telegram/src/sourc
 import { decl as whatsappDecl, whatsapp } from "../../modules/whatsapp/src/source.ts";
 
 // With bulk ingest off, each stream of the owner's Telegram and WhatsApp accounts is stored only while a loaded module declares it in
-// `feeds`: Intake the messages and chats, Apps Platform the users alone (so it never stores a message body).
+// `feeds`: Intake the messages (with their reactions) and chats, Apps Platform the users alone (so it never stores a message body).
 
 const feedsOf = (module: string): string[] => {
   const p = parseManifest(Bun.YAML.parse(readFileSync(new URL(`../../modules/${module}/manifest.yaml`, import.meta.url), "utf8")), "official");
@@ -27,8 +27,8 @@ for (const [connection, decl, source] of [
   };
   test(`${connection}: no module declaring its streams stores nothing, Intake alone messages and chats, Apps Platform alone users`, async () => {
     expect(await written([])).toEqual({ tables: [], scopes: [] });
-    expect(await written(["intake"])).toEqual({ tables: ["chat", "message"], scopes: ["chats"] });
+    expect(await written(["intake"])).toEqual({ tables: ["chat", "message", "reaction"], scopes: ["chats"] });
     expect(await written(["apps-platform"])).toEqual({ tables: ["users"], scopes: ["chats"] });
-    expect(await written(["intake", "apps-platform"])).toEqual({ tables: ["chat", "message", "users"], scopes: ["chats"] });
+    expect(await written(["intake", "apps-platform"])).toEqual({ tables: ["chat", "message", "reaction", "users"], scopes: ["chats"] });
   });
 }

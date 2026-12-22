@@ -5,10 +5,10 @@ repository's main) that a proposal lands as one commit (`code.propose_module`, `
 
 - **The Apps page's bar** (`core/web/src/modules/apps-platform/LaunchBar.tsx`, `Apps.tsx`): text that names no app offers
   **Build "<text>"**, which starts a chat with the App builder, and **Build it in Claude Code instead**. A teammate is asked for
-  on the Hire page (`core/web/src/Hire.tsx`). Each app opens into its Studio
+  on the Add page (`core/web/src/AddBrowse.tsx`). Each app opens into its Studio
   (`core/web/src/modules/apps-platform/Studio.tsx`): the build's stages, the request task's thread beside them and the owner's
   design pick.
-- **Build in Claude** (the bar's second row; also on Hire) copies a short prompt the owner pastes into Claude Code or Codex and
+- **Build in Claude** (the bar's second row; also on Add) copies a short prompt the owner pastes into Claude Code or Codex and
   shows its three steps in place (connect once, paste, it lands here). The template is the one in
   `core/web/src/modules/apps-platform/build-in-claude.tsx`; it is filled with the owner's words (fenced, their closing fence
   neutralised), the connect commands and the kind. claude.ai can design with the owner but not build: the served guide tells

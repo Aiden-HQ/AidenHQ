@@ -26,8 +26,11 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   (`core/src/lifecycle/module-compat.ts`). A local module runs only the commit a reviewed write pinned (`apply`, `library_change`,
   `pin_module`; the owner's own `propose_module`), and every pin moves the one way: to the instance main's commit for the module,
   the write binding the whole change from the running pin for the reviewer (`pinChange`, `src/sandbox/propose.ts`), never only
-  its own diff. A running local module whose files on main moved past its running pin (a commit made straight to main, an
-  agent's `propose_module`, which never pins) is the fleet's incident until `code.pin_module` pins it, reviewed (`checkPinDrift`,
+  its own diff; when the running pin's commit is gone from the instance repository, the review is from the empty tree with a
+  note saying so, while the write still checks staleness against the real pin, and a change past one review call is read
+  whole in bounded parts, never a prefix. A running local module whose files on main
+  moved past its running pin (a commit made straight to main, an agent's `propose_module`, which never pins) is the fleet's
+  incident until `code.pin_module` pins it, reviewed (`checkPinDrift`,
   the minute pass). An event delivery is database work only, in 5 s; a module makes its calls and other host calls from its
   work pass (a subscription on its own `<module>.due`); a call from an event delivery fails it. The module API is 3.0.0: a
   manifest whose range admits only the previous major (`core: ^2.x`) loads through its mechanical translation (`fromApi2`,
@@ -57,7 +60,9 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   Module API 3.20 adds a sign-in's `access` (what it gives a chat that asks, such as `mail`: its word, the scopes that give it,
   what to say before leaving) and a paste setup step's `client_file` (the step's value and the secret named are read from a
   dropped OAuth client JSON).
-  Module API 3.21 adds, for a module the product ships alone: `services.<svc>.credential: true` (a per-install bearer only the
+  Module API 3.21 adds a teammate's `does` (the one plain line its card shows) and an optional `maintenance` boolean to a routine: upkeep AidenHQ runs to look after itself, which the
+  Board's Scheduled page lists under Maintenance, after the owner's own routines.
+  Module API 3.22 adds, for a module the product ships alone: `services.<svc>.credential: true` (a per-install bearer only the
   service and the kernel read; the kernel adds it to `services.call`), a service `image` left out (the release pins the one it
   builds), `opt_in: true` (the module starts off) and `unlisted: true` (not offered on the Modules page yet).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.

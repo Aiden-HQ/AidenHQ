@@ -292,6 +292,9 @@ test("task_search with messages finds an old message in the agent's own settled 
   expect(out).toContain("zeppelin budget is nine thousand");
   expect(out).toContain("zeppelin contract renews");
   expect(out).toContain("2026-01-05, the owner:");
+  // Each hit leads with a link to where it was said, ready to give the owner.
+  expect(out).toContain('[Task "Contract"](#/t/T-');
+  expect(out).toContain('[Chat "');
   expect(out).not.toContain("password hint");
   expect(out).not.toContain("hidden zeppelin note");
   // A bounded snippet, not the message.

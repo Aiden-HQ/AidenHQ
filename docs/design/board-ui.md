@@ -20,9 +20,9 @@ count; Agents carries a live dot while agents work and today's spend. A door wit
 
 | Door | Routes | Holds |
 | --- | --- | --- |
-| Home | `#/`, `#/approvals/<id>` | Greeting, Get started, Your day, Needs you, You're waiting on, Today, Since you last looked, Your team. `#/approvals/<id>` opens that card in Home's drawer. |
-| Tasks | `#/tasks[?view=mine\|delegated\|planning\|all]`, `#/tasks/scheduled`, `#/t/<id>`, `#/r/<id>` | Mine, Delegated, Planning (the owner's five columns) and All (Planning plus Needs attention, with the agents' working and queued work in Today and their done today in Done), then Scheduled; a task's page and a run's trace open over the page beneath. |
-| Agents | `#/agents`, `#/agents/t/<key>[/c/<chat>]`, `#/agents/all[/<key>[/<tab>]]`, `#/agents/hire`, `#/agents/modules[/<name>[/<tab>]]`, `#/agents/library`, `#/agents/costs`, `#/agents/flow`, `#/agents/decisions`, `#/agents/m/<id>[/<sub>]` | Teammates, All agents, Hire, Modules, Library, Costs, Flow, Decisions, then each enabled module's pages under "Features". |
+| Home | `#/`, `#/approvals/<id>` | What needs the owner, their day and the team ([Home](#home)). `#/approvals/<id>` opens that card in Home's drawer. |
+| Tasks | `#/tasks[?view=mine\|delegated\|planning\|all]`, `#/tasks/scheduled`, `#/t/<id>`, `#/r/<id>` | Mine, Delegated and All; Planning (the owner's five columns) opens from "Plan my week". All is Planning plus Needs attention, with the agents' working and queued work in Today and their done today in Done. Then Scheduled; a task's page and a run's trace open over the page beneath. |
+| Agents | `#/agents`, `#/agents/t/<key>[/c/<chat>]`, `#/agents/all/<key>[/<tab>]`, `#/agents/add[?view=installed]`, `#/agents/modules/<name>[/<tab>]`, `#/agents/costs`, `#/agents/flow`, `#/agents/decisions`, `#/agents/m/<id>[/<sub>]` | Team and Add; "How it's going" (Costs, Flow, Decisions); under "Features" the module pages that are set up, then "More features". |
 | Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: what needs the owner, what is connected, services to add (with their saved copy in each one's details), adding in two steps, Organisation, setup flows. No AI-model sign-in lives here. |
 | Settings | `#/settings[/<page>]` | You (General, Notifications, Accounts and devices), Agents (Model and provider, Autonomy, Spend), System (Updates, Board access). |
 
@@ -31,10 +31,12 @@ Also `#/help`, `#/sign-in` and `#/consent` (no door).
 - **Teammates** live in their own namespace, `#/agents/t/<key>`, so no agent key can collide with a page name; `#/agents/all/<key>`
   is the agent's page (Overview, Activity, Handbook, Settings tabs, and Chat for a teammate).
 - **Redirects:** `MOVED` in `pages.tsx` rewrites, once with `replaceState`, the moved addresses that stored links still carry
-  (`#/fleet/library`, `#/settings/connections[/add]`, `#/setup/<module>` and `#/c/<task>`: a source's reconnect link, a chat link in a
+  (`#/agents/hire`, `#/agents/library`, `#/agents/modules`, `#/agents/all`, `#/fleet/library`, `#/settings/connections[/add]`, `#/setup/<module>` and `#/c/<task>`: a source's reconnect link, a chat link in a
   message). Nothing builds them any more; the rows stay, because a link already sent cannot be rewritten. `#/t/`, `#/approvals/` and `#/r/` never move. A
   change that moves an address repoints everything that builds it and adds a row for the links already stored; the older board's addresses are retired.
-- Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); Modules (turn on, set up) is under the Agents door, in "Add to your team".
+- Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); Add-ons (turn on, set up) are under the Agents door, on Add.
+- **Words.** The board says "add-on" for a module; code and developer docs say "module". The names of a state (Ready, Working,
+  Not set up, Needs you, Waiting on someone and the rest) are defined once, in `core/sdk/src/state-names.ts`.
 
 ## Talking to the kernel
 
@@ -184,15 +186,19 @@ or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-cl
 
 ## Home
 
-`Home.tsx`, one read (`GET /api/home`), top to bottom: the greeting, **Get started** while anything is left, **Your day** (New
-and Upcoming tiles), then two rows of two equal halves: **Needs you | You're waiting on**, then **Today | Since you last
-looked** (stacked on a phone in that order), then Your team: only teammates (an agent with a `teammate:` block), each tile its name with its job beneath and its state in words (`teamStrip`); hidden staff never appear. A block with no data is left out, never shown empty.
+`Home.tsx`, one read (`GET /api/home`). While setup is left: the greeting with what is next, **Get started**, and the roster
+(every teammate's face, opening that teammate). After it: the greeting, then two columns (one on a phone): **Needs you** and
+**Your day** beside **You're waiting on**, **Today** and **Since you last looked**, then the team in one line (`HomeTeam.tsx`;
+hidden staff never appear). Home and Team never call a teammate ready that
+can't work: with no model nobody is, and one whose connections are missing is counted as still to set up. A block with no data is left out, never shown empty. A source that was never connected shows no
+error; a lost one does.
 
 - **One row component** (`DigestRow`, `ui/DigestList.tsx`) draws every list: one line, ~40px; the whole row is the click
   target and opens a right-hand drawer (`ui/RowDrawer.tsx`) with every action; hover buttons lie over the row's right end
   (a touch screen has none; the drawer has them all).
 - **Needs you** holds everything waiting on the owner: teammates' asks, approval cards, handed-back tasks, and people waiting
-  on a reply (`needs-response`). Each card lists the newest ten; "View all N" expands in place. Approve, Reject (with a
+  on a reply (`needs-response`). A person waiting has **Reply**: what a teammate waits on is answered in the drawer (a task
+  comment); a reply owed to someone else is sent where they wrote, and the drawer has Done. Each card lists the newest ten; "View all N" expands in place. Approve, Reject (with a
   reason) and Later are in the drawer; `#/approvals/<id>` opens one card.
   Each row's question and reason come from the kernel (`NeedRow.title` and `why`, `board/reads/needs.ts`); a task whose runs
   failed is one row however many wait for a retry, and asks and cards are never merged.
@@ -220,7 +226,7 @@ looked** (stacked on a phone in that order), then Your team: only teammates (an 
 
 - **Mine** is what is assigned to the owner (`own-tasks.ts`): New, Today, Upcoming, Later. **Delegated** is the kernel's lanes:
   Working, Waiting on you, Blocked, Queued, Done today. **All** is the full board. **Scheduled** (`#/tasks/scheduled`) lists
-  routines with Run now and Pause. Saved boards do not exist.
+  the owner's routines first and, under Maintenance, those whose module declares `maintenance: true`; each has Run now. Saved boards do not exist.
 - A row is Home's `DigestRow` in columns; the assignee chip opens `AssignPicker` (one component for every trigger: a
   suggested agent, You, then every agent; handing a Working task to another agent confirms first; every assign ends in a toast
   with Undo).
@@ -230,18 +236,20 @@ looked** (stacked on a phone in that order), then Your team: only teammates (an 
 
 ## Agents
 
-A teammate is an agent with a `teammate:` block (its module's); the rest are hidden staff behind one. The owner meets
-teammates as "Name · Role" everywhere (`TeammateChip`: Home's team, Teammates, Hire, chat headers, the "@" list, the palette and the assign picker); hidden staff appear only under All agents and in a teammate's "behind" list. A module identity that takes no task (`calls.as`) is `internal: true`.
+A teammate is an agent with a `teammate:` block (its module's: `job`, `does`, the plain line its card shows, and a `sample`
+shown only marked as an example); the rest are hidden staff behind one. The owner meets
+teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat headers, the "@" list, the palette and the assign picker); hidden staff appear only under Team's "Behind the scenes" and in a teammate's "behind" list. A module identity that takes no task (`calls.as`) is `internal: true`.
 
-- **Teammates** (`#/agents`) lists them with face and state. A teammate's chat is the **Chat tab** of its agent page (`#/agents/t/<key>`,
-  with the other tabs under `#/agents/all/<key>`): the chat beside its chats, how to reach it and the agents behind it. Pause pauses only the teammate.
-- **All agents** (`#/agents/all`) lists every agent; an agent's page edits its models, rules, grants, `max_parallel` and handbook
-  (edit and reset; no fork or diff). "Pause every agent" is one save disabling every enabled agent, with Undo.
-- **Hire** lists every catalog teammate, official and marketplace; Add and Home's Get started run one setup sequence
-  (`TeammateSetup`). **Modules** and **Library** add to the team; **Costs**, **Flow** (journeys) and **Decisions** (the write
-  record) say how it is going.
+- **Team** (`#/agents`) is one page: a card per teammate with its state and at most one problem, then "Behind the scenes" with
+  every helper. A teammate's chat is the **Chat tab** of its agent page (`#/agents/t/<key>`, with the other tabs under
+  `#/agents/all/<key>`). Pause pauses only the teammate; "Pause every agent" is one save, with Undo.
+- **Add** (`#/agents/add`) is one page. **Browse** describes a new teammate or finds teammates, add-ons and recipes across
+  sources; **Installed** (`?view=installed`) turns add-ons on and off and sets them up, each opening its page. Add and Get
+  started run one setup sequence (`TeammateSetup`).
+- **Costs**, **Flow** (journeys) and **Decisions** (the write record) say how it is going.
 - **Module pages** (`#/agents/m/<id>`): a module's `board.pages` views, in the sandboxed frame (`ModuleView.tsx`), listed in the
-  Agents sidebar under Features while the module is on. A page's proposed settings change shows in the bar outside the frame
+  Agents sidebar under Features once the module is set up (`PageRow.ready`, from what the module declares); "More features"
+  lists the rest. A page's proposed settings change shows in the bar outside the frame
   and saves only on the owner's click, through the same revision API. How a module is built:
   [core/AGENTS.md](../../core/AGENTS.md).
 - **The model picker** (`ui/ModelPicker.tsx`) is the one picker everywhere; Settings › Model and provider holds the provider

@@ -197,7 +197,7 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     if (d.reaction) {
       const { target, emoji } = d.reaction;
       // Kept as observed, even before its target is stored: the row is written whenever the message turns up.
-      store.tx(() => feed.push({ kind: "reaction", chat: factsOf(chat, target), message_id: target, reactor: canon(d.sender), emoji }));
+      store.tx(() => feed.push({ kind: "reaction", chat: factsOf(chat, target), message_id: target, reactor: canon(d.sender), emoji, from_me: d.from_me }));
       return false;
     }
     // A revoke that arrives before its message (history is still coming) leaves a tombstone, so the message never shows once it lands.

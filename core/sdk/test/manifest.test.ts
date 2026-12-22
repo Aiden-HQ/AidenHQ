@@ -586,8 +586,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.21.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.21.0");
+  test("MODULE_API is 3.22.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.22.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);
@@ -600,7 +600,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(errorsOf(base({ core: "^3.19.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.20.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.21.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.22.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.22.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.23.0" })).join()).toContain("core:");
     expect(errorsOf(base({ sources: { demo: { connection: "demo", summon: { vocative: false } } } }))).toEqual([]);
   });
 });

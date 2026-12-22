@@ -112,14 +112,17 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       const modules = await Promise.all(
         mods.map(async (m) => {
           const loaded = reg?.modules.get(m.name);
+          // An off module isn't loaded: what the product ships names it and says whether it has a page.
+          const shipped = loaded ? undefined : d.modules.catalogue().find((f) => f.name === m.name);
           const src = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }).safeParse(m.source);
           const market = src.success && Array.isArray(mkts) ? mkts.find((k) => k.name === src.data.marketplace) : undefined;
           // Where its marketplace lists it now, at the marketplace's own pin (an index read from the warm cache).
           const listed = market && src.success ? await within(listedAt(d.fetch, market, m.name), giveUpAt - Date.now()) : undefined;
           return ModuleRow.parse({
             name: m.name,
-            title: loaded?.manifest.title ?? m.name,
-            description: loaded?.manifest.description ?? "",
+            title: loaded?.manifest.title ?? shipped?.title ?? m.name,
+            description: loaded?.manifest.description ?? shipped?.description ?? "",
+            feature: loaded ? Object.keys(loaded.manifest.pages ?? {}).length > 0 : (shipped?.feature ?? false),
             tier: m.tier,
             on: m.enabled,
             running: loaded !== undefined,

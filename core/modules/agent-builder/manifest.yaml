@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.21.0
 name: agent-builder
 title: Agent Architect
 description: Designs, builds and improves your agents, and starts each new one from a ready-made template.
@@ -80,6 +80,7 @@ agents:
         - primer_apply_ops
     teammate:
       job: Agent Architect
+      does: Designs a new teammate from one sentence about what you need.
       sample: "Board prep: a one-page brief the day before."
       face:
         hair: short

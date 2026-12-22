@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.13.0
+core: ^3.21.0
 name: apps-platform
 title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
@@ -29,7 +29,7 @@ connections:
     # never answers.
     timeout_s: 300
     tools:
-      read: [app_list, app_status, app_logs, app_view, app_check, app_page_canary, web_view, warehouse_query, source_new, source_export, app_query, app_requests, app_roles, app_run_result, source_sample]
+      read: [app_list, app_status, app_logs, app_view, app_check, app_page_canary, web_view, warehouse_query, waiting_replies, source_new, source_export, app_query, app_requests, app_roles, app_run_result, source_sample]
       write: [app_deploy, app_restart, app_rollback, app_incident, app_api, app_build_update, source_ack, app_request_reply, app_request_from_owner, app_role_set, person_identity_decide]
       # A one-off command changes the app's own data, and a stateful app's deploy may migrate it: the AI reviewer decides each first.
       destructive: [app_run_request, app_deploy_stateful]
@@ -126,6 +126,7 @@ agents:
       github?: [github_issue_read, github_search_issues, pr_note_put, github_wait]
     teammate:
       job: App builder
+      does: Builds small private apps for you and keeps them running.
       sample: Hiring pipeline board, fed by recruiter emails.
       staff: [engineer?, ui-designer?, ui-reviewer?]
       face: { hair: curly, accessory: earrings, body: none, skin: 6, hair_color: 6, palette: 6 }

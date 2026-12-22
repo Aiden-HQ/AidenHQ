@@ -76,7 +76,7 @@ export function scopeNeed(store: Store, ws: WorkspaceId): (repo: string, needed:
       await clear(store, ws, had.filter((k) => k === key));
       return;
     }
-    const r = await store.tx((tx) => reportNeed(tx, ws, CONNECTION, key, { label: "Add the repository", value: `${repo} is not one of the repositories agents work on: add it in the GitHub module's settings`, hint: "#/agents/modules/github" }));
+    const r = await store.tx((tx) => reportNeed(tx, ws, CONNECTION, key, { label: "Add the repository", value: `${repo} is not one of the repositories agents work on: add it in the GitHub add-on's settings`, hint: "#/agents/modules/github" }));
     if ("kind" in r && r.code !== "unknown_connection") throw new Error(r.why);
   };
 }

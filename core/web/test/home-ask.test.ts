@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { HomeAsk } from "../src/GettingStarted";
 import { mountNode, unmount } from "./render";
 
-const STARTER = "What can you help me with before I connect anything?";
+const STARTER = "Plan my week with me";
 
 const mount = async () => {
   const el = await mountNode(createElement(HomeAsk, { secondary: true }));

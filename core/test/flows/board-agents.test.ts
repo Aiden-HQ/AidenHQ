@@ -228,7 +228,7 @@ const crew = (name: string, agents: string, extra = "", requires: string[] = [])
   ...workerModule(name, { [`${name}_noop`]: "{}" }, { requires, extra: `agents:\n${agents}${extra}` }),
   files: Object.fromEntries([...agents.matchAll(/^ {2}([a-z]+):$/gm)].map((m) => [`agents/${m[1]}/AGENTS.md`, "Handbook.\n"])),
 });
-const tess = "  tess:\n    name: Tess\n    title: Chases open loops.\n    description: Chases the people an open loop waits on.\n    teammate: { job: Chases loops, sample: Chased Dana. }\n";
+const tess = "  tess:\n    name: Tess\n    title: Chases open loops.\n    description: Chases the people an open loop waits on.\n    teammate: { job: Chases loops, does: Chases what people owe you., sample: Chased Dana. }\n";
 
 test("an off shipped module's teammate is listed from its manifest facts, not on the team, with the unconnected connections of its module and the ones it requires", async () => {
   const x = await openModules({
@@ -239,7 +239,7 @@ test("an off shipped module's teammate is listed from its manifest facts, not on
   // Turned off, the module leaves the registry and is offered from the catalogue the product ships.
   expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "module", module: "loops" }, value: { on: false }, base: 0 }] } })).status).toBe(200);
   await until("the module off", async () => ((await get(x, "/api/teammates")).body as { rows: { onTeam: boolean }[] }).rows.some((r) => !r.onTeam));
-  expect((await get(x, "/api/teammates")).body).toMatchObject({ rows: [{ ref: "loops:tess", key: "tess", name: "Tess", job: "Chases loops", sample: "Chased Dana.", module: "loops", onTeam: false, connections: ["chat_api"], face: null, staff: [] }] });
+  expect((await get(x, "/api/teammates")).body).toMatchObject({ rows: [{ ref: "loops:tess", key: "tess", name: "Tess", job: "Chases loops", does: "Chases what people owe you.", sample: "Chased Dana.", module: "loops", onTeam: false, connections: ["chat_api"], face: null, staff: [] }] });
 });
 
 test("the board names who filed a task, and a malformed filer on an old task does not break the board", async () => {
