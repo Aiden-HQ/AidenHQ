@@ -85,7 +85,7 @@ type Parts = {
   vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   notices: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
   // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
-  sources: { resync: SourcesPort["resync"]; scopesEmpty: NonNullable<ConnectionDeps["scopesEmpty"]>; replay: SourcesPort["replay"]; coverage: () => SourceCoverageHint[] };
+  sources: { resync: SourcesPort["resync"]; scopesEmpty: NonNullable<ConnectionDeps["scopesEmpty"]>; replay: SourcesPort["replay"]; coverage: () => SourceCoverageHint[]; connectionOf: (source: string) => string | undefined };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
   appSessions: AppSessionsPort;
   // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.
@@ -209,6 +209,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       appState: (ws: WorkspaceId) => appState(store, ws, p.vault),
       scopesEmpty: p.sources.scopesEmpty,
       sourceCoverage: p.sources.coverage,
+      sourceConnection: p.sources.connectionOf,
       signin: m.signin,
       pairing: m.pairing,
       connections: { decls: connectionDecls, organisations: () => m.organisations() },

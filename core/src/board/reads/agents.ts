@@ -476,7 +476,7 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
 }
 
 const AccessRow = z.object({ agent: z.string(), tool: z.string().nullable(), access: z.enum(["read", "write", "destructive"]).nullable(), granted: z.boolean(), rev: Num });
-/** One connection's tools as each agent holds them, on each grant subject's revision: the Add connection editor's one read. */
+/** One connection's tools as each agent holds them, on each grant subject's revision: an added connection's one read of who uses it. */
 export async function connectionAccess(tx: Tx, ws: WorkspaceId, connection: string, reg?: Registry) {
   const agents = await roster(tx, ws, undefined, reg);
   // Every agent has a row (a connection with no tool on still carries the agent's revision), each tool of it one more.
