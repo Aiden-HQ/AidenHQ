@@ -201,6 +201,7 @@ agents:
         - maintainer_config
     teammate:
       job: Security
+      does: Watches your sign-ins and code for leaks, and says what to fix.
       sample: 1 high CVE in an image you run. Fix PR ready.
       staff:
         - red-teamer?

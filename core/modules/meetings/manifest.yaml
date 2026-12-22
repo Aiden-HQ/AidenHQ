@@ -4,7 +4,7 @@
 # knowledge bases, voice notes) are gone.
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.20.0
 name: meetings
 title: Meeting notes
 description: Nora turns your Google Meet transcripts and Gemini notes into meeting notes, and your action items into tasks.
@@ -69,6 +69,7 @@ agents:
     web_search: disabled # reads untrusted transcripts, like Intake: no web out
     teammate:
       job: Meeting notes
+      does: Writes up each meeting and follows up on what was agreed.
       sample: "Leadership sync: 4 actions, 2 are yours, due Friday."
       face: { hair: long, accessory: pencil, body: notepad, skin: 2, hair_color: 2, palette: 2 }
     skills: [meetings.meeting-notes, tasks.owner-triage]

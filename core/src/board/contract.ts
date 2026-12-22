@@ -618,7 +618,7 @@ const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), 
 
 // --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
 /** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */
-export const TeammateRow = z.object({ ref: z.string(), key: z.string(), name: z.string(), job: z.string(), sample: z.string(), module: z.string(), onTeam: z.boolean(), connections: z.array(z.string()), face: TeammateFace, staff: z.array(z.string()) });
+export const TeammateRow = z.object({ ref: z.string(), key: z.string(), name: z.string(), job: z.string(), does: z.string(), sample: z.string(), module: z.string(), onTeam: z.boolean(), connections: z.array(z.string()), face: TeammateFace, staff: z.array(z.string()) });
 export type TeammateRow = z.infer<typeof TeammateRow>;
 /** `first`: the teammate Get started recommends. */
 export const Teammates = z.object({ rows: z.array(TeammateRow), first: z.string().nullable() });

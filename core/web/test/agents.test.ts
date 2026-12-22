@@ -124,18 +124,21 @@ describe("Team", () => {
 });
 
 describe("Add: browse", () => {
-  const mate = (over: Record<string, unknown> = {}) => ({ ref: "sales:closer", key: "closer", name: "Cleo", job: "Closes deals", sample: "I follow up on every open deal.", module: "sales", onTeam: true, connections: [], face: null, staff: [], ...over });
+  const mate = (over: Record<string, unknown> = {}) => ({ ref: "sales:closer", key: "closer", name: "Cleo", job: "Closes deals", does: "", sample: "I follow up on every open deal.", module: "sales", onTeam: true, connections: [], face: null, staff: [], ...over });
   it("shows each teammate's name and job; Start sets one on the team up and Connect goes to Connections", async () => {
     const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [], library: [], problems: [] };
       if (p === "/api/agents") return { roster: [agent("closer", "Cleo", { schedules: [{ id: "s-1", title: "Follow up", paused: true, nextRunAt: null }] })], attention: none };
-      if (p === "/api/teammates") return { rows: [mate(), mate({ ref: "sales:scout", key: "scout", name: "Sam", job: "Finds leads", connections: ["hubspot"] })], first: null };
+      if (p === "/api/teammates") return { rows: [mate(), mate({ ref: "sales:scout", key: "scout", name: "Sam", job: "Finds leads", does: "Finds people worth writing to.", connections: ["hubspot"] })], first: null };
       if (p === "/api/teammates/sales%3Acloser/start" && m === "POST") return { resumed: 2 };
       return undefined;
     });
     const el = await mount(createElement(AddView, {}));
     expect(el.textContent).toContain("Cleo · Closes deals");
     expect(el.textContent).toContain("needs Hubspot");
+    // A card says what the teammate does; a sample is never shown as something that happened.
+    expect(el.textContent).toContain("Finds people worth writing to.");
+    expect(el.textContent).toContain("Example: I follow up on every open deal.");
     await act(async () => button(el, "Start").click());
     await settle();
     expect(posts(sent, "/api/teammates/sales%3Acloser/start")).toHaveLength(1);

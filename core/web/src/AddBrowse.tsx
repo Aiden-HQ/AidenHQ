@@ -78,7 +78,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
     const out: Card[] = [];
     for (const r of mates ?? []) {
       const mod = modules?.find((m) => m.name === r.module);
-      out.push({ key: r.ref, kind: "teammates", source: sourceOf(mod), rank: r.onTeam ? 2 : 0, text: `${r.name} ${r.job} ${r.sample} ${r.module} ${products(r.connections).join(" ")}`, node: (i) => <TeammateCard key={r.ref} row={r} i={i} marked={r.ref === setup} mod={mod} products={products} roster={roster.data?.roster ?? []} onAdd={(m) => void add(m)} onOpen={() => setPane({ mate: r.ref })} /> });
+      out.push({ key: r.ref, kind: "teammates", source: sourceOf(mod), rank: r.onTeam ? 2 : 0, text: `${r.name} ${r.job} ${r.does} ${r.sample} ${r.module} ${products(r.connections).join(" ")}`, node: (i) => <TeammateCard key={r.ref} row={r} i={i} marked={r.ref === setup} mod={mod} products={products} roster={roster.data?.roster ?? []} onAdd={(m) => void add(m)} onOpen={() => setPane({ mate: r.ref })} /> });
     }
     const teammateModules = new Set((mates ?? []).map((r) => r.module));
     for (const m of modules ?? []) {
@@ -175,6 +175,9 @@ function AddonCard({ i, name, desc, foot, action, onOpen }: { i: number; name: s
  * One teammate. Not on the team: Add turns its add-on on. On the team: Connect while it still needs a connection, else Open,
  * and Start while its routines (or its helpers') are paused.
  */
+// A module that says no plain line still shows its sample, marked so nothing reads as having happened.
+const aboutTeammate = (r: TeammateRow) => r.does || (r.sample ? `Example: ${r.sample}` : "");
+
 function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: { row: TeammateRow; i: number; marked: boolean; mod?: ModuleRow | undefined; products: (names: string[]) => string[]; roster: RosterAgent[]; onAdd: (m: ModuleRow) => void; onOpen: () => void }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -200,7 +203,7 @@ function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: 
         <Face seed={row.key} {...faceProps(row.face)} size={40} label={row.name} />
         <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{row.name} · {row.job}</button></h3>
       </div>
-      {row.sample && <p className="ui-tile-desc">{row.sample}</p>}
+      {(row.does || row.sample) && <p className="ui-tile-desc">{aboutTeammate(row)}</p>}
       {note && <p className="add-note" role="status">{note}</p>}
       {started && <FirstLook row={row} />}
       <div className="add-foot">
@@ -298,7 +301,7 @@ function TeammatePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pan
       {row && (
         <div className="hire-pane-who">
           <Face seed={row.key} {...faceProps(row.face)} size={56} label={row.name} />
-          <p>{row.sample || mod?.description}</p>
+          <p>{row.does || mod?.description}{row.sample && <span className="hire-pane-note">Example: {row.sample}</span>}</p>
         </div>
       )}
       {!row && mod && <p>{mod.description}</p>}

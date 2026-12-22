@@ -10,15 +10,15 @@ import { agentRef, identifier, iso, isoOrNull, Num, revsOf, revsSql, taskRef } f
 import { needs } from "./needs.ts";
 
 // An agent's `teammate:` card, from a loaded manifest or a marketplace listing's (unchecked) one: one that doesn't parse is no teammate.
-const TeammateDecl = z.object({ job: z.string().min(1), sample: z.string().default(""), face: z.unknown().optional(), staff: z.array(z.string()).default([]), first: z.number().int().optional() });
+const TeammateDecl = z.object({ job: z.string().min(1), does: z.string().default(""), sample: z.string().default(""), face: z.unknown().optional(), staff: z.array(z.string()).default([]), first: z.number().int().optional() });
 const FaceKit = z.record(z.string(), z.union([z.string(), z.number()]));
 /** The agent's teammate card from its manifest, or null (hidden staff, or a block that doesn't parse). A face given as a
  * file has no route serving it yet: it reads as null. */
-function teammateOf(decl: unknown): (TeammateCard & { first?: number }) | null {
+function teammateOf(decl: unknown): (TeammateCard & { does: string; first?: number }) | null {
   const t = TeammateDecl.safeParse(decl);
   if (!t.success) return null;
   const kit = FaceKit.safeParse(t.data.face);
-  return { job: t.data.job, sample: t.data.sample, face: kit.success ? { kit: kit.data } : null, staff: t.data.staff, ...(t.data.first !== undefined ? { first: t.data.first } : {}) };
+  return { job: t.data.job, does: t.data.does, sample: t.data.sample, face: kit.success ? { kit: kit.data } : null, staff: t.data.staff, ...(t.data.first !== undefined ? { first: t.data.first } : {}) };
 }
 /** The `job` of an agent's teammate block, or undefined (hidden staff, or no registry). */
 export const jobOf = (reg: Registry | undefined, module: string | null, key: string): string | undefined => teammateOf(declOf(reg, module, key)?.teammate)?.job;
@@ -408,7 +408,7 @@ export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefin
       // Its own module's connections and those of the modules it requires, still to connect: what setup walks through.
       const needs = new Set([m.name, ...(m.manifest.requires ?? [])]);
       const connections = conns.filter((c) => needs.has(c.module) && c.status !== "connected").map((c) => c.name);
-      return [{ ref: `${m.name}:${key}`, key, name: a.name, job: t.job, sample: t.sample, module: m.name, onTeam: Boolean(g?.enabled && g.module === m.name), connections, face: t.face, staff: t.staff }];
+      return [{ ref: `${m.name}:${key}`, key, name: a.name, job: t.job, does: t.does, sample: t.sample, module: m.name, onTeam: Boolean(g?.enabled && g.module === m.name), connections, face: t.face, staff: t.staff }];
     }),
   );
   // A shipped module that is off isn't loaded, so its manifest facts stand in: the owner sees who it would add before turning it on.
@@ -419,7 +419,7 @@ export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefin
       // Its own module's connections and those of the modules it requires, as for a loaded teammate: the ones still to connect.
       const mods = new Set([f.name, ...f.requires]);
       const names = new Set([...conns.filter((c) => mods.has(c.module)).map((c) => c.name), ...shipped.filter((s) => mods.has(s.name)).flatMap((s) => s.connections)]);
-      return t ? [{ ref: `${f.name}:${a.key}`, key: a.key, name: a.name, job: t.job, sample: t.sample, module: f.name, onTeam: false, connections: [...names].filter((c) => !connected.has(c)).sort(), face: t.face, staff: t.staff }] : [];
+      return t ? [{ ref: `${f.name}:${a.key}`, key: a.key, name: a.name, job: t.job, does: t.does, sample: t.sample, module: f.name, onTeam: false, connections: [...names].filter((c) => !connected.has(c)).sort(), face: t.face, staff: t.staff }] : [];
     }),
   );
   rows.push(...offRows);

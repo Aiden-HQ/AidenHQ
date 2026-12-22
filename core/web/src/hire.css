@@ -5,7 +5,7 @@
 .hire-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .hire-pane-who { display: flex; gap: 14px; align-items: flex-start; }
 .hire-pane-who p { margin: 0; font-size: var(--text-md); line-height: 1.5; }
-.hire-pane-note { margin: 8px 0 0; font-size: var(--text-sm); color: var(--muted); }
+.hire-pane-note { display: block; margin: 8px 0 0; font-size: var(--text-sm); color: var(--muted); }
 .hire-pane-needs { margin-top: 14px; }
 .hire-pane-needs h4 { margin: 0 0 6px; font-size: var(--text-md); }
 .hire-pane-needs ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

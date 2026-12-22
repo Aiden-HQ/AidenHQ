@@ -94,6 +94,7 @@ agents:
     max_parallel: 10
     teammate:
       job: Repo maintainer
+      does: Sorts new issues, answers the easy ones and drafts fixes.
       sample: 3 bugs triaged, 1 fix merged this week.
       face:
         hair: bun

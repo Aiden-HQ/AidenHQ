@@ -785,11 +785,12 @@ const Agent = z.strictObject({
   enabled: z.boolean().optional(),
   // A module's own identity (its `calls.as`): enabled so its calls run, but never listed or assigned as a work target.
   internal: z.boolean().optional(),
-  // What the owner meets the agent as (the Board's teammate card): a one-line job, a sample of its work, a face-kit spec,
+  // What the owner meets the agent as (the Board's teammate card): a one-line job, what it does in one plain line, a sample of its work, a face-kit spec,
   // the agents it brings along (`key?` when optional) and its place in the hiring list. Hidden staff have none.
   teammate: z
     .strictObject({
       job: text,
+      does: z.string().max(200).optional(),
       sample: z.string().optional(),
       face: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
       staff: z.array(z.string()).optional(),

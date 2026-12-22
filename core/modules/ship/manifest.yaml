@@ -2,7 +2,7 @@
 # (the core setting `code_agent`, the Engineer by default) takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 version: 1.0.0
-core: ^3.13.0
+core: ^3.20.0
 name: ship
 title: Ship
 description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."
@@ -108,6 +108,7 @@ agents:
       apps?: [app_view, web_view]
     teammate:
       job: Release manager
+      does: Watches pull requests and releases, and says what is held.
       sample: Invoices export v2 merged at 06:10.
       face: { hair: short, accessory: cap, body: none, skin: 4, hair_color: 4, palette: 4 }
     effort: high

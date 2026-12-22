@@ -4,7 +4,7 @@
 # connection contributes an `open-loops.chase?` entry.
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.20.0
 name: open-loops
 title: Open loops
 description: Tracks what others owe you and drafts the follow-ups.
@@ -111,6 +111,7 @@ agents:
         - telegram_save_draft
     teammate:
       job: Follow-up chaser
+      does: Tracks what people owe you and drafts the follow-ups.
       sample: Jonas Weber still owes you the signed contract (5 days). Chaser drafted for you to send.
       face:
         hair: long
