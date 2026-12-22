@@ -9,12 +9,13 @@ import { COMPILER_SECTIONS, compilerCatalog, compilerSuffixStart, findCompilerLa
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { lastRevision, ownerSet, rate, validateSettings } from "./authority.ts";
 import { Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
-import type { KindCtx, SettingsPorts } from "./kinds.ts";
-import { ctxOf, read, save, type SaveRefusal } from "./revisions.ts";
+import { kindOf, type KindCtx, type SettingsPorts } from "./kinds.ts";
+import { ctxOf, read, save } from "./revisions.ts";
 
 // The `core` connection: settings changes an agent makes through the write record, so they share its review, its
 // owner decisions and its effect keys with every other write.
 export const CORE_CONNECTION = "core";
+const takesBase = (tool: string) => tool === "change_settings" || tool === "change_authority";
 
 const ChangeIn = z.object({
   subject: SubjectIn.describe("what changes: a setting by key, an agent field, a grant, a schedule field, a module or a marketplace"),
@@ -70,18 +71,27 @@ function stripOwnLabel(text: string, label: string): string {
  * A change whose base is not the subject's revision now, in the words the caller can act on: the current revision to send
  * and the current value, or that the subject already holds what was asked (the other writer did the same change).
  */
-function staleWords(key: string, sent: number, now: { rev: number; value: unknown }, wanted: unknown): string {
+type Stale = { text: string; retryable: boolean };
+type StaleFailure = { error: string; retryable?: true };
+
+function staleWords(key: string, sent: number, now: { rev: number; value: unknown }, same: boolean): Stale {
   const shown = JSON.stringify(now.value ?? null) ?? "null";
-  const same = wanted !== null && canonicalJson(now.value ?? null) === canonicalJson(wanted);
   const tail = same ? "it already holds the value you asked for: nothing to change" : `send base ${now.rev} if the change still stands`;
-  return `${key} is at revision ${now.rev} now, not ${sent} (its value: ${shown.length > STALE_VALUE_CHARS ? `${shown.slice(0, STALE_VALUE_CHARS)}…` : shown}): ${tail}`;
+  return { text: `${key} is at revision ${now.rev} now, not ${sent} (its value: ${shown.length > STALE_VALUE_CHARS ? `${shown.slice(0, STALE_VALUE_CHARS)}…` : shown}): ${tail}`, retryable: !same };
 }
 
-/** The first refusal of a save that lost to a newer revision, with the current revision and value, for the failed write's error. */
-function staleFailure(saved: SaveRefusal, changes: Changes["changes"]): string | undefined {
-  if (saved.code !== "stale_base" || saved.subject === undefined || saved.rev === undefined) return undefined;
-  const c = changes.find((x) => subjectKey(x.subject) === saved.subject);
-  return c ? `stale_base: ${staleWords(saved.subject, c.base, { rev: saved.rev, value: saved.value }, c.value)}` : undefined;
+/** An execute-time stale_base failure, retryable only when the tool takes a base and every moved subject still needs the change. */
+function staleError(stale: Stale[], canRetry: boolean): StaleFailure {
+  return { error: `stale_base: ${stale.map((s) => s.text).join("; ")}`, ...(canRetry && stale.every((s) => s.retryable) ? { retryable: true as const } : {}) };
+}
+
+/** Whether a reset (`value: null`) is already in effect: not explicitly overridden, and holding its seeded or blank value. */
+function resetAlready(row: { subject: Subject; value: unknown; default?: unknown }, unoverridden: boolean): boolean {
+  if (!unoverridden) return false;
+  if (row.subject.kind === "setting") return canonicalJson(row.value ?? null) === canonicalJson(row.default ?? null);
+  if (row.default !== undefined) return canonicalJson(row.value ?? null) === canonicalJson(row.default);
+  const blank = kindOf(row.subject).blank?.(row.subject);
+  return blank !== undefined && canonicalJson(row.value ?? null) === canonicalJson(blank.value ?? null);
 }
 
 // Compared with runs of white space ignored, so a quote survives the model's re-spacing but never its rewording or recasing
@@ -364,19 +374,32 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     // A base that is not the subject's revision now is refused here, before the reviewer reads the change (every other refusal
     // that would apply comes first): the answer names each such subject's current revision and value, and the same locks `save`
     // compares under decide it again when the change applies.
-    if (c.tool === "change_settings" || c.tool === "change_authority") {
+    if (takesBase(c.tool)) {
       const stale = await store.tx((tx) => staleOf(tx, ref.ws, changes, ctx));
-      if (stale.length) return refuse("stale_base", stale.join("; "));
+      if (stale.length) return refuse("stale_base", stale.map((s) => s.text).join("; "));
     }
     return out;
   }
 
   // What each change's base no longer matches: the subject's current revision and value, in words.
-  async function staleOf(tx: Tx, ws: WorkspaceId, changes: Changes["changes"], ctx: KindCtx): Promise<string[]> {
+  async function staleOf(tx: Tx, ws: WorkspaceId, changes: Changes["changes"], ctx: KindCtx, resetAware = false): Promise<Stale[]> {
     const now = new Map((await read(tx, ws, changes.map((x) => x.subject), ctx)).map((r) => [r.key, r]));
+    const overrides =
+      resetAware && changes.some((x) => x.value === null)
+        ? new Map(
+            z
+              .object({ subject_key: z.string(), overridden: z.boolean() })
+              .array()
+              .parse((await tx.query("select subject_key, overridden from core.subject_revs where workspace_id = $1 and subject_key = any($2)", [ws, changes.map((x) => subjectKey(x.subject))])).rows)
+              .map((r) => [r.subject_key, r.overridden]),
+          )
+        : undefined;
     return changes.flatMap((x) => {
-      const r = now.get(subjectKey(x.subject));
-      return r && r.rev !== x.base ? [staleWords(r.key, x.base, r, x.value)] : [];
+      const key = subjectKey(x.subject);
+      const r = now.get(key);
+      if (!r || r.rev === x.base) return [];
+      const same = x.value === null ? resetAware && resetAlready(r, !(overrides?.get(key) ?? false)) : canonicalJson(r.value ?? null) === canonicalJson(x.value);
+      return [staleWords(r.key, x.base, r, same)];
     });
   }
 
@@ -470,8 +493,8 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
           if ("kind" in now$) return { outcome: "failed" as const, error: `${now$.code}: ${now$.why}` };
           if (now$.rating !== args.bound.rating || canonicalJson(now$.effective) !== canonicalJson(args.bound.effective)) {
             // A subject that moved on since the caller read it is the likelier cause: say so, with what to send.
-            const moved = await staleOf(tx, ws, args.changes, ctxOf(ws, ports, now()));
-            if (moved.length) return { outcome: "failed" as const, error: `stale_base: ${moved.join("; ")}` };
+            const moved = await staleOf(tx, ws, args.changes, ctxOf(ws, ports, now()), true);
+            if (moved.length) return { outcome: "failed" as const, ...staleError(moved, takesBase(w.tool)) };
             return { outcome: "failed" as const, error: `rating_changed: ${args.changes.map((ch) => JSON.stringify(ch.subject)).join(", ")} changed since it was reviewed (now ${now$.rating}): file the change again` };
           }
           const saved = await save(
@@ -480,11 +503,20 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
             { changes: args.changes, by: { kind: "agent", agent: row.agent_id, attempt: z.string().min(1).brand<"AttemptId">().parse(row.attempt_id) }, authority: row.authority, via: "agent", effectKey: w.effectKey },
             ctxOf(ws, ports, now()),
           );
-          if ("kind" in saved) throw new SaveFailed(staleFailure(saved, args.changes) ?? `${saved.code}: ${saved.why}`);
+          if ("kind" in saved) {
+            if (saved.code === "stale_base") {
+              const moved = await staleOf(tx, ws, args.changes, ctxOf(ws, ports, now()), true);
+              if (moved.length) {
+                const failure = staleError(moved, takesBase(w.tool));
+                throw new SaveFailed(failure.error, failure.retryable === true);
+              }
+            }
+            throw new SaveFailed(`${saved.code}: ${saved.why}`, false);
+          }
           return { outcome: "delivered" as const, result: saved };
         });
       } catch (err) {
-        if (err instanceof SaveFailed) return { outcome: "failed", error: err.message };
+        if (err instanceof SaveFailed) return { outcome: "failed", error: err.message, ...(err.retryable ? { retryable: true as const } : {}) };
         throw err;
       }
     },
@@ -498,4 +530,11 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
 }
 
 // A refused save after the locks rolls its transaction back (the placeholder counters included) and fails the write.
-class SaveFailed extends Error {}
+class SaveFailed extends Error {
+  readonly retryable: boolean;
+
+  constructor(message: string, retryable: boolean) {
+    super(message);
+    this.retryable = retryable;
+  }
+}
