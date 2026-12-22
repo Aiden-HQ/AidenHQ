@@ -352,7 +352,7 @@ function zoneOf(tz: string | undefined, o: DeclOpts, at: string): string {
 // listed tool a recipe's agent lacks refuses the recipe (a routine's is left out: the owner may have narrowed its agent's
 // grants), `read` is the agent's read tools there, and a `connection?` the agent holds nothing on drops. Core tools come as `core.<tool>`, and the web search and page reads when a recipe has `web_search: true`.
 type RoutineOf = NonNullable<Manifest["routines"]>[string];
-async function recipeTools(l: Load, man: Manifest, agent: string, routine?: RoutineOf): Promise<string[] | undefined> {
+async function recipeTools(l: Load, man: Manifest, agent: string, routine?: RoutineOf, dropMissing = false): Promise<string[] | undefined> {
   const recipe = man.recipe !== undefined;
   const uses = man.recipe ? man.recipe.uses : routine?.uses;
   if (!uses) return undefined;
@@ -372,10 +372,25 @@ async function recipeTools(l: Load, man: Manifest, agent: string, routine?: Rout
       if (optional(raw) || !recipe) continue;
       refuse(`uses names connection ${conn}, but the recipe's agent holds no ${conn} tools (write ${conn}? to use it only while it is available)`);
     }
-    // `read` and `write` expand as grants do (named and destructive tools only by name), to what the agent holds.
-    const list = Array.isArray(g) ? g : expand(conn, g, tools ?? []).filter((t) => mine.has(t));
-    if (recipe) for (const t of list) if (!mine.has(t)) refuse(`uses ${conn}.${t}, which the recipe's agent doesn't hold`);
-    for (const t of list) if (mine.has(t)) out.add(`${conn}.${t}`);
+    const have = tools ?? [];
+    if (!Array.isArray(g)) {
+      // `read` and `write` expand as grants do (named and destructive tools only by name), to what the agent holds.
+      for (const t of expand(conn, g, have).filter((t) => mine.has(t))) out.add(`${conn}.${t}`);
+      continue;
+    }
+    // An explicit uses list names tools: a recipe's agent must hold each, and alternates join only when held too. A
+    // refresh drops a name the connection no longer serves instead of emptying the routine's whole scope.
+    const byTool = new Map(have.map((t) => [t.tool, t]));
+    for (const t of g) {
+      const row = byTool.get(t);
+      if (!row) {
+        if (dropMissing) continue;
+        return refuse(`${conn} has no tool ${t}`);
+      }
+      if (recipe && !mine.has(t)) refuse(`uses ${conn}.${t}, which the recipe's agent doesn't hold`);
+      if (mine.has(t)) out.add(`${conn}.${t}`);
+      for (const alt of row.alternates ?? []) if (mine.has(alt)) out.add(`${conn}.${alt}`);
+    }
   }
   if (man.recipe?.web_search) for (const t of [WEB_SEARCH, WEB_FETCH]) out.add(t);
   return [...out].sort();
@@ -409,7 +424,7 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
       if (!r.manifest.recipe && routine?.uses === undefined) continue;
       let tools: string[] = [];
       try {
-        tools = (await recipeTools(c, r.manifest, String(row.agent_id), routine)) ?? [];
+        tools = (await recipeTools(c, r.manifest, String(row.agent_id), routine, true)) ?? [];
       } catch (err) {
         if (!(err instanceof Refused)) throw err;
       }
@@ -669,7 +684,7 @@ export async function pointEntries(tx: Tx, ws: WorkspaceId, m: LoadedModule, poi
 
 // ---- Grants ----
 
-type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: boolean };
+type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: boolean; alternates?: string[] };
 
 // The tools a connection has now: the manifest of a module of this load that declares it, else the stored rows (the
 // core's own tools, and a connection no loaded module declares); undefined when it has none. `dropping`: not the rows of a
@@ -682,7 +697,13 @@ async function toolsOn({ tx, ws, all }: Load, connection: string, dropping = fal
     const decl = m.manifest.connections?.[connection];
     if (!decl) continue;
     const tools = toolsOf(decl);
-    return tools.length ? tools.map((t) => ({ tool: t.tool, access: t.access, named: t.named })) : undefined;
+    const families = decl.tools.alternates ?? {};
+    return tools.length
+      ? tools.map((t) => {
+          const alternates = Object.hasOwn(families, t.tool) ? families[t.tool] : undefined;
+          return { tool: t.tool, access: t.access, named: t.named, ...(alternates ? { alternates } : {}) };
+        })
+      : undefined;
   }
   const { rows } = await tx.query("select t.tool, t.access from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2 and not coalesce(c.module = any($3), false)", [ws, connection, dropping ? [...all.keys()] : []]);
   if (!rows.length) return undefined;
@@ -706,9 +727,15 @@ export async function uncoveredRequiredConnection(l: Load, m: LoadedModule): Pro
 // come only by name.
 function expand(connection: string, g: "read" | "write" | string[], tools: ToolRow[]): string[] {
   if (Array.isArray(g)) {
-    const have = new Set(tools.map((t) => t.tool));
-    for (const t of g) if (!have.has(t)) refuse(`${connection} has no tool ${t}`);
-    return [...new Set(g)];
+    const byTool = new Map(tools.map((t) => [t.tool, t]));
+    const out = new Set<string>();
+    for (const t of g) {
+      const row = byTool.get(t);
+      if (!row) return refuse(`${connection} has no tool ${t}`);
+      out.add(t);
+      for (const alt of row.alternates ?? []) out.add(alt);
+    }
+    return [...out];
   }
   // A named tool (a read listed once, or a service's own kernel tool) comes only by name.
   return tools.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
@@ -817,7 +844,11 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         if (!applies({ ...(g.when ? { when: g.when } : {}), ...(g.unless ? { unless: g.unless } : {}) }, view)) continue;
         for (const t of g.tools) {
           const [c = "", tool = ""] = t.split(/\.(.*)/s);
-          if ((await tools(c))?.some((x) => x.tool === tool)) held.set(c, new Set([...(held.get(c) ?? []), tool]));
+          const have = await tools(c);
+          if (!have?.some((x) => x.tool === tool)) continue;
+          const ts = held.get(c) ?? new Set<string>();
+          for (const x of expand(c, [tool], have)) ts.add(x);
+          held.set(c, ts);
         }
       }
     }

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { fitPage, z } from "@aidenhq/core-sdk";
 import { gmailRoot, Profile, unlessGone, type Google } from "./client.ts";
+import { gmailLink } from "./mail-map.ts";
 import { GmailMessage, header, threadRow, UNTRUSTED } from "./mail.ts";
 import { account, read, type Read } from "./tool.ts";
 
@@ -66,7 +67,7 @@ export const gmailReads: Record<string, Read> = {
       // A token belongs to the mailbox that issued it: a search over every account would hand it to the others.
       if (a.page_token !== undefined && a.account === undefined) throw new Error("page_token continues one account's search: pass that account too");
       const from = searchCursor(a.page_token);
-      const listed = await c.g.get(Listed, `${gmailRoot(c.g)}/messages`, { q: a.query, maxResults: a.max_results, pageToken: from.token });
+      const [listed, email] = await Promise.all([c.g.get(Listed, `${gmailRoot(c.g)}/messages`, { q: a.query, maxResults: a.max_results, pageToken: from.token }), c.owner()]);
       const all = listed.messages ?? [];
       const at = from.first === undefined ? 0 : all.findIndex((m) => m.id === from.first);
       if (at < 0) throw new Error("the search results changed since that page: start the search again without page_token");
@@ -86,6 +87,7 @@ export const gmailReads: Record<string, Read> = {
             date: full.internalDate ? new Date(Number(full.internalDate)).toISOString() : header(full, "Date"),
             labels: full.labelIds ?? [],
             snippet: full.snippet,
+            link: gmailLink(full.threadId, email),
           };
         }
       }

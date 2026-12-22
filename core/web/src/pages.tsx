@@ -304,7 +304,8 @@ const PAGES = [
   {
     match: at(/^connections\/setup\/([a-z0-9-]{1,63})$/, (m, q) => {
       const ret = q.get("return") ?? "";
-      const back = ret === "scheduled" ? "#/tasks/scheduled" : /^library:[a-z0-9][a-z0-9@-]{0,126}$/.test(ret) ? `#/agents/add?entry=${encodeURIComponent(ret.slice(8))}` : undefined;
+      // A chat's Connect card names its own address (`return=#/…`), so Done goes back to it after a reload too.
+      const back = /^#\/[\w./-]{0,200}$/.test(ret) ? ret : ret === "scheduled" ? "#/tasks/scheduled" : /^library:[a-z0-9][a-z0-9@-]{0,126}$/.test(ret) ? `#/agents/add?entry=${encodeURIComponent(ret.slice(8))}` : undefined;
       return { kind: "setup", module: sub(m, 1), ...(back ? { back } : {}) };
     }),
   },

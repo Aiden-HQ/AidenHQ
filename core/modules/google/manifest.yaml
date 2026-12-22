@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.18.0
+core: ^3.20.0
 name: google
 title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox.
@@ -623,10 +623,11 @@ setup_flows:
       - id: google_client_id
         kind: paste
         secret: google_client_id
+        client_file: google_client_secret
         title: Get the client from whoever made it
         text: |
-          1. {#client} Ask your colleague (or your Workspace admin) for the Google app's **Client ID** and **Client secret**. They find both in the [Google Cloud console, Clients](https://console.cloud.google.com/auth/clients): open the client and copy them. Its type must be **Web application**, with this redirect address listed under **Authorized redirect URIs**: `{redirect_url}`
-          2. {#paste} Paste the **Client ID** below.
+          1. {#client} Ask your colleague (or your Workspace admin) for the Google app's downloaded JSON file, or its **Client ID** and **Client secret**. They find both in the [Google Cloud console, Clients](https://console.cloud.google.com/auth/clients): open the client and copy them. Its type must be **Web application**, with this redirect address listed under **Authorized redirect URIs**: `{redirect_url}`
+          2. {#paste} Drop the file they send below.
       - id: google_client_secret
         kind: paste
         secret: google_client_secret
@@ -637,7 +638,7 @@ setup_flows:
         kind: wait
         title: Connect Google
         text: |
-          **What happens next.** Press **Connect** on the Google connection (Connections). Google opens in a new tab and asks you to allow access. If it says **Google hasn't verified this app** (your own app, so expected), press **Advanced**, then **Go to AidenHQ (unsafe)**. When you have allowed access, {callback_note}
+          **What happens next.** Press **Connect** on the Google connection (Connections). Google opens in a new tab and asks you to allow access. Google may first warn you that it has not verified the app. The app is your own, so this is expected: open the warning's advanced choice and continue to AidenHQ. When you have allowed access, {callback_note}
 
           **If Google shows an error instead:** *access_denied* or *This app is blocked*: [redo the audience step](#/connections/setup/google?step=audience). *redirect_uri_mismatch* or *invalid_client*: [redo the client step](#/connections/setup/google?step=client). *API not enabled*: [redo the enable step](#/connections/setup/google?step=enable).
   - id: create
@@ -646,6 +647,7 @@ setup_flows:
       - id: google_client_id
         kind: paste
         secret: google_client_id
+        client_file: google_client_secret
         title: Make a Google app
         text: |
           A Google Workspace address (you@company.com). About 5 minutes in the Google Cloud console.
@@ -656,7 +658,7 @@ setup_flows:
           4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
              {scopes}
           5. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Web application**, name `AidenHQ`, add this under **Authorized redirect URIs**, then **Create**: `{redirect_url}`
-          6. {#paste} Copy the **Client ID** and **Client secret** it shows. Paste the **Client ID** below.
+          6. {#paste} Download the file Google offers there (**Download JSON**) and drop it below.
       - id: google_client_secret
         kind: paste
         secret: google_client_secret
@@ -669,6 +671,7 @@ setup_flows:
       - id: google_client_id
         kind: paste
         secret: google_client_id
+        client_file: google_client_secret
         title: Make a Google app
         text: |
           A gmail.com address. One extra step so sign-in does not expire every 7 days.
@@ -680,7 +683,7 @@ setup_flows:
              {scopes}
           5. {#audience} On [Audience](https://console.cloud.google.com/auth/audience) add your Gmail address under **Test users**, then press **Publish app** and confirm. Publishing keeps your sign-in from expiring every 7 days. You do not need to submit the app for verification.
           6. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Web application**, name `AidenHQ`, add this under **Authorized redirect URIs**, then **Create**: `{redirect_url}`
-          7. {#paste} Copy the **Client ID** and **Client secret** it shows. Paste the **Client ID** below.
+          7. {#paste} Download the file Google offers there (**Download JSON**) and drop it below.
       - id: google_client_secret
         kind: paste
         secret: google_client_secret
@@ -727,6 +730,10 @@ signins:
   - id: google
     label: Google
     connection: google_workspace
+    access:
+      mail:
+        label: Gmail
+        scopes: [https://www.googleapis.com/auth/gmail.modify, https://www.googleapis.com/auth/gmail.readonly, https://mail.google.com/]
     route:
       named_host: true
     missing: The agents can't reach your Google account until it is connected.

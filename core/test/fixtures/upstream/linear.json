@@ -184,6 +184,18 @@
       }
     },
     {
+      "name": "RetrieveEntities",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "SearchEntities",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
       "name": "get_notifications",
       "inputSchema": {
         "type": "object"

@@ -1,5 +1,6 @@
 import type { HostApi, PlanResult } from "@aidenhq/core-sdk";
 import { isMap } from "@aidenhq/core-sdk";
+import { renderTelegram } from "@aidenhq/core-sdk/official";
 
 // `send_notice` is the kernel notice queue's transport for the owner's Telegram (the connection's `channel.send`): a plan
 // the kernel checks and sends over the Bot API with the bot token in the path.
@@ -52,6 +53,18 @@ function optionButtons(questions: string[]): Button[][] | undefined {
   return questions.map((q, i) => [{ text: q.trim(), callback_data: `o:${i}` }]);
 }
 
+const ENTITY: Record<string, string> = { textEntityTypeBold: "bold", textEntityTypeItalic: "italic", textEntityTypeCode: "code", textEntityTypePre: "pre", textEntityTypeBlockQuote: "blockquote", textEntityTypeTextUrl: "text_link" };
+
+// The agent's Markdown as text and the Bot API's own formatting ranges, never a parse mode: text an agent passes on can't form markup
+// of its own (a button, a mention, an image Telegram would fetch).
+function formatted(markdown: string): { text: string; entities?: Record<string, unknown>[] } {
+  const r = renderTelegram(markdown);
+  // Telegram refuses an empty message (only markup, as an empty code block) and one past its limit (a table's empty cells grow).
+  if (!r.text.trim() || r.text.length > TEXT_MAX) return { text: markdown };
+  const entities = r.entities.map(({ offset, length, type }) => ({ type: ENTITY[String(type._)], offset, length, ...(type.url === undefined ? {} : { url: type.url }) }));
+  return { text: r.text, ...(entities.length ? { entities } : {}) };
+}
+
 export async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   if (!isMap(input) || typeof input.text !== "string" || !input.text.trim()) throw new Error("a notice carries its text");
   const chat = await ownerChat(ctx);
@@ -61,7 +74,9 @@ export async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResu
   const rows = isMap(input.decision) ? decisionButtons(input.decision) : typeof input.task === "string" ? optionButtons(questions) : undefined;
   // Buttons only beside the whole text: a cut notice (the Board holds the rest) carries none.
   const markup = rows && text === lines.join("\n") ? { reply_markup: { inline_keyboard: rows } } : {};
-  return { requests: [{ method: "POST", path: "/bot<token>/sendMessage", headers: { "content-type": "application/json" }, body: { chat_id: chat, text, disable_web_page_preview: true, ...markup } }] };
+  // A decision's words go as composed: a tap is checked against them.
+  const body = isMap(input.decision) ? { text } : formatted(text);
+  return { requests: [{ method: "POST", path: "/bot<token>/sendMessage", headers: { "content-type": "application/json" }, body: { chat_id: chat, ...body, disable_web_page_preview: true, ...markup } }] };
 }
 
 export const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } }, decision: { type: "object" } } };

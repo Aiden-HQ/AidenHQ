@@ -14,7 +14,7 @@ import { hasSettingRef, signsIn, type ConnectionAuth } from "./connection.ts";
 import type { Registry } from "./registry.ts";
 import type { Reason } from "../kinds/telemetry.ts";
 import { reportHealth, reportStatus, StatusRow, type Health } from "./status.ts";
-import { errText, log } from "../kinds/index.ts";
+import { ACCOUNT, errText, log } from "../kinds/index.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
 // in place); which accounts exist, and the one default, are `core.connection_accounts` rows. Only the kernel reads them.
@@ -30,7 +30,8 @@ export type CredentialStore = Credentials & {
   put(connection: string, account: string, token: StoredToken, still?: (tx: Tx) => Promise<boolean>): Promise<boolean>;
   // Whether calls naming no account get nothing: no default account, or its token no longer matches the connection's
   // destination. Always false for a connection that holds no credentials.
-  unbound(connection: string): Promise<boolean>;
+  /** `account`: the same of that account, which also reads unbound once its sign-in expired. */
+  unbound(connection: string, account?: string): Promise<boolean>;
   // After the saved sign-in answers, every row that sends it reads connected again, when an account is still saved.
   // False when nothing changed (already connected, or the sign-in was removed meanwhile).
   resume(connection: string, observedAt?: number): Promise<boolean>;
@@ -63,7 +64,6 @@ export type CredentialStore = Credentials & {
 };
 
 type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth" | "borrowers">;
-export const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 // A token due within this window is refreshed before use.
 const REFRESH_AHEAD_MS = 60_000;
 
@@ -501,16 +501,18 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         return true;
       });
     },
-    async unbound(borrower) {
+    async unbound(borrower, which) {
       const connection = lender(borrower);
       const c = connOf(connection);
       // No loaded module serves it: nothing can use its tokens.
       if (!c) return true;
       // Entries are read from the vault each time: nothing is bound to a destination.
       if (c.auth.kind === "none" || c.auth.kind === "pairing" || c.auth.kind === "secret_map") return false;
-      const account = await resolve(connection);
+      const account = await resolve(connection, which);
       const t = account ? read(connection, account) : undefined;
-      return !t || bindingState(connection, t) === "miss";
+      if (!t || bindingState(connection, t) === "miss") return true;
+      if (which === undefined) return false;
+      return (await d.store.pool.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and expired_at is not null", [d.ws, connection, account])).rows.length > 0;
     },
     async resume(borrower, observedAt) {
       const connection = lender(borrower);

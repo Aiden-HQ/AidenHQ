@@ -1,10 +1,12 @@
 ---
 name: triage
-description: "Judges the items Intake's rules left for judgment, from every source (email, Slack, Telegram, WhatsApp and any new one): nothing, a task for the owner, a task for the teammate whose description fits, a note on an open task, or (rarely) an alert, each recorded with intake_decide. Use on the Intake judgment run."
+description: "Judges the items Intake's rules left for judgment, from every source (email, Slack, Telegram, WhatsApp and any new one): nothing, a task for the owner, a task for the teammate whose description fits, a note on an open task, or (rarely) an alert, each recorded with intake_decide. Use on the Intake judgment run, and on a task asking which messages need the owner's reply."
 tools: [ intake.intake_items, intake.intake_decisions_recent, intake.intake_decide, intake.intake_rules, intake.intake_rule_add, intake.intake_rule_undo, core.task_list, core.task_get, core.task_schedule, core.task_close, core.team ]
 ---
 
 # Intake judgment
+
+A task asking which messages need the owner's reply is its own short read: follow [reply-look](references/reply-look.md) instead of the loop below.
 
 Intake has already settled most items in code: automated mail and bots set aside. What reaches you is what needs judgment; a message in a conversation that has an open task arrives with that task as `open_task`. Every item stays waiting until you record its outcome with `intake_decide`, and Intake files what you decide: you write no task yourself.
 

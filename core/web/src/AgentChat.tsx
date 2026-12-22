@@ -36,7 +36,7 @@ export function AgentChatTab({ a, chat, text }: { a: RosterAgent; chat?: string;
 }
 
 /** The chat: the agent's channel chat, another of its chats (`/c/<chat>`), or a new one (`/c/new`). */
-function ChatCard({ a, chat, text }: { a: RosterAgent; chat?: string; text?: string }) {
+export function ChatCard({ a, chat, text }: { a: RosterAgent; chat?: string; text?: string }) {
   const agent = { key: a.key, name: a.name };
   const mates = useMates();
   const chats = useQuery(chatsQuery(a.key));

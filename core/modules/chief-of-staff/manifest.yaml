@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.20.0
+core: ^3.21.0
 name: chief-of-staff
 title: Aiden and the daily brief
 description: Aiden (the chief of staff the owner talks to, who delegates and follows up), the Researcher (long research, drafts, task replies and recurring reports) and the daily brief.
@@ -101,6 +101,7 @@ agents:
         - fleet_catalog
         - fleet_control
         - chat_open
+        - connect_request
         - task_stale
         - task_snooze
         - task_pass_on
