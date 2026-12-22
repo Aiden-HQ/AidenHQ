@@ -15,7 +15,7 @@ const STATE_WORD: Record<Mate["state"], string> = { working: WORK_STATE.working,
 const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /** "Rhea is working. Tess and Max need you." */
-export function teamLine(team: Mate[]): string {
+function teamLine(team: Mate[]): string {
   const of = (...states: Mate["state"][]) => team.filter((t) => states.includes(t.state)).map((t) => t.agent.name);
   const say = (names: string[], one: string, many: string) => (names.length ? `${listed(names)} ${names.length === 1 ? one : many}.` : "");
   const parts = [say(of("working", "queued"), "is working", "are working"), say(of("waiting"), "needs you", "need you"), say(of("failing"), "has failed work", "have failed work"), say(of("paused"), "is paused", "are paused")].filter(Boolean);
