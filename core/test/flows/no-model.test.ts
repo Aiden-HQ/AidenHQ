@@ -12,6 +12,8 @@ test("until a model has worked nothing runs and routines file nothing; then work
   const w = await world({ modelWorked: modelHasWorked });
   try {
     w.clock.frozenAt = Date.UTC(2026, 11, 20, 12, 0);
+    // The scheduler's own pass may have read the clock before it stopped: it is over before there is a schedule to count.
+    await w.core.pass();
     await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'models', 'official', 'kernel', 'loaded') on conflict do nothing", [w.ws]);
     await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'openrouter', 'models', '{\"kind\":\"kernel\"}', 'needs_connect') on conflict (workspace_id, name) do update set status = 'needs_connect'", [w.ws]);
     const agent = await w.agent("worker");
