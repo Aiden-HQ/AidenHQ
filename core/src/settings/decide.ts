@@ -132,6 +132,8 @@ export type ClassifyInput = {
   tier?: Tier;
   // A module turned off whose closure over `requires` stops a write check, the AI reviewer or an executor provider.
   dropsSafeguard: boolean;
+  // A module whose tools run unreviewed on the owner's own grant.
+  ownerGranted?: boolean;
   // The agent making the change, when it is an agent.
   selfAgent?: string;
 };
@@ -165,7 +167,7 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       const b = ModuleValue.catch({ on: false }).parse(c.before);
       const a = ModuleValue.catch({ on: false }).parse(c.after);
       let r: Rating = "plain";
-      if (!b.on && a.on) r = higher(r, c.tier === "third-party" ? "owner_only" : "authority");
+      if (!b.on && a.on) r = higher(r, c.tier === "third-party" || c.ownerGranted ? "owner_only" : "authority");
       if (b.on && !a.on && c.dropsSafeguard) r = higher(r, "owner_only");
       if (!sameJson(b.source, a.source)) {
         // Third-party code at any other repository, folder or commit is new code: the owner's.

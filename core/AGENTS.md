@@ -65,6 +65,10 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   Module API 3.22 adds, for a module the product ships alone: `services.<svc>.credential: true` (a per-install bearer only the
   service and the kernel read; the kernel adds it to `services.call`), a service `image` left out (the release pins the one it
   builds), `opt_in: true` (the module starts off) and `unlisted: true` (not offered on the Modules page yet).
+  Module API 3.23 adds `tools.owner_granted` (official only: tools that run with no review on the owner's own grant, in the owner's
+  own work) and `tools.owner_only` (the owner's page actions, which no agent holds), `waits.arm`'s `resume`, `owner.ask`,
+  `owner.waiting` and `owner.settle` for modules with owner-granted tools, `kernel.boot`, the `task.replied` event by name, and a
+  worker's `import { z } from "zod"` (the SDK's own `z`).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

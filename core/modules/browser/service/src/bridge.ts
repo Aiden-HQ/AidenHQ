@@ -120,7 +120,7 @@ export function bridge() {
     if (!first.ok) return "lost" in first ? lost() : refused(first.error);
     if (op.op === "type" && op.submit) {
       const enter = await run("press", "--", "Enter");
-      if (!enter.ok) return "lost" in enter ? lost() : failure("failed", `The text was typed, but Enter was not pressed: ${enter.error}`);
+      if (!enter.ok) return "lost" in enter ? lost() : { ok: true, state: "unknown", message: `The text was typed, but Enter was not pressed: ${enter.error}`.slice(0, 2_000) };
     }
     if (op.op !== "open") return done();
     // The page is open whether or not it can be read right now.

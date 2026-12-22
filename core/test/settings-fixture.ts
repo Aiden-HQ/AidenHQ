@@ -14,6 +14,7 @@ export const moduleFacts = (name: string, o: Partial<ModuleFacts> = {}): ModuleF
   settings: {},
   writeTools: [],
   safeguard: false,
+  ownerGranted: false,
   foreign: false,
   validates: false,
   secrets: {},

@@ -64,8 +64,8 @@ const MISSED_PAGES = 5;
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "task.reopened", "check.finished", "host.reboot", "deploy.settled", "upgrade.problem"]);
 // A run starting or ending on a task, or a filing added to an open task (its keys, filers and roles: a second origin of the same
 // obligation): reaches a module subscription only when its selector names the kind (a module that owns the work can end a task
-// whose cause is gone before it works); a `core` subscription naming no kinds never gets it.
-const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed", "task.unarmed", "task.filed"]);
+// whose cause is gone before it works), as does the reply a task waited on (`task.replied`); a `core` subscription naming no kinds never gets it.
+const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed", "task.unarmed", "task.filed", "task.replied"]);
 // `task.unarmed` (a task left with nothing armed, work/unarmed.ts) is addressed: only the module its body names, the one that filed the task, takes it.
 const ADDRESSED = "task.unarmed";
 // A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares

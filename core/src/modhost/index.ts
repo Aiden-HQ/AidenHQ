@@ -83,7 +83,7 @@ export { AGENT_KEY, browse, settleUnsplitCaches, fetchListed, fetchPinned, liste
 export { READ_MAX } from "./share.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner } from "./sandbox.ts";
 export { devSandbox } from "./sandbox.ts"; // test seam: a flow test builds a local module worker without bwrap
-export { suggestions, type Facts } from "./suggest.ts";
+export { declaresOwnerGranted, suggestions, type Facts } from "./suggest.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, probeAuthorized, RECHECK_MS, type Signin } from "./signin.ts";
 export { type Pairing } from "./owner-code.ts";
@@ -718,11 +718,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const callTool = async (call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown> => {
     const ref = call.ref;
     if (ref) {
-      const v = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
+      const v = await store.tx(async (tx) => authorize(tx, ref, { ...c, nested: true }, await o.limits(tx, ref.ws)));
       if (v.kind === "refused") return v;
       if (v.access !== "read") return { kind: "refused", code: "not_wired", why: "a write from module code inside an attempt is a returned call effect (phase 4), not an inline call" };
       const r = await toolHost.readFor(ref, c, call);
-      const after = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
+      const after = await store.tx(async (tx) => authorize(tx, ref, { ...c, nested: true }, await o.limits(tx, ref.ws)));
       return after.kind === "refused" ? after : r;
     }
     // A source's read of its own connection runs as the module itself (checked by host-api's `ownSourceRead`).

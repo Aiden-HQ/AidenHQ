@@ -19,6 +19,7 @@ const facts = (name: string, settings: Record<string, unknown>, writeTools: stri
   settings: Object.fromEntries(Object.entries(settings).map(([k, v]) => [k, SettingDecl.parse(v)])),
   writeTools,
   safeguard: false,
+  ownerGranted: false,
   foreign: false,
   validates: false,
   secrets: {},

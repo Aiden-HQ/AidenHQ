@@ -63,13 +63,17 @@ export type Access = "read" | "write" | "destructive";
 export type PolicyInput = Run & {
   granted: boolean;
   // `refuses`: the module's declared reason this write never runs (`sends.<tool>.refuse`); the tool stays listed.
-  tool: { access: Access; needsOwner: boolean; signs?: string; refuses?: string };
+  // `ownerGranted`: the owner's own grant is its whole approval (`tools.owner_granted`).
+  tool: { access: Access; needsOwner: boolean; signs?: string; refuses?: string; ownerGranted: boolean };
+  // A module's code makes the call, inside the run's call of another tool.
+  nested?: boolean;
   authority: Authority;
   spend: { spentDay: number; spentMonth: number; limitDay: number; limitMonth: number };
 } & Omit<RequestFacts, "access">;
 // `discloses`: an allowed background write that must pass the disclosure review whatever the autonomy says.
+// `ownerGranted`: the owner granted this tool directly and the work is the owner's own, so it runs at every autonomy, unreviewed.
 export type Verdict =
-  | { kind: "allow"; review: "none" | "destructive"; discloses?: true }
+  | { kind: "allow"; review: "none" | "destructive"; discloses?: true; ownerGranted?: true }
   | { kind: "refused"; code: "stale_authority" | "not_granted" | "tool_refuses" | "needs_owner_authority" | "spend_limit" | RequestCode; why: string };
 
 const STALE = { ended: "this attempt was superseded or has ended", reassigned: "the task is no longer this agent's open work", closed: "the task is no longer this agent's open work", off: "the agent is disabled" };
@@ -93,8 +97,13 @@ export function check(c: PolicyInput): Verdict {
   if (c.tool.needsOwner && c.authority !== "owner") {
     return { kind: "refused", code: "needs_owner_authority", why: "only the owner's own request can use this tool" };
   }
+  // A live run on the owner's own word, calling the tool itself: never a module's own call, nor work anyone else began.
+  if (c.tool.ownerGranted && (c.attempt === undefined || c.task === undefined || c.nested === true || c.policy !== null || c.authority !== "owner")) {
+    return { kind: "refused", code: "needs_owner_authority", why: "an agent uses this tool only in work the owner started, with no one else's request behind it" };
+  }
   if (c.spend.spentDay >= c.spend.limitDay || c.spend.spentMonth >= c.spend.limitMonth) {
     return { kind: "refused", code: "spend_limit", why: "the install's spend limit is reached" };
   }
+  if (c.tool.ownerGranted) return { kind: "allow", review: "none", ownerGranted: true };
   return { kind: "allow", review: c.tool.access === "destructive" ? "destructive" : "none", ...(c.policy?.kind === "background" && discloses({ ...c, access: c.tool.access }) ? { discloses: true as const } : {}) };
 }

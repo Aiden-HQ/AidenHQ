@@ -1079,6 +1079,22 @@
                   "type": "string",
                   "pattern": "^\\S+$"
                 }
+              },
+              "owner_granted": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^\\S+$"
+                }
+              },
+              "owner_only": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^\\S+$"
+                }
               }
             },
             "additionalProperties": false
@@ -4580,5 +4596,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.22.0)"
+  "title": "AidenHQ module manifest (module API 3.23.0)"
 }

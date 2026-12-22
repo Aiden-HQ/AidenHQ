@@ -4,7 +4,7 @@ import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer,
 import { recordNotice } from "../events/index.ts";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
+import { OnlyIf, toolsOf, type AgentDecl, type GrantRule, type Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { AgentId, Cell, errText, head, log, Tier, ToolOutside, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
@@ -707,7 +707,7 @@ export async function pointEntries(tx: Tx, ws: WorkspaceId, m: LoadedModule, poi
 
 // ---- Grants ----
 
-type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: boolean; alternates?: string[] };
+type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: boolean; grants: GrantRule; alternates?: string[] };
 
 // The tools a connection has now: the manifest of a module of this load that declares it, else the stored rows (the
 // core's own tools, and a connection no loaded module declares); undefined when it has none. `dropping`: not the rows of a
@@ -724,14 +724,14 @@ async function toolsOn({ tx, ws, all }: Load, connection: string, dropping = fal
     return tools.length
       ? tools.map((t) => {
           const alternates = Object.hasOwn(families, t.tool) ? families[t.tool] : undefined;
-          return { tool: t.tool, access: t.access, named: t.named, ...(alternates ? { alternates } : {}) };
+          return { tool: t.tool, access: t.access, named: t.named, grants: t.grants, ...(alternates ? { alternates } : {}) };
         })
       : undefined;
   }
-  const { rows } = await tx.query("select t.tool, t.access from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2 and not coalesce(c.module = any($3), false)", [ws, connection, dropping ? [...all.keys()] : []]);
+  const { rows } = await tx.query("select t.tool, t.access, t.grants from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2 and not coalesce(c.module = any($3), false)", [ws, connection, dropping ? [...all.keys()] : []]);
   if (!rows.length) return undefined;
   // A service's own kernel tools come only by name, never with a broad `core: read` or `core: write`.
-  return rows.map((r) => { const t = z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]) }).parse(r); return { ...t, named: connection === "core" && OFFER_ONLY.includes(t.tool) }; });
+  return rows.map((r) => { const t = z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]), grants: z.enum(["any", "owner", "none"]) }).parse(r); return { ...t, named: connection === "core" && OFFER_ONLY.includes(t.tool) }; });
 }
 
 /** Why an agent of `m` is granted a required connection that no admitted module declares, once admission is final. */
@@ -755,13 +755,14 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
     for (const t of g) {
       const row = byTool.get(t);
       if (!row) return refuse(`${connection} has no tool ${t}`);
+      if (row.grants !== "any") return refuse(`${connection}.${t} is granted by the owner directly, never by a manifest: remove it`);
       out.add(t);
-      for (const alt of row.alternates ?? []) out.add(alt);
+      for (const alt of row.alternates ?? []) if (byTool.get(alt)?.grants === "any") out.add(alt);
     }
     return [...out];
   }
-  // A named tool (a read listed once, or a service's own kernel tool) comes only by name.
-  return tools.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
+  // A named tool (a read listed once, or a service's own kernel tool) comes only by name, an owner-granted one only from the owner.
+  return tools.filter((t) => !t.named && t.grants === "any" && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
 }
 
 const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });
@@ -804,17 +805,18 @@ async function restoreUnseen(tx: Tx, ws: WorkspaceId, agent: AgentId, connection
 
 /**
  * A tool a connection stops serving takes its grants with it, an owner's saved ones included: no agent keeps access on terms
- * nobody chose, and a tool that comes back starts ungranted. The grant subjects are locked in sorted order (as a settings save
+ * nobody chose, and a tool that comes back starts ungranted. `byOwner`: the grants the owner gave directly stay (`owner_granted`). The grant subjects are locked in sorted order (as a settings save
  * takes them) and their revisions bumped, so a save racing this one is refused as changed.
  */
-export async function retractGrants(tx: Tx, ws: WorkspaceId, connection: string, tools: string[]): Promise<void> {
+export async function retractGrants(tx: Tx, ws: WorkspaceId, connection: string, tools: string[], o: { byOwner?: "stay" } = {}): Promise<void> {
   if (!tools.length) return;
-  const holders = await tx.query("select distinct agent_id from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [ws, connection, tools]);
+  const gone = "workspace_id = $1 and connection = $2 and tool = any($3::text[]) and not (by_owner and $4)";
+  const holders = await tx.query(`select distinct agent_id from core.grants where ${gone}`, [ws, connection, tools, o.byOwner === "stay"]);
   const keys = holders.rows.map((x) => `grant:${z.string().parse(x.agent_id)}:${connection}`).sort();
   if (!keys.length) return;
   await tx.query("insert into core.subject_revs (workspace_id, subject_key) select $1, k from unnest($2::text[]) k on conflict do nothing", [ws, keys]);
   await tx.query("select 1 from core.subject_revs where workspace_id = $1 and subject_key = any($2::text[]) order by subject_key for update", [ws, keys]);
-  await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [ws, connection, tools]);
+  await tx.query(`delete from core.grants where ${gone}`, [ws, connection, tools, o.byOwner === "stay"]);
   for (const tool of tools) await revokePolicies(tx, ws, { connection, tool });
   await tx.query("update core.subject_revs set rev = rev + 1 where workspace_id = $1 and subject_key = any($2::text[])", [ws, keys]);
 }
@@ -857,7 +859,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     // A tool's companions (its declaring module's `tools.companions`) come with it.
     for (const [c, ts] of held) {
       const companions = [...admitted.values()].map((m) => m.manifest.connections?.[c]?.tools?.companions).find((x) => x !== undefined) ?? {};
-      for (const t of [...ts]) for (const x of companions[t] ?? []) if ((await tools(c))?.some((y) => y.tool === x)) ts.add(x);
+      for (const t of [...ts]) for (const x of companions[t] ?? []) if ((await tools(c))?.some((y) => y.tool === x && y.grants === "any")) ts.add(x);
     }
     // `web_search` is the declaration's own (model-tools' web grant is `unless: { fields: { web_search: disabled } }`).
     const view = { tools: new Set([...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`))), modules, fields: { profile: "crew", ...a, ...(decl.web_search ? { web_search: decl.web_search } : {}) } };
@@ -868,7 +870,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         for (const t of g.tools) {
           const [c = "", tool = ""] = t.split(/\.(.*)/s);
           const have = await tools(c);
-          if (!have?.some((x) => x.tool === tool)) continue;
+          if (!have?.some((x) => x.tool === tool && x.grants === "any")) continue;
           const ts = held.get(c) ?? new Set<string>();
           for (const x of expand(c, [tool], have)) ts.add(x);
           held.set(c, ts);
@@ -1007,7 +1009,8 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
     if (!got) continue;
     const tpl = TeamTemplate.parse(got);
     listed.set(`${mod}.${key}`, Object.keys(team.members));
-    const grants = (await tx.query("select connection, array_agg(tool order by tool) as tools from core.grants where workspace_id = $1 and agent_id = $2 group by connection", [ws, tpl.id])).rows.map((r) =>
+    // A tool the owner grants directly (`by_owner`) is given to each member the same way, never copied.
+    const grants = (await tx.query("select connection, array_agg(tool order by tool) as tools from core.grants where workspace_id = $1 and agent_id = $2 and not by_owner group by connection", [ws, tpl.id])).rows.map((r) =>
       z.object({ connection: z.string(), tools: z.array(z.string()) }).parse(r),
     );
     for (const [k, m] of Object.entries(team.members)) {

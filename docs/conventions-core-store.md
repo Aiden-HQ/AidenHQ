@@ -67,6 +67,10 @@ cite them) for any change under `core/` that touches them; the other areas are `
   digest and rechecked at execute; no agent tool refuses a request for its sender, except `record_decision`, which records only the owner's own words from a message in the run's input. Reads that gate money or authority (spend limits, autonomy) read the row in their own
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
   `core/test/flows/settings-authority.test.ts` (and `settings-authority-2`), `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
+- **[R:core.owner-granted]** MUST: a write skips both the review and the autonomy hold only as a tool its official module lists in
+  `tools.owner_granted`, on a grant the owner saved directly, in a live run with the owner's authority and no request policy. The
+  rule is `check`'s alone (`src/policy/decide.ts`), read live at intent, claim and resume; no other path reads the list as leave to
+  act. Enforced by: `core/test/flows/owner-grants.test.ts`, `core/sdk/test/manifest.test.ts`.
 - **[R:core.migration-order]** MUST: the migrator applies every unapplied migration in file-name order, even one that sorts below the
   newest applied (lanes merge in parallel), and refuses one whose applied file was edited unless `<file>.accepted` lists the
   current file's sha first and the applied ledger sha after it. New migrations are  files in `core/migrations/` named

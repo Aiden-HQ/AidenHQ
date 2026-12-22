@@ -8,8 +8,10 @@ export type Requester = { kind: "agent"; agent: AgentId; task: TaskId } | { kind
 // A wait with no `run` is detached: no suspended run waits on it, so its end enqueues the assignee instead of resuming a
 // run. A detached decision wait is a self-task holding a write made elsewhere; a detached reply wait is an imported
 // owner wait (E8-6). A delivery wait is always a run's (an earlier kernel's).
+/** The module that asked the owner for a run, and the authority that run had: what the end of its question carries (`settleAsk`). */
+export type Asker = { module: string; authority: Authority; tools?: string[] | undefined };
 export type WaitOn =
-  | { kind: "reply"; run?: string | undefined; wait: string; requester: Requester }
+  | { kind: "reply"; run?: string | undefined; wait: string; requester: Requester; asker?: Asker | undefined }
   | { kind: "decision"; run?: string | undefined; wait: string; decision: string; write?: WriteId | undefined }
   | { kind: "delivery"; run: string; wait: string; write: WriteId };
 export type Status = "open" | "waiting_owner" | "done" | "cancelled";
@@ -35,13 +37,16 @@ export type TaskEvent =
   | { kind: "decided"; payload: unknown; detached?: Input }
   | { kind: "delivery_resolved"; payload: unknown }
   | { kind: "wait_expired"; wait: string }
+  // The module that asked ends its own question, with what came of it as the agent's input.
+  | { kind: "ask_settled"; wait: string; input: Input; tools?: string[] | undefined }
   // A run ended (failed, refused or stopped): a wait it held can no longer be answered, so it goes, with nobody to resume.
   | { kind: "run_ended"; run: string }
   | { kind: "close"; as: "done" | "cancelled" }
   | { kind: "reopen"; by: Actor; authority: Authority };
 
 export type TaskEffect =
-  | { kind: "enqueue"; agent: AgentId; input: Input; comment?: string }
+  // `tools`: the recipe scope of the run this input carries on.
+  | { kind: "enqueue"; agent: AgentId; input: Input; comment?: string; tools?: string[] }
   | { kind: "signal"; wait: string; payload: unknown }
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
@@ -65,7 +70,7 @@ const closed = (s: Status) => s === "done" || s === "cancelled";
 
 export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effects: TaskEffect[] } {
   const agent = agentOf(t.assignee);
-  const enqueue = (input: Input, comment?: string): TaskEffect[] => (agent ? [{ kind: "enqueue", agent, input, ...(comment ? { comment } : {}) }] : []);
+  const enqueue = (input: Input, comment?: string, tools?: string[]): TaskEffect[] => (agent ? [{ kind: "enqueue", agent, input, ...(comment ? { comment } : {}), ...(tools ? { tools } : {}) }] : []);
   switch (e.kind) {
     case "comment": {
       // Context only: the comment is on the task and nothing wakes, resumes or reopens.
@@ -74,7 +79,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       // The assignee's own words are its output, never new input for it, except a check-in's (a routine's run) on another task.
       const own = e.from.kind === "agent" && e.from.agent === agent && e.fromRoutine !== true;
       if (t.waiting?.kind === "reply" && repliesTo(t.waiting.requester, e)) {
-        if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.replied" }] };
+        if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id, t.waiting.asker?.tools), { kind: "event", event: "task.replied" }] };
         // Who answered, so the run's final reply goes back where the owner answered.
         const payload = { body: e.body, authority: e.authority, sender: e.from, ...(e.operator ? { operator: true } : {}) };
         return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload }, { kind: "event", event: "task.replied" }] };
@@ -123,6 +128,10 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       // A wait no run holds (a question a box run asked, then ended its turn) wakes the agent: its question went unanswered.
       const woken = t.waiting.run === undefined ? enqueue({ sender: { kind: "system" }, authority: "external", body: { kind: "wait_expired", wait: e.wait } }) : [];
       return { state: { ...t, status: "open", waiting: null }, effects: [...woken, { kind: "notice", key: `wait.expired:${e.wait}`, notice: { kind: "info", text: "A question waiting for an answer ran out of time, so the agent carried on without one." } }] };
+    }
+    case "ask_settled": {
+      if (t.waiting?.kind !== "reply" || t.waiting.wait !== e.wait) return { state: t, effects: [] };
+      return { state: { ...t, status: "open", waiting: null }, effects: enqueue(e.input, undefined, e.tools) };
     }
     case "run_ended": {
       if (t.waiting?.run !== e.run) return { state: t, effects: [] };

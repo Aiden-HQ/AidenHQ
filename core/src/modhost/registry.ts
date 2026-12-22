@@ -417,11 +417,11 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
   const rows = [...new Map(tools.map((t) => [t.tool, t])).values()];
   if (!rows.length) return;
   await tx.query(
-    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced, owner_actions, visibility, egress, outside)
-     select $1, $2, t.tool, t.access, t.signs, t.review, t.sends::jsonb, $8, t.owner_actions::jsonb, t.visibility, t.egress, t.outside::jsonb
-     from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $9::text[], $10::text[], $11::boolean[], $12::text[]) as t(tool, access, signs, review, sends, owner_actions, visibility, egress, outside)
+    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced, owner_actions, visibility, egress, outside, grants)
+     select $1, $2, t.tool, t.access, t.signs, t.review, t.sends::jsonb, $8, t.owner_actions::jsonb, t.visibility, t.egress, t.outside::jsonb, t.grants
+     from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $9::text[], $10::text[], $11::boolean[], $12::text[], $13::text[]) as t(tool, access, signs, review, sends, owner_actions, visibility, egress, outside, grants)
      on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends, fenced = excluded.fenced,
-       owner_actions = excluded.owner_actions, visibility = excluded.visibility, egress = excluded.egress, outside = excluded.outside`,
+       owner_actions = excluded.owner_actions, visibility = excluded.visibility, egress = excluded.egress, outside = excluded.outside, grants = excluded.grants`,
     [
       ws,
       connection,
@@ -437,8 +437,14 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
       rows.map((t) => (t.access === "read" ? null : c.sends[t.tool]?.to_person ? "person" : (c.sends[t.tool]?.visibility ?? "external"))),
       rows.map((t) => c.tools.egress?.includes(t.tool) === true),
       rows.map((t) => (c.outside?.[t.tool] ? JSON.stringify(c.outside[t.tool]) : null)),
+      rows.map((t) => t.grants),
     ],
   );
+  // A tool not on the owner's list (now): the owner's mark on its grants goes, so one that comes back to the list is retracted below.
+  await tx.query("update core.grants set by_owner = false where workspace_id = $1 and connection = $2 and by_owner and tool = any($3)", [ws, connection, rows.filter((t) => t.grants === "any").map((t) => t.tool)]);
+  // A tool that comes to need the owner's own grant starts ungranted: a grant made on other terms is not one.
+  await retractGrants(tx, ws, connection, rows.filter((t) => t.grants === "none").map((t) => t.tool));
+  await retractGrants(tx, ws, connection, rows.filter((t) => t.grants === "owner").map((t) => t.tool), { byOwner: "stay" });
 }
 
 async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; version: string | null; digest: string; why: string | null; services: Record<string, unknown>; optIn?: boolean }) {
