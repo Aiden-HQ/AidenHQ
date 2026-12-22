@@ -10,6 +10,8 @@ create table control (
   holder text not null default 'free' check (holder in ('free', 'agent', 'owner')),
   task uuid,
   viewer text,
+  -- When it changed hands.
+  since timestamptz not null default now(),
   -- The agent's last step, or the last time the controlling page was open.
   seen_at timestamptz not null default now(),
   turn bigint not null default 1,
@@ -34,11 +36,11 @@ create table handoffs (
   -- The question reached the owner.
   asked boolean not null default false,
   outcome text,
-  -- The task knows the outcome.
-  told boolean not null default false
+  -- When the task knew the outcome.
+  told_at timestamptz
 );
 create unique index handoffs_open on handoffs ((outcome is null)) where outcome is null;
-create index handoffs_untold on handoffs (id) where outcome is not null and not told;
+create index handoffs_untold on handoffs (id) where outcome is not null and told_at is null;
 
 -- Turns that ended and whose waiting tasks are still to be woken.
 create table ended_turns (

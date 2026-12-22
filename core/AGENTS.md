@@ -54,8 +54,9 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   Module API 3.18 adds `SEND_PROVENANCE`: the fixed, non-secret value agent mail sends write in the `X-AidenHQ-Token` header.
   Module API 3.19 lets a service's `when` be a list of clauses, any of which places it, and lets `speech` be tested there.
   Module API 3.20 adds `tools.owner_granted` (official only: tools that run with no review on the owner's own grant, in the owner's
-  own work) and `tools.owner_only` (the owner's page actions, which no agent holds), `waits.arm`'s `resume`, `owner.ask` and
-  `owner.settle` for modules with owner-granted tools, `kernel.boot`, the `task.replied` event by name, and a worker's bare `zod` import.
+  own work) and `tools.owner_only` (the owner's page actions, which no agent holds), `waits.arm`'s `resume`, `owner.ask`,
+  `owner.waiting` and `owner.settle` for modules with owner-granted tools, `kernel.boot`, the `task.replied` event by name, and a
+  worker's `import { z } from "zod"` (the SDK's own `z`).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

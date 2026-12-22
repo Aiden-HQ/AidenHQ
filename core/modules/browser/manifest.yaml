@@ -50,7 +50,7 @@ pages:
     tools: [browser_state, browser_take, browser_done, browser_skip, browser_reset]
 migrations: true
 retention:
-  - { table: handoffs, time_column: created_at, days: 30 }
+  - { table: handoffs, time_column: told_at, days: 30 }
 events:
   kinds: [browser.due]
 # What has a time limit: an idle agent, an owner whose page is gone, a question nobody answered.

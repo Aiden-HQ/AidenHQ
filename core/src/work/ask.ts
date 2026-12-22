@@ -15,7 +15,7 @@ export const asked = async (w: W, effect: { key: string; item: string }, comment
 /**
  * A question that waits on its answer without holding the run: the comment, the task's open ask (with its one-tap form), the
  * requester told, and the task waiting on the reply, which wakes it. A Codex turn's `ask` is this, and so is a handoff of a task that stays the agent's.
- * `asker`: the module that asked for the run, which may end the wait itself (`settleAsk`): the task then goes on with that run's authority and scope.
+ * `asker`: the module that asked for the run, which may end the wait itself (`settleAsk`). However it ends, the task goes on in the asking run's scope.
  */
 export async function askAndWait(w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }, t: { id: TaskId; number: number }, q: { question: string; route: AskRoute; asker?: string }): Promise<Refusal | undefined> {
   const { question, route } = q;

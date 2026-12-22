@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Refused, text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as bridge from "./bridge.ts";
 import { type CommandRequest, type PageResult, type State } from "./contract.ts";
-import { ask, ended, hold, interrupt, lock, openHandoff, reached, read, settle, start, type Control, type Handoff, type Outcome } from "./store.ts";
+import { ask, ended, hold, interrupt, lock, openHandoff, reached, read, settle, start, type Control, type Handoff } from "./store.ts";
 
 // One browser, one holder: a task, or the owner on their page. The stored row (store.ts) is the truth; the service is brought to it
 // (`sync`) and refuses anything asked under an older generation, so a late step never acts for a holder that lost the browser.
@@ -17,8 +17,6 @@ const RESTARTED = "The browser started again, so its open pages are gone (sign-i
 const HANDS = "the browser changed hands before this step, so nothing was done: try again to wait your turn";
 const OWNER_PAGE = { id: "browser", label: "Open the browser" };
 
-const due = (ctx: HostApi, why: string) => ctx.events.append({ kind: DUE, sourceId: `due:${why}:${randomUUID()}`, body: {} });
-
 /** The row, locked, once this kernel process has taken it up: after a restart no holder is carried over, and what the owner was asked stays open. */
 async function begin(ctx: HostApi): Promise<void> {
   const { id } = await ctx.host("kernel.boot", {});
@@ -26,8 +24,9 @@ async function begin(ctx: HostApi): Promise<void> {
   await ctx.db.tx(async (q) => {
     const c = await lock(q);
     if (c.boot === id) return;
+    // A step the last process never saw the end of may have happened.
+    await q.query("update control set boot = $1, uncertain = uncertain or running is not null", [id]);
     if (c.holder !== "free") await hold(q, c, { holder: "free" }, "interrupted: AidenHQ restarted");
-    await q.query("update control set boot = $1", [id]);
   });
 }
 
@@ -80,11 +79,11 @@ const OUTCOMES: Record<z.infer<typeof Told>["outcome"], string> = {
 
 /** Tells the tasks: the one whose question ended, and those that waited their turn. Each stays owed until it is told. */
 async function tellTasks(ctx: HostApi): Promise<void> {
-  const told = await ctx.db.query("select id, task, outcome from handoffs where outcome is not null and not told");
+  const told = await ctx.db.query("select id, task, outcome from handoffs where outcome is not null and asked and told_at is null");
   for (const row of told.rows) {
     const r = Told.parse(row);
     await ctx.host("owner.settle", { key: r.id, task: r.task, label: "what you asked the owner to do in the browser", outcome: OUTCOMES[r.outcome] });
-    await ctx.db.query("update handoffs set told = true where id = $1", [r.id]);
+    await ctx.db.query("update handoffs set told_at = now() where id = $1", [r.id]);
   }
   const turns = await ctx.db.query("select turn, outcome from ended_turns order by turn");
   for (const row of turns.rows) {
@@ -96,14 +95,13 @@ async function tellTasks(ctx: HostApi): Promise<void> {
 const Turn = z.object({ turn: z.coerce.number(), outcome: z.string() });
 const turnKey = (turn: number) => `turn:${turn}`;
 
-/** After a change is saved: the service first (a holder that lost the browser stops), then the tasks. What fails now is tried again by the work pass. */
+/** After a change is saved: the service first (a holder that lost the browser stops), then the tasks. What fails now is done by the next minute's work pass. */
 async function settleSoon(ctx: HostApi): Promise<void> {
   try {
     await sync(ctx);
     await tellTasks(ctx);
   } catch {
-    // ignore: the row is saved and says what is owed; the work pass does it again
-    await due(ctx, "retry");
+    // ignore: the row is saved and says what is owed; the work pass does it
   }
 }
 
@@ -317,29 +315,23 @@ export async function forget(ctx: HostApi, a: { generation: number }) {
 // ---- Events and the clock.
 
 const Events = z.object({ events: z.array(z.unknown()) });
-const TaskEvent = z.looseObject({ position: z.string(), kind: z.enum(["task.done", "task.cancelled", "task.assigned", "task.replied"]), taskId: z.string() });
-const TaskEnd = (kind: z.infer<typeof TaskEvent>["kind"]): Outcome => (kind === "task.replied" ? "replied" : "closed");
+const TaskEvent = z.looseObject({ position: z.string(), kind: z.enum(["task.done", "task.cancelled", "task.assigned", "task.replied"]), taskId: z.string(), at: z.coerce.date() });
 
-/** The task that holds the browser ended or moved on, or the owner answered it in words: recorded here, told by the work pass. */
+/** The task that holds the browser ended or moved on: recorded here, told by the work pass, which also looks at a question answered in words. */
 export async function onCore(input: unknown, ctx: HostApi) {
   const owed: { position: string; kind: "emit"; event: string; body: Record<string, never> }[] = [];
   for (const raw of Events.parse(input).events) {
     const e = TaskEvent.safeParse(raw);
     if (!e.success) continue;
-    const { kind, taskId, position } = e.data;
-    if (kind === "task.replied") {
-      // The reply may be to an earlier question of this task than the one open now.
-      const h = await openHandoff(ctx.db);
-      if (h?.task !== taskId || !(await answered(ctx, h))) continue;
-    }
+    const { kind, taskId, position, at } = e.data;
     const changed = await ctx.db.tx(async (q) => {
       const c = await lock(q);
       const h = await openHandoff(q);
-      const asked = h?.task === taskId ? h : undefined;
-      // The browser is the task's through its question's reply; only its end takes the browser from it.
-      const holds = c.task === taskId && kind !== "task.replied";
-      if (!asked && !holds) return false;
-      if (asked) await settle(q, asked, TaskEnd(kind));
+      // What the task took or asked since is not what this event ended.
+      const asked = h?.task === taskId && h.created_at <= at ? h : undefined;
+      if (kind === "task.replied") return asked !== undefined;
+      if (!asked && !(c.task === taskId && c.since <= at)) return false;
+      if (asked) await settle(q, asked, "closed");
       if (c.holder !== "owner") await hold(q, c, { holder: "free" });
       return true;
     });
@@ -352,14 +344,19 @@ export async function onCore(input: unknown, ctx: HostApi) {
 export async function onDue(_input: unknown, ctx: HostApi) {
   await begin(ctx);
   await observe(ctx).catch(() => undefined); // ignore: a browser that is down is found again at the next minute
+  const said = await openHandoff(ctx.db);
+  const replied = said && (await answered(ctx, said)) ? said.id : undefined;
   await ctx.db.tx(async (q) => {
     const c = await lock(q);
     const h = await openHandoff(q);
+    const over = h !== undefined && h.id === replied;
     const gone = (c.holder === "agent" && c.idle && !c.busy) || (c.holder === "owner" && c.unseen);
     // The owner at work on it is not cut off: their hour ends when they give the browser back or leave.
     const late = h && (h.expired || h.unasked) && (c.holder !== "owner" || gone);
-    if (h && late) await settle(q, h, h.unasked ? "interrupted" : "expired");
-    if (gone || late) await hold(q, c, { holder: "free" });
+    // Whether it reached the owner was never heard: if it did, it ends there too.
+    if (h?.unasked) await reached(q, h.id);
+    if (h && (over || late)) await settle(q, h, over ? "replied" : h.unasked ? "interrupted" : "expired");
+    if (gone || late || (over && c.holder === "free")) await hold(q, c, { holder: "free" });
   });
   await tellTasks(ctx);
   await sync(ctx).catch(() => undefined); // ignore: a browser that is down is told once it is back

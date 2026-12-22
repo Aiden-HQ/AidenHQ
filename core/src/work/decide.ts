@@ -70,7 +70,7 @@ const closed = (s: Status) => s === "done" || s === "cancelled";
 
 export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effects: TaskEffect[] } {
   const agent = agentOf(t.assignee);
-  const enqueue = (input: Input, comment?: string): TaskEffect[] => (agent ? [{ kind: "enqueue", agent, input, ...(comment ? { comment } : {}) }] : []);
+  const enqueue = (input: Input, comment?: string, tools?: string[]): TaskEffect[] => (agent ? [{ kind: "enqueue", agent, input, ...(comment ? { comment } : {}), ...(tools ? { tools } : {}) }] : []);
   switch (e.kind) {
     case "comment": {
       // Context only: the comment is on the task and nothing wakes, resumes or reopens.
@@ -79,7 +79,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       // The assignee's own words are its output, never new input for it, except a check-in's (a routine's run) on another task.
       const own = e.from.kind === "agent" && e.from.agent === agent && e.fromRoutine !== true;
       if (t.waiting?.kind === "reply" && repliesTo(t.waiting.requester, e)) {
-        if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.replied" }] };
+        if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id, t.waiting.asker?.tools), { kind: "event", event: "task.replied" }] };
         // Who answered, so the run's final reply goes back where the owner answered.
         const payload = { body: e.body, authority: e.authority, sender: e.from, ...(e.operator ? { operator: true } : {}) };
         return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload }, { kind: "event", event: "task.replied" }] };
@@ -131,7 +131,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     }
     case "ask_settled": {
       if (t.waiting?.kind !== "reply" || t.waiting.wait !== e.wait) return { state: t, effects: [] };
-      return { state: { ...t, status: "open", waiting: null }, effects: enqueue(e.input).map((fx) => ({ ...fx, ...(e.tools ? { tools: e.tools } : {}) })) };
+      return { state: { ...t, status: "open", waiting: null }, effects: enqueue(e.input, undefined, e.tools) };
     }
     case "run_ended": {
       if (t.waiting?.run !== e.run) return { state: t, effects: [] };

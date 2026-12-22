@@ -85,6 +85,11 @@ const pass = async () => {
   if (!("ok" in r)) throw new Error(r.why);
 };
 const refusedWhy = (r: ToolResult) => (r.kind === "refused" ? r.why : r.kind === "failed" ? r.error : `not refused: ${JSON.stringify(r)}`);
+/** An event of the task's life as delivery hands it to the module. */
+const hears = async (kind: string, task: TaskId, at: Date) => {
+  const r = await h.host.workers.invoke("browser", "subscriber:browser.on_core", { events: [{ position: "1", kind, taskId: task, at: at.toISOString() }] }, 20_000, { dbOnly: true });
+  if (!("ok" in r)) throw new Error(r.why);
+};
 const waitsForOwner = (task: TaskId) => until("the task to wait on the owner", async () => (await h.q("select 1 from core.tasks where id = $1 and status = 'waiting_owner'", [task]))[0]);
 
 test("an agent reads and acts in the browser on the owner's grant alone, and gives it back", async () => {
@@ -167,9 +172,11 @@ test("a lost answer is recorded as unknown and the step is not made again", asyn
   r.end();
 });
 
+// The scope of the run that asked is the scope of the work its answer starts.
+const SCOPE = [...AGENT_TOOLS.map((t) => `browser.${t}`), "core.task_close"];
 /** A run that opened a page and handed it to the owner. */
-async function handedOver(name: string) {
-  const w = await worker(name);
+async function handedOver(name: string, tools?: string[]) {
+  const w = await worker(name, tools);
   const r = await w.run(1);
   await r.call("browser_open", { url: "https://mail.example" });
   expect(await r.call("browser_hand_to_owner", { kind: "sign_in", reason: "Sign in to mail.example." })).toMatchObject({ kind: "ok", result: { handed_over: true } });
@@ -231,6 +238,14 @@ test("a hand-over ends once however it ends: skipped, out of time, answered in w
   await w2.call("browser_finish");
   w2.end();
 
+  // Answered by a run that needs the browser no more: it is free all the same.
+  const words = await handedOver("words", SCOPE);
+  words.r.end();
+  await h.tx((w) => comment(w, words.task, { body: "Leave it for today.", by: h.owner }));
+  (await words.wokenBy("Leave it for today.")).end();
+  await until("the hand-over to end", async () => !("handoffId" in (await state())));
+  expect(await h.q("select tools from core.inputs where task_id = $1 and comment_id is not null", [words.task])).toEqual([{ tools: SCOPE }]);
+
   const closed = await handedOver("closed");
   closed.r.end();
   await h.tx((w) => closeTask(w, closed.task, "cancelled", h.owner));
@@ -269,10 +284,10 @@ test("AidenHQ starts again: control is asked for anew, a waiting task is woken, 
   expect(refusedWhy(await b.call("browser_snapshot"))).toContain("in use by another task");
   b.end();
   const before = await state();
-  // Another kernel process reads the row this one left.
-  await rows("update br.control set boot = 'the last process'");
+  // Another kernel process reads the row this one left, with a step it never saw the end of.
+  await rows("update br.control set boot = 'the last process', running = 'a step'");
   await pass();
-  expect(await state()).toMatchObject({ holder: "free", generation: before.generation + 1 });
+  expect(await state()).toMatchObject({ holder: "free", generation: before.generation + 1, uncertain: true });
   (await two.wokenBy("interrupted: AidenHQ restarted")).end();
   expect((await a.call("browser_snapshot")).kind).toBe("ok");
   await a.call("browser_hand_to_owner", { kind: "challenge", reason: "Show a.example that you are a person." });
@@ -288,6 +303,8 @@ test("an idle agent and an owner whose page is gone give the browser back; one s
   const w = await worker("idle");
   const r = await w.run(1);
   await r.call("browser_open", { url: "https://a.example" });
+  // Late news of what the task was before it took the browser ends nothing.
+  await hears("task.assigned", w.task, new Date(Date.now() - 60_000));
   await rows("update br.control set seen_at = now() - interval '4 minutes'");
   await pass();
   expect((await state()).holder).toBe("agent");
@@ -309,9 +326,7 @@ test("an idle agent and an owner whose page is gone give the browser back; one s
 });
 
 test("a question not yet with the owner cannot be answered, and one that ends on its way still reaches its task", async () => {
-  // The scope of the run that asked is the scope of the work its answer starts.
-  const scope = [...AGENT_TOOLS.map((t) => `browser.${t}`), "core.task_close"];
-  const w = await worker("early", scope);
+  const w = await worker("early", SCOPE);
   const r = await w.run(1);
   await r.call("browser_open", { url: "https://a.example" });
   const db = await h.db.owner.pool.connect();
@@ -335,7 +350,7 @@ test("a question not yet with the owner cannot be answered, and one that ends on
   await rows("drop trigger hold_comment on core.comments; drop function public.hold_comment()");
   r.end();
   (await w.wokenBy("The browser started again while the owner was being asked")).end();
-  expect(await h.q("select tools from core.inputs where task_id = $1 and body->>'kind' = 'wait.ended'", [w.task])).toEqual([{ tools: scope }]);
+  expect(await h.q("select tools from core.inputs where task_id = $1 and body->>'kind' = 'wait.ended'", [w.task])).toEqual([{ tools: SCOPE }]);
 });
 
 test("a long page is read whole, in parts", async () => {
