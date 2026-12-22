@@ -980,21 +980,69 @@ test("prior revisions linked to different meetings do not auto-carry a late revi
   expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v3Id}'`)).toEqual([]);
 }, 90_000);
 
-test("a rescheduled offered occurrence invalidates a late Gemini notes carry and re-scores", async () => {
+test("a rescheduled offered occurrence keeps a late Gemini notes carry matched to its event", async () => {
   h = await fresh();
   const meeting = cal(weekly("2026-01-06", "doc-late-reschedule"));
   await firstRevision(h, "doc-late-reschedule", meeting);
-  const [before] = await store(h, `select note, note_hash, rev from mod_meetings.meetings where id = '${meeting.id}'`);
+  const [before] = await store(h, `select note, note_hash from mod_meetings.meetings where id = '${meeting.id}'`);
   const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-reschedule" } }]);
   const v2Id = String(v2?.source_id);
   const [carried] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", calendar_complete: true, events: [meeting] } }]);
   expect(carried).toMatchObject({ status: "matched", event_id: meeting.id });
   const moved = cal({ ...weekly("2026-01-07", "doc-late-reschedule"), id: meeting.id });
-  const [invalidated] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", calendar_complete: true, events: [moved] } }]);
-  expect(invalidated).toMatchObject({ status: "unmatched" });
-  expect(invalidated?.event_id).toBeUndefined();
+  const [rematched] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", calendar_complete: true, events: [moved] } }]);
+  expect(rematched).toMatchObject({ status: "matched", event_id: meeting.id });
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([{ meeting_id: meeting.id }]);
+  expect(await store(h, `select note, note_hash from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([before]);
+  expect(await store(h, `select to_char(start_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as start_at from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([{ start_at: "2026-01-07T17:55:00.000Z" }]);
+}, 90_000);
+
+test("a late revision stays matched when its occurrence moved to within 48 hours of the edit", async () => {
+  h = await fresh();
+  const meeting = cal(weekly("2026-01-06", "doc-late-moved-near-edit"));
+  await firstRevision(h, "doc-late-moved-near-edit", meeting);
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-moved-near-edit" } }]);
+  const v2Id = String(v2?.source_id);
+  const moved = cal({ ...weekly("2026-01-20", "doc-late-moved-near-edit"), id: meeting.id, start: "2026-01-20T08:00:00Z", end: "2026-01-20T08:30:00Z" });
+  const [rematched, again] = await run(h, [
+    { tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", calendar_complete: true, events: [moved] } },
+    { tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", calendar_complete: true, events: [moved] } },
+  ]);
+  expect(rematched).toMatchObject({ status: "matched", event_id: meeting.id });
+  expect(again).toMatchObject({ status: "matched", event_id: meeting.id });
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([{ meeting_id: meeting.id }]);
+  expect(await store(h, `select to_char(start_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as start_at from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([{ start_at: "2026-01-20T08:00:00.000Z" }]);
+  // A cancellation offered after the move still clears the match.
+  const [cancelled] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", calendar_complete: true, events: [{ ...moved, status: "cancelled" }] } }]);
+  expect(cancelled).toMatchObject({ status: "unmatched" });
   expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([]);
-  expect(await store(h, `select note, note_hash, rev from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([before]);
+}, 90_000);
+
+test("a late Gemini notes revision stays matched when its occurrence moved outside the title's date window", async () => {
+  h = await fresh();
+  const meeting = cal({
+    id: "evt-all-hands-moved",
+    series_id: "series-all-hands",
+    title: "All Hands",
+    start: "2026-12-14T15:30:00Z",
+    end: "2026-12-14T17:00:00Z",
+    attendees: [],
+    attached: "doc-all-hands-moved",
+  });
+  await firstRevision(h, "doc-all-hands-moved", meeting);
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-all-hands-moved" } }]);
+  const v2Id = String(v2?.source_id);
+  const moved = cal({ ...meeting, start: "2026-08-31T15:30:00Z", end: "2026-08-31T17:00:00Z" });
+  const others = [
+    cal({ id: "evt-all-hands-1207", series_id: "series-all-hands", title: "All Hands", start: "2026-12-07T15:30:00Z", end: "2026-12-07T17:00:00Z", attendees: [] }),
+    cal({ id: "evt-design-review", title: "Design review", start: "2026-12-15T09:00:00Z", end: "2026-12-15T10:00:00Z", attendees: [] }),
+    cal({ id: "evt-budget-review", title: "Budget review", start: "2026-12-16T11:00:00Z", end: "2026-12-16T12:00:00Z", attendees: [] }),
+  ];
+  const [m2] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", calendar_complete: true, events: [moved, ...others] } }]);
+  expect(m2).toMatchObject({ status: "matched", event_id: meeting.id });
+  expect(String(m2?.explanation)).not.toMatch(/No calendar candidates in the window/);
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([{ meeting_id: meeting.id }]);
+  expect(await store(h, `select to_char(start_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as start_at from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([{ start_at: "2026-08-31T15:30:00.000Z" }]);
 }, 90_000);
 
 test("a cancelled offered occurrence cannot carry or keep a late Gemini notes match", async () => {

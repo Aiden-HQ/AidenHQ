@@ -21,6 +21,10 @@ const LATE_DOCS: Record<string, ReturnType<typeof lateDoc>[]> = {
     lateDoc(ALL_HANDS, "2026-12-14T17:10:00.000Z", "All Hands notes: the team agreed the launch plan."),
     lateDoc(ALL_HANDS, "2026-12-18T10:00:00.000Z", "All Hands notes: the team agreed the launch plan. Sam Owner will finalize the Q1 roadmap by Friday."),
   ],
+  "doc-all-hands-moved": [
+    lateDoc(ALL_HANDS, "2026-12-14T17:10:00.000Z", "All Hands notes: the team agreed the launch plan."),
+    lateDoc(ALL_HANDS, "2026-12-18T10:00:00.000Z", "All Hands notes, moved occurrence: the team agreed the launch plan. Sam Owner will finalize the Q1 roadmap by Friday."),
+  ],
   "doc-late-rematch": [
     lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
     lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, updated: the rollout plan is agreed."),
@@ -60,6 +64,10 @@ const LATE_DOCS: Record<string, ReturnType<typeof lateDoc>[]> = {
   "doc-late-reschedule": [
     lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
     lateDoc(WEEKLY, "2026-02-10T09:00:00.000Z", "Weekly sync notes, rescheduled: the rollout plan is approved."),
+  ],
+  "doc-late-moved-near-edit": [
+    lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),
+    lateDoc(WEEKLY, "2026-01-20T09:00:00.000Z", "Weekly sync notes, moved near the edit: the rollout plan is approved."),
   ],
   "doc-late-no-series": [
     lateDoc(WEEKLY, "2026-01-06T18:30:00.000Z", "Weekly sync notes: the rollout plan is agreed."),

@@ -137,6 +137,17 @@ const occurrenceTitleFits = (s: Source, e: OccurrenceFit, cfg: MatchConfig): boo
   return f.valid && f.title && f.start;
 };
 
+/**
+ * Whether an occurrence tied to this document moved from the date/time recorded when the document was matched: the same
+ * event now starts at a different time, and the document's own title still fits the recorded occurrence so a title edit
+ * is not mistaken for a calendar move.
+ */
+function occurrenceMoved(s: Source, recorded: OccurrenceFit, occurrence: OccurrenceFit, cfg: MatchConfig): boolean {
+  if (occurrence.id === undefined || occurrence.id !== recorded.id) return false;
+  if (Date.parse(occurrence.start) === Date.parse(recorded.start)) return false;
+  return occurrenceTitleFits(s, recorded, cfg);
+}
+
 function occurrenceFitsSource(s: Source, e: OccurrenceFit, cfg: MatchConfig, fromStored = false): boolean {
   const f = occurrenceDateFit(s, e, cfg);
   if (!f.valid) return false;
@@ -235,23 +246,30 @@ function beyondCarryLag(s: Source, m: OccurrenceFit): boolean {
 
 type OfferedCalendar = { events: CalendarEvent[]; complete: boolean };
 
+/** The start time to measure later-occurrence reuse from: the recorded occurrence when known, else the offered one. */
+function recordedStartMs(recorded: OccurrenceFit | undefined, fallback: number): number {
+  const ms = recorded ? Date.parse(recorded.start) : Number.NaN;
+  return Number.isNaN(ms) ? fallback : ms;
+}
+
 /** Whether the offered events, complete or not, contradict carrying this revision to m: an event fit at the edit time or reuse. */
-function lateCarryVetoed(s: Source, m: OccurrenceFit, fit: { startMs: number }, events: CalendarEvent[]): boolean {
+function lateCarryVetoed(s: Source, m: OccurrenceFit, fit: { startMs: number }, events: CalendarEvent[], meetingStartMs = fit.startMs): boolean {
   const editMs = Date.parse(s.modified_at);
   if (events.some((e) => e.id !== m.id && !e.all_day && e.status !== "cancelled" && fitsWindow(editMs, Date.parse(e.start), Date.parse(e.end)))) return true;
-  return laterSeriesReusesFile({ fileId: s.file_id, occurrence: m, events, meetingStartMs: fit.startMs, editMs });
+  return laterSeriesReusesFile({ fileId: s.file_id, occurrence: m, events, meetingStartMs, editMs });
 }
 
 /**
  * Whether a later revision of a dated Notes-by-Gemini document can carry to its meeting beyond the 48-hour lag:
- * the title date still matches the meeting's local date and, when offered, the calendar is complete and holds no veto.
+ * the title date still matches the meeting's local date (unless its tied occurrence moved and the title still fits the
+ * occurrence recorded at match time) and, when offered, the calendar is complete and holds no veto.
  */
-function lateSeriesCarryFits(s: Source, m: OccurrenceFit, cfg: MatchConfig, calendar?: OfferedCalendar): boolean {
-  if (meetDocKind(s.title) !== "series" || s.hints.date_hint === undefined || !beyondCarryLag(s, m)) return false;
+function lateSeriesCarryFits(s: Source, m: OccurrenceFit, cfg: MatchConfig, calendar?: OfferedCalendar, moved = false, recorded?: OccurrenceFit): boolean {
+  if (meetDocKind(s.title) !== "series" || s.hints.date_hint === undefined || !beyondCarryLag(s, recorded ?? m)) return false;
   const fit = occurrenceDateFit(s, m, cfg);
-  if (!fit.valid || !fit.title || !fit.start) return false;
+  if (!fit.valid || (!moved && (!fit.title || !fit.start))) return false;
   if (calendar === undefined) return true;
-  if (lateCarryVetoed(s, m, fit, calendar.events)) return false;
+  if (lateCarryVetoed(s, m, fit, calendar.events, recordedStartMs(recorded, fit.startMs))) return false;
   return calendar.complete;
 }
 
@@ -275,22 +293,26 @@ function storedOccurrence(d: Decision, m: Meeting | undefined): OccurrenceFit | 
 /** Whether a stored decision's occurrence still fits this revision's own evidence and, when offered, the calendar event. */
 async function decisionFits(q: Query, s: Source, d: Decision, o: { cfg: MatchConfig; stored?: OccurrenceFit | undefined; offered?: CalendarEvent[]; calendarComplete?: boolean }): Promise<boolean> {
   if (d.event_id === undefined || d.event_id.startsWith(UNSCHEDULED)) return true;
-  if (o.stored && meetDocKind(s.title) === "series" && s.hints.date_hint !== undefined && beyondCarryLag(s, o.stored)) {
+  if (o.stored && meetDocKind(s.title) === "series" && s.hints.date_hint !== undefined) {
     const links = await priorLinks(q, s);
-    if (links.length > 1) return false;
+    if (links.length > 1 && beyondCarryLag(s, o.stored)) return false;
     const prior = links[0];
-    if (prior?.id === d.event_id) {
+    if (links.length === 1 && prior?.id === d.event_id) {
       const occurrence = o.offered ? offeredOccurrence(prior, o.offered) : o.stored;
       if (occurrence === undefined) return false;
-      const calendar = o.offered ? { events: o.offered, complete: o.calendarComplete === true } : undefined;
-      if (calendar && !calendar.complete) {
-        // A partial calendar cannot create a carry, but a veto in it holds; with neither, keep the stored carry while it fits.
-        const fit = occurrenceDateFit(s, occurrence, o.cfg);
-        if (!fit.valid || !fit.title || !fit.start) return false;
-        if (lateCarryVetoed(s, occurrence, fit, calendar.events)) return false;
-        return lateSeriesCarryFits(s, o.stored, o.cfg);
+      const recorded = await recordedOccurrence(q, s, d, prior);
+      const moved = occurrenceMoved(s, recorded, occurrence, o.cfg);
+      if (beyondCarryLag(s, o.stored) || (moved && beyondCarryLag(s, recorded))) {
+        const calendar = o.offered ? { events: o.offered, complete: o.calendarComplete === true } : undefined;
+        if (calendar && !calendar.complete) {
+          // A partial calendar cannot create a carry, but a veto in it holds; with neither, keep the stored carry while it fits.
+          const fit = occurrenceDateFit(s, occurrence, o.cfg);
+          if (!fit.valid || (!moved && (!fit.title || !fit.start))) return false;
+          if (lateCarryVetoed(s, occurrence, fit, calendar.events, recordedStartMs(recorded, fit.startMs))) return false;
+          return lateSeriesCarryFits(s, o.stored, o.cfg, undefined, moved, recorded);
+        }
+        return lateSeriesCarryFits(s, occurrence, o.cfg, calendar, moved, recorded);
       }
-      return lateSeriesCarryFits(s, occurrence, o.cfg, calendar);
     }
   }
   if (o.stored && !occurrenceFitsSource(s, o.stored, o.cfg, true)) return false;
@@ -561,7 +583,28 @@ async function priorMeeting(q: Query, s: Source): Promise<PriorMeeting | undefin
   return prior ? { id: prior.id, title: prior.title, ...(prior.series_id ? { series_id: prior.series_id } : {}), start: prior.start, end: prior.end } : undefined;
 }
 
-type Carried = { meeting: PriorMeeting; late: boolean; offered?: CalendarEvent };
+/**
+ * The occurrence recorded when this document was matched to a meeting: the newest matched decision's candidate for that
+ * event (this revision's or an earlier revision's), else the meeting row, which a late carry may have refreshed.
+ */
+async function recordedOccurrence(q: Query, s: Source, d: Decision | undefined, prior: PriorMeeting): Promise<OccurrenceFit> {
+  const own = d && d.event_id === prior.id ? d.candidates.find((c) => c.event_id === prior.id) : undefined;
+  if (own) return occurrenceOf(own.start, own.end, own.event);
+  const { rows } = await q(
+    `select d.candidates from sources o join meeting_sources l on l.source_id = o.id join decisions d on d.source_id = o.id
+     where o.file_id = $1 and o.id <> $2 and o.seq < $3 and l.meeting_id = $4 and d.status = 'matched' and d.event_id = $4
+     order by o.seq desc`,
+    [s.file_id, s.id, s.seq, prior.id],
+  );
+  for (const r of rows) {
+    const candidates = Array.isArray(r.candidates) ? stored<StoredCandidate[]>(r.candidates) : [];
+    const c = candidates.find((x) => x.event_id === prior.id);
+    if (c) return occurrenceOf(c.start, c.end, c.event);
+  }
+  return { id: prior.id, title: prior.title, start: prior.start, end: prior.end, ...(prior.series_id ? { series_id: prior.series_id } : {}) };
+}
+
+type Carried = { meeting: PriorMeeting; late: boolean; offered?: CalendarEvent; moved?: boolean };
 
 /** The meeting an earlier revision of this file was matched to still receives this revision's edit: it carries forward. */
 async function carried(q: Query, s: Source, cfg: MatchConfig, calendar: { status: "ok" | "unavailable"; events: CalendarEvent[]; complete: boolean }): Promise<Carried | undefined> {
@@ -573,9 +616,12 @@ async function carried(q: Query, s: Source, cfg: MatchConfig, calendar: { status
   if (edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS) return { meeting: prior, late: false };
   if (calendar.status !== "ok" || !calendar.complete || links.length > 1) return undefined;
   const occurrence = offeredOccurrence(prior, calendar.events);
-  if (occurrence === undefined || !lateSeriesCarryFits(s, occurrence, cfg, { events: calendar.events, complete: true })) return undefined;
+  if (occurrence === undefined) return undefined;
+  const recorded = await recordedOccurrence(q, s, undefined, prior);
+  const moved = occurrenceMoved(s, recorded, occurrence, cfg);
+  if (!lateSeriesCarryFits(s, occurrence, cfg, { events: calendar.events, complete: true }, moved, recorded)) return undefined;
   const offered = calendar.events.find((x) => x.id === prior.id);
-  return { meeting: prior, late: true, ...(offered ? { offered } : {}) };
+  return { meeting: prior, late: true, ...(moved ? { moved: true } : {}), ...(offered ? { offered } : {}) };
 }
 
 async function match(input: unknown, ctx: HostApi): Promise<Dict> {
@@ -596,7 +642,12 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const priorLinked = pinned && prior.event_id !== undefined ? await meetingOfSource(q, s.id) : undefined;
     const pinnedFits = !pinned || await decisionFits(q, s, prior, { cfg, stored: storedOccurrence(prior, priorLinked), ...(a.calendar_status === "ok" ? { offered: a.events, calendarComplete } : {}) });
     // The owner's choice, and a match already made, stand for this revision only while their occurrence still fits it.
-    if (pinned && pinnedFits) return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
+    if (pinned && pinnedFits) {
+      // A retained match keeps the meeting's current title, times and guests from the calendar, as a late carry does.
+      const offered = priorLinked && a.calendar_status === "ok" ? a.events.find((e) => e.id === priorLinked.id && !e.all_day && e.status !== "cancelled") : undefined;
+      if (offered) await refreshMeeting(q, offered, cfg.self.emails);
+      return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
+    }
     const staleDecision = pinned && !pinnedFits ? prior : undefined;
     // Without the calendar, a stale match waits for it; drop the stale link so the old occurrence cannot be published meanwhile.
     if (staleDecision && a.calendar_status === "unavailable") {
@@ -637,7 +688,9 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
       const explanation = transcript
         ? `A later revision of the transcript of "${carry.title}": its occurrence stands.`
         : lateCarry
-          ? `A later revision of the dated notes of "${carry.title}", after the first-write window: its title date still matches.`
+          ? carryInfo?.moved
+            ? `A later revision of the dated notes of "${carry.title}", after the first-write window: its occurrence moved from the date its title names.`
+            : `A later revision of the dated notes of "${carry.title}", after the first-write window: its title date still matches.`
           : `A later revision of the document of "${carry.title}", written while it still fits that meeting.`;
       // A late carry decided on the offered occurrence keeps the meeting's current title, times and guests.
       const carriedId = carryInfo?.offered ? await refreshMeeting(q, carryInfo.offered, cfg.self.emails) : carry.id;
