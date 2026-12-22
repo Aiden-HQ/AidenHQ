@@ -678,6 +678,7 @@ export async function startCore(
         },
         authorizeAgent: async (tx, ws, by, call, authority) => kernelReceipt(call) ?? authorizeAgent(tx, ws, by, call, authority, await limits(tx, ws)),
         signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
+        ...(origin ? { board: origin } : {}),
         decisionExpiry: deps.decisionExpiry ?? 7 * DAY,
         deliveryExpiry: deps.deliveryExpiry ?? DAY,
         now: base.now,
@@ -731,6 +732,7 @@ export async function startCore(
       phoneDecides: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)),
       systemWrite: (w, call) => wr.systemWrite(w, call),
       systemResume: (w, call) => wr.systemResume(w, call),
+      ...(origin ? { board: origin } : {}),
       now: base.now,
       review,
     });

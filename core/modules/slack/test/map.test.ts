@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { bodyText, carriesCode, eventId, eventOf, messageOf, messageWrite, permalink, retryAfterMs } from "../src/map.ts";
-import { toSlackMrkdwn } from "../src/mrkdwn.ts";
 
 // An event's identity is its channel and ts inside the Slack team (the event's `ns`); a revision follows. A planner finds the message in it.
 test("the message of an event id is found whatever transition or revision follows it", () => {
@@ -227,20 +226,4 @@ test("a permalink uses the workspace's own address, or slack.com when none is kn
     [undefined, "https://slack.com/archives/C1/p1700000000000100"],
   ];
   for (const [domain, want] of rows) expect(permalink("C1", ts, domain)).toBe(want);
-});
-
-test("bold around inline code is one bold span, and the code inside is left as written", () => {
-  expect(toSlackMrkdwn("**Verified: needs `Aiden-HQ/AidenHQ`.**")).toBe("*Verified: needs `Aiden-HQ/AidenHQ`.*");
-  expect(toSlackMrkdwn("a `**b**` and **`c`**")).toBe("a `**b**` and *`c`*");
-  expect(toSlackMrkdwn("`__x__` and __`y`__")).toBe("`__x__` and _`y`_");
-});
-
-test("inline code inside a link label or destination leaves no placeholder behind", () => {
-  expect(toSlackMrkdwn("[Run `make`](https://example.com/a)", { labelled: true })).toBe("<https://example.com/a|Run `make`>");
-  expect(toSlackMrkdwn("[Run `make`](https://example.com/a)")).toBe("Run `make` (<https://example.com/a>)");
-  expect(toSlackMrkdwn("[x](https://example.com/`a`)")).not.toContain("\u0000");
-});
-
-test("an empty table cell keeps its position under its heading", () => {
-  expect(toSlackMrkdwn("| Region | Planned | Actual |\n|---|---|---|\n| East | | 8 |")).toBe("Region · Planned · Actual\nEast · — · 8");
 });

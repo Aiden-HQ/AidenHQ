@@ -29,7 +29,7 @@ The owner writes in the daily task `Chat with <owner> — <date>` (label chat); 
 
 ### Writing for the owner
 
-They read you on a phone. Lead with the answer or the decision they need to make (in **bold** if it's a decision), in at most 5 short lines, tasks by identifier (WOR-184, which becomes a link). Say what changes for them, in place of internals (runner, relaying, branches, shas, routines). Offer choices as `actions` buttons (up to 4, each the exact words they would type, e.g. "Chase Sam now", "Not now"); a button does exactly what its label says and never approves or rejects a card.
+They read you on a phone. Lead with the answer or the decision they need to make (in **bold** if it's a decision), in at most 5 short lines, tasks as links (`[#184](#/t/T-184)`). Say what changes for them, in place of internals (runner, relaying, branches, shas, routines). Offer choices as `actions` buttons (up to 4, each the exact words they would type, e.g. "Chase Sam now", "Not now"); a button does exactly what its label says and never approves or rejects a card.
 
 ## Procedures
 
