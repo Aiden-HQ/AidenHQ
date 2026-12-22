@@ -9,22 +9,24 @@ import { Face, faceProps, type FaceState } from "./ui";
 
 type Mate = Home["team"][number];
 
-const faceState = (s: Mate["state"]): FaceState => (s === "working" || s === "queued" ? "working" : s === "failing" || s === "waiting" ? "needs" : "idle");
-const STATE_WORD: Record<Mate["state"], string> = { working: WORK_STATE.working, queued: WORK_STATE.queued, waiting: NEEDS_YOU, idle: WORK_STATE.ready, failing: WORK_STATE.failed, paused: WORK_STATE.paused };
+/** `asking`: the agents with a row in Needs you. A parked run alone (a provider limit, another task) asks nothing of the owner. */
+const faceState = (s: Mate["state"], asks: boolean): FaceState => (asks || s === "failing" ? "needs" : s === "working" || s === "queued" ? "working" : "idle");
+const STATE_WORD: Record<Mate["state"], string> = { working: WORK_STATE.working, queued: WORK_STATE.queued, waiting: WORK_STATE.waiting, idle: WORK_STATE.ready, failing: WORK_STATE.failed, paused: WORK_STATE.paused };
 
 const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /** "Rhea is working. Tess and Max need you." */
-function teamLine(team: Mate[]): string {
-  const of = (...states: Mate["state"][]) => team.filter((t) => states.includes(t.state)).map((t) => t.agent.name);
+function teamLine(team: Mate[], asking: ReadonlySet<string>): string {
+  const of = (...states: Mate["state"][]) => team.filter((t) => states.includes(t.state) && !asking.has(t.agent.key)).map((t) => t.agent.name);
   const say = (names: string[], one: string, many: string) => (names.length ? `${listed(names)} ${names.length === 1 ? one : many}.` : "");
-  const parts = [say(of("working", "queued"), "is working", "are working"), say(of("waiting"), "needs you", "need you"), say(of("failing"), "has failed work", "have failed work"), say(of("paused"), "is paused", "are paused")].filter(Boolean);
+  const parts = [say(of("working", "queued"), "is working", "are working"), say(team.filter((t) => asking.has(t.agent.key)).map((t) => t.agent.name), "needs you", "need you"), say(of("waiting"), "is waiting", "are waiting"), say(of("failing"), "has failed work", "have failed work"), say(of("paused"), "is paused", "are paused")].filter(Boolean);
   return parts.join(" ") || "Everyone is ready.";
 }
 
 const SeeTeam = () => <a className="home-team-all" href="#/agents">See your team</a>;
 
-export function TeamLine({ team }: { team: Mate[] }) {
+export function TeamLine({ team, asking }: { team: Mate[]; asking: ReadonlySet<string> }) {
+  const word = (t: Mate) => (asking.has(t.agent.key) ? NEEDS_YOU : STATE_WORD[t.state]);
   if (!team.length) return null;
   return (
     <section className="home-team line enter" aria-label="Your team">
@@ -32,23 +34,23 @@ export function TeamLine({ team }: { team: Mate[] }) {
       <ul className="home-faces">
         {team.map((t) => (
           <li key={t.agent.key}>
-            <a className="home-face" href={`#/agents/t/${t.agent.key}`} title={`${t.agent.name}, ${t.job}: ${STATE_WORD[t.state]}`} aria-label={`${t.agent.name}, ${t.job}: ${STATE_WORD[t.state]}`}>
-              <Face seed={t.agent.key} {...faceProps(t.face)} state={faceState(t.state)} size={36} label={t.agent.name} />
+            <a className="home-face" href={`#/agents/t/${t.agent.key}`} title={`${t.agent.name}, ${t.job}: ${word(t)}`} aria-label={`${t.agent.name}, ${t.job}: ${word(t)}`}>
+              <Face seed={t.agent.key} {...faceProps(t.face)} state={faceState(t.state, asking.has(t.agent.key))} size={36} label={t.agent.name} />
             </a>
           </li>
         ))}
       </ul>
-      <p>{teamLine(team)}</p>
+      <p>{teamLine(team, asking)}</p>
       <SeeTeam />
     </section>
   );
 }
 
-export function Roster({ team }: { team: Mate[] }) {
+export function Roster({ team, asking }: { team: Mate[]; asking: ReadonlySet<string> }) {
   const rows = useQuery(teammatesQuery).data?.rows ?? [];
   const here = new Set(team.map((t) => t.agent.key));
   const mates = [
-    ...team.map((t) => ({ key: t.agent.key, name: t.agent.name, job: t.job, face: t.face, state: faceState(t.state), href: `#/agents/t/${t.agent.key}` })),
+    ...team.map((t) => ({ key: t.agent.key, name: t.agent.name, job: t.job, face: t.face, state: faceState(t.state, asking.has(t.agent.key)), href: `#/agents/t/${t.agent.key}` })),
     ...rows.filter((r: TeammateRow) => !r.onTeam && !here.has(r.key)).map((r) => ({ key: r.key, name: r.name, job: r.job, face: r.face, state: "idle" as const, href: `#/agents/add?setup=${encodeURIComponent(r.ref)}` })),
   ];
   if (!mates.length) return null;

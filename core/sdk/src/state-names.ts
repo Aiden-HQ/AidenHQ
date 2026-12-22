@@ -10,6 +10,8 @@ export const WAITING_ON_SOMEONE = "Waiting on someone";
 export const WORK_STATE = {
   working: "Working",
   queued: "Queued",
+  /** Parked on something that is not the owner: a limit, another task. */
+  waiting: "Waiting",
   ready: "Ready",
   paused: "Paused",
   quiet: "Quiet",

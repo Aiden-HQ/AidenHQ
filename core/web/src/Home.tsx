@@ -23,6 +23,7 @@ import { toast } from "./toast";
 const NOTIFY_KEY = "aidenhq.notify-ask";
 const RECEIPT_MS = 1800;
 /** What the detail drawer shows: a Needs row (by its key), a You're waiting on row (by its task's id), or a card that isn't in Needs (#/approvals/<id>). */
+const askingOf = (rows: { agent: { key: string } | null }[]) => new Set(rows.flatMap((r) => r.agent?.key ?? []));
 type Pane = { kind: "row"; key: string } | { kind: "waiting"; id: string } | { kind: "card"; id: string } | null;
 
 /** What Later's toast says: "Hidden until tomorrow", else "Hidden until Fri". */
@@ -410,7 +411,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
           )}
         </div>
       )}
-      {setup ? <Roster team={data.team} /> : <><TeamLine team={data.team} />{gs && <Tips gs={gs} reload={reload} />}</>}
+      {setup ? <Roster team={data.team} asking={askingOf(data.needs.rows)} /> : <><TeamLine team={data.team} asking={askingOf(data.needs.rows)} />{gs && <Tips gs={gs} reload={reload} />}</>}
       {detail}
       {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} />}
     </Page>
@@ -690,7 +691,7 @@ function HomeSkeleton({ error, retry, painted, name }: { error: string; retry: (
           <Bone h={130} className="home-bone" />
         </div>
       </div>
-      {painted && painted.team.length > 0 && <TeamLine team={painted.team} />}
+      {painted && painted.team.length > 0 && <TeamLine team={painted.team} asking={new Set()} />}
     </Page>
   );
 }

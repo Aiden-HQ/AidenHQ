@@ -55,7 +55,9 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   const [managing, setManaging] = useState(false);
   const [gone, setGone] = useState<string | null>(null);
   // The add just made: its receipt says what comes next (Connect, name the teammate).
-  const [joined, setJoined] = useState<{ module: string; title: string; had: string[] } | null>(null);
+  const [joined, setJoined] = useState<{ module: string; title: string; had: string[]; revision?: string } | null>(null);
+  // It speaks for the add's own revision: a later save (a rename, say) has its own receipt and Undo.
+  useEffect(() => setJoined((j) => (j && !j.revision && sw.live.receipt ? { ...j, revision: sw.live.receipt.revision } : j)), [joined, sw.live.receipt]);
   const [naming, setNaming] = useState<string | null>(null);
   const tiles = conns.data ? [...conns.data.tiles, ...conns.data.added] : [];
   const modules = q.data?.modules;
@@ -95,7 +97,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   if (!q.data || !mates)
     return q.error ? <EmptyState action={<Button variant="primary" onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load what you can add.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />;
   const building = openBuilds((roster.data?.roster ?? []).map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
-  const added = sw.live.receipt && joined ? joined : null;
+  const added = joined && sw.live.receipt && (!joined.revision || joined.revision === sw.live.receipt.revision) ? joined : null;
   const mate = added ? mates.find((r) => r.module === added.module && r.onTeam && !added.had.includes(r.ref)) : undefined;
   const person = mate && roster.data?.roster.find((a) => a.key === mate.key);
   const first = (mate?.connections ?? []).map((n) => tiles.find((t) => t.name === n)).find(Boolean);

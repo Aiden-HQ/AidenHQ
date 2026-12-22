@@ -59,10 +59,10 @@ const post = (sent: Sent[], path: string) => sent.filter((s) => s.path === path 
 
 describe("Home", () => {
   it("shows the team as one line of faces after setup, each opening its teammate, with what they are doing in words", async () => {
-    const { el } = await mount(undefined, () => ({ ...base, team: [{ agent, job: "App builder", face: null, state: "working" as const }, { agent: { key: "max", name: "Max" }, job: "PR reviewer", face: null, state: "waiting" as const }] }));
+    const { el } = await mount(undefined, () => ({ ...base, team: [{ agent, job: "App builder", face: null, state: "working" as const }, { agent: { key: "max", name: "Max" }, job: "PR reviewer", face: null, state: "waiting" as const }, { agent: { key: "rhea", name: "Rhea" }, job: "Researcher", face: null, state: "idle" as const }] }));
     const line = el.querySelector(".home-team.line")!;
-    expect([...line.querySelectorAll("a.home-face")].map((a) => [a.getAttribute("href"), a.getAttribute("aria-label")])).toEqual([["#/agents/t/iris", "Iris, App builder: Working"], ["#/agents/t/max", "Max, PR reviewer: Needs you"]]);
-    expect(line.textContent).toContain("Iris is working. Max needs you.");
+    expect([...line.querySelectorAll("a.home-face")].map((a) => [a.getAttribute("href"), a.getAttribute("aria-label")])).toEqual([["#/agents/t/iris", "Iris, App builder: Needs you"], ["#/agents/t/max", "Max, PR reviewer: Waiting"], ["#/agents/t/rhea", "Rhea, Researcher: Needs you"]]);
+    expect(line.textContent).toContain("Iris and Rhea need you. Max is waiting.");
     expect(line.querySelector("a[href='#/agents']")?.textContent).toBe("See your team");
   });
 

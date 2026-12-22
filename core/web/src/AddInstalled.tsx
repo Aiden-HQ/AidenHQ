@@ -25,11 +25,14 @@ export function AddInstalled({ features }: { features: boolean }) {
   const toSetUp = (m: ModuleRow) => m.feature && !(m.on && (!pages || pages.some((p) => p.module === m.name && p.ready)));
   const askOf = (m: ModuleRow) => {
     if (!m.on) return undefined;
-    const tiles = [...(conns.data?.tiles ?? []), ...(conns.data?.added ?? [])].filter((t) => t.module === m.name);
+    // A feature still to set up may wait on a connection of an add-on it requires: its own come first.
+    const from = toSetUp(m) ? [m.name, ...m.requires] : [m.name];
+    const all = [...(conns.data?.tiles ?? []), ...(conns.data?.added ?? [])];
+    const tiles = from.flatMap((n) => all.filter((t) => t.module === n));
     const t = tiles.find((x) => x.view.state !== "connected" && x.view.action && x.view.state !== "disabled");
     if (t) return { state: t.view.state === "not_connected" ? WORK_STATE.notSetUp : t.view.label, action: actionOf(t) };
     const p = tiles.find((x) => x.pairing && !x.pairing.paired);
-    return p ? { state: WORK_STATE.notSetUp, action: <LinkButton size="sm" href={`#/connections/setup/${m.name}?pair=${p.pairing!.connection}`}>Finish pairing</LinkButton> } : undefined;
+    return p ? { state: WORK_STATE.notSetUp, action: <LinkButton size="sm" href={`#/connections/setup/${p.module}?pair=${p.pairing!.connection}`}>Finish pairing</LinkButton> } : undefined;
   };
   const stateOf = (m: ModuleRow): { tone?: StatusTone; word?: string; action?: ReactNode } => {
     const detail = `#/agents/modules/${m.name}`;
