@@ -2,7 +2,7 @@
 // walks through connecting it); the others work with nothing connected. With no working model, the chosen or typed words stay
 // in the box while the owner connects one, and they come back to them.
 import type { Opening } from "./ChatPane";
-import { go, pathOf, useHash } from "./route";
+import { go } from "./route";
 import { useHome } from "./queries";
 import { LinkButton } from "./ui";
 
@@ -12,13 +12,12 @@ const MAIN = `agents/t/${AIDEN}`;
 export const NEEDS_REPLY = "Show me which messages need my reply";
 const FIRST_ASKS = [NEEDS_REPLY, "What can you and your team do for me?", "Help me plan my week"];
 
-/** The opening of `agent`'s empty chat; none for any agent but Aiden. */
-export function useAidenOpening(agent: string): Opening | undefined {
+/** The opening of `agent`'s empty chat (`chat`: the one shown; none for the main chat); none for any agent but Aiden. */
+export function useAidenOpening(agent: string, chat?: string): Opening | undefined {
   const model = useHome().data?.getStarted?.model;
-  const at = pathOf(useHash());
   if (agent !== AIDEN) return undefined;
-  // Back to the chat that holds the words: a new or named chat of Aiden's, else his main one (also from the side panel).
-  const connect = `#/settings/model?then=${encodeURIComponent(at.startsWith(`${MAIN}/c/`) ? at : MAIN)}`;
+  // Back to the chat that holds the words, also from the side panel.
+  const connect = `#/settings/model?then=${encodeURIComponent(chat ? `${MAIN}/c/${chat}` : MAIN)}`;
   // Only a read that says so: while Home loads, nothing asks for a model.
   const missing = model?.ready === false;
   return {

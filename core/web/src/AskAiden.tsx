@@ -76,7 +76,7 @@ function AskPanel() {
   const matched = roster.find((r) => r.key === store.agent);
   const agent = matched ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
   const chats = useQuery(chatsQuery(agent.key));
-  const opening = useAidenOpening(agent.key);
+  const opening = useAidenOpening(agent.key, store.chat ?? undefined);
   const close = useCallback(() => {
     store.open = false;
     emit();
@@ -157,7 +157,7 @@ function AskPanel() {
             {chats.data ? <ChatList archive agent={agent.key} chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
           </div>
         ) : store.chat === "new" ? (
-          <ChatFrame><FirstMessage key={`new:${agent.key}`} agent={agent} mates={mates} intercept={intercept} draftKey={`draft:new:${agent.key}`} fresh started={(task) => show(task)} /></ChatFrame>
+          <ChatFrame><FirstMessage key={`new:${agent.key}`} agent={agent} mates={mates} intercept={intercept} opening={opening} draftKey={`draft:new:${agent.key}`} fresh started={(task) => show(task)} /></ChatFrame>
         ) : store.chat ? (
           <Conversation key={store.chat} task={store.chat} agent={agent} mates={mates} variant="sheet" intercept={intercept} opening={opening} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
         ) : (

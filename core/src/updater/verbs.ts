@@ -46,7 +46,7 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
         // The whole link at the board's own address, and for a local-only board the tunnel it opens through.
         const e = w.expo.read();
         console.log(`open ${originOf(e)}${out} (it works once, for 24 hours)`);
-        const macVm = process.env.AIDENHQ_HOST_KIND === "mac-vm";
+        const macVm = w.macVm();
         if (e.mode === "local" && !e.lan && !macVm) console.log(`the board listens on this server only: on the laptop, first run ${await w.installDeps({}).sshTunnel()}`);
         console.log(reachLine(e, macVm));
         return 0;
@@ -56,7 +56,7 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
         if (!email) throw new Error("usage: aidenhq-updater reset <email>");
         const out = (await w.kernel(["reset", email])).trim().split("\n").pop() ?? "";
         console.log(`open ${out}: it ends ${email}'s sessions and lets them enrol an authenticator again`);
-        console.log(reachLine(w.expo.read(), process.env.AIDENHQ_HOST_KIND === "mac-vm"));
+        console.log(reachLine(w.expo.read(), w.macVm()));
         return 0;
       }
       case "status": {

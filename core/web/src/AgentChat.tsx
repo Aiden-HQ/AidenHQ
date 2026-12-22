@@ -40,7 +40,7 @@ function ChatCard({ a, chat, text }: { a: RosterAgent; chat?: string; text?: str
   const agent = { key: a.key, name: a.name };
   const mates = useMates();
   const chats = useQuery(chatsQuery(a.key));
-  const opening = useAidenOpening(a.key);
+  const opening = useAidenOpening(a.key, chat);
   const props = { agent, mates, opening };
   // A `?text=` prefill fills the box once: consumed when it lands, so the composer the first send mounts doesn't add it again.
   const [prefill, setPrefill] = useState(text ?? "");
