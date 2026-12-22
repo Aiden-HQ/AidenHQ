@@ -262,7 +262,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       // A session launching with no container may have run and been removed by Docker: its generation's result is read too.
       const ended = view ? view.gen === s.gen && view.state !== "running" : s.state !== "launching" || r.kind === "session";
       const read = ended ? await d.launcher.result(r.id, r.kind === "session" ? s.gen : undefined) : undefined;
-      apply({ kind: "observed", view, result: completion(r.kind, read?.result) });
+      apply({ kind: "observed", view, result: completion(r.kind, read?.result), ...(read?.memoryMb !== undefined ? { memoryMb: read.memoryMb } : {}) });
     }
     if (s.state === "launching" && !view && now.getTime() - r.queued_at.getTime() > queuedExpiryMs) apply({ kind: "queued_expired" });
 

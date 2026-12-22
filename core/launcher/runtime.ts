@@ -22,6 +22,8 @@ export type Box = {
   state: "running" | "created" | "exited";
   exitCode: number | null;
   oom: boolean;
+  // The memory cap the runtime enforces on the box (MiB); null when it declares none.
+  memoryMb: number | null;
   restarts: number;
   startedAt: string | null;
   finishedAt: string | null;

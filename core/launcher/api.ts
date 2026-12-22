@@ -657,7 +657,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     } else if (b.state === "exited" && b.kind === "job") {
       record = JobResult.parse({ exitCode: b.exitCode, timedOut: b.deadline !== null && b.finishedAt !== null && Date.parse(b.finishedAt) > b.deadline, log: await logs(b.name) });
     }
-    return { result: record };
+    return { result: record, ...(b.memoryMb !== null ? { memoryMb: b.memoryMb } : {}) };
   }
 
   function progress(folder: string, after: number) {

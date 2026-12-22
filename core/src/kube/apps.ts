@@ -10,7 +10,7 @@ import type { AppRun, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { podName, Problem, RuntimeFailed, type Box, type Apps, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { KubeClient, Obj } from "./client.ts";
 import { COMPONENT_LABEL, APP_LABEL, APP_PREFIX, APP_ROLE, DATA_CLAIM, DATA_ROOT, NAME_LABEL, OWNER, OWNER_LABEL, PART_LABEL, ROLE_LABEL, RUN_ANNOTATION, WANT_ANNOTATION, dnsLabel } from "./names.ts";
-import { boxImage, containerOf, keptLabels, owned, placed } from "./pods.ts";
+import { boxImage, containerOf, keptLabels, memoryMbOf, owned, placed } from "./pods.ts";
 
 type AppsOpts = {
   placement: Placement;
@@ -87,6 +87,7 @@ export function kubeApps(k: KubeClient, o: AppsOpts): Apps & { boxes(id?: string
       state: replicas > 0 ? "running" : "exited",
       exitCode: replicas > 0 ? null : (st?.state?.terminated?.exitCode ?? null),
       oom: st?.state?.terminated?.reason === "OOMKilled",
+      memoryMb: memoryMbOf(d.spec?.template?.spec),
       restarts: st?.restartCount ?? 0,
       startedAt: st?.state?.running?.startedAt ?? null,
       finishedAt: null,

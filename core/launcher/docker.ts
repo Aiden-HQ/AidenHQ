@@ -55,6 +55,7 @@ const Inspect = z.array(
     Name: z.string(),
     RestartCount: z.number(),
     Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
+    HostConfig: z.object({ Memory: z.number() }),
     State: z.object({ Status: z.string(), ExitCode: z.number(), OOMKilled: z.boolean(), StartedAt: z.string(), FinishedAt: z.string() }),
   }),
 );
@@ -96,6 +97,7 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
         state: created ? "created" : running ? "running" : "exited",
         exitCode: running || created ? null : x.State.ExitCode,
         oom: x.State.OOMKilled,
+        memoryMb: x.HostConfig.Memory > 0 ? Math.round(x.HostConfig.Memory / 1024 / 1024) : null,
         restarts: x.RestartCount,
         startedAt: stamp(x.State.StartedAt),
         finishedAt: running || created ? null : stamp(x.State.FinishedAt),
