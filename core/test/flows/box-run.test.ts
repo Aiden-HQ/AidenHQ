@@ -28,8 +28,9 @@ async function codexWorld() {
 }
 
 type Live = { gen: number; startedAt: string };
-// A launcher that runs the boxes it is asked to: the progress lines each wrote, the pages of them read, and the stops it was sent.
-async function runningWorld(stallMs?: number) {
+// A launcher that runs the boxes it is asked to, each started `agoMs` before now: the progress lines each wrote, the pages of them
+// read, and the stops it was sent. A box with no lines set yet cannot be read, so the watchdog does not judge it.
+async function runningWorld(stallMs?: number, agoMs = 0) {
   const live = new Map<string, Live>();
   const progress = new Map<string, string[]>();
   const reads = new Map<string, number>();
@@ -42,11 +43,13 @@ async function runningWorld(stallMs?: number) {
       if (u.pathname === "/runs") return Response.json([...live].map(([k, v]) => ({ id: k, gen: v.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: v.startedAt, finishedAt: null })));
       if (!id) return new Response("{}", { status: 404 });
       if (u.pathname.endsWith("/progress")) {
+        const lines = progress.get(id);
+        if (!lines) return new Response("{}", { status: 503 });
         reads.set(id, (reads.get(id) ?? 0) + 1);
         // As the launcher reads a progress file: one generation's own, a page at a time (here a few lines a page).
         const after = Number(u.searchParams.get("after") ?? 0);
         if (Number(u.searchParams.get("gen")) !== live.get(id)?.gen) return Response.json({ lines: [], next: after });
-        const page = (progress.get(id) ?? []).slice(after, after + 3);
+        const page = lines.slice(after, after + 3);
         return Response.json({ lines: page, next: after + page.length });
       }
       if (u.pathname.endsWith("/result")) return Response.json({ result: null, checkpoint: null });
@@ -58,7 +61,7 @@ async function runningWorld(stallMs?: number) {
       }
       if (req.method === "PUT") {
         const { gen } = z.object({ gen: z.number() }).parse(await req.json());
-        const startedAt = new Date().toISOString();
+        const startedAt = new Date(Date.now() - agoMs).toISOString();
         live.set(id, { gen, startedAt });
         return Response.json({ id, gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt, finishedAt: null });
       }
@@ -343,21 +346,19 @@ async function stoppedBefore(l: LoopWorld, from: { id: string }, n: number) {
   );
 }
 
-// A running agent box whose generation started `agoMs` before now, as the launcher reports it, judged on a 1 min window.
+// A running agent box whose generation started `agoMs` before now, as the launcher reports it, judged on a 1 min window once
+// `judged` is called: a watchdog pass before the test has set the whole scene would judge half of it.
 async function runningBox(agoMs: number, stallMs = 60_000) {
-  const { l, launcher } = await runningWorld(stallMs);
+  const { l, launcher } = await runningWorld(stallMs, agoMs);
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Go through the logs" });
   const b = await box(l, task);
   await until("the box runs", async () => (await l.q("select state from core.sandboxes where id = $1", [b.id]))[0]?.state === "running");
   const lines: string[] = [];
-  launcher.progress.set(b.id, lines);
-  const live = launcher.live.get(b.id);
-  if (!live) throw new Error("the launcher runs no box");
-  live.startedAt = new Date(Date.now() - agoMs).toISOString();
+  const judged = () => void launcher.progress.set(b.id, lines);
   const fact = (msAgo: number, text: string, kind: Kind = "step") => lines.push(JSON.stringify({ at: new Date(Date.now() - msAgo).toISOString(), line: text, ...(kind === "words" ? {} : { [kind]: true }) }));
   const row = async () => (await l.q("select stop_reason, run_state, state from core.sandboxes where id = $1", [b.id]))[0];
-  return { l, launcher, task, b, fact, row };
+  return { l, launcher, task, b, lines, fact, judged, row };
 }
 type Kind = "step" | "busy" | "words";
 type Running = Awaited<ReturnType<typeof runningBox>>;
@@ -526,6 +527,7 @@ for (const row of watched) {
     }
     if (row.noHeartbeat) await r.l.q("delete from core.kernel_heartbeat where workspace_id = $1", [r.l.ws]);
     for (const [ago, text, kind] of row.facts ?? []) r.fact(ago, text, kind);
+    r.judged();
     if (row.ownerStop) {
       await r.l.q("update core.sandboxes set stop_reason = 'stopped' where id = $1", [r.b.id]);
       // A pass acts on the owner's Stop: the watchdog had its turn at the box too.
@@ -668,15 +670,15 @@ for (const c of contract)
   for (const harness of c.harnesses ?? (["codex", "claude"] as const)) {
     test(`${harness}: ${c.title}`, async () => {
       const r = await runningBox(c.check * 1000, 35_000);
-      const lines = r.launcher.progress.get(r.b.id) ?? [];
       let clock = 0;
       const codex = codexFacts(() => clock);
       const claude = claudeFacts();
       for (const e of c.episodes) {
         clock = Date.now() - (c.check - e.min) * 1000;
         const read = harness === "codex" ? e.codex.flatMap((m) => codex.read(m)) : e.claude.flatMap((m) => claude.read(m));
-        for (const f of read) lines.push(JSON.stringify({ ...f, at: new Date(Date.now() - (c.check - e.min) * 1000).toISOString() }));
+        for (const f of read) r.lines.push(JSON.stringify({ ...f, at: new Date(Date.now() - (c.check - e.min) * 1000).toISOString() }));
       }
+      r.judged();
       if (c.stalled) {
         await until("the box is stopped", async () => (await r.row())?.stop_reason === "progress");
         expect((await r.row())?.run_state).toMatchObject({ stalled: c.stalled });
@@ -698,6 +700,7 @@ for (const f of facts) {
   test(`the watchdog: ${f.title}`, async () => {
     const r = await runningBox(f.check * 1000, 35_000);
     for (const x of f.fed) r.fact((f.check - x.min) * 1000, x.text, x.kind);
+    r.judged();
     if (f.stalled) {
       await until("the box is stopped", async () => (await r.row())?.stop_reason === "progress");
       expect((await r.row())?.run_state).toMatchObject({ stalled: f.stalled });
