@@ -15,7 +15,7 @@ import { assign, close, createTask, dropParked, enqueue, conversationChat, parkS
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { matches, parseManifest } from "@aidenhq/core-sdk";
 import { world, type Delivered } from "../fixture.ts";
-import { until } from "../until.ts";
+import { routed, until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, message, post, testDecl, type Message } from "../fixtures/source-world.ts";
 import { channelChat } from "../chat-fixture.ts";
@@ -135,14 +135,13 @@ const drained = async (s: S, ...subs: string[]) => {
   }
 };
 
-// Messages the subscription reads as one batch: held until the router has passed them all, since a router pass may end between any two.
+// Messages the subscription reads as one batch: held until the router has passed them all, since the router may stop between any two.
 const sendBatch = async (s: S, sub: string, ...ms: Message[]) => {
   await s.w.q("update core.subscriptions set state = 'behind' where id = $1", [sub]);
+  // A delivery that listed the subscription before the hold ends first.
+  await s.w.core.pass();
   await s.send(...ms);
-  await until("the router reaches the log's head", async () => {
-    await s.w.core.pass();
-    return (await s.w.q("select 1 from core.subscriptions r join events.heads h on h.workspace_id = r.workspace_id where r.owner_kind = 'router' and r.position >= h.position")).length === 1;
-  });
+  await routed(s.w);
   await s.w.q("update core.subscriptions set state = 'active' where id = $1", [sub]);
 };
 

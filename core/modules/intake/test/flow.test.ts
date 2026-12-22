@@ -10,7 +10,7 @@ import { append } from "../../../src/events/index.ts";
 import { AgentId, AttemptId, TaskId, type Actor } from "../../../src/kinds/index.ts";
 import { assign, close, createTask } from "../../../src/work/index.ts";
 import { drainModule, holdModule } from "../../../test/modhost-world.ts";
-import { until } from "../../../test/until.ts";
+import { routed, until } from "../../../test/until.ts";
 import { obKey } from "../src/subscriber.ts";
 import { intakeWorld, rows } from "./world.ts";
 
@@ -459,7 +459,7 @@ test("a later routed message in the same pending route attaches its files to the
   await push(ts1, { thread: "thread-root", files: [{ key: firstKey, name: "first.png" }] });
   await push(ts2, { thread: "thread-root", files: [{ key: secondKey, name: "second.png" }, { name: "huge.mov", why: "over 10 MB, the most a task can hold" }] });
   const marker = "source:slack:C4:thread-root";
-  await x.core.pass();
+  await routed(x);
   await drainModule(x, "intake");
   const [task] = await x.q("select t.id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = $1", [marker]);
   expect(await x.q("select count(distinct task_id)::int as n from core.task_markers where marker like 'source:slack:C4:%'")).toEqual([{ n: 1 }]);
