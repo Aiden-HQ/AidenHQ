@@ -133,12 +133,15 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   // A card and a question put their content first and their actions at the foot, in reach of a thumb.
   if (row.kind === "approval") return drawer(<ExplainPanel write={row.decision.id} onShown={setShown} onCard={setCard} />, <>{actions}{open}</>);
   if (row.kind === "answer" && !receipt) {
-    // A short question is the heading itself; a longer one keeps the heading short and is written out in full above the answer.
-    const short = row.question.text === row.title && row.title.length <= 100 && !row.title.includes("\n");
+    // A short question is the heading itself; anything longer keeps the heading short. What the agent wrote and what it asks
+    // are both written out above the answer unless the heading already says them.
+    const short = row.title.length <= 100 && !row.title.includes("\n");
     const heading = short ? row.title : `${row.agent?.name ?? "An agent"} asks`;
-    const lead = !short && row.question.text;
+    const lead = row.question.text;
+    const asked = row.questions.length === 1 ? row.questions[0]!.question : "";
+    const said = [lead, lead.includes(asked) ? "" : asked].filter((t) => t && !(short && t === row.title));
     const one = row.questions.length === 1 && !row.questions[0]!.multi && row.options.length > 0;
-    const question = lead && <Markdown className="home-detail-md" text={lead} prefix={boardOf(row.task.identifier)} plainHtml />;
+    const question = said.map((t) => <Markdown key={t} className="home-detail-md" text={t} prefix={boardOf(row.task.identifier)} plainHtml />);
     const send = (t: string) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)));
     const key = `${row.id}:${row.wait}:${row.since}`;
     return one

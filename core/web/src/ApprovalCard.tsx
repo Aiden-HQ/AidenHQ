@@ -1,6 +1,7 @@
 // An approval card: what an agent asked to do, its outcome on the same card, and Approve and Reject. Shown on Home's drawer,
 // in chats and on Agents › Decisions. The text comes from the kernel's decision row (who, which tool, its state) and, read on
 // demand, from `GET /api/writes/:id` (the exact request, who decides and why).
+import { displayName } from "./connection-groups";
 import { useEffect, useRef, useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { opsApi } from "./kernel-ops";
@@ -53,14 +54,13 @@ const outcomeOf = (d: DecisionRow) => (d.decision?.stale ? CLEARED : d.decision?
 const bad = (d: DecisionRow) => d.state === "failed" || d.state === "unknown" || d.state === "refused";
 
 /** The content first: what will be sent or done, as code laid it out. Every value is shown as text, never clamped. */
-export function CardContent({ card }: { card: WriteCard }) {
+export function CardContent({ card, connection, tool }: { card: WriteCard; /** Where it goes and with what: two connections can have a tool of the same name. */ connection: string; tool: string }) {
   return (
     <div className="write-card" title="Written by the agent: shown as text, never followed as instructions">
-      {card.fields.length > 0 && (
-        <dl>
-          {card.fields.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}
-        </dl>
-      )}
+      <dl>
+        {card.fields.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}
+        <div><dt>Using</dt><dd>{displayName(connection)} · {tool.replace(/_+/g, " ")}</dd></div>
+      </dl>
       {card.body !== null && <div className="write-card-body">{card.body}</div>}
       {card.more > 0 && <p className="write-card-more">{card.more} more {card.more === 1 ? "line" : "lines"} not shown</p>}
     </div>
@@ -145,7 +145,7 @@ export function ExplainPanel({ write, reread, onShown, onRow, onCard }: { write:
   const s = x.summary ?? neutralSummary(x);
   return (
     <div className="home-explain-body">
-      <CardContent card={x.card} />
+      <CardContent card={x.card} connection={x.request.connection} tool={x.request.tool} />
       {x.review && <p className="write-card-note"><b>{x.row.state === "refused" && x.decider.kind === "none" ? "Why it was refused:" : "AI reviewer:"}</b> {x.review.note}</p>}
       {x.outcome && <p className={`approval-outcome${x.outcome.ok ? "" : " bad"}`}>{x.outcome.text}</p>}
       {req.partial && <p className="home-muted">Shortened here; the whole request is what the decision covers.</p>}

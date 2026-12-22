@@ -31,7 +31,11 @@ export function createStream(log: (msg: string, fields?: Record<string, unknown>
   return {
     publish: (ref, delta) => send(ref, { attempt: ref.attempt, delta }),
     done: (ref) => {
-      running.delete(`${ref.ws}:${ref.task}`);
+      // Only this attempt's calls: a follow-up may already be running its own.
+      const key = `${ref.ws}:${ref.task}`;
+      const left = (running.get(key) ?? []).filter((c) => c.attempt !== ref.attempt);
+      if (left.length) running.set(key, left);
+      else running.delete(key);
       send(ref, { attempt: ref.attempt, done: true });
     },
     step(ref, step) {
