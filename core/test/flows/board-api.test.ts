@@ -1142,6 +1142,8 @@ test("a card carries every argument of a send and says so, and stops saying so f
   expect(booked.fields).toContainEqual({ label: "Guests", value: "o'dana@fernway.example" });
   expect(booked.complete).toBe(true);
   expect((await card({ ...booking, attendees: ["ana@fernway.example"] })).fields).toContainEqual({ label: "Guests", value: "ana@fernway.example\no'dana@fernway.example" });
+  // A title that is the guest's address is still a title.
+  expect((await card({ ...booking, title: "o'dana@fernway.example" })).fields).toContainEqual({ label: "Guests", value: "o'dana@fernway.example" });
   expect((await card({ ...booking, optional_attendees: ["o'dana@fernway.example"] })).fields.filter((f) => f.label === "Guests")).toEqual([]);
   await invites(Array.from({ length: 40 }, (_, i) => `guest${i}@fernway.example`));
   expect((await card(booking)).complete).toBe(false);

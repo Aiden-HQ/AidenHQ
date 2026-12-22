@@ -125,7 +125,7 @@ export function writeCard(w: CardInput): WriteCard {
   }
   // The guests the prepared event invites beyond the arguments: a booking tool that works out its guest itself.
   // Outlook splits its guests over several arguments (optional ones, rooms), each with its own row.
-  const asked = new Set([...guestsOf(args), ...Object.values(args).flat().filter((v) => typeof v === "string").map((v) => v.toLowerCase())]);
+  const asked = new Set([...guestsOf(args), ...Object.values(args).filter(Array.isArray).flat().filter((v) => typeof v === "string").map((v) => v.toLowerCase())]);
   const added = planned(w.rendered).flatMap((r) => (isMap(r) ? guestsOf(r.body) : [])).filter((g) => !asked.has(g) && g !== account?.toLowerCase());
   if (added.length) {
     const shown = show("attendees", added);
