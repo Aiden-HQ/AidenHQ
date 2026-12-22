@@ -247,11 +247,14 @@ export const TASK_READS = {
     if (p.messages === true) {
       const q = p.query;
       if (q === undefined || p.marker !== undefined) return error("invalid", "`messages` searches by words: give `query`, and no `marker`");
-      const { hits, more } = await read((tx) => searchMessages(tx, ws, a.agent, q, p.limit ?? 10));
-      if (!hits.length) return ok("No message matches those words.");
       const zone = zoneOr(e.facts().timezone);
-      const lines = hits.map((h) => `#${h.number}${h.chat ? " (chat)" : ""} "${cap(h.title, 80)}" comment ${h.id}, ${dayIn(zone, h.at)}, ${who(h.author, h.authority, h.agent, a.agent, "you")}: ${h.snippet}`);
-      return ok(`${lines.join("\n")}${more ? "\n\nOlder matches are not shown: add words to narrow the search." : ""}`);
+      // The step keeps the finished text: a replay reads it back as JSON, where a date is no longer one.
+      const found = await read(async (tx) => {
+        const { hits, more } = await searchMessages(tx, ws, a.agent, q, p.limit ?? 10);
+        const lines = hits.map((h) => `#${h.number}${h.chat ? " (chat)" : ""} "${cap(h.title, 80)}" comment ${h.id}, ${dayIn(zone, h.at)}, ${who(h.author, h.authority, h.agent, a.agent, "you")}: ${h.snippet}`);
+        return `${lines.join("\n")}${more ? "\n\nOlder matches are not shown: add words to narrow the search." : ""}`;
+      });
+      return ok(found || "No message matches those words.");
     }
     if ((p.marker === undefined) === (p.query === undefined)) return error("invalid", p.marker === undefined ? "the call had neither `marker` nor `query`: give one" : "give `marker` or `query`, not both");
     if (p.query !== undefined) {

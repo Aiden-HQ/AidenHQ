@@ -283,10 +283,12 @@ test("task_search with messages finds an old message in the agent's own settled 
   await said(theirs, "My zeppelin password hint");
   await said(task, "The zeppelin contract renews in May");
   await w.q("update core.tasks set settled_at = now() where id = $1", [chat]);
-  w.replyAs(aiden, { events: calls(call("s1", "core__task_search", { query: "zeppel", messages: true })) }, { events: answer("Looked.") });
+  w.replyAs(aiden, { events: calls(call("s1", "core__task_search", { query: "zeppel", messages: true })) }, { events: calls(call("s2", "core__task_search", { query: "hidden", messages: true })) }, { events: answer("Looked.") });
   const run = await w.task(aiden, { title: "look" });
   await w.settled(run);
-  const [out] = outputs(w, aiden);
+  const [out, hidden] = outputs(w, aiden);
+  // Words only a hidden comment holds match nothing.
+  expect(hidden).toContain("No message matches");
   expect(out).toContain("zeppelin budget is nine thousand");
   expect(out).toContain("zeppelin contract renews");
   expect(out).toContain("2026-01-05, the owner:");

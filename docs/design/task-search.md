@@ -71,7 +71,7 @@ again after a cooldown. A row embedded by another model is re-embedded once the 
 An agent finds something said earlier by its words, past what its context and `task_get`'s page show (`src/search/messages.ts`).
 
 - Postgres full text over `core.comments` (comments and notices), on the `comments_words` index; a message is indexed up to
-  its first 100,000 characters. The words are read as the task query reads them: all of them, in one message. No embeddings.
+  its first 100,000 characters, HTML comments left out. The words are read as the task query reads them: all of them, in one message. No embeddings.
 - Scope: the calling agent's own chats (settled ones too), and every task that is no chat, except one serving a conversation
   with someone other than the owner (a `service` or `represent` policy) that another agent holds. Another agent's chats are
   never searched.
